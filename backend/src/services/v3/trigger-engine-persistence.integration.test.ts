@@ -605,3 +605,98 @@ describe('TriggerEngine — disk persistence (B1 acceptance)', () => {
     });
   });
 });
+
+describe('TriggerEngine — a one-shot fires once, across restarts (CREW-1337)', () => {
+  const HOUR_MS = 60 * 60_000;
+  let projectPath: string;
+
+  beforeEach(async () => {
+    projectPath = await makeTempProject();
+    TriggerEngine.resetInstance();
+  });
+
+  afterEach(async () => {
+    TriggerEngine.resetInstance();
+    await fs.rm(projectPath, { recursive: true, force: true });
+  });
+
+  /** Reads the persisted rows. */
+  async function readRows(): Promise<Trigger[]> {
+    return JSON.parse(await fs.readFile(triggersFile(projectPath), 'utf-8')) as Trigger[];
+  }
+
+  /** Starts a fresh engine on the saved store and lets any boot fire finish. */
+  async function restart(): Promise<{ engine: TriggerEngine; handler: jest.Mock }> {
+    const engine = simulateRestart(projectPath);
+    const handler = jest.fn().mockResolvedValue(undefined);
+    engine.setActionHandler(handler);
+    await engine.start();
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    return { engine, handler };
+  }
+
+  /** Saves one one-shot row, due an hour ago, with the given runtime fields. */
+  async function saveRow(patch: Partial<Trigger>, input?: CreateTriggerInput): Promise<Trigger> {
+    const engine = TriggerEngine.getInstance(projectPath);
+    const created = await engine.create(input ?? makeFireAtTriggerInput(new Date(Date.now() - HOUR_MS).toISOString()));
+    const row = { ...created, ...patch };
+    await fs.writeFile(triggersFile(projectPath), JSON.stringify([row]), 'utf-8');
+    return row;
+  }
+
+  it.each([
+    ['fireAt', makeFireAtTriggerInput(new Date(Date.now() - 1000).toISOString())],
+    ['delayMs', makeDelayTriggerInput(1)],
+  ])('a %s one-shot without maxFires is exhausted by its fire and stays silent after a restart', async (_kind, input) => {
+    const first = TriggerEngine.getInstance(projectPath);
+    const firstHandler = jest.fn().mockResolvedValue(undefined);
+    first.setActionHandler(firstHandler);
+    await first.start();
+    const created = await first.create(input);
+    expect(created.maxFires).toBeUndefined();
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    expect(firstHandler).toHaveBeenCalledTimes(1);
+    expect((await readRows())[0].status).toBe('exhausted');
+    first.stop();
+
+    const { handler } = await restart();
+    expect(handler).not.toHaveBeenCalled();
+    expect((await readRows())[0].fireCount).toBe(1);
+  });
+
+  it.each(['active', 'paused'] as const)('retires an already-fired %s row at boot without firing it', async (status) => {
+    const row = await saveRow({ status, fireCount: 1, lastFiredAt: new Date(Date.now() - 30 * 60_000).toISOString() });
+
+    const { engine, handler } = await restart();
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(engine.get(row.id)?.status).toBe('exhausted');
+    expect((await readRows())[0]).toMatchObject({ status: 'exhausted', fireCount: 1 });
+    await expect(engine.resume(row.id)).resolves.toBe(false);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('still fires, once, a one-shot whose time passed while the backend was down', async () => {
+    await saveRow({});
+
+    const { handler } = await restart();
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect((await readRows())[0]).toMatchObject({ status: 'exhausted', fireCount: 1 });
+  });
+
+  it('keeps a recurring trigger without maxFires active after it fires and restarts', async () => {
+    const engine = TriggerEngine.getInstance(projectPath);
+    const created = await engine.create({
+      type: 'time',
+      config: { type: 'time', cronExpression: '0 9 * * 1' },
+      action: { sendMessage: { target: 'test-target', message: 'weekly' } },
+      createdBy: 'system',
+    });
+    await engine.fire(created);
+
+    const restarted = await restart();
+
+    expect(restarted.engine.get(created.id)?.status).toBe('active');
+  });
+});

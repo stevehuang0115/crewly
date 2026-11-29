@@ -35,6 +35,7 @@ import {
   createTrigger,
   validateCreateTriggerInput,
   isRecurringTrigger,
+  isOneShotTrigger,
 } from '../../types/v2/index.js';
 import { getNextRunTime } from '../workflow/cron-task.service.js';
 import type { EventBusService } from '../event-bus/event-bus.service.js';
@@ -553,10 +554,13 @@ export class TriggerEngine {
     }
 
     // Lifecycle checks
-    if (trigger.maxFires !== undefined && trigger.fireCount >= trigger.maxFires) {
+    // A one-shot has no second time to fire, whatever its maxFires says. Left
+    // active, the next boot would find its time in the past and fire it again.
+    const oneShot = isOneShotTrigger(trigger);
+    if (oneShot || (trigger.maxFires !== undefined && trigger.fireCount >= trigger.maxFires)) {
       trigger.status = 'exhausted';
       this.clearOneShotTimer(trigger.id);
-      this.logger.info('Trigger exhausted (maxFires reached)', {
+      this.logger.info(oneShot ? 'Trigger exhausted (one-shot fired)' : 'Trigger exhausted (maxFires reached)', {
         id: trigger.id,
         fireCount: trigger.fireCount,
       });
@@ -1031,7 +1035,8 @@ export class TriggerEngine {
     }
 
     const cancelledDuplicates = this.dedupeDuplicateTriggers();
-    if (cancelledDuplicates > 0 || classified > 0) {
+    const retiredOneShots = this.retireFiredOneShots();
+    if (cancelledDuplicates > 0 || classified > 0 || retiredOneShots > 0) {
       await this.persistTriggers();
     }
 
@@ -1040,7 +1045,33 @@ export class TriggerEngine {
       activeCount: this.lastKnownActiveCount,
       cancelledDuplicates,
       classified,
+      retiredOneShots,
     });
+  }
+
+  /**
+   * Marks `exhausted` every active or paused one-shot that already fired for
+   * its time (rows saved before one-shots were exhausted on firing), so that
+   * boot and resume cannot fire it again. A one-shot that has not fired, even
+   * if its time passed while the backend was down, is left to fire.
+   *
+   * @returns How many triggers were retired
+   */
+  private retireFiredOneShots(): number {
+    let retired = 0;
+    for (const trigger of this.triggers.values()) {
+      if (trigger.status !== 'active' && trigger.status !== 'paused') continue;
+      if (!isOneShotTrigger(trigger) || !trigger.lastFiredAt) continue;
+      const dueAt = this.resolveOneShotTargetMs(trigger);
+      if (dueAt === undefined || !(Date.parse(trigger.lastFiredAt) >= dueAt)) continue;
+      if (trigger.status === 'active') this.lastKnownActiveCount -= 1;
+      trigger.status = 'exhausted';
+      retired += 1;
+    }
+    if (retired > 0) {
+      this.logger.info('Retired one-shot triggers that had already fired', { count: retired });
+    }
+    return retired;
   }
 
   /**
