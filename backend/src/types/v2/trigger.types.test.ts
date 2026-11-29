@@ -16,7 +16,7 @@ import {
   validateCreateTriggerInput,
   createTrigger,
 } from './trigger.types.js';
-import { TRIGGER_MANAGED_BY, isSpecManaged } from './trigger.types.js';
+import { TRIGGER_MANAGED_BY, isSpecManaged, isOneShotTrigger } from './trigger.types.js';
 import type {
   TimeTriggerConfig,
   SignalTriggerConfig,
@@ -357,5 +357,15 @@ describe('Trigger Types', () => {
       delete legacy.managedBy;
       expect(isTrigger(legacy)).toBe(true);
     });
+  });
+});
+
+describe('isOneShotTrigger', () => {
+  it('is true only for a delay or fireAt time trigger without a cron expression', () => {
+    expect(isOneShotTrigger({ config: { type: 'time', fireAt: '2026-01-01T00:00:00Z' } })).toBe(true);
+    expect(isOneShotTrigger({ config: { type: 'time', delayMs: 1000 } })).toBe(true);
+    expect(isOneShotTrigger({ config: { type: 'time', cronExpression: '0 9 * * 1' } })).toBe(false);
+    expect(isOneShotTrigger({ config: { type: 'time', cronExpression: '0 9 * * 1', fireAt: '2026-01-01T00:00:00Z' } })).toBe(false);
+    expect(isOneShotTrigger({ config: { type: 'signal', eventType: 'agent:idle' } })).toBe(false);
   });
 });
