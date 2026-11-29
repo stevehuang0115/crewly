@@ -52,5 +52,26 @@ check "a missing summary is refused" 2 "$(run tl1 --repo o/r --pr 9)"
 check "a PR whose head moved has no record to verify" 1 "$(PR_SHA=feedfacefeedface run tl1 --repo o/r --pr 9 --summary x)"
 check "no marker for the moved head" 0 "$(find "$T/home" -name '*feedface*' | wc -l | tr -d ' ')"
 
+# gh can print a hint on stderr while it succeeds; that must not reach the SHA
+cat > "$T/gh-noisy" <<EOF
+#!/bin/bash
+echo "hint: a notice that gh prints on stderr" >&2
+exec "$T/gh" "\$@"
+EOF
+cat > "$T/gh-fail" <<EOF
+#!/bin/bash
+echo "reason-for-view-failure" >&2
+exit 1
+EOF
+chmod +x "$T/gh-noisy" "$T/gh-fail"
+rm -f "$MARK"; rec 0
+check "a stderr hint from gh does not break the marker" 0 "$(CREWLY_GUARD_GH="$T/gh-noisy" TMPDIR="$T" run tl1 --repo o/r --pr 9 --summary x)"
+check "marker sha is clean with a stderr hint" "$SHA" "$(jq -r .sha "$MARK" 2>/dev/null)"
+rm -f "$MARK"
+check "a failing gh is refused" 1 "$(CREWLY_GUARD_GH="$T/gh-fail" TMPDIR="$T" run tl1 --repo o/r --pr 9 --summary x)"
+check "the error carries gh's stderr" 1 "$(grep -c 'could not read PR #9 with gh: reason-for-view-failure' "$T/err")"
+check "no marker after a gh failure" no "$(has)"
+check "no gh stderr temp files are left behind" 0 "$(find "$T" -maxdepth 1 -name 'tl-verify-gh.*' | wc -l | tr -d ' ')"
+
 echo "Passed: $PASS  Failed: $FAIL"
 [ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ]

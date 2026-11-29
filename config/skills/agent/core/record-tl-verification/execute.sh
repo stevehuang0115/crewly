@@ -52,7 +52,13 @@ done
 [ "$CONFIGS" -gt 0 ] || fail "no team configs found under $TEAMS_DIR (0 checked); cannot confirm $SESSION is a team leader"
 [ "$ROLE" = "team-leader" ] || fail "only a team leader may record a TL verification ($SESSION has role '${ROLE:-unknown}')"
 
-SHA="$("$GH" pr view "$PR" -R "$REPO" --json headRefOid --jq .headRefOid 2>&1)" || fail "could not read PR #$PR with gh: $SHA"
+# stdout and stderr stay apart: gh can print hints on stderr even when it succeeds, which would
+# corrupt the SHA. stderr is only shown if the call fails.
+GH_ERRFILE="$(mktemp "${TMPDIR:-/tmp}/tl-verify-gh.XXXXXX")" || fail "could not make a temp file"
+SHA="$("$GH" pr view "$PR" -R "$REPO" --json headRefOid --jq .headRefOid 2>"$GH_ERRFILE")"; GH_RC=$?
+GH_ERR="$(cat "$GH_ERRFILE")"
+rm -f "$GH_ERRFILE"
+[ "$GH_RC" -eq 0 ] || fail "could not read PR #$PR with gh: $GH_ERR $SHA"
 [[ "$SHA" =~ ^[0-9a-f]{7,64}$ ]] || fail "gh returned no head commit for PR #$PR"
 
 DIR="$RECORDS_ROOT/${REPO/\//__}"
