@@ -2014,6 +2014,16 @@ export const WIKI_KB_CONSTANTS = {
 /** One day in ms — base unit for the wiki queue ages below. */
 const WIKI_QUEUE_DAY_MS = 24 * 60 * 60 * 1000;
 
+/** Memory of what a wiki cleanup review decided to keep. */
+export const WIKI_CLEANUP_KEEP_CONSTANTS = {
+	/** Record of keep decisions, in the vault root next to the cleanup archive */
+	FILENAME: '.wiki-cleanup-keeps.json',
+	/** Format version of that file */
+	VERSION: 1,
+	/** An unchanged page a cleanup review kept is not listed again for this long (days) */
+	HOLD_DAYS: 30,
+} as const;
+
 /**
  * Wiki ingest queue (`~/.crewly/wiki-queue/`) hygiene (#914). The bridge
  * sweeps the queue once per tick: claims an agent abandoned go back to

@@ -105,6 +105,7 @@ function makeBridge(opts: {
 
   const cleanupService = {
     scan: jest.fn(opts.cleanupScan ?? (async () => ({ ok: true, candidates: [], scannedCount: 0, truncated: false, summary: { lowConfidence: 0, agentMemoryDump: 0, perAgentCapped: 0 } }))),
+    recordReview: jest.fn(async () => 0),
   } as unknown as import('./wiki-cleanup.service.js').WikiCleanupService;
 
   // Mirror production behaviour: items added via `addToPool` show up in

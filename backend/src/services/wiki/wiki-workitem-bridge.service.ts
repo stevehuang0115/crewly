@@ -40,7 +40,7 @@ import { createWorkItem } from '../../types/v2/work-item.types.js';
 import type { WorkItem, WorkItemStatus } from '../../types/v2/work-item.types.js';
 import { atomicWriteJson, safeReadJson, ensureDir } from '../../utils/file-io.utils.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
-import { WIKI_KB_CONSTANTS, WIKI_QUEUE_CONSTANTS } from '../../constants.js';
+import { WIKI_KB_CONSTANTS, WIKI_QUEUE_CONSTANTS, WIKI_CLEANUP_KEEP_CONSTANTS } from '../../constants.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -141,6 +141,9 @@ const CLEANUP_CHUNK_SIZE = 10;
  * blemishes — the bridge has better things to do.
  */
 const CLEANUP_MIN_CANDIDATES = 10;
+
+/** Statuses that mean a cleanup review finished and its decisions stand. */
+const REVIEW_FINISHED_STATUSES: ReadonlySet<WorkItemStatus> = new Set<WorkItemStatus>(['done', 'verified']);
 
 const TERMINAL_STATUSES: ReadonlySet<WorkItemStatus> = new Set<WorkItemStatus>([
   'done',
@@ -619,6 +622,10 @@ export class WikiWorkItemBridgeService {
         }
       }
 
+      // What finished reviews kept must be on record before the next batch
+      // is picked, or the scan hands the same pages straight back.
+      await this.recordCleanupKeeps(vaults);
+
       // Third pass: cleanup. Re-walk the same vault list (already scanned
       // above for drain) and ask the cleanup service if it has candidates.
       // Same dedupe + cooldown + throttle apply. Each cleanup WI carries
@@ -634,7 +641,7 @@ export class WikiWorkItemBridgeService {
           continue;
         }
         try {
-          const scan = await this.cleanup.scan({ vaultPath });
+          const scan = await this.cleanup.scan({ vaultPath, nowMs: this.nowFn() });
           if (!scan.ok || !('candidates' in scan)) continue;
           if (scan.candidates.length < CLEANUP_MIN_CANDIDATES) continue;
           if (createdThisTick >= this.maxCreatesPerTick) {
@@ -678,6 +685,40 @@ export class WikiWorkItemBridgeService {
       this.running = false;
     }
     return result;
+  }
+
+  /**
+   * Record the keep decisions of finished cleanup WorkItems: the pages a
+   * review listed and did not delete. Failed, cancelled and rejected items
+   * decided nothing. Items created before candidates carried a content hash
+   * are skipped, since what their reviewer saw is unknown. Safe to repeat:
+   * a finished item stays in the pool for days and is read every tick.
+   *
+   * @param vaults - Vaults known this tick; items for any other path are ignored
+   */
+  private async recordCleanupKeeps(vaults: readonly string[]): Promise<void> {
+    const known = new Set(vaults);
+    for (const wi of await this.pool.getAllItems()) {
+      const meta = wi.metadata ?? {};
+      const vaultPath = meta['vaultPath'];
+      if (meta['kind'] !== META_KIND_WIKI_CLEANUP || !REVIEW_FINISHED_STATUSES.has(wi.status)) continue;
+      if (typeof vaultPath !== 'string' || !known.has(vaultPath)) continue;
+      const keptAt = wi.completedAt ?? wi.statusChangedAt;
+      const pages = reviewedPages(meta['candidates']);
+      if (!keptAt || pages.length === 0) continue;
+      try {
+        const recorded = await this.cleanup.recordReview({ vaultPath, reviewId: wi.id, keptAt, pages }, this.nowFn());
+        if (recorded > 0) {
+          this.logger.info('Recorded wiki cleanup keep decisions', { workItemId: wi.id, vaultPath, recorded, listed: pages.length });
+        }
+      } catch (err) {
+        this.logger.warn('Could not record cleanup keep decisions (non-fatal)', {
+          workItemId: wi.id,
+          vaultPath,
+          error: (err as Error).message,
+        });
+      }
+    }
   }
 
   /**
@@ -857,7 +898,7 @@ export class WikiWorkItemBridgeService {
 
   private async createCleanupWorkItem(
     vaultPath: string,
-    chunk: ReadonlyArray<{ relPath: string; reasons: string[]; confidence: number | null; bytes: number }>,
+    chunk: ReadonlyArray<{ relPath: string; reasons: string[]; confidence: number | null; bytes: number; contentHash: string }>,
     totalCandidates: number,
   ): Promise<void> {
     const scope = describeVaultScope(vaultPath);
@@ -880,6 +921,7 @@ export class WikiWorkItemBridgeService {
           reasons: c.reasons,
           confidence: c.confidence,
           bytes: c.bytes,
+          contentHash: c.contentHash,
         })),
         autoCreated: true,
       },
@@ -941,6 +983,20 @@ export function describeVaultScope(vaultPath: string): string {
   return `project ${path.basename(parent)}`;
 }
 
+/**
+ * Read the reviewed pages out of a cleanup WorkItem's `metadata.candidates`.
+ *
+ * @param candidates - The stored value
+ * @returns Entries that have both a path and a content hash
+ */
+function reviewedPages(candidates: unknown): Array<{ relPath: string; contentHash: string }> {
+  if (!Array.isArray(candidates)) return [];
+  return candidates.flatMap((c: unknown) => {
+    const { relPath, contentHash } = (c ?? {}) as Record<string, unknown>;
+    return typeof relPath === 'string' && typeof contentHash === 'string' ? [{ relPath, contentHash }] : [];
+  });
+}
+
 function drainBrief(vaultPath: string, pendingCount: number): string {
   return [
     '# Wiki Queue Drain',
@@ -1000,6 +1056,8 @@ function cleanupBrief(
     '```bash',
     `bash {{ORCHESTRATOR_SKILLS_PATH}}/wiki-cleanup/execute.sh --vault ${vaultPath} --apply --pages "<rel1>,<rel2>,..."`,
     '```',
+    '',
+    `   Completing this WorkItem records every listed page you did not delete as kept: it is not listed again for ${WIKI_CLEANUP_KEEP_CONSTANTS.HOLD_DAYS} days unless its content changes. If you did not review them, do not complete it.`,
     '',
     '4. Archive lives at `<vault>/.wiki-cleanup-archive.json` — every deleted page\'s body + frontmatter is preserved, so cleanup is reversible.',
     '5. Mark this WI done via `complete-task` with a one-line summary (`deleted N of ' + chunk.length + ', kept M, archive grew by ...`).',
