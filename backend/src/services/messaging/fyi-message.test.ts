@@ -48,9 +48,17 @@ describe('detectFyi', () => {
 			expect(detectFyi(text)).toBe('no-reply-marker');
 		});
 
-		it('long status notes count when they carry a marker', () => {
+		it('long messages start a turn even when they carry a marker', () => {
 			const long = `Weekly numbers: ${'signups up 12%, churn flat, '.repeat(10)}no reply needed.`;
-			expect(detectFyi(long)).toBe('no-reply-marker');
+			expect(detectFyi(long)).toBeNull();
+		});
+
+		it('a work hand-over that ends with 不用回 starts a turn', () => {
+			const handover =
+				'G1：SALT 结果收到。两篇已经过了复核，可以发布。现在待你审的是 posts 第 3、4、5 篇，' +
+				'第 3 篇的图片还缺一张正文图，第 4 篇的标题要再改短一点，第 5 篇的官方链接我补了两个，' +
+				'审完直接在线程里标 PASS 就行，发布我这边会接着做。不用回。';
+			expect(detectFyi(handover)).toBeNull();
 		});
 	});
 

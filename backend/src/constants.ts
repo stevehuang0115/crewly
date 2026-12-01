@@ -5171,6 +5171,14 @@ export const AGENT_FYI_CONSTANTS = {
 	 * other character 1): about 20 Chinese characters or 40 Latin ones.
 	 */
 	ACK_MAX_WEIGHTED_LENGTH: 40,
+	/**
+	 * A "不用回" / "no reply needed" / "FYI" marker makes a message an FYI only
+	 * up to this weighted length: about 100 Chinese characters or 200 Latin
+	 * ones. Longer messages often hand over work and add "不用回" only to mean
+	 * "don't answer me", so they start a turn. A sender can still hold a long
+	 * note with `send-message --fyi`.
+	 */
+	MARKER_MAX_WEIGHTED_LENGTH: 200,
 	/** Longest leading "Name：" label stripped before the message is judged */
 	NAME_PREFIX_MAX_CHARS: 24,
 } as const;

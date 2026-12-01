@@ -103,10 +103,12 @@ recipient's whole context. So:
 - **Status that needs no answer: add `--fyi`.** The output has `"fyi": true`,
   `"queued": true`, `"delivered": false`: the note is held and delivered with
   the recipient's next turn (within 2 hours at the latest). Do not resend it.
-- **Do not send pure acks** ("Got it", "Thanks", "收到"). If you do, or your
-  message says "no reply needed" / "FYI" / "不用回", it is treated as `--fyi`
-  automatically (never when it asks a question, is `--urgent`, or hands over
-  a WorkItem).
+- **Do not send pure acks** ("Got it", "Thanks", "收到"). If you do, or a
+  short message (about 100 Chinese characters or less) says "no reply
+  needed" / "FYI" / "不用回", it is treated as `--fyi` automatically (never
+  when it asks a question, is `--urgent`, or hands over a WorkItem). A long
+  message still starts a turn even with "不用回"; if it really needs no
+  action, send it with `--fyi`.
 - **Do not repeat yourself.** The same message to the same agent within 30
   minutes is not delivered again: the output has `"duplicate": true` and a
   `note`.

@@ -93,7 +93,9 @@ export type FyiReason = 'no-reply-marker' | 'pure-ack';
  * Whether a colleague's message is an FYI: it needs no turn of its own.
  *
  *  - It says so: "不用回", "无需回复", "不必回", "无需再做", "no reply needed",
- *    "no need to reply", "FYI".
+ *    "no need to reply", "FYI" — in a short message only
+ *    ({@link AGENT_FYI_CONSTANTS.MARKER_MAX_WEIGHTED_LENGTH}); a long one
+ *    usually hands over work.
  *  - Or it is a short pure acknowledgement: opens with 收到 / 已收到 / 好的 /
  *    谢谢 / Got it / Thanks / Noted / Ack and stays within
  *    {@link AGENT_FYI_CONSTANTS.ACK_MAX_WEIGHTED_LENGTH}.
@@ -116,8 +118,8 @@ export function detectFyi(text: string, senderName?: string): FyiReason | null {
 	if (typeof text !== 'string') return null;
 	const whole = text.trim();
 	if (!whole || ASKS_FOR_SOMETHING.test(whole)) return null;
-	if (NO_REPLY_MARKERS.some((re) => re.test(whole))) return 'no-reply-marker';
 	const body = stripNameLabel(whole, senderName);
+	if (weightedLength(body) <= AGENT_FYI_CONSTANTS.MARKER_MAX_WEIGHTED_LENGTH && NO_REPLY_MARKERS.some((re) => re.test(whole))) return 'no-reply-marker';
 	if (ACK_OPENING.test(body) && weightedLength(body) <= AGENT_FYI_CONSTANTS.ACK_MAX_WEIGHTED_LENGTH) return 'pure-ack';
 	return null;
 }
