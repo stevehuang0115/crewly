@@ -866,6 +866,20 @@ export const MEMORY_CONSTANTS = {
   },
 
   /**
+   * Machine-written values of a role-knowledge entry's `source`. An entry
+   * without a source is knowledge somebody chose to record.
+   */
+  ENTRY_SOURCE: {
+    /**
+     * poll-tasks' "Claimed WorkItem ..." note. Kept for restart recovery,
+     * but not an input of the agent's standing page: counting it made every
+     * refresh claim queue the next refresh. The poll-tasks skill sends this
+     * value literally.
+     */
+    TASK_CLAIM: 'task-claim',
+  },
+
+  /**
    * Task-completion summaries are episodic task logs, not durable knowledge
    * (#833). They live on the WorkItem and in task-history.json; these
    * patterns identify them so they are never written to — and are migrated

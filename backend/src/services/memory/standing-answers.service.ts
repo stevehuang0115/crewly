@@ -585,7 +585,7 @@ function excerpt(text: string, max: number): string {
 interface RawDecision { id?: string; title?: string; decision?: string; decidedAt?: string; status?: string; outcomeRecordedAt?: string; supersededBy?: string; ttl?: string }
 interface RawGotcha { id?: string; title?: string; problem?: string; solution?: string; createdAt?: string; resolved?: boolean; resolvedAt?: string }
 interface RawPattern { id?: string; title?: string; description?: string; category?: string; createdAt?: string }
-interface RawKnowledge { id?: string; content?: string; createdAt?: string; superseded?: boolean; supersededBy?: string; ttl?: string }
+interface RawKnowledge { id?: string; content?: string; source?: string; createdAt?: string; superseded?: boolean; supersededBy?: string; ttl?: string }
 
 /**
  * Reads, checks and writes standing-answer pages.
@@ -706,7 +706,12 @@ export class StandingAnswersService {
 			const file = path.join(this.crewlyHome, MEMORY_CONSTANTS.PATHS.AGENTS_DIR, loc.sessionName, MEMORY_CONSTANTS.AGENT_FILES.MEMORY);
 			const memory = await readJsonObject<{ roleKnowledge?: RawKnowledge[] }>(file);
 			entries = (memory?.roleKnowledge ?? [])
-				.filter((k) => k.id && !(k.content ?? '').startsWith(STANDING_ANSWERS_CONSTANTS.COMPLETED_LEARNING_PREFIX))
+				.filter(
+					(k) =>
+						k.id &&
+						!(k.content ?? '').startsWith(STANDING_ANSWERS_CONSTANTS.COMPLETED_LEARNING_PREFIX) &&
+						k.source !== MEMORY_CONSTANTS.ENTRY_SOURCE.TASK_CLAIM,
+				)
 				.map((k) => ({
 					cite: `mem:${k.id}`,
 					title: excerpt(k.content ?? '', 80),
