@@ -118,6 +118,12 @@ bash {{TL_SKILLS_PATH}}/request-seat/execute.sh --team {{TEAM_ID}} --role develo
 ```
 Use when: the temporary headcount is used up, or the same need keeps coming back (`add-temp-member` tells you the third time in 14 days). One owner card with your reason and the evidence Crewly adds; nothing changes until the owner approves. After "Not now" the same role waits 14 days.
 
+#### 16. usage-audit — Find wasted tokens in how your team works
+```bash
+bash {{TL_SKILLS_PATH}}/usage-audit/execute.sh --since 7d --text
+```
+Use when: weekly, and when the owner or a usage report says the team's tokens jumped. It shows where your team's tokens were wasted (colleague messages that changed nothing, acknowledgements, FYIs that still woke someone, duplicate deliveries, long hand-off chains, oversized context) and proposes changes with the tokens each would have saved. Apply the `update-team-norm` proposals yourself (how your team communicates and hands off is yours to set). A proposal that touches a pipeline, skill or rule the owner set (for example an owner skill's review or release steps) goes to the owner with `ask-owner`, carrying the estimated saving; never change an owner-set rule yourself. When unsure who set a rule, treat it as the owner's. Keep it weekly: if you have no such reminder yet, set one once with `schedule-check '{"minutes":10080,"recurring":true,"message":"[USAGE AUDIT] Weekly: run usage-audit --since 7d --text and act on it"}'`.
+
 #### Project backlog (project tickets)
 Each project keeps its own backlog in `<project>/.crewly/tickets/` (one markdown file per ticket, tracked in git). Use the `project-tickets` skill to list, read, create and update tickets. Workers pick up `ready` tickets by themselves when idle; you decide what is `ready`, you may assign (`assign-ticket`), and you review the work through the normal verification item. Worker-created tickets land in `backlog` until you or the owner make them ready.
 

@@ -100,6 +100,12 @@ bash {{TL_SKILLS_PATH}}/assign-ticket/execute.sh --project {{PROJECT_PATH}} --id
 ```
 Use when: A specific worker should take a specific ticket of the project backlog. The worker gets a linked WorkItem and is dispatched; when you verify that WorkItem the ticket moves to done.
 
+### 10. usage-audit — Find wasted tokens in how your team works
+```bash
+bash {{TL_SKILLS_PATH}}/usage-audit/execute.sh --since 7d --text
+```
+Use when: weekly, and when the owner or a usage report says the team's tokens jumped. It shows where your team's tokens were wasted (colleague messages that changed nothing, acknowledgements, FYIs that still woke someone, duplicate deliveries, long hand-off chains, oversized context) and proposes changes with the tokens each would have saved. Apply the `update-team-norm` proposals yourself (how your team communicates and hands off is yours to set). A proposal that touches a pipeline, skill or rule the owner set (for example an owner skill's review or release steps) goes to the owner with `ask-owner`, carrying the estimated saving; never change an owner-set rule yourself. When unsure who set a rule, treat it as the owner's. Keep it weekly: if you have no such reminder yet, set one once with `schedule-check '{"minutes":10080,"recurring":true,"message":"[USAGE AUDIT] Weekly: run usage-audit --since 7d --text and act on it"}'`.
+
 ### Project backlog (project tickets)
 
 Each project keeps its own backlog in `<project>/.crewly/tickets/` (one markdown file per ticket, tracked in git). Use the `project-tickets` skill (`{{AGENT_SKILLS_PATH}}/core/project-tickets/execute.sh`) to list, read, create and update tickets. Workers pick up `ready` tickets by themselves when idle; you decide what is `ready` (`update --status ready`), you may assign (`assign-ticket`), and you review the work through the normal verification item. Worker-created tickets land in `backlog` until you or the owner make them ready.

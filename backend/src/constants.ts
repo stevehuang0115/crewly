@@ -8809,6 +8809,58 @@ export const USAGE_BACKFILL_CONSTANTS = {
 } as const;
 
 /**
+ * Team usage audit (`GET /api/usage-audit`, team-leader skill `usage-audit`):
+ * which turns of a team's Claude Code transcripts were waste — colleague
+ * messages that changed nothing, acknowledgements, notices marked "no reply
+ * needed" that still woke the recipient, duplicate deliveries, long hand-off
+ * chains on one work item, oversized context. Read-only.
+ */
+export const USAGE_AUDIT_CONSTANTS = {
+	/** Window when the caller names none */
+	DEFAULT_SINCE: '7d',
+	/** Longest window one audit may read, in days (a week of a busy team is ~2 GB of transcript) */
+	MAX_DAYS: 31,
+	/** A report is reused for this long (it reads gigabytes) */
+	CACHE_TTL_MS: 5 * 60 * 1000,
+	/** Binary search for a window's first byte stops once the range is this small */
+	SEEK_PRECISION_BYTES: 1024 * 1024,
+	/** Bytes read at a probe point to find a timestamp */
+	SEEK_PROBE_BYTES: 256 * 1024,
+	/** Characters of a prompt kept for examples (classification sees the whole text) */
+	PROMPT_KEEP_CHARS: 600,
+	/** Characters of the text searched for a compaction summary marker */
+	COMPACTION_SCAN_CHARS: 3000,
+	/** Longest body (characters, after the sender prefix) still read as an acknowledgement */
+	ACK_MAX_CHARS: 80,
+	/** Two messages from the same sender to the same recipient this close together could have been one */
+	BATCH_WINDOW_MS: 30 * 60 * 1000,
+	/** Messages one hand-off (sender → recipient on a work item) needs: the hand-off and the result */
+	MESSAGES_PER_HOP: 2,
+	/** Context per model call above which the excess is counted as avoidable (tokens) */
+	CONTEXT_TARGET_TOKENS: 100_000,
+	/** Examples kept per finding */
+	MAX_EXAMPLES: 3,
+	/** Characters of an example excerpt */
+	EXAMPLE_CHARS: 160,
+	/** Work items listed */
+	MAX_WORK_ITEMS: 5,
+	/** Completed work items listed under deliverables */
+	MAX_DELIVERABLES: 5,
+	/** Daily usage above this multiple of the 7-day average is flagged as a jump */
+	JUMP_RATIO: 2,
+	/** Days of daily totals in the trend */
+	TREND_DAYS: 8,
+	/** Work item statuses that count as a finished deliverable */
+	DONE_WORK_ITEM_STATUSES: ['done', 'verified'],
+	/** Work item ids with these parts are derived steps (a verification, a review of a blocker), not deliverables */
+	DERIVED_WORK_ITEM_MARKERS: [':verify:', ':review:'],
+	/** Ticket statuses that count as a finished deliverable */
+	DONE_TICKET_STATUSES: ['done'],
+	/** Marker Claude Code writes at the top of a compaction summary */
+	COMPACTION_MARKER: 'This session is being continued from a previous conversation',
+} as const;
+
+/**
  * Daily token caps with a hard stop, team caps and temporary boosts
  * (specs/2026-10-02-spend-cap.md). The unit is TOKENS, not dollars (owner,
  * 2026-10-02): caps compare cost-weighted budget tokens (cache reads x0.1,

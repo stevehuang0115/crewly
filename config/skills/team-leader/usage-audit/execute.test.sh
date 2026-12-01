@@ -1,0 +1,49 @@
+#!/bin/bash
+# Tests for usage-audit — run with: bash execute.test.sh
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PASS=0; FAIL=0
+check() { local name="$1"; local got="$2"; local want="$3"; if [ "$got" = "$want" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL: $name"; echo "  want: $want"; echo "  got:  $got"; fi; }
+
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/skills/team-leader/usage-audit" "$TMP/skills/team-leader/_common"
+cp "$HERE/execute.sh" "$TMP/skills/team-leader/usage-audit/execute.sh"
+REAL_LIB="$(cd "$HERE/../../_common" && pwd)/lib.sh"
+REPORT='{"success":true,"data":{"summary":"Usage audit, CE, last 3 days: 1.94B tokens","team":{"id":"t","name":"CE"},"window":{"days":3},
+ "coverage":{"sessions":["a","b"],"transcripts":2,"ambiguousTranscripts":0},"totals":{"tokens":100},"byKind":[],"flaggedMessageTokens":40,
+ "findings":[{"id":"ack-replies","title":"Acknowledgements","metric":"m","count":2,"tokens":40,"share":0.4,
+   "examples":[{"agent":"Otto","from":"Wren","at":"2026-11-30T00:00:00Z","tokens":20,"excerpt":"收到"}],
+   "proposals":[{"route":"team-norm","via":"update-team-norm","normId":"colleague-messages","action":"No acks.","estimatedSavingTokens":40}]}],
+ "proposals":{"teamLead":[{"route":"team-norm","via":"update-team-norm","normId":"colleague-messages","action":"No acks.","estimatedSavingTokens":40}],"askOwner":[]},
+ "agents":[{"session":"a","name":"Otto","tokens":100,"share":1,"turns":3,"calls":5,"avgContext":200000,"colleagueWakes":2,"colleagueTokens":40,"noopWakes":1,"compactions":0,"compactionTokens":0}],
+ "workItems":[],"deliverables":{"completedWorkItems":1},"trend":{"jump":false},"notes":[]}}'
+cat > "$TMP/skills/team-leader/_common/lib.sh" <<'STUB'
+source "$REAL_LIB"
+api_call() { echo "$1 $2" > "$CALL_LOG"; printf '%s' "$REPORT"; }
+STUB
+export REAL_LIB REPORT CALL_LOG="$TMP/call"
+
+run() { CODE=0; OUT=$(env -u CREWLY_SESSION_NAME bash "$TMP/skills/team-leader/usage-audit/execute.sh" "$@" 2>"$TMP/err") || CODE=$?; }
+
+run
+check "default window, no team (the backend uses the caller's)" "$(cat "$CALL_LOG")" "GET /usage-audit?since=7d"
+check "exit code" "$CODE" "0"
+check "proposals split by route" "$(printf '%s' "$OUT" | jq -c '[.proposals.teamLead[0].normId, (.proposals.askOwner | length)]')" '["colleague-messages",0]'
+check "findings keep examples, drop repeated proposals" "$(printf '%s' "$OUT" | jq -c '.findings[0] | [.id, .examples[0].excerpt, has("proposals")]')" '["ack-replies","收到",false]'
+check "coverage counts sessions" "$(printf '%s' "$OUT" | jq -c '.coverage.sessions')" "2"
+
+run --since 3d --team "CE Team" --until 2026-12-01
+check "flags in the query, encoded" "$(cat "$CALL_LOG")" "GET /usage-audit?since=3d&until=2026-12-01&team=CE%20Team"
+
+run '{"since":"24h","team":"CE"}'
+check "JSON input" "$(cat "$CALL_LOG")" "GET /usage-audit?since=24h&team=CE"
+
+run --text
+check "--text prints the summary only" "$OUT" "Usage audit, CE, last 3 days: 1.94B tokens"
+
+REPORT='{"success":false,"error":"A team lead may audit only its own team (CE)"}'
+run --team Other --text
+check "--text shows a refusal" "$OUT" "A team lead may audit only its own team (CE)"
+
+echo "=== Results: $PASS passed, $FAIL failed ==="
+[ "$FAIL" -eq 0 ]
