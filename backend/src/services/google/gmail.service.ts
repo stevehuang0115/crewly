@@ -9,7 +9,9 @@
  * @module services/google/gmail.service
  */
 
+import { randomBytes } from 'node:crypto';
 import { GOOGLE_WORKSPACE_CONSTANTS } from '../../constants.js';
+import type { GmailOutgoingAttachment } from './gmail-attachments.js';
 import { GoogleWorkspaceError } from './google-workspace-token.service.js';
 import { buildGoogleUrl, googleRequest, type GoogleApiDeps } from './google-api.client.js';
 
@@ -93,6 +95,8 @@ export interface GmailSendInput {
   threadId?: string;
   /** RFC 822 Message-ID of the message being answered */
   inReplyTo?: string;
+  /** Files to attach, already checked and read (see gmail-attachments) */
+  attachments?: GmailOutgoingAttachment[];
 }
 
 /** A draft as it is in Gmail right now (what `drafts.send` would send). */
@@ -225,11 +229,47 @@ function wrapBase64(base64: string): string {
 }
 
 /**
+ * RFC 2231 `charset''percent-encoded` value, for a file name that is not
+ * plain ASCII.
+ *
+ * @param value - Raw value
+ * @returns The extended parameter value
+ */
+function encodeRfc2231(value: string): string {
+  const encoded = encodeURIComponent(value).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `UTF-8''${encoded}`;
+}
+
+/**
+ * One attachment's MIME part. A plain ASCII name is a quoted string; any
+ * other name is sent as RFC 2231 `filename*`, with an RFC 2047 `name` on the
+ * content type for clients that only read that one.
+ *
+ * @param attachment - The file
+ * @returns Headers, blank line and base64 body
+ */
+function attachmentPart(attachment: GmailOutgoingAttachment): string {
+  const ascii = /^[\x20-\x7e]*$/.test(attachment.filename);
+  const quoted = `"${attachment.filename.replace(/["\\]/g, '\\$&')}"`;
+  const name = ascii ? quoted : `"${encodeHeaderValue(attachment.filename)}"`;
+  const filename = ascii ? `filename=${quoted}` : `filename*=${encodeRfc2231(attachment.filename)}`;
+  return [
+    `Content-Type: ${attachment.mimeType}; name=${name}`,
+    `Content-Disposition: attachment; ${filename}`,
+    'Content-Transfer-Encoding: base64',
+    '',
+    wrapBase64(attachment.content.toString('base64')),
+  ].join('\r\n');
+}
+
+/**
  * Build the RFC 822 message for {@link GmailService.send}. The From header is
  * left to Gmail (it fills in the authenticated user); the body is UTF-8
  * text/plain, base64 transfer-encoded so any script is safe on the wire.
+ * With attachments the message is multipart/mixed: the text part first, then
+ * one part per file.
  *
- * @param input - Recipients, subject, body, optional reply threading
+ * @param input - Recipients, subject, body, optional reply threading and files
  * @returns The raw message with CRLF line endings
  * @throws GoogleWorkspaceError(400, validation) when `to` or `subject` is empty
  */
@@ -245,13 +285,17 @@ export function buildRfc822(input: GmailSendInput): string {
     const ref = input.inReplyTo.trim();
     headers.push(`In-Reply-To: ${ref}`, `References: ${ref}`);
   }
-  headers.push(
-    'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset="UTF-8"',
-    'Content-Transfer-Encoding: base64',
-  );
+  headers.push('MIME-Version: 1.0');
+  const textHeaders = ['Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64'];
   const body = wrapBase64(Buffer.from(input.text ?? '', 'utf8').toString('base64'));
-  return `${headers.join('\r\n')}\r\n\r\n${body}`;
+  if (!input.attachments?.length) {
+    return `${[...headers, ...textHeaders].join('\r\n')}\r\n\r\n${body}`;
+  }
+  // `_` is not in the base64 alphabet, so the boundary cannot occur in a body.
+  const boundary = `crewly_${randomBytes(16).toString('hex')}`;
+  headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+  const parts = [`${textHeaders.join('\r\n')}\r\n\r\n${body}`, ...input.attachments.map(attachmentPart)];
+  return `${headers.join('\r\n')}\r\n\r\n${parts.map((p) => `--${boundary}\r\n${p}\r\n`).join('')}--${boundary}--`;
 }
 
 /**
@@ -337,6 +381,20 @@ function extractRawBodies(payload: GmailPart | undefined): { plain?: string; htm
     const mime = (p.mimeType ?? '').toLowerCase();
     if (mime === 'text/plain' && out.plain === undefined) out.plain = base64UrlDecode(p.body.data);
     else if (mime === 'text/html' && out.html === undefined) out.html = base64UrlDecode(p.body.data);
+  });
+  return out;
+}
+
+/**
+ * Name and size of every part that carries a filename.
+ *
+ * @param payload - Message payload
+ * @returns One entry per file, in message order
+ */
+function listNamedParts(payload: GmailPart | undefined): Array<{ filename: string; size: number }> {
+  const out: Array<{ filename: string; size: number }> = [];
+  walkParts(payload, (p) => {
+    if (p.filename) out.push({ filename: p.filename, size: p.body?.size ?? 0 });
   });
   return out;
 }
@@ -502,12 +560,47 @@ export class GmailService {
    * @throws GoogleWorkspaceError(400, validation) for missing to/subject; auth / Google failures
    */
   async send(input: GmailSendInput): Promise<GmailSendResult> {
-    const raw = base64UrlEncode(buildRfc822(input));
-    const body: { raw: string; threadId?: string } = { raw };
-    if (input.threadId?.trim()) body.threadId = input.threadId.trim();
+    const mime = buildRfc822(input);
+    const threadId = input.threadId?.trim();
+    const meta: { threadId?: string } = threadId ? { threadId } : {};
 
-    const sent = await googleRequest<GmailWireMessage>(this.deps, `${this.base}/messages/send`, { method: 'POST', body });
+    const sent = input.attachments?.length
+      ? await this.uploadMessage<GmailWireMessage>('messages/send', meta, mime)
+      : await googleRequest<GmailWireMessage>(this.deps, `${this.base}/messages/send`, {
+        method: 'POST',
+        body: { raw: base64UrlEncode(mime), ...meta },
+      });
     return { id: sent.id, threadId: sent.threadId, labelIds: sent.labelIds ?? [] };
+  }
+
+  /**
+   * A multipart upload of a message too large for the JSON `raw` endpoints:
+   * the metadata as JSON, then the RFC 822 bytes.
+   *
+   * @param resource - `drafts` or `messages/send`
+   * @param metadata - The request's JSON part
+   * @param mime - The RFC 822 message
+   * @returns Gmail's response
+   */
+  private async uploadMessage<T>(resource: string, metadata: object, mime: string): Promise<T> {
+    const boundary = `crewly_upload_${randomBytes(16).toString('hex')}`;
+    const body = [
+      `--${boundary}`,
+      'Content-Type: application/json; charset=UTF-8',
+      '',
+      JSON.stringify(metadata),
+      `--${boundary}`,
+      'Content-Type: message/rfc822',
+      '',
+      mime,
+      `--${boundary}--`,
+    ].join('\r\n');
+    return googleRequest<T>(this.deps, buildGoogleUrl(`${GOOGLE_WORKSPACE_CONSTANTS.GMAIL_UPLOAD_BASE}/${resource}`, { uploadType: 'multipart' }), {
+      method: 'POST',
+      rawBody: body,
+      contentType: `multipart/related; boundary=${boundary}`,
+      timeoutMs: GOOGLE_WORKSPACE_CONSTANTS.GMAIL_UPLOAD_TIMEOUT_MS,
+    });
   }
 
   /**
@@ -527,15 +620,17 @@ export class GmailService {
    * @throws GoogleWorkspaceError(400, validation) for missing to/subject; auth / Google failures
    */
   async createDraft(input: GmailSendInput): Promise<GmailDraftResult> {
-    const raw = base64UrlEncode(buildRfc822(input));
-    const message: { raw: string; threadId?: string } = { raw };
-    if (input.threadId?.trim()) message.threadId = input.threadId.trim();
+    const mime = buildRfc822(input);
+    const threadId = input.threadId?.trim();
+    const meta: { threadId?: string } = threadId ? { threadId } : {};
 
-    const draft = await googleRequest<{ id: string; message?: GmailWireMessage }>(
-      this.deps,
-      `${this.base}/drafts`,
-      { method: 'POST', body: { message } },
-    );
+    type Created = { id: string; message?: GmailWireMessage };
+    const draft = input.attachments?.length
+      ? await this.uploadMessage<Created>('drafts', { message: meta }, mime)
+      : await googleRequest<Created>(this.deps, `${this.base}/drafts`, {
+        method: 'POST',
+        body: { message: { raw: base64UrlEncode(mime), ...meta } },
+      });
     return {
       draftId: draft.id,
       ...(draft.message?.id ? { id: draft.message.id } : {}),
@@ -572,7 +667,9 @@ export class GmailService {
       subject: header(h, 'Subject'),
       body: plain ?? '',
       html: html ?? '',
-      attachments: extractAttachments(payload).map((a) => ({ filename: a.filename, size: a.size })),
+      // Every named part, also one Gmail returns inline (no attachmentId):
+      // it goes out with the mail, so the owner's card must show it.
+      attachments: listNamedParts(payload),
     };
   }
 

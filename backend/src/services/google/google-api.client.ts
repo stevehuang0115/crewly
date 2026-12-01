@@ -140,6 +140,8 @@ export interface GoogleRequestInit {
   /** Pre-encoded body (multipart upload, binary) — needs `contentType`. */
   rawBody?: string | Buffer;
   contentType?: string;
+  /** Request ceiling in ms, for large uploads; default REQUEST_TIMEOUT_MS. */
+  timeoutMs?: number;
   /**
    * `text` returns the body decoded as UTF-8 (Drive export, text files);
    * `buffer` returns the raw bytes (binary `alt=media` downloads — decoding a
@@ -197,7 +199,7 @@ export async function googleRequest<T>(deps: GoogleApiDeps, url: string, init: G
             : {}),
       },
       body: init.rawBody !== undefined ? init.rawBody : init.body !== undefined ? JSON.stringify(init.body) : undefined,
-      signal: AbortSignal.timeout(GOOGLE_WORKSPACE_CONSTANTS.REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(init.timeoutMs ?? GOOGLE_WORKSPACE_CONSTANTS.REQUEST_TIMEOUT_MS),
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

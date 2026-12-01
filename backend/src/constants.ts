@@ -6000,6 +6000,44 @@ export const GOOGLE_WORKSPACE_CONSTANTS = {
 	GMAIL_WATCH_DISCONNECT_MISSES: 3,
 	/** RFC 2045 line width for base64 message bodies */
 	MIME_LINE_WIDTH: 76,
+	/** Total size cap for the files attached to one outgoing mail (Gmail's 25 MB limit) */
+	GMAIL_OUTGOING_ATTACHMENTS_MAX_BYTES: 25 * 1024 * 1024,
+	/** Upload endpoint: the JSON `raw` endpoints refuse messages this large (media up to 35 MB) */
+	GMAIL_UPLOAD_BASE: 'https://gmail.googleapis.com/upload/gmail/v1/users/me',
+	/** Ceiling on uploading a message with attachments (ms) */
+	GMAIL_UPLOAD_TIMEOUT_MS: 120_000,
+	/** Files in a Crewly home that hold secrets, refused as attachments on top of the credential guard's list */
+	GMAIL_ATTACHMENT_REFUSED_FILES: ['config.env', 'service.env'],
+	/** Directories in a Crewly home refused as attachments on top of the credential guard's list */
+	GMAIL_ATTACHMENT_REFUSED_DIRS: ['secrets', 'credentials'],
+	/** Content type of an attachment by lower-case extension; anything else is application/octet-stream */
+	GMAIL_ATTACHMENT_MIME_TYPES: {
+		'.pdf': 'application/pdf',
+		'.txt': 'text/plain',
+		'.md': 'text/markdown',
+		'.csv': 'text/csv',
+		'.html': 'text/html',
+		'.json': 'application/json',
+		'.png': 'image/png',
+		'.jpg': 'image/jpeg',
+		'.jpeg': 'image/jpeg',
+		'.gif': 'image/gif',
+		'.webp': 'image/webp',
+		'.heic': 'image/heic',
+		'.svg': 'image/svg+xml',
+		'.doc': 'application/msword',
+		'.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+		'.xls': 'application/vnd.ms-excel',
+		'.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+		'.ppt': 'application/vnd.ms-powerpoint',
+		'.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+		'.zip': 'application/zip',
+		'.ics': 'text/calendar',
+		'.mp3': 'audio/mpeg',
+		'.m4a': 'audio/mp4',
+		'.mp4': 'video/mp4',
+		'.mov': 'video/quicktime',
+	} as Readonly<Record<string, string>>,
 	/** Error codes shared between the token service, controller and skills */
 	ERROR_CODES: {
 		/** Not signed in to Crewly Cloud at all */

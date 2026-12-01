@@ -1,7 +1,7 @@
 ---
 name: Gmail Send
-description: Compose an email from the owner's Gmail account. Your call leaves a real draft in the owner's Drafts and stops there — only the owner can send it. Supports in-thread replies.
-version: 1.0.0
+description: Compose an email from the owner's Gmail account, with local files attached if needed. Your call leaves a real draft in the owner's Drafts and stops there — only the owner can send it. Supports in-thread replies.
+version: 1.1.0
 category: communication
 skillType: claude-skill
 assignableRoles:
@@ -25,12 +25,12 @@ execution:
   script:
     file: execute.sh
     interpreter: bash
-    timeoutMs: 30000
+    timeoutMs: 180000
 ---
 
 # Gmail Send
 
-Composes a plain-text email **as the owner** and leaves it in their Gmail
+Composes a plain-text email (optionally with attached files) **as the owner** and leaves it in their Gmail
 Drafts. **You cannot send it. Calling this does not send anything.**
 
 The owner sends it: normally by tapping **Yes** on the "Send this to …?" decision card Crewly
@@ -80,7 +80,26 @@ bash execute.sh --to ann@example.com --subject "Re: Q3 numbers" --text "Looks go
 bash execute.sh --to ann@example.com --subject "Re: Q3 numbers" --text-file /tmp/reply.txt \
   --thread-id 18f0a1b2c3d4e5f6 --in-reply-to "<abc@mail.example.com>"
 bash execute.sh '{"to":"ann@example.com","subject":"Hi","text":"…"}'
+bash execute.sh --to ann@example.com --subject "Contract" --text "Both PDFs attached." \
+  --attach ./contract.pdf --attach ./price-list.pdf
 ```
+
+## Attachments
+
+Repeat `--attach <path>` once per file (JSON input: `"attach": ["a.pdf","b.pdf"]`). A relative path is resolved against your current directory. The content type comes from the extension; non-ASCII file names are kept.
+
+**If the mail says a file is attached, attach it.** The result lists what the draft carries (`attachments: [{filename, size}]`), and the owner's Send card shows the same names and sizes. Check the list before you tell the owner the draft is ready.
+
+All files are checked before any draft is made. One refused file means no draft:
+
+- the file does not exist, or is not a regular file (a directory, a pipe); symlinks are followed and the target is checked
+- it is in a credential location: everything the credential guard blocks, plus `secrets/`, `credentials/`, `config.env` and `service.env` in the Crewly home
+- it has more than one hard link (attach a copy)
+- the files total more than 25 MB (for bigger files use `share-file` and put the link in the text)
+
+A refusal looks like `{"success":false,"reason":…,"message":"Refusing to attach …"}`; fix the list, do not look for a way around it.
+
+`reason: "attachments_missing"` means the running backend is older than this skill and made the mail **without** the files: tell the owner not to send that draft.
 
 ## Parameters
 
@@ -90,6 +109,7 @@ bash execute.sh '{"to":"ann@example.com","subject":"Hi","text":"…"}'
 | `--subject` (`subject`) | yes | Subject (UTF-8 fine) |
 | `--text` / `--text-file` (`text`) | yes | Plain-text body, inline or from a file |
 | `--cc` (`cc`) | no | Cc recipient(s) |
+| `--attach` (`attach`) | no | Local file to attach; repeatable (25 MB total) |
 | `--thread-id` (`threadId`) | no | Gmail thread to reply in (from `gmail-search`) |
 | `--in-reply-to` (`inReplyTo`) | no | `messageId` of the message being answered (from `gmail-read`) |
 | `--dry-run` | no | Print the preview locally; create no draft either |
