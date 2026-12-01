@@ -54,6 +54,7 @@ Send a direct message to another agent's terminal session. The message is writte
 | `--message` / `-m` | `message` | Yes | Message text (or pipe via stdin) |
 | `--message-file` | — | No | Read message from a file path |
 | `--urgent` | — | No | A hold or plan change for an agent that is **busy**: it is handed to the agent at its next tool call instead of after its turn. Honoured only when you are the agent's team lead, the agent that delegated one of its open WorkItems, or the orchestrator; from anyone else the flag is ignored and the message queues as usual. Shown once; the idle delivery then says it was already shown. Use it for "stop" or "change course", not for ordinary updates. |
+| `--fyi` | `fyi` | No | A note that needs no answer (status, "done", "deployed"). It does **not** start a turn for the recipient: it is held and delivered together with the recipient's next turn, or on its own after 2 hours if nothing else comes. Several held notes go out as one. |
 
 ## Examples — CLI Flags (preferred)
 
@@ -66,6 +67,9 @@ echo "PR #42 is ready for review. It's passing all tests." | bash execute.sh --t
 
 # Message from file
 bash execute.sh --to qa-1 --message-file /tmp/task-details.txt
+
+# Status that needs no answer: rides along with qa-1's next turn
+bash execute.sh --to qa-1 --fyi --message "Deployed 1.2.3 to staging; nothing for you to do"
 
 # Hold a busy worker you delegated to
 bash execute.sh --to qa-1 --urgent --message "Hold: do not render, the brief changed"
@@ -90,6 +94,24 @@ recipient is idle: do not resend it or wait for it — carry on. With `"spendCap
 recipient has hit its daily token cap: the message waits and is delivered
 automatically when the cap resets at midnight or the owner boosts it. Do not
 resend a queued message.
+
+## Quiet notes: --fyi, acks and repeats
+
+Every message starts a turn for its recipient, and a turn re-reads the
+recipient's whole context. So:
+
+- **Status that needs no answer: add `--fyi`.** The output has `"fyi": true`,
+  `"queued": true`, `"delivered": false`: the note is held and delivered with
+  the recipient's next turn (within 2 hours at the latest). Do not resend it.
+- **Do not send pure acks** ("Got it", "Thanks", "收到"). If you do, or a
+  short message (about 100 Chinese characters or less) says "no reply
+  needed" / "FYI" / "不用回", it is treated as `--fyi` automatically (never
+  when it asks a question, is `--urgent`, or hands over a WorkItem). A long
+  message still starts a turn even with "不用回"; if it really needs no
+  action, send it with `--fyi`.
+- **Do not repeat yourself.** The same message to the same agent within 30
+  minutes is not delivered again: the output has `"duplicate": true` and a
+  `note`.
 
 ## What the recipient sees
 

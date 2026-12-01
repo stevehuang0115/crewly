@@ -26,6 +26,8 @@ Options:
   --message-file    Read message from file path
   --urgent          Hold / plan change for a BUSY agent: shown at its next tool call
                     (honoured only from its lead, its delegator or the orchestrator)
+  --fyi             Status note that needs no answer: starts no turn, delivered with
+                    the recipient's next turn (within 2 h at the latest)
   --json     | -j   Raw JSON payload (same as legacy)
   --help     | -h   Show this help
 EOF_USAGE
@@ -35,6 +37,7 @@ INPUT_JSON=""
 TO=""
 MESSAGE=""
 URGENT="false"
+FYI="false"
 
 # Detect legacy JSON argument
 if [[ $# -gt 0 && ${1:0:1} == '{' ]]; then
@@ -80,6 +83,10 @@ while [[ $# -gt 0 ]]; do
       URGENT="true"
       shift
       ;;
+    --fyi)
+      FYI="true"
+      shift
+      ;;
     --help|-h)
       print_usage
       exit 0
@@ -114,13 +121,16 @@ if [ -n "$INPUT_JSON" ]; then
   INPUT=$(read_json_input "$INPUT_JSON")
   [ -z "$TO" ] && TO=$(printf '%s' "$INPUT" | jq -r '.to // .sessionName // empty')
   [ -z "$MESSAGE" ] && MESSAGE=$(printf '%s' "$INPUT" | jq -r '.message // empty')
+  [ "$FYI" = "false" ] && FYI=$(printf '%s' "$INPUT" | jq -r 'if .fyi == true then "true" else "false" end')
 fi
 
 require_param "to (--to)" "$TO"
 require_param "message (--message)" "$MESSAGE"
 
-BODY=$(jq -n --arg data "$MESSAGE" --arg mode "message" --arg urgent "$URGENT" \
-  '{data: $data, mode: $mode} + (if $urgent == "true" then {urgent: true} else {} end)')
+BODY=$(jq -n --arg data "$MESSAGE" --arg mode "message" --arg urgent "$URGENT" --arg fyi "$FYI" \
+  '{data: $data, mode: $mode}
+   + (if $urgent == "true" then {urgent: true} else {} end)
+   + (if $fyi == "true" then {fyi: true} else {} end)')
 
 RESP=$(api_call POST "/terminal/${TO}/write" "$BODY")
 
@@ -132,10 +142,17 @@ RESP=$(api_call POST "/terminal/${TO}/write" "$BODY")
 if printf '%s' "$RESP" | jq -e 'type == "object" and .queued == true' >/dev/null 2>&1; then
   printf '%s' "$RESP" | jq -c --arg to "$TO" '. + {
     delivered: false,
-    note: (if .spendCapped == true
+    note: (if .fyi == true
+      then "Held as FYI: \($to) gets it with its next turn (within 2 h at the latest); it starts no turn of its own. Do not resend; expect no reply."
+      elif .spendCapped == true
       then "Not delivered yet: \($to) has hit its daily token cap and takes no new turns. Your message is queued and is delivered automatically when the cap resets at midnight or the owner boosts it. Do not resend; do not wait on a reply today."
       else "Not delivered yet: \($to) is busy or not ready. Your message is queued\(if .position then " (position \(.position))" else "" end) and is delivered automatically when \($to) is idle. Do not resend and do not wait for it; carry on."
       end)
+  }'
+elif printf '%s' "$RESP" | jq -e 'type == "object" and .duplicate == true' >/dev/null 2>&1; then
+  # The same message to the same agent was sent recently: not delivered again.
+  printf '%s' "$RESP" | jq -c --arg to "$TO" '. + {
+    note: "Not sent again: you already sent \($to) this exact message recently. Do not resend; wait for a reply if one is needed."
   }'
 else
   printf '%s\n' "$RESP"

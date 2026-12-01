@@ -13,6 +13,8 @@
 #   4. another queued answer is reported as queued, not delivered
 #   5. an HTTP error still fails the skill
 #   6. a value flag with no value prints a clear error (#997)
+#   7. --fyi / JSON fyi:true send fyi:true; an FYI hold and a duplicate
+#      are reported with a do-not-resend note
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -81,6 +83,32 @@ if grep -qF 'urgent' "$CALL_LOG"; then
 else
   echo "  PASS: a plain message carries no urgent flag"; PASS=$((PASS + 1))
 fi
+
+> "$CALL_LOG"
+echo '{"success":true,"message":"Data written successfully"}' > "$RESP_FILE"
+bash "$RUN" --to qa-1 --fyi --message "Deploy done" >/dev/null 2>&1
+check "--fyi sends fyi:true" "$(cat "$CALL_LOG")" '"fyi":true'
+> "$CALL_LOG"
+bash "$RUN" '{"to":"qa-1","message":"Deploy done","fyi":true}' >/dev/null 2>&1
+check "JSON fyi:true is carried" "$(cat "$CALL_LOG")" '"fyi":true'
+> "$CALL_LOG"
+bash "$RUN" --to qa-1 --message "plain" >/dev/null 2>&1
+if grep -qF 'fyi' "$CALL_LOG"; then
+  echo "  FAIL: a plain message must not carry fyi"; FAIL=$((FAIL + 1))
+else
+  echo "  PASS: a plain message carries no fyi flag"; PASS=$((PASS + 1))
+fi
+
+echo '{"success":true,"queued":true,"fyi":true,"heldFyi":1,"message":"[FYI_HELD] held"}' > "$RESP_FILE"
+OUT=$(bash "$RUN" --to dana-1 --message "收到" 2>/dev/null)
+check "fyi hold: reported as not delivered" "$OUT" '"delivered":false'
+check "fyi hold: says it rides with the next turn" "$OUT" 'Held as FYI: dana-1 gets it with its next turn'
+check "fyi hold: do-not-resend" "$OUT" 'Do not resend'
+
+echo '{"success":true,"duplicate":true,"delivered":false,"message":"Duplicate"}' > "$RESP_FILE"
+OUT=$(bash "$RUN" --to dana-1 --message "same again" 2>/dev/null)
+check "duplicate: keeps duplicate:true" "$OUT" '"duplicate":true'
+check "duplicate: says not sent again" "$OUT" 'Not sent again'
 
 echo 'FAIL' > "$RESP_FILE"
 if bash "$RUN" --to ghost --message "hi" >/dev/null 2>&1; then

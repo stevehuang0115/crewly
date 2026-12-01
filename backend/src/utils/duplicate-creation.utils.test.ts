@@ -59,6 +59,10 @@ describe('agentMessageRepeatOf', () => {
     expect(agentMessageRepeatOf('vera', 'lyra', text, NOW + 1000)).toBeNull();
     expect(agentMessageRepeatOf('ella', 'lyra', text, NOW + D.AGENT_MESSAGE_WINDOW_MS + 1)).toBeNull();
   });
+  it('a repeat 29 minutes later is still a repeat (2026-11-28 audit: most re-sends were over 5 min apart)', () => {
+    agentMessageRepeatOf('ella', 'lyra', text, NOW);
+    expect(agentMessageRepeatOf('ella', 'lyra', text, NOW + 29 * 60_000)).toBe(29 * 60);
+  });
   it('short acks and exempt senders are never repeats', () => {
     agentMessageRepeatOf('ella', 'lyra', 'Accepted, thanks', NOW);
     expect(agentMessageRepeatOf('ella', 'lyra', 'Accepted, thanks', NOW + 1000)).toBeNull();

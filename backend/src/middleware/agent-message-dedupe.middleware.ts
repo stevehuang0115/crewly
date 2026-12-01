@@ -35,7 +35,7 @@ export function agentMessageDedupe(req: Request, res: Response, next: NextFuncti
           success: true,
           duplicate: true,
           delivered: false,
-          message: `Duplicate: you sent ${target} this exact message ${secondsAgo}s ago, so it was not sent again. Wait for their reply instead of repeating it.`,
+          message: `Duplicate: you sent ${target} this exact message ${secondsAgo < 120 ? `${secondsAgo}s` : `${Math.round(secondsAgo / 60)} min`} ago, so it was not sent again. Wait for their reply instead of repeating it.`,
         });
         return;
       }

@@ -40,6 +40,7 @@ import {
 	RuntimeType,
 	SESSION_COMMAND_DELAYS,
 	SUB_AGENT_QUEUE_CONSTANTS,
+	AGENT_FYI_CONSTANTS,
 	SESSION_RECREATION_CONSTANTS,
 	EVENT_DELIVERY_CONSTANTS,
 	TERMINAL_PATTERNS,
@@ -79,6 +80,7 @@ import { clearPlannedStop, markPlannedStop } from './planned-relaunch.registry.j
 import { ContextWindowMonitorService } from './context-window-monitor.service.js';
 import { OAuthReloginMonitorService } from './oauth-relogin-monitor.service.js';
 import { SubAgentMessageQueue } from '../messaging/sub-agent-message-queue.service.js';
+import { formatFyiBlock, withFyiBlock } from '../messaging/fyi-message.js';
 import { InFlightTurnTracker } from '../restart/in-flight-turn-tracker.service.js';
 import { getInProcessTurnFailureService } from './in-process-turn-failure.service.js';
 import { AgentTurnStateService } from '../monitoring/agent-turn-state.js';
@@ -309,6 +311,8 @@ export class AgentRegistrationService {
 	private busyHoldTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	/** Timers that write out messages held for a usage-limited agent */
 	private usageLimitFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	/** Timers that deliver held colleague FYIs nothing else carried within the max hold */
+	private fyiReleaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	// Consecutive guard refusals per session, for escalation.
 	private guardRefusalCount = new Map<string, number>();
 
@@ -5133,7 +5137,17 @@ Loop until done, blocked, or explicitly reassigned:
 			turnTracker.settle(sessionName);
 			this.lastGuardRefusal.delete(sessionName);
 			this.busyHold.delete(sessionName);
-			const delivered = await this.sendMessageWithRetry(sessionName, message, maxDeliveryAttempts, runtimeType);
+			// Colleague FYIs held for this agent ride along with this turn. Not
+			// delivered (held, refused, failed): they go back and wait for the next.
+			const fyis = SubAgentMessageQueue.getInstance().takeHeldFyi(sessionName);
+			const sentText = withFyiBlock(message, fyis.map((f) => f.data));
+			let delivered = false;
+			try {
+				delivered = await this.sendMessageWithRetry(sessionName, sentText, maxDeliveryAttempts, runtimeType);
+			} finally {
+				if (!delivered) SubAgentMessageQueue.getInstance().restoreHeldFyi(sessionName, fyis);
+				else if (fyis.length > 0) this.logger.info('Held colleague FYIs delivered with this turn', { sessionName, fyis: fyis.length });
+			}
 			const refusal = this.lastGuardRefusal.get(sessionName);
 			if (!delivered && this.busyHold.delete(sessionName)) {
 				SubAgentMessageQueue.getInstance().enqueue(sessionName, message);
@@ -5149,7 +5163,7 @@ Loop until done, blocked, or explicitly reassigned:
 			}
 			if (delivered) {
 				// Never re-send a confirmed delivery (the scanner's re-queue).
-				for (const e of this.sentMessageTracker.get(sessionName) ?? []) if (e.message === message) e.confirmed = true;
+				for (const e of this.sentMessageTracker.get(sessionName) ?? []) if (e.message === sentText) e.confirmed = true;
 				this.guardRefusalCount.delete(sessionName);
 				this.busyHoldSince.delete(sessionName);
 				InputBlockedRetryService.getInstance().noteDelivered(sessionName);
@@ -5538,6 +5552,80 @@ Loop until done, blocked, or explicitly reassigned:
 			return null;
 		}
 		return this.holdForBusyAgent(sessionName, message);
+	}
+
+	/**
+	 * Hold a colleague's FYI for an agent: it starts no turn and is delivered
+	 * with the agent's next message (see {@link sendMessageToAgent}). If none
+	 * comes within {@link AGENT_FYI_CONSTANTS.MAX_HOLD_MS}, the held FYIs are
+	 * delivered on their own, together, so nothing is lost.
+	 *
+	 * @param sessionName - The recipient
+	 * @param message - The text as it would be delivered (sender header included)
+	 * @returns How many FYIs are now held for the agent
+	 */
+	holdFyi(sessionName: string, message: string): { held: number } {
+		const held = SubAgentMessageQueue.getInstance().holdFyi(sessionName, message);
+		this.scheduleFyiRelease(sessionName);
+		return { held };
+	}
+
+	/**
+	 * Arm the max-hold timer for every agent with held FYIs (at boot: the
+	 * FYIs survived the restart, their timers did not).
+	 */
+	scheduleHeldFyiReleases(): void {
+		for (const sessionName of SubAgentMessageQueue.getInstance().sessionsWithHeldFyi()) this.scheduleFyiRelease(sessionName);
+	}
+
+	/**
+	 * One timer per agent, due when its oldest held FYI reaches the max hold.
+	 *
+	 * @param sessionName - The agent
+	 */
+	private scheduleFyiRelease(sessionName: string): void {
+		if (this.fyiReleaseTimers.has(sessionName)) return;
+		const oldest = SubAgentMessageQueue.getInstance().oldestHeldFyiAt(sessionName);
+		if (oldest === null) return;
+		const delayMs = Math.max(0, oldest + AGENT_FYI_CONSTANTS.MAX_HOLD_MS - Date.now());
+		const timer = setTimeout(() => {
+			this.fyiReleaseTimers.delete(sessionName);
+			void this.releaseHeldFyi(sessionName).catch((err) => this.logger.warn('Delivering held colleague FYIs failed', {
+				sessionName,
+				error: err instanceof Error ? err.message : String(err),
+			}));
+		}, delayMs);
+		timer.unref?.();
+		this.fyiReleaseTimers.set(sessionName, timer);
+	}
+
+	/**
+	 * Deliver an agent's held FYIs on their own, as one message, once the
+	 * oldest has waited the max hold. Held FYIs that something else already
+	 * carried are gone; newer ones re-arm the timer. If the agent cannot
+	 * take the message now it goes on its pending queue like any other.
+	 *
+	 * @param sessionName - The agent
+	 * @param now - Clock
+	 * @returns True when held FYIs were handed on (delivered or queued)
+	 */
+	async releaseHeldFyi(sessionName: string, now: number = Date.now()): Promise<boolean> {
+		const queue = SubAgentMessageQueue.getInstance();
+		const oldest = queue.oldestHeldFyiAt(sessionName);
+		if (oldest === null) return false;
+		if (now - oldest < AGENT_FYI_CONSTANTS.MAX_HOLD_MS) {
+			this.scheduleFyiRelease(sessionName);
+			return false;
+		}
+		const fyis = queue.takeHeldFyi(sessionName);
+		if (fyis.length === 0) return false;
+		const text = formatFyiBlock(fyis.map((f) => f.data), true);
+		this.logger.info('Held colleague FYIs reached the max hold — delivering them on their own', { sessionName, fyis: fyis.length });
+		const result = await this.sendMessageToAgent(sessionName, text);
+		// Not taken and not queued (session down, runtime gone): the pending
+		// queue keeps it, and the queued-wake sweep brings the agent back.
+		if (!result.success) queue.enqueue(sessionName, text);
+		return true;
 	}
 
 	/**

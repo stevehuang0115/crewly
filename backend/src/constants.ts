@@ -5154,6 +5154,36 @@ export const AGENT_MESSAGE_DELIVERY_CONSTANTS = {
 } as const;
 
 /**
+ * Quiet colleague messages. Every message an agent gets starts a turn that
+ * re-reads its whole context (0.2–0.5M tokens), so on 2026-11-28 acks and
+ * "no reply needed" notes between agents were ~40% of all usage. An FYI
+ * (`send-message --fyi`, or detected: an explicit no-reply marker or a short
+ * pure ack) is held and rides along with the recipient's next turn instead
+ * of starting one; repeats are dropped by the agent-message dedupe
+ * (DUPLICATE_CREATION_CONSTANTS.AGENT_MESSAGE_WINDOW_MS).
+ */
+export const AGENT_FYI_CONSTANTS = {
+	/** Longest an FYI waits for the recipient's next turn before it is delivered on its own (ms) */
+	MAX_HOLD_MS: 2 * 60 * 60 * 1000,
+	/**
+	 * A message that opens with an acknowledgement ("收到", "Thanks") counts as a
+	 * pure ack only up to this weighted length (a CJK character counts 2, any
+	 * other character 1): about 20 Chinese characters or 40 Latin ones.
+	 */
+	ACK_MAX_WEIGHTED_LENGTH: 40,
+	/**
+	 * A "不用回" / "no reply needed" / "FYI" marker makes a message an FYI only
+	 * up to this weighted length: about 100 Chinese characters or 200 Latin
+	 * ones. Longer messages often hand over work and add "不用回" only to mean
+	 * "don't answer me", so they start a turn. A sender can still hold a long
+	 * note with `send-message --fyi`.
+	 */
+	MARKER_MAX_WEIGHTED_LENGTH: 200,
+	/** Longest leading "Name：" label stripped before the message is judged */
+	NAME_PREFIX_MAX_CHARS: 24,
+} as const;
+
+/**
  * Constants for sub-agent message queue.
  * Used by SubAgentMessageQueue to buffer messages for agents that haven't
  * completed initialization (status !== 'active') yet.
@@ -9857,8 +9887,12 @@ export const DUPLICATE_CREATION_CONSTANTS = {
 	WORK_ITEM_WINDOW_MS: 10 * 60 * 1000,
 	/** One harness "Follow through" WorkItem per target + promise text within this long, whatever its status (ms) */
 	FOLLOW_THROUGH_WINDOW_MS: 24 * 60 * 60 * 1000,
-	/** An identical agent message to the same target within this long is dropped (ms) */
-	AGENT_MESSAGE_WINDOW_MS: 5 * 60 * 1000,
+	/**
+	 * An identical agent message to the same target within this long is dropped (ms).
+	 * Was 5 min; the 2026-11-28 usage audit still found 45 identical messages
+	 * delivered twice to the same agent (a full turn each), most further apart.
+	 */
+	AGENT_MESSAGE_WINDOW_MS: 30 * 60 * 1000,
 	/** Messages shorter than this (characters, normalized) are never treated as duplicates ("ok", "thanks") */
 	AGENT_MESSAGE_MIN_CHARS: 20,
 	/** Senders whose repeats are deliberate redeliveries paced elsewhere (the reconciler) */

@@ -81,6 +81,20 @@ export interface QueuedAgentMessage {
 	surfaceCount?: number;
 }
 
+/**
+ * A colleague's FYI held for an agent (see fyi-message.ts): it starts no turn
+ * of its own and rides along with the agent's next delivery. Kept apart from
+ * the pending queue, so it never counts as work waiting (no wake, no flush).
+ */
+export interface HeldFyiMessage {
+	/** Stable identity (take/restore match by it) */
+	id: string;
+	/** The text as it would have been delivered (sender header included) */
+	data: string;
+	/** When it was held (ms since epoch) */
+	heldAt: number;
+}
+
 /** An owner message handed to a busy agent at a tool boundary. */
 export interface SurfacedOwnerMessage {
 	/** The queued text (it already carries where and how to reply) */
@@ -201,6 +215,8 @@ export type QueuedMessageRefresher = (data: string, sessionName: string) => Prom
 export class SubAgentMessageQueue {
 	private static instance: SubAgentMessageQueue | null = null;
 	private pendingMessages = new Map<string, QueuedAgentMessage[]>();
+	/** Colleague FYIs waiting for each agent's next delivery, oldest first */
+	private heldFyi = new Map<string, HeldFyiMessage[]>();
 	/** Tail of each agent's flush chain: one flush per agent at a time. */
 	private flushTails = new Map<string, Promise<unknown>>();
 	private logger: ComponentLogger;
@@ -237,7 +253,7 @@ export class SubAgentMessageQueue {
 	 * the request simply ceased to exist (2026-09-21).
 	 */
 	private load(): boolean {
-		type Stored = { queues?: Record<string, QueuedAgentMessage[]> };
+		type Stored = { queues?: Record<string, QueuedAgentMessage[]>; fyi?: Record<string, HeldFyiMessage[]> };
 		let stored: Stored | null = null;
 		try {
 			// Missing: start empty. Bad: copied aside (`.corrupt-<ts>`) and
@@ -267,6 +283,7 @@ export class SubAgentMessageQueue {
 			this.unread = true;
 			return false;
 		}
+		this.restoreHeldFyiFrom(stored?.fyi);
 		if (!stored?.queues) return true;
 		let restored = 0;
 		for (const [storedName, messages] of Object.entries(stored.queues)) {
@@ -298,6 +315,24 @@ export class SubAgentMessageQueue {
 	}
 
 	/**
+	 * Take back the held FYIs a previous run saved (merged with any held since).
+	 *
+	 * @param stored - The `fyi` record of the store file
+	 */
+	private restoreHeldFyiFrom(stored: Record<string, HeldFyiMessage[]> | undefined): void {
+		if (!stored || typeof stored !== 'object') return;
+		for (const [storedName, items] of Object.entries(stored)) {
+			const sessionName = canonicalAgentSession(storedName);
+			const current = this.heldFyi.get(sessionName) ?? [];
+			const have = new Set(current.map((m) => m.id));
+			const valid = (Array.isArray(items) ? items : []).filter(
+				(m) => m && typeof m.id === 'string' && typeof m.data === 'string' && typeof m.heldAt === 'number' && !have.has(m.id),
+			);
+			if (valid.length > 0) this.heldFyi.set(sessionName, [...valid, ...current]);
+		}
+	}
+
+	/**
 	 * Write the queue out. Best-effort: a failure must never lose the
 	 * in-memory copy, which is still the live one.
 	 */
@@ -311,6 +346,8 @@ export class SubAgentMessageQueue {
 			}
 			const queues: Record<string, QueuedAgentMessage[]> = {};
 			for (const [k, v] of this.pendingMessages) if (v.length > 0) queues[k] = v;
+			const fyi: Record<string, HeldFyiMessage[]> = {};
+			for (const [k, v] of this.heldFyi) if (v.length > 0) fyi[k] = v;
 			if (this.blockedReason !== null) {
 				if (existsSync(this.storePath)) quarantineCorruptFileSync(this.storePath, this.blockedReason, this.logger);
 				this.blockedReason = null;
@@ -318,7 +355,7 @@ export class SubAgentMessageQueue {
 			mkdirSync(path.dirname(this.storePath), { recursive: true });
 			// Temp + fsync + rename: a crash or a full disk mid-write must not
 			// leave a truncated file that the next boot reads as "nothing was pending".
-			atomicWriteFileSync(this.storePath, JSON.stringify({ queues, savedAt: new Date().toISOString() }, null, 2));
+			atomicWriteFileSync(this.storePath, JSON.stringify({ queues, ...(Object.keys(fyi).length > 0 ? { fyi } : {}), savedAt: new Date().toISOString() }, null, 2));
 		} catch (err) {
 			this.logger.warn('Could not persist the pending-message queue', {
 				error: err instanceof Error ? err.message : String(err),
@@ -1092,6 +1129,78 @@ export class SubAgentMessageQueue {
 			...(m.meta?.supersedeKey ? { supersedeKey: m.meta.supersedeKey } : {}),
 			preview: m.data.slice(0, 80),
 		});
+	}
+
+	/**
+	 * Hold a colleague's FYI for an agent until its next delivery. The same
+	 * text already held is not added again.
+	 *
+	 * @param queuedFor - The recipient
+	 * @param data - The text as it would be delivered (sender header included)
+	 * @param now - Clock
+	 * @returns How many FYIs are now held for the agent
+	 */
+	holdFyi(queuedFor: string, data: string, now: number = Date.now()): number {
+		const sessionName = canonicalAgentSession(queuedFor);
+		const held = this.heldFyi.get(sessionName) ?? [];
+		if (!held.some((m) => m.data === data)) {
+			held.push({ id: randomUUID(), data, heldAt: now });
+			this.heldFyi.set(sessionName, held);
+			this.save();
+		}
+		this.logger.info('Colleague FYI held for the agent\'s next turn', { sessionName, held: held.length, dataLength: data.length });
+		return held.length;
+	}
+
+	/**
+	 * Take every FYI held for an agent (removed; oldest first), to deliver
+	 * them with a message now. Give them back with {@link restoreHeldFyi}
+	 * when that delivery does not happen.
+	 *
+	 * @param sessionName - The agent
+	 * @returns The held FYIs, possibly empty
+	 */
+	takeHeldFyi(sessionName: string): HeldFyiMessage[] {
+		const held = this.heldFyi.get(sessionName);
+		if (!held || held.length === 0) return [];
+		this.heldFyi.delete(sessionName);
+		this.save();
+		return held;
+	}
+
+	/**
+	 * Put back FYIs taken by {@link takeHeldFyi} whose delivery did not
+	 * happen, ahead of any held since.
+	 *
+	 * @param sessionName - The agent
+	 * @param items - The FYIs taken
+	 */
+	restoreHeldFyi(sessionName: string, items: readonly HeldFyiMessage[]): void {
+		if (items.length === 0) return;
+		const current = this.heldFyi.get(sessionName) ?? [];
+		const ids = new Set(current.map((m) => m.id));
+		this.heldFyi.set(sessionName, [...items.filter((m) => !ids.has(m.id)), ...current]);
+		this.save();
+	}
+
+	/**
+	 * When the oldest FYI held for an agent was held.
+	 *
+	 * @param sessionName - The agent
+	 * @returns Its time (ms), or null when none is held
+	 */
+	oldestHeldFyiAt(sessionName: string): number | null {
+		const held = this.heldFyi.get(sessionName) ?? [];
+		return held.length > 0 ? Math.min(...held.map((m) => m.heldAt)) : null;
+	}
+
+	/**
+	 * Agents with FYIs held for them.
+	 *
+	 * @returns Session names
+	 */
+	sessionsWithHeldFyi(): string[] {
+		return [...this.heldFyi.entries()].filter(([, v]) => v.length > 0).map(([k]) => k);
 	}
 
 	/**
