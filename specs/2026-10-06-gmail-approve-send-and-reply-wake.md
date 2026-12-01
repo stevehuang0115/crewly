@@ -42,3 +42,5 @@ All paths are checked before any draft is made. Refused: relative or missing pat
 
 The response lists `data.attachments`; the skill fails (`attachments_missing`) when the count differs from what it asked for, so an older backend cannot silently drop files. The card and fingerprint use every named part of the draft, including one Gmail returns inline.
 
+Also refused (2026-12-01): the user's `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.config/gcloud`, `.config/gh`, `.docker/config.json` and the user and system keychains; and by name anywhere (given name or symlink target, without case) env files, `*.pem|key|p12|pfx|ppk|jks|keystore`, SSH private keys, keychain files, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`. Keynote decks end in `.key` and are refused too. The card adds a warning line for attachment names that read like a key, password or env file, including on drafts edited in Gmail. Matching is by location and name only; contents are not inspected.
+
