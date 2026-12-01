@@ -40,6 +40,7 @@ import {
 } from '../../services/google/docs-comment-gate.js';
 import { getChatV2Service } from '../../services/chat-v2/chat-v2.singleton.js';
 import { GmailService, buildRfc822, type GmailSendInput } from '../../services/google/gmail.service.js';
+import { loadGmailAttachments, summarizeAttachments } from '../../services/google/gmail-attachments.js';
 import type { GmailSendApprovalService } from '../../services/google/gmail-send-approval.service.js';
 import type { GmailReplyWatchService } from '../../services/google/gmail-reply-watch.service.js';
 import { CalendarService } from '../../services/google/calendar.service.js';
@@ -594,16 +595,36 @@ export async function gmailAttachment(req: Request, res: Response): Promise<void
 }
 
 /**
+ * The `attachmentPaths` field of a send request.
+ *
+ * @param value - Raw body field
+ * @returns The paths; empty when the field is absent
+ * @throws GoogleWorkspaceError(400, validation) when it is not a list of paths
+ */
+function attachmentPathsOf(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((v): v is string => typeof v === 'string' && v !== '')) {
+    throw new GoogleWorkspaceError(400, GOOGLE_WORKSPACE_CONSTANTS.ERROR_CODES.VALIDATION, '"attachmentPaths" must be a list of file paths');
+  }
+  return value;
+}
+
+/**
  * POST /api/google/gmail/send — body `{ to, cc?, subject, text, threadId?,
- * inReplyTo?, dryRun? }`. With `dryRun: true` nothing is sent; the RFC 822
- * preview comes back as `data.raw` instead.
+ * inReplyTo?, attachmentPaths?, dryRun? }`. With `dryRun: true` nothing is
+ * sent; the RFC 822 preview comes back as `data.raw` instead. With
+ * attachments, every path is checked and read before anything is created,
+ * the response lists them as `data.attachments`, and a dry run returns only
+ * that list (never file contents).
  *
  * @param req - Incoming request
  * @param res - Response
  */
 export async function gmailSend(req: Request, res: Response): Promise<void> {
   try {
-    const body = (req.body ?? {}) as Partial<GmailSendInput> & { dryRun?: boolean };
+    const body = (req.body ?? {}) as Partial<GmailSendInput> & { dryRun?: boolean; attachmentPaths?: unknown };
+    const attachments = loadGmailAttachments(attachmentPathsOf(body.attachmentPaths));
+    const attached = attachments.length ? { attachments: summarizeAttachments(attachments) } : {};
     const input: GmailSendInput = {
       to: String(body.to ?? ''),
       subject: String(body.subject ?? ''),
@@ -611,9 +632,10 @@ export async function gmailSend(req: Request, res: Response): Promise<void> {
       ...(body.cc ? { cc: String(body.cc) } : {}),
       ...(body.threadId ? { threadId: String(body.threadId) } : {}),
       ...(body.inReplyTo ? { inReplyTo: String(body.inReplyTo) } : {}),
+      ...(attachments.length ? { attachments } : {}),
     };
     if (body.dryRun === true) {
-      res.json({ success: true, data: { dryRun: true, raw: buildRfc822(input) } });
+      res.json({ success: true, data: attachments.length ? { dryRun: true, ...attached } : { dryRun: true, raw: buildRfc822(input) } });
       return;
     }
 
@@ -665,6 +687,7 @@ export async function gmailSend(req: Request, res: Response): Promise<void> {
           drafted: true,
           draftId: draft.draftId,
           threadId: draft.threadId,
+          ...attached,
           pendingId: pending.id,
           approvalCard: carded,
           message: carded
@@ -677,7 +700,7 @@ export async function gmailSend(req: Request, res: Response): Promise<void> {
 
     const sent = await gmail.send(input);
     logger.info('Gmail message sent', { id: sent.id, threadId: sent.threadId, to: input.to, agentSession });
-    res.json({ success: true, data: sent });
+    res.json({ success: true, data: { ...sent, ...attached } });
   } catch (err) {
     await sendGoogleError(req, res, err);
   }

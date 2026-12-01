@@ -182,6 +182,12 @@ describe('GmailSendApprovalService', () => {
 		expect(ask.deadline.getTime() - Date.now()).toBeGreaterThan(23 * 3600 * 1000);
 	});
 
+	it('the card lists every attachment with its name and size (CREW-1376)', async () => {
+		const { svc, decisions } = setup(draft({ attachments: [{ filename: 'contract.pdf', size: 48213 }, { filename: '报价单.pdf', size: 1200 }] }));
+		await svc.onHeld(hold());
+		expect(decisions.askPrebuilt.mock.calls[0][0].question).toContain('*Attachments:* contract.pdf (48213 B), 报价单.pdf (1200 B)\n');
+	});
+
 	it('the card shows every recipient, Bcc included, and attachments', async () => {
 		const { svc, decisions } = setup(draft({ bcc: 'secret@y.z', cc: 'cc@y.z', attachments: [{ filename: 'q.pdf', size: 1200 }] }));
 		await svc.onHeld(hold());

@@ -33,3 +33,12 @@ Owner request (Steve, 10/6): (1) an agent drafts, the owner taps Yes, the email 
 
 ## Tests
 Self-approve impossible; approval bound to one draft id, not reusable; edit after approval (including **bcc added after the card**) -> no send + new card; 24 h deadline -> no send, draft not deleted; Not now keeps the draft; only Discard deletes. Fake clock: wake within 60 s of a new history record; zero watches -> zero calls; exactly one `history.list` per tick regardless of watch count; cursor survives restart (no miss, no duplicate); 404 cursor resync; watch expiry; disconnected account's watches removed; only the connected account. Mutation checks against `origin/main` per norm.
+
+## Attachments on outgoing drafts (2026-12-01)
+
+`gmail-send --attach <path>` (repeatable) sends absolute paths as `attachmentPaths`; the backend reads the files (`services/google/gmail-attachments.ts`) and builds `multipart/mixed`: the text part, then one base64 part per file, type from the extension, a non-ASCII name as RFC 2231 `filename*` plus an RFC 2047 `name`. Messages with files go through Gmail's multipart upload endpoint (`/upload/gmail/v1/users/me/drafts` or `messages/send`, 35 MB media limit); without files the request is unchanged.
+
+All paths are checked before any draft is made. Refused: relative or missing path, anything but a regular file after resolving symlinks, more than one hard link, control characters, the credential guard's locations plus `secrets/`, `credentials/`, `config.env` and `service.env` in either Crewly home (compared without case), and a total over 25 MB. The check is in the backend so the endpoint cannot be used to read around the credential guard; a dry run with files returns names and sizes only.
+
+The response lists `data.attachments`; the skill fails (`attachments_missing`) when the count differs from what it asked for, so an older backend cannot silently drop files. The card and fingerprint use every named part of the draft, including one Gmail returns inline.
+

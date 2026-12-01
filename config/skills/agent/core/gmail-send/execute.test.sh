@@ -6,6 +6,8 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXEC="$HERE/execute.sh"
 PASS=0; FAIL=0
+# Same identity wherever the test runs; the stub stands in for the backend.
+export CREWLY_SESSION_NAME="gmail-send-test"; unset CREWLY_AGENT_BADGE
 check() {
   local name="$1"; local got="$2"; local want="$3"
   if [ "$got" = "$want" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL: $name"; echo "  want: $want"; echo "  got:  $got"; fi
@@ -20,6 +22,8 @@ LOG = os.environ['STUB_LOG']; PORT = int(os.environ['STUB_PORT'])
 class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get('content-length', '0')); body = self.rfile.read(n).decode() if n else ''
+        if self.path == '/api/heartbeat':  # every skill pings on start; not a send
+            self.send_response(200); self.end_headers(); return
         data = json.loads(body or '{}')
         open(LOG, 'w').write(json.dumps({'method': 'POST', 'path': self.path, 'body': data}))
         if data.get('to') == 'no-compose@example.com':
@@ -28,8 +32,12 @@ class H(BaseHTTPRequestHandler):
         if data.get('to') == 'no-grant@example.com':
             self.send_response(409); self.send_header('Content-Type', 'application/json'); self.end_headers()
             self.wfile.write(json.dumps({'success': False, 'error': 'not_connected', 'message': 'no grant', 'hint': 'https://cloud/start?token=j'}).encode()); return
+        out = {'id': 's1', 'threadId': data.get('threadId', 'tNew'), 'labelIds': ['SENT']}
+        # 'old-backend@' behaves like a backend that ignores attachmentPaths.
+        if data.get('attachmentPaths') and data.get('to') != 'old-backend@example.com':
+            out['attachments'] = [{'filename': os.path.basename(p), 'size': os.path.getsize(p)} for p in data['attachmentPaths']]
         self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()
-        self.wfile.write(json.dumps({'success': True, 'data': {'id': 's1', 'threadId': data.get('threadId', 'tNew'), 'labelIds': ['SENT']}}).encode())
+        self.wfile.write(json.dumps({'success': True, 'data': out}).encode())
     def log_message(self, *a, **k): pass
 HTTPServer(('127.0.0.1', PORT), H).serve_forever()
 PY
@@ -89,6 +97,27 @@ check "missing text errors" "$(run_err --to a@b.c --subject Hi)" "Missing requir
 check "missing text file errors" "$(run_err --to a@b.c --subject Hi --text-file /nonexistent/x.txt)" "text file not found: /nonexistent/x.txt"
 check "validation: no request made" "$(cat "$STUB_LOG")" ""
 check "unknown option errors" "$(run_err --bogus 1)" "Unknown argument: --bogus"
+
+# --- attachments (CREW-1376) ---
+DIR=$(cd "$(mktemp -d)" && pwd -P); printf 'AAA' > "$DIR/a.pdf"; printf 'BB' > "$DIR/报价 单.csv"
+OUT=$(cd "$DIR" && run --to a@b.c --subject Hi --text x --attach "$DIR/a.pdf" --attach "报价 单.csv")
+check "attach: both paths sent, relative made absolute" "$(jq -c .body.attachmentPaths "$STUB_LOG")" "[\"$DIR/a.pdf\",\"$DIR/报价 单.csv\"]"
+check "attach: result lists what was attached" "$(printf '%s' "$OUT" | jq -c .attachments)" '[{"filename":"a.pdf","size":3},{"filename":"报价 单.csv","size":2}]'
+run "{\"to\":\"a@b.c\",\"subject\":\"Hi\",\"text\":\"x\",\"attach\":[\"$DIR/a.pdf\"]}" >/dev/null
+check "attach: JSON list" "$(jq -c .body.attachmentPaths "$STUB_LOG")" "[\"$DIR/a.pdf\"]"
+run "{\"to\":\"a@b.c\",\"subject\":\"Hi\",\"text\":\"x\",\"attach\":\"$DIR/a.pdf\"}" >/dev/null
+check "attach: JSON single string" "$(jq -c .body.attachmentPaths "$STUB_LOG")" "[\"$DIR/a.pdf\"]"
+: > "$STUB_LOG"
+check "attach: bad JSON value is an error, not no files" "$(run_err '{"to":"a@b.c","subject":"Hi","text":"x","attach":{"p":"a"}}')" '"attach" must be a file path or a list of file paths'
+check "attach: missing file" "$(run_err --to a@b.c --subject Hi --text x --attach "$DIR/none.pdf")" "attachment not found: $DIR/none.pdf"
+check "attach: directory" "$(run_err --to a@b.c --subject Hi --text x --attach "$DIR")" "attachment is not a regular file: $DIR"
+check "attach: empty value" "$(run_err --to a@b.c --subject Hi --text x --attach "")" "--attach requires a file path"
+OUT=$(run --to a@b.c --subject Hi --text x --attach "$DIR/a.pdf" --dry-run)
+check "attach: dry-run preview" "$(printf '%s' "$OUT" | jq -r .preview)" "$(printf 'To: a@b.c\nSubject: Hi\nAttachment: a.pdf (3 B)\n\nx')"
+check "attach: refusals and dry-run make no request" "$(cat "$STUB_LOG")" ""
+OUT=$(run --to old-backend@example.com --subject Hi --text x --attach "$DIR/a.pdf"); RC=$?
+check "attach: old backend is a failure" "$RC/$(printf '%s' "$OUT" | jq -r '"\(.success)/\(.reason)"')" "1/false/attachments_missing"
+rm -rf "$DIR"
 
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
