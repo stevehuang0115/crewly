@@ -15,7 +15,7 @@ import { LoggerService } from '../core/logger.service.js';
 import * as sessionModule from '../session/index.js';
 import { getSessionStatePersistence } from '../session/index.js';
 import { RuntimeServiceFactory } from './runtime-service.factory.js';
-import { CREWLY_CONSTANTS, RUNTIME_TYPES, TUI_INPUT_GUARD } from '../../constants.js';
+import { CREWLY_CONSTANTS, RUNTIME_TYPES, TUI_INPUT_GUARD, AGENT_FYI_CONSTANTS } from '../../constants.js';
 import { isPlannedRelaunch } from './planned-relaunch.registry.js';
 
 // Mock dependencies
@@ -1786,6 +1786,103 @@ describe('AgentRegistrationService', () => {
 				});
 				expect(await service.holdIfMidTurn('test-session', 'hi')).toBeNull();
 				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue(null);
+			});
+		});
+
+		// 2026-11-28 usage audit: colleague FYIs are held, ride along with the
+		// next delivery, and go out on their own only after the max hold.
+		describe('held colleague FYIs', () => {
+			const atPromptThenProcessing = (): void => {
+				mockSessionHelper.capturePane
+					.mockReturnValueOnce('❯ \n')
+					.mockReturnValueOnce('❯ \n')
+					.mockReturnValueOnce('❯ \n')
+					.mockReturnValueOnce('⏺ Processing...\n');
+			};
+			let queue: import('../messaging/sub-agent-message-queue.service.js').SubAgentMessageQueue;
+			beforeEach(async () => {
+				const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+				queue = SubAgentMessageQueue.getInstance();
+				queue.clear('test-session');
+				queue.takeHeldFyi('test-session');
+				mockSessionHelper.sessionExists.mockReturnValue(true);
+			});
+			afterEach(() => {
+				queue.clear('test-session');
+				queue.takeHeldFyi('test-session');
+			});
+
+			it('holdFyi holds without typing anything or queuing pending work', () => {
+				expect(service.holdFyi('test-session', 'fyi one')).toEqual({ held: 1 });
+				expect(service.holdFyi('test-session', 'fyi two')).toEqual({ held: 2 });
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+				expect(queue.hasPending('test-session')).toBe(false);
+			});
+
+			it('the next message carries every held FYI after it, in one delivery', async () => {
+				service.holdFyi('test-session', 'fyi one');
+				service.holdFyi('test-session', 'fyi two');
+				atPromptThenProcessing();
+				const resultPromise = service.sendMessageToAgent('test-session', 'real work');
+				await jest.advanceTimersByTimeAsync(60000);
+				expect((await resultPromise).success).toBe(true);
+				expect(mockSessionHelper.sendMessage).toHaveBeenCalledTimes(1);
+				const sent = String((mockSessionHelper.sendMessage as jest.Mock).mock.calls[0][1]);
+				expect(sent.startsWith('real work\n\n')).toBe(true);
+				expect(sent).toContain('FYI notes from colleagues');
+				expect(sent.indexOf('fyi one')).toBeLessThan(sent.indexOf('fyi two'));
+				expect(queue.oldestHeldFyiAt('test-session')).toBeNull();
+			});
+
+			it('held FYIs stay held when the agent is busy and the message is queued', async () => {
+				(mockSessionHelper as any).isAgentBusy = jest.fn().mockResolvedValue(true as never);
+				service.holdFyi('test-session', 'fyi one');
+				const resultPromise = service.sendMessageToAgent('test-session', 'real work');
+				await jest.advanceTimersByTimeAsync(20000);
+				expect(await resultPromise).toMatchObject({ success: true, queued: true });
+				expect(queue.peek('test-session').map((m) => m.data)).toEqual(['real work']);
+				expect(queue.takeHeldFyi('test-session').map((m) => m.data)).toEqual(['fyi one']);
+				delete (mockSessionHelper as any).isAgentBusy;
+			});
+
+			it('before the max hold, a release does nothing', async () => {
+				service.holdFyi('test-session', 'fyi one');
+				expect(await service.releaseHeldFyi('test-session', Date.now() + AGENT_FYI_CONSTANTS.MAX_HOLD_MS - 1000)).toBe(false);
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+				expect(queue.oldestHeldFyiAt('test-session')).not.toBeNull();
+			});
+
+			it('at the max hold, held FYIs are delivered on their own, together', async () => {
+				service.holdFyi('test-session', 'fyi one');
+				service.holdFyi('test-session', 'fyi two');
+				atPromptThenProcessing();
+				const released = service.releaseHeldFyi('test-session', Date.now() + AGENT_FYI_CONSTANTS.MAX_HOLD_MS);
+				await jest.advanceTimersByTimeAsync(60000);
+				expect(await released).toBe(true);
+				expect(mockSessionHelper.sendMessage).toHaveBeenCalledTimes(1);
+				const sent = String((mockSessionHelper.sendMessage as jest.Mock).mock.calls[0][1]);
+				expect(sent.startsWith('[Crewly: FYI notes from colleagues, held for a while')).toBe(true);
+				expect(sent).toContain('fyi one');
+				expect(sent).toContain('fyi two');
+				expect(queue.oldestHeldFyiAt('test-session')).toBeNull();
+			});
+
+			it('the max-hold timer fires by itself', async () => {
+				service.holdFyi('test-session', 'fyi one');
+				atPromptThenProcessing();
+				await jest.advanceTimersByTimeAsync(AGENT_FYI_CONSTANTS.MAX_HOLD_MS + 60000);
+				expect(mockSessionHelper.sendMessage).toHaveBeenCalledTimes(1);
+				expect(String((mockSessionHelper.sendMessage as jest.Mock).mock.calls[0][1])).toContain('fyi one');
+				expect(queue.oldestHeldFyiAt('test-session')).toBeNull();
+			});
+
+			it('a release the agent cannot take puts the FYIs on its pending queue, never drops them', async () => {
+				mockSessionHelper.sessionExists.mockReturnValue(false);
+				service.holdFyi('test-session', 'fyi one');
+				const released = service.releaseHeldFyi('test-session', Date.now() + AGENT_FYI_CONSTANTS.MAX_HOLD_MS);
+				await jest.advanceTimersByTimeAsync(60000);
+				expect(await released).toBe(true);
+				expect(queue.peek('test-session').map((m) => m.data).join('')).toContain('fyi one');
 			});
 		});
 

@@ -887,3 +887,86 @@ describe('owner priority and stale pruning (2026-10-05, D-270)', () => {
 		]);
 	});
 });
+
+// Colleague FYIs (2026-11-28 usage audit): held apart from the pending queue,
+// so they wake nobody, and taken whole by the next delivery.
+describe('held colleague FYIs', () => {
+	let queue: SubAgentMessageQueue;
+	let storePath: string;
+
+	beforeEach(() => {
+		SubAgentMessageQueue.resetInstance();
+		storePath = path.join(os.tmpdir(), `saq-fyi-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+		queue = SubAgentMessageQueue.getInstance(storePath);
+	});
+
+	afterEach(() => {
+		try { fs.rmSync(storePath, { force: true }); } catch { /* nothing to clean */ }
+	});
+
+	it('holds FYIs without counting them as pending work', () => {
+		expect(queue.holdFyi('agent-a', 'fyi 1', 100)).toBe(1);
+		expect(queue.holdFyi('agent-a', 'fyi 2', 200)).toBe(2);
+		expect(queue.hasPending('agent-a')).toBe(false);
+		expect(queue.getQueueSize('agent-a')).toBe(0);
+		expect(queue.sessionsWithPending()).toEqual([]);
+		expect(queue.sessionsWithHeldFyi()).toEqual(['agent-a']);
+		expect(queue.oldestHeldFyiAt('agent-a')).toBe(100);
+	});
+
+	it('does not hold the same text twice', () => {
+		queue.holdFyi('agent-a', 'same', 100);
+		expect(queue.holdFyi('agent-a', 'same', 200)).toBe(1);
+	});
+
+	it('take returns every FYI oldest first and empties the hold', () => {
+		queue.holdFyi('agent-a', 'one', 100);
+		queue.holdFyi('agent-a', 'two', 200);
+		expect(queue.takeHeldFyi('agent-a').map((m) => m.data)).toEqual(['one', 'two']);
+		expect(queue.takeHeldFyi('agent-a')).toEqual([]);
+		expect(queue.oldestHeldFyiAt('agent-a')).toBeNull();
+		expect(queue.sessionsWithHeldFyi()).toEqual([]);
+	});
+
+	it('restore puts taken FYIs back ahead of ones held since, without duplicates', () => {
+		queue.holdFyi('agent-a', 'one', 100);
+		const taken = queue.takeHeldFyi('agent-a');
+		queue.holdFyi('agent-a', 'later', 300);
+		queue.restoreHeldFyi('agent-a', taken);
+		queue.restoreHeldFyi('agent-a', taken);
+		expect(queue.takeHeldFyi('agent-a').map((m) => m.data)).toEqual(['one', 'later']);
+	});
+
+	it('keeps sessions apart', () => {
+		queue.holdFyi('agent-a', 'for a', 100);
+		queue.holdFyi('agent-b', 'for b', 100);
+		expect(queue.takeHeldFyi('agent-a').map((m) => m.data)).toEqual(['for a']);
+		expect(queue.oldestHeldFyiAt('agent-b')).toBe(100);
+	});
+
+	it('survives a restart next to the pending queue', () => {
+		queue.holdFyi('agent-a', 'held fyi', Date.now());
+		queue.enqueue('agent-a', 'pending message');
+		SubAgentMessageQueue.resetInstance();
+		const reloaded = SubAgentMessageQueue.getInstance(storePath);
+		expect(reloaded.peek('agent-a').map((m) => m.data)).toEqual(['pending message']);
+		expect(reloaded.takeHeldFyi('agent-a').map((m) => m.data)).toEqual(['held fyi']);
+	});
+
+	it('survives a restart when only FYIs are held', () => {
+		queue.holdFyi('agent-a', 'only fyi', 123);
+		SubAgentMessageQueue.resetInstance();
+		const reloaded = SubAgentMessageQueue.getInstance(storePath);
+		expect(reloaded.oldestHeldFyiAt('agent-a')).toBe(123);
+		expect(reloaded.hasPending('agent-a')).toBe(false);
+	});
+
+	it('flush delivers pending messages and leaves the held FYIs to the sender (they are attached at delivery)', async () => {
+		queue.holdFyi('agent-a', 'held fyi', 100);
+		queue.enqueue('agent-a', 'pending message');
+		const sent: string[] = [];
+		await queue.flush('agent-a', async (data) => { sent.push(data); return { success: true }; });
+		expect(sent).toEqual(['pending message']);
+		expect(queue.oldestHeldFyiAt('agent-a')).toBe(100);
+	});
+});

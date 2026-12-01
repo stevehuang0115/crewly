@@ -317,7 +317,8 @@ ${delegateExample}
 3. **Include context** — Always include task ID and acceptance criteria in delegations
 4. **Use [TL_REPORT]** — Tag all reports to orchestrator with \`[TL_REPORT]\`
 5. **Thread continuity** — Reference previous messages when following up
-6. **Done needs evidence** — when you report done, attach artifacts that exist and commands with their exit codes (\`--artifact\`, \`--command … --exit-code\`), or report the blocked step and why; when you verify a worker, read its evidence first (\`verify-output\` shows it)`;
+6. **Done needs evidence** — when you report done, attach artifacts that exist and commands with their exit codes (\`--artifact\`, \`--command … --exit-code\`), or report the blocked step and why; when you verify a worker, read its evidence first (\`verify-output\` shows it)
+7. **Quiet notes** — every message starts a turn for its recipient: send status that needs no answer with \`send-message --fyi\` (it rides along with their next turn); never send a pure ack ("Got it", "Thanks")`;
 	}
 
 	/**
@@ -350,6 +351,7 @@ ${sendExample}
 ### Rules
 - Report progress periodically so your team leader stays informed
 - Report blockers immediately — don't wait
-- Keep messages concise and actionable`;
+- Keep messages concise and actionable
+- Every message starts a turn for its recipient: send status that needs no answer with \`send-message --fyi\` (it rides along with their next turn); never send a pure ack ("Got it", "Thanks")`;
 	}
 }

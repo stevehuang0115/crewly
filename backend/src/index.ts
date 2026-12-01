@@ -8595,6 +8595,8 @@ void (async () => {
 						: 'the queue was full';
 				tell(sessionName, `${dropped.length} message(s) to ${sessionName} were dropped undelivered: ${why}.`, dropped[0]?.data);
 			});
+			// Colleague FYIs held across the restart still get their max-hold delivery.
+			this.apiController.agentRegistrationService.scheduleHeldFyiReleases();
 		} catch (error) {
 			this.logger.warn('Input-blocked retry not wired', { error: error instanceof Error ? error.message : String(error) });
 		}

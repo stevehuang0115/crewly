@@ -12,7 +12,7 @@ import { ApiResponse } from '../../types/index.js';
 import { getSessionBackendSync, getSessionBackend, createSessionCommandHelper } from '../../services/session/index.js';
 import { TuiInputGuardError, TuiPasteHoldError } from '../../services/session/tui-input-guard.js';
 import { LoggerService, ComponentLogger } from '../../services/core/logger.service.js';
-import { TERMINAL_CONTROLLER_CONSTANTS, ORCHESTRATOR_SESSION_NAME, CREWLY_CONSTANTS, EVENT_DELIVERY_CONSTANTS, AGENT_MESSAGE_DELIVERY_CONSTANTS, RuntimeType, RUNTIME_TYPES, SPEND_CAP_CONSTANTS, TEAM_PAUSE_CONSTANTS } from '../../constants.js';
+import { TERMINAL_CONTROLLER_CONSTANTS, ORCHESTRATOR_SESSION_NAME, CREWLY_CONSTANTS, EVENT_DELIVERY_CONSTANTS, AGENT_MESSAGE_DELIVERY_CONSTANTS, AGENT_FYI_CONSTANTS, RuntimeType, RUNTIME_TYPES, SPEND_CAP_CONSTANTS, TEAM_PAUSE_CONSTANTS } from '../../constants.js';
 import {
 	validateTerminalInput,
 	sanitizeTerminalInput,
@@ -56,6 +56,7 @@ import { pausedRefusalMessage, pausedTeamOfSession } from '../../services/team/t
 import { noteTurnDelivery, withWorkItemTraceMarker } from '../../services/trace/trace-recorder.js';
 import { noteOutsideInput } from '../../services/session/input-ledger.js';
 import { describeAgentSender, wrapAgentMessage, type AgentMessageSender } from '../../services/messaging/agent-message-envelope.js';
+import { detectFyi, withFyiBlock } from '../../services/messaging/fyi-message.js';
 
 /** Logger instance for terminal controller */
 const logger: ComponentLogger = LoggerService.getInstance().createComponentLogger('TerminalController');
@@ -679,6 +680,15 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 			return;
 		}
 
+		// Another agent's FYI starts no turn: it rides along with the next one.
+		if (agentSender) {
+			const heldFyi = holdColleagueFyi(sessionName, req, agentSender, rawDataStr, (this as Partial<ApiContext> | undefined)?.agentRegistrationService);
+			if (heldFyi) {
+				res.status(HTTP_STATUS_QUEUED).json(heldFyi);
+				return;
+			}
+		}
+
 		// Safe restart: a message (not raw keystrokes) written during the
 		// shutdown drain would start a turn the drain does not know about. It
 		// waits on the persistent queue instead (crewly#1015 §6). Checked
@@ -866,8 +876,14 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 			// pressed. No blind backup Enter: once our text is submitted the box
 			// is empty, and Enter there could submit a prompt suggestion as the
 			// owner (2026-10-03 phantom owner input).
+			// Colleague FYIs held for this agent ride along with this turn; they
+			// go back to wait for the next one when this write does not happen.
+			const queue = SubAgentMessageQueue.getInstance();
+			const fyis = queue.takeHeldFyi(sessionName);
+			let typed = false;
 			try {
-				await createSessionCommandHelper(backend).sendMessage(sessionName, dataStr);
+				await createSessionCommandHelper(backend).sendMessage(sessionName, withFyiBlock(dataStr, fyis.map((f) => f.data)));
+				typed = true;
 			} catch (guardErr) {
 				if (guardErr instanceof TuiInputGuardError) {
 					res.status(409).json({
@@ -882,6 +898,8 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 					return;
 				}
 				throw guardErr;
+			} finally {
+				if (!typed) queue.restoreHeldFyi(sessionName, fyis);
 			}
 			noteTurnDelivery(sessionName, dataStr, 'pty');
 		} else {
@@ -918,6 +936,48 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 			else handOver.failed();
 		}
 	}
+}
+
+/**
+ * Hold another agent's FYI for the recipient's next turn instead of starting
+ * one (AGENT_FYI_CONSTANTS, 2026-11-28 usage audit). An FYI is a message
+ * sent with `fyi: true`, or detected: an explicit no-reply marker or a short
+ * pure ack (fyi-message.ts). Repeats never get here: the agent-message
+ * dedupe middleware answers them first.
+ *
+ * Only for messages from an agent (`agentSender`): never the owner, the
+ * orchestrator, a scheduler or a WorkItem hand-over. An `urgent` message,
+ * the orchestrator as recipient (its own queue) and an in-process runtime
+ * (no PTY turn to ride along with) are never held.
+ *
+ * @param sessionName - Recipient
+ * @param req - The request
+ * @param sender - The sending agent
+ * @param text - The text as it would be delivered (sender header included)
+ * @param registration - Agent registration service (holds FYIs), if wired
+ * @returns The 202 body when it was held, or null to deliver as usual
+ */
+function holdColleagueFyi(
+	sessionName: string,
+	req: Request,
+	sender: AgentMessageSender,
+	text: string,
+	registration: ApiContext['agentRegistrationService'] | undefined,
+): ApiResponse | null {
+	if (!registration || req.body?.urgent === true || sessionName === ORCHESTRATOR_SESSION_NAME || getInProcessRuntime(sessionName)) return null;
+	const reason = req.body?.fyi === true ? 'explicit' : detectFyi(String(req.body?.data ?? ''), sender.name);
+	if (!reason) return null;
+	const { held } = registration.holdFyi(sessionName, text);
+	const hours = Math.round(AGENT_FYI_CONSTANTS.MAX_HOLD_MS / 3600000);
+	logger.info('Colleague FYI held instead of starting a turn', { sessionName, from: sender.session, reason, held });
+	return {
+		success: true,
+		queued: true,
+		fyi: true,
+		fyiReason: reason,
+		heldFyi: held,
+		message: `[FYI_HELD] Held as FYI for ${sessionName}: it starts no turn and is delivered with ${sessionName}'s next turn (within ${hours} h at the latest).`,
+	} as ApiResponse;
 }
 
 /**
