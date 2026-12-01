@@ -57,10 +57,10 @@ const NUMBER = /^\d+$/;
 const NON_ALNUM = /[^\p{L}\p{N}]+/u;
 
 /** The fields the similarity check reads from an existing entry. */
-export type KnowledgeLike = Pick<RoleKnowledgeEntry, 'content' | 'category' | 'tags' | 'superseded' | 'supersededBy' | 'ttl'>;
+export type KnowledgeLike = Pick<RoleKnowledgeEntry, 'content' | 'category' | 'tags' | 'source' | 'superseded' | 'supersededBy' | 'ttl'>;
 
 /** The fields the similarity check reads from an incoming entry. */
-export type IncomingKnowledge = Pick<RoleKnowledgeEntry, 'content'> & Partial<Pick<RoleKnowledgeEntry, 'category' | 'tags'>>;
+export type IncomingKnowledge = Pick<RoleKnowledgeEntry, 'content'> & Partial<Pick<RoleKnowledgeEntry, 'category' | 'tags' | 'source'>>;
 
 /** How an existing entry matched the incoming one. */
 export type MatchKind = 'exact' | 'near';
@@ -147,17 +147,19 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
 
 /**
  * Whether an existing entry is in the incoming entry's scope: the same
- * category when the incoming one names a category, and at least one shared
- * tag when both carry tags.
+ * category when the incoming one names a category, at least one shared tag
+ * when both carry tags, and the same `source`: a machine note never merges
+ * with or supersedes recorded knowledge, or the other way round.
  *
  * @param existing - Existing entry
  * @param incoming - Incoming entry
  * @returns true when the two may be compared
  */
 export function sameScope(
-  existing: Partial<Pick<KnowledgeLike, 'category' | 'tags'>>,
-  incoming: Partial<Pick<IncomingKnowledge, 'category' | 'tags'>>,
+  existing: Partial<Pick<KnowledgeLike, 'category' | 'tags' | 'source'>>,
+  incoming: Partial<Pick<IncomingKnowledge, 'category' | 'tags' | 'source'>>,
 ): boolean {
+  if (existing.source !== incoming.source) return false;
   if (incoming.category && existing.category && incoming.category !== existing.category) return false;
   const a = incoming.tags ?? [];
   const b = existing.tags ?? [];

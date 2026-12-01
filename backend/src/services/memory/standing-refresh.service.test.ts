@@ -393,6 +393,69 @@ describe('StandingRefreshService', () => {
 		});
 	});
 
+	describe('claim logs do not re-trigger the agent page', () => {
+		let memory: import('./memory.service.js').MemoryService;
+		let memoryFile: string;
+
+		const CLAIM = `Claimed WorkItem 'Refresh standing answer "What is my unfinished work, and what is blocking it?" — dev-1' (id: 11111111-2222-4333-8444-555555555555, claim: 1aaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee) from Task Pool`;
+		const claimMetadata = { title: 'claim', source: 'task-claim' };
+
+		const remember = (content: string, metadata?: typeof claimMetadata): Promise<string> =>
+			memory.remember({ agentId: 'dev-1', content, category: 'fact', scope: 'agent', metadata });
+		const entries = async (): Promise<Array<{ id: string; content: string; superseded?: boolean }>> =>
+			(JSON.parse(await fs.readFile(memoryFile, 'utf8')) as { roleKnowledge: Array<{ id: string; content: string; superseded?: boolean }> }).roleKnowledge;
+		const tickAgent = (): Promise<import('./standing-refresh.service.js').RefreshTickResult> =>
+			make({ listProjects: async () => [], listAgents: async () => ['dev-1'] }).tick();
+		/** Waits so the next write is strictly newer than the page watermark. */
+		const nextMillisecond = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
+
+		beforeEach(async () => {
+			const { MemoryService } = await import('./memory.service.js');
+			const { AgentMemoryService } = await import('./agent-memory.service.js');
+			const agentMemory = new AgentMemoryService(crewlyHome);
+			await agentMemory.initializeAgent('dev-1', 'developer');
+			memory = MemoryService.getInstance();
+			// Point the unified service at the temp home, and keep the wiki mirror out.
+			Object.assign(memory, { agentMemory, ingestToWiki: async () => undefined });
+			memoryFile = path.join(crewlyHome, 'agents', 'dev-1', 'memory.json');
+			const id = await remember('Blocked: the release waits for the owner to approve the restore step');
+			await service.writeSection({ pageId: 'unfinished-work', sessionName: 'dev-1', heading: 'Open', body: 'waiting on approval', cites: [`mem:${id}`] });
+			await nextMillisecond();
+		});
+
+		it('a claim-log memory newer than the watermark does not make the page stale', async () => {
+			await remember(CLAIM, claimMetadata);
+			expect((await entries()).some((e) => e.content === CLAIM)).toBe(true); // kept for restart recovery
+
+			const res = await tickAgent();
+			expect(res.pagesExamined).toBe(1);
+			expect(res.skipped.fresh).toBe(1);
+			expect(pool.items).toHaveLength(0);
+		});
+
+		it('a real learning newer than the watermark still makes the page stale', async () => {
+			await remember('The restore step was approved, so the release is no longer blocked');
+
+			const res = await tickAgent();
+			expect(res.pagesExamined).toBe(1);
+			expect(res.created).toHaveLength(1);
+			expect(pool.items[0].title).toContain('(1 newer)');
+		});
+
+		it('a claim log never supersedes a cited learning that reads the same', async () => {
+			const text = 'Claimed WorkItem for the quarterly report from Task Pool and waiting on finance numbers';
+			const id = await remember(text);
+			await service.writeSection({ pageId: 'unfinished-work', sessionName: 'dev-1', heading: 'Open', body: 'waiting on finance', cites: [`mem:${id}`] });
+			await nextMillisecond();
+
+			await remember(`${text} again`, claimMetadata);
+
+			expect(await entries()).toHaveLength(3);
+			expect((await entries()).find((e) => e.id === id)?.superseded).toBeUndefined();
+			expect((await tickAgent()).skipped.fresh).toBe(1);
+		});
+	});
+
 	it('examines nothing when there are no projects or agents, and says so', async () => {
 		const res = await make({ listProjects: async () => [] }).tick();
 		expect(res.pagesExamined).toBe(0);

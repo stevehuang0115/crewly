@@ -278,7 +278,7 @@ export class AgentMemoryService implements IAgentMemoryService {
    */
   private findSimilarEntry(
     knowledge: RoleKnowledgeEntry[],
-    entry: Pick<RoleKnowledgeEntry, 'content' | 'category' | 'tags'>
+    entry: Pick<RoleKnowledgeEntry, 'content' | 'category' | 'tags' | 'source'>
   ): NearestMatch<RoleKnowledgeEntry> | null {
     return findNearestKnowledge(knowledge, entry);
   }

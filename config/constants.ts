@@ -871,6 +871,19 @@ export const MEMORY_CONSTANTS = {
    * patterns identify them so they are never written to — and are migrated
    * out of — decisions, learnings and role knowledge.
    */
+  /**
+   * Machine-written values of a role-knowledge entry's `source`. An entry
+   * without a source is knowledge somebody chose to record.
+   */
+  ENTRY_SOURCE: {
+    /**
+     * poll-tasks' "Claimed WorkItem ..." note. Kept for restart recovery,
+     * but not an input of the agent's standing page: counting it made every
+     * refresh claim queue the next refresh. The poll-tasks skill sends this
+     * value literally.
+     */
+    TASK_CLAIM: 'task-claim',
+  },
   TASK_LOG: {
     /** Entry id returned by remember() when a task log is dropped instead of stored */
     SKIPPED_ENTRY_ID: 'skipped-task-log',
