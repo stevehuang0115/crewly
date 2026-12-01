@@ -866,12 +866,6 @@ export const MEMORY_CONSTANTS = {
   },
 
   /**
-   * Task-completion summaries are episodic task logs, not durable knowledge
-   * (#833). They live on the WorkItem and in task-history.json; these
-   * patterns identify them so they are never written to — and are migrated
-   * out of — decisions, learnings and role knowledge.
-   */
-  /**
    * Machine-written values of a role-knowledge entry's `source`. An entry
    * without a source is knowledge somebody chose to record.
    */
@@ -884,6 +878,13 @@ export const MEMORY_CONSTANTS = {
      */
     TASK_CLAIM: 'task-claim',
   },
+
+  /**
+   * Task-completion summaries are episodic task logs, not durable knowledge
+   * (#833). They live on the WorkItem and in task-history.json; these
+   * patterns identify them so they are never written to — and are migrated
+   * out of — decisions, learnings and role knowledge.
+   */
   TASK_LOG: {
     /** Entry id returned by remember() when a task log is dropped instead of stored */
     SKIPPED_ENTRY_ID: 'skipped-task-log',
