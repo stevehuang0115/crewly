@@ -58,7 +58,7 @@ bash execute.sh --since 3d --team CE --text
 | `duplicate-deliveries` | the same text delivered again to the same agent | the whole turn |
 | `batchable-messages` | a second message to the same colleague within 30 minutes, with no reply in between | the first model call (the wake) |
 | `handoff-chains` | messages on one work item beyond 2 per sender → recipient hop | the first model call (the wake) |
-| `context-size` | context per model call above 100k, and compaction continuations | the context above 100k |
+| `context-size` | context per model call above 150k, and compaction continuations | the context above 150k |
 
 Plus: tokens per prompt kind (`byKind`), per member (average context, wakes, compactions), the busiest work items (messages, hops, owner skills they mention), cost per deliverable (team tokens per completed work item and per closed ticket — the ledger `usage-report` uses), and the last 24 hours against the 7-day daily average (`trend.jump` when above 2x).
 

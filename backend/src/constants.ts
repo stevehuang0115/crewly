@@ -8836,8 +8836,8 @@ export const USAGE_AUDIT_CONSTANTS = {
 	BATCH_WINDOW_MS: 30 * 60 * 1000,
 	/** Messages one hand-off (sender → recipient on a work item) needs: the hand-off and the result */
 	MESSAGES_PER_HOP: 2,
-	/** Context per model call above which the excess is counted as avoidable (tokens) */
-	CONTEXT_TARGET_TOKENS: 100_000,
+	/** Context per model call above which the excess is counted as avoidable (tokens); matches the CREWLY_CLAUDE_AUTOCOMPACT_WINDOW the owner set (150k) */
+	CONTEXT_TARGET_TOKENS: 150_000,
 	/** Examples kept per finding */
 	MAX_EXAMPLES: 3,
 	/** Characters of an example excerpt */
