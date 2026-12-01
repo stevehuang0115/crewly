@@ -78,11 +78,61 @@ describe('loadGmailAttachments', () => {
     expect(() => loadGmailAttachments([put(relative)])).toThrow(/Refusing to attach .*credential location/);
   });
 
+  it.each([
+    // user secret stores
+    '.ssh/id_ed25519', '.ssh/id_rsa.pub', '.ssh/config', '.ssh/deploy', '.gnupg/private-keys-v1.d/a',
+    '.aws/credentials', '.aws/config', '.azure/msal_token_cache.json', '.kube/config',
+    '.config/gcloud/application_default_credentials.json', '.config/gh/hosts.yml',
+    'Library/Keychains/login.keychain-db', '.docker/config.json', '.netrc', '.npmrc',
+  ])('refuses the user secret location %s before reading it', (relative) => {
+    expect(() => loadGmailAttachments([put(relative)])).toThrow(/Refusing to attach/);
+  });
+
+  it.each([
+    ['.env', 'env-file'], ['.env.local', 'env-file'], ['.env.production', 'env-file'], ['.ENV', 'env-file'], ['.envrc', 'env-file'], ['prod.env', 'env-file'],
+    ['server.pem', 'key-file'], ['tls.KEY', 'key-file'], ['cert.p12', 'key-file'], ['cert.pfx', 'key-file'], ['putty.ppk', 'key-file'], ['release.keystore', 'key-file'], ['store.jks', 'key-file'],
+    ['id_rsa', 'ssh-private-key'], ['id_ed25519', 'ssh-private-key'], ['id_ecdsa_sk', 'ssh-private-key'],
+    ['login.keychain', 'keychain'], ['login.keychain-db', 'keychain'],
+    ['.netrc', 'tool-credentials'], ['_netrc', 'tool-credentials'], ['.NPMRC', 'tool-credentials'], ['.pypirc', 'tool-credentials'], ['.git-credentials', 'tool-credentials'],
+  ])('refuses a file named %s anywhere (%s)', (name, rule) => {
+    expect(() => loadGmailAttachments([put(`project/sub/${name}`)])).toThrow(`its name marks it as a secret file (${rule})`);
+  });
+
+  it('refuses a link with an ordinary name to a secret-named file, and the reverse', () => {
+    const env = put('project/.env');
+    const innocent = path.join(root, 'report.pdf');
+    fs.symlinkSync(env, innocent);
+    expect(() => loadGmailAttachments([innocent])).toThrow(/env-file/);
+    const named = path.join(root, 'server.pem');
+    fs.symlinkSync(put('project/notes.txt'), named);
+    expect(() => loadGmailAttachments([named])).toThrow(/key-file/);
+  });
+
+  it('refuses a link into a user secret directory and another spelling of its case', () => {
+    put('.aws/notes.txt');
+    fs.symlinkSync(path.join(root, '.aws'), path.join(root, 'tools'));
+    expect(() => loadGmailAttachments([path.join(root, 'tools', 'notes.txt')])).toThrow(/credential location \(\.aws\)/);
+    expect(() => loadGmailAttachments([path.join(root, '.AWS', 'notes.txt')])).toThrow(/credential location/);
+  });
+
+  it('lists the system keychains', () => {
+    expect(getRefusedAttachmentPaths().map((g) => g.path)).toEqual(expect.arrayContaining(['/Library/Keychains', '/System/Library/Keychains']));
+  });
+
+  it('still attaches ordinary project files, including near-miss names', () => {
+    const names = [
+      'deck.pdf', 'logo.png', 'rows.csv', 'environment.md', 'env-setup.pdf', 'key-findings.pdf', 'monkey.png',
+      'id_rsa.pub', 'package.json', 'docker/config.json', 'ssh/readme.txt', '.env/report.pdf',
+    ];
+    const loaded = loadGmailAttachments(names.map((n) => put(`project/${n}`)));
+    expect(loaded).toHaveLength(names.length);
+  });
+
   it('refuses everything the credential guard lists', () => {
     const refused = getRefusedAttachmentPaths();
     let checked = 0;
     for (const g of refused) {
-      if (!g.path.startsWith(root + path.sep)) continue;
+      if (!g.path.startsWith(crewlyHome + path.sep)) continue;
       const file = g.isDirectory ? path.join(g.path, 'inside') : g.path;
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, 'x');

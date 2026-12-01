@@ -1,7 +1,7 @@
 ---
 name: Gmail Send
 description: Compose an email from the owner's Gmail account, with local files attached if needed. Your call leaves a real draft in the owner's Drafts and stops there — only the owner can send it. Supports in-thread replies.
-version: 1.1.0
+version: 1.2.0
 category: communication
 skillType: claude-skill
 assignableRoles:
@@ -93,9 +93,12 @@ Repeat `--attach <path>` once per file (JSON input: `"attach": ["a.pdf","b.pdf"]
 All files are checked before any draft is made. One refused file means no draft:
 
 - the file does not exist, or is not a regular file (a directory, a pipe); symlinks are followed and the target is checked
-- it is in a credential location: everything the credential guard blocks, plus `secrets/`, `credentials/`, `config.env` and `service.env` in the Crewly home
+- it is in a credential location: everything the credential guard blocks, plus `secrets/`, `credentials/`, `config.env` and `service.env` in the Crewly home, and `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.config/gcloud`, `~/.config/gh`, `~/.docker/config.json` and the keychains
+- its name marks a secret file, wherever it is: `.env`, `.env.*`, `*.env`, `.envrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.ppk`, `*.jks`, `*.keystore`, SSH private keys (`id_rsa`, `id_ed25519`, …), `*.keychain(-db)`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`. A Keynote deck also ends in `.key`: export it to PDF
 - it has more than one hard link (attach a copy)
 - the files total more than 25 MB (for bigger files use `share-file` and put the link in the text)
+
+The Send card warns the owner about other names that read like a secret (`secret`, `credential`, `password`, `token`, `api-key`, …). Do not rename a refused file to get it through.
 
 A refusal looks like `{"success":false,"reason":…,"message":"Refusing to attach …"}`; fix the list, do not look for a way around it.
 

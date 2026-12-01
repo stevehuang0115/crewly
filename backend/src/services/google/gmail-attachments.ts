@@ -7,8 +7,13 @@
  *
  * Refused: a relative path, a missing file, anything that is not a regular
  * file (after resolving symlinks), a file with more than one hard link (its
- * other name could be a guarded one), a file in a guarded location, a name
- * with control characters, and a total over Gmail's 25 MB.
+ * other name could be a guarded one), a file in a guarded location (Crewly's
+ * own credentials and the user's SSH, cloud, git-host and keychain stores), a
+ * name that marks a secret file wherever it is (.env, keys, tool credential
+ * files), a name with control characters, and a total over Gmail's 25 MB.
+ *
+ * Names say nothing about contents: a secret renamed to an ordinary name
+ * outside these locations is not detected.
  *
  * @module services/google/gmail-attachments
  */
@@ -46,13 +51,14 @@ export interface LoadAttachmentsOptions {
 
 /**
  * Locations that can never be attached: everything the credential guard
- * refuses to agents, plus the secret directories and env files of both
- * Crewly homes.
+ * refuses to agents, the secret directories and env files of both Crewly
+ * homes, and the secret stores of other tools in the user's home and system.
  *
  * @returns Absolute paths, as configured (symlinks not yet resolved)
  */
 export function getRefusedAttachmentPaths(): GuardedPath[] {
-  const homes = [getCrewlyHomePath(), path.join(process.env.HOME || os.homedir(), CREWLY_CONSTANTS.PATHS.CREWLY_HOME)];
+  const userHome = process.env.HOME || os.homedir();
+  const homes = [getCrewlyHomePath(), path.join(userHome, CREWLY_CONSTANTS.PATHS.CREWLY_HOME)];
   const out = [...getGuardedCredentialPaths()];
   for (const home of new Set(homes.map((h) => path.resolve(h)))) {
     for (const dir of GOOGLE_WORKSPACE_CONSTANTS.GMAIL_ATTACHMENT_REFUSED_DIRS) {
@@ -62,7 +68,38 @@ export function getRefusedAttachmentPaths(): GuardedPath[] {
       out.push({ id: file, path: path.join(home, file), isDirectory: false });
     }
   }
+  for (const dir of GOOGLE_WORKSPACE_CONSTANTS.GMAIL_ATTACHMENT_REFUSED_USER_DIRS) {
+    out.push({ id: dir, path: path.join(userHome, dir), isDirectory: true });
+  }
+  for (const file of GOOGLE_WORKSPACE_CONSTANTS.GMAIL_ATTACHMENT_REFUSED_USER_FILES) {
+    out.push({ id: file, path: path.join(userHome, file), isDirectory: false });
+  }
+  for (const dir of GOOGLE_WORKSPACE_CONSTANTS.GMAIL_ATTACHMENT_REFUSED_SYSTEM_DIRS) {
+    out.push({ id: 'keychain', path: dir, isDirectory: true });
+  }
   return out;
+}
+
+/**
+ * The refused-name rule a file name matches.
+ *
+ * @param filename - Base name
+ * @returns Rule id, or undefined when the name is allowed
+ */
+function refusedNameRule(filename: string): string | undefined {
+  return GOOGLE_WORKSPACE_CONSTANTS.GMAIL_ATTACHMENT_REFUSED_NAMES.find((r) => r.pattern.test(filename))?.id;
+}
+
+/**
+ * Whether the owner should look twice at an attachment: its name reads like a
+ * key, password or env file. Also true for refused names, which can still be
+ * on a draft that was edited in Gmail.
+ *
+ * @param filename - Attachment name
+ * @returns True when the Send card should warn
+ */
+export function looksLikeSecretFile(filename: string): boolean {
+  return refusedNameRule(filename) !== undefined || GOOGLE_WORKSPACE_CONSTANTS.GMAIL_ATTACHMENT_WARN_NAME.test(filename);
 }
 
 /**
@@ -152,6 +189,9 @@ export function loadGmailAttachments(filePaths: string[], options: LoadAttachmen
     }
     const rule = refusedRule([path.resolve(given), real], refused);
     if (rule) throw refuse(`Refusing to attach ${given}: it is in a credential location (${rule})`);
+    // Both names: a link called report.pdf may point at a key, and the reverse.
+    const nameRule = refusedNameRule(filename) ?? refusedNameRule(path.basename(real));
+    if (nameRule) throw refuse(`Refusing to attach ${given}: its name marks it as a secret file (${nameRule})`);
 
     let fd: number;
     try {

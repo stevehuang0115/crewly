@@ -182,6 +182,22 @@ describe('GmailSendApprovalService', () => {
 		expect(ask.deadline.getTime() - Date.now()).toBeGreaterThan(23 * 3600 * 1000);
 	});
 
+	it('warns about attachments whose names look like a key, password or env file (CREW-1382)', async () => {
+		const names = ['deck.pdf', 'client_secret_123.json', 'passwords.xlsx', 'server.pem', 'prod-env.txt'];
+		const { svc, decisions } = setup(draft({ attachments: names.map((filename) => ({ filename, size: 1 })) }));
+		await svc.onHeld(hold());
+		expect(decisions.askPrebuilt.mock.calls[0][0].question).toContain(
+			':warning: *Check before sending:* client_secret_123.json, passwords.xlsx, server.pem, prod-env.txt — the name looks like a key, password or env file.\n',
+		);
+	});
+
+	it('has no warning for ordinary attachment names (CREW-1382)', async () => {
+		const names = ['contract.pdf', 'key-findings.pdf', 'environment-report.pdf', 'logo.png', 'rows.csv', '报价单.pdf'];
+		const { svc, decisions } = setup(draft({ attachments: names.map((filename) => ({ filename, size: 1 })) }));
+		await svc.onHeld(hold());
+		expect(decisions.askPrebuilt.mock.calls[0][0].question).not.toContain('Check before sending');
+	});
+
 	it('the card lists every attachment with its name and size (CREW-1376)', async () => {
 		const { svc, decisions } = setup(draft({ attachments: [{ filename: 'contract.pdf', size: 48213 }, { filename: '报价单.pdf', size: 1200 }] }));
 		await svc.onHeld(hold());

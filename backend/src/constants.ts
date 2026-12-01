@@ -6010,6 +6010,22 @@ export const GOOGLE_WORKSPACE_CONSTANTS = {
 	GMAIL_ATTACHMENT_REFUSED_FILES: ['config.env', 'service.env'],
 	/** Directories in a Crewly home refused as attachments on top of the credential guard's list */
 	GMAIL_ATTACHMENT_REFUSED_DIRS: ['secrets', 'credentials'],
+	/** Secret directories under the user's home (SSH, GPG, cloud and git-host CLIs, keychains), refused as attachments */
+	GMAIL_ATTACHMENT_REFUSED_USER_DIRS: ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.config/gcloud', '.config/gh', 'Library/Keychains'],
+	/** Secret files under the user's home, refused as attachments */
+	GMAIL_ATTACHMENT_REFUSED_USER_FILES: ['.docker/config.json'],
+	/** System-wide secret directories, refused as attachments */
+	GMAIL_ATTACHMENT_REFUSED_SYSTEM_DIRS: ['/Library/Keychains', '/System/Library/Keychains'],
+	/** File names that are refused wherever they are */
+	GMAIL_ATTACHMENT_REFUSED_NAMES: [
+		{ id: 'env-file', pattern: /^\.env(rc)?(\..*)?$|\.env$/i },
+		{ id: 'key-file', pattern: /\.(pem|key|p12|pfx|ppk|jks|keystore)$/i },
+		{ id: 'ssh-private-key', pattern: /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/i },
+		{ id: 'keychain', pattern: /\.keychain(-db)?$/i },
+		{ id: 'tool-credentials', pattern: /^(\.netrc|_netrc|\.npmrc|\.pypirc|\.git-credentials)$/i },
+	] as ReadonlyArray<{ id: string; pattern: RegExp }>,
+	/** Names that are allowed but get a warning line on the Send card */
+	GMAIL_ATTACHMENT_WARN_NAME: /secret|credential|passw(or)?d|token|(private|api|ssh|access)[-_. ]?key|service[-_. ]?account|(^|[-_. ])env([-_. ]|$)|id_(rsa|dsa|ecdsa|ed25519)/i,
 	/** Content type of an attachment by lower-case extension; anything else is application/octet-stream */
 	GMAIL_ATTACHMENT_MIME_TYPES: {
 		'.pdf': 'application/pdf',
