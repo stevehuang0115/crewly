@@ -882,9 +882,9 @@ export const AGENT_STATUS_HOOK_CONSTANTS = {
 	 * Hook events the script is registered for. PreToolUse, SubagentStart,
 	 * SubagentStop and SessionStart feed the runtime turn state (specs/2026-10-02-restart-busy-and-resume.md).
 	 */
-	EVENTS: ['Notification', 'PermissionRequest', 'Stop', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SubagentStart', 'SubagentStop', 'SessionStart'],
+	EVENTS: ['Notification', 'PermissionRequest', 'Stop', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart', 'SubagentStop', 'SessionStart'],
 	/** Events that carry a tool matcher; they match every tool. */
-	TOOL_EVENTS: ['PermissionRequest', 'PreToolUse', 'PostToolUse'],
+	TOOL_EVENTS: ['PermissionRequest', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure'],
 	/** Matcher that selects every tool. */
 	ALL_TOOLS_MATCHER: '*',
 	/** Notification types that mean "waiting on the user". */
@@ -9012,6 +9012,8 @@ export const TRACE_CONSTANTS = {
 	ID_RANDOM_HEX: 8,
 	/** Most events one trace keeps; the next one becomes a `trace.truncated` marker */
 	MAX_EVENTS_PER_TRACE: 5_000,
+	/** Most `tool.call` events one trace keeps, so tool timing cannot use up the budget of the run's own events */
+	MAX_TOOL_CALLS_PER_TRACE: 2_000,
 	/** Most bytes one trace file takes (same marker) */
 	MAX_BYTES_PER_TRACE: 2 * 1024 * 1024,
 	/** Longest summary written (chars); message bodies are cut to this */
@@ -11312,4 +11314,27 @@ export const KEYSYNC_CONSTANTS = {
   },
   /** The settings slot-name root. */
   SLOT_ROOT: 'apiKeys',
+} as const;
+
+/**
+ * Per-tool timing (a `tool.call` trace event per agent tool call; names and
+ * numbers only: never a command, path, URL, argument or output).
+ */
+export const TOOL_TIMING_CONSTANTS = {
+	/** Open calls kept while waiting for their PostToolUse (oldest dropped past this) */
+	MAX_PENDING: 500,
+	/** A call with no PostToolUse after this long is dropped (the tool never reported back) */
+	PENDING_TTL_MS: 60 * 60 * 1000,
+	/** A call that repeats a failed identical call within this window is a retry */
+	RETRY_WINDOW_MS: 5 * 60 * 1000,
+	/** Identical-call fingerprints kept per session (in memory only, never written) */
+	MAX_FINGERPRINTS_PER_SESSION: 50,
+	/** A skill name taken from a Bash command: only this shape is ever kept */
+	SKILL_NAME_PATTERN: /^[a-z0-9][a-z0-9_-]{0,63}$/,
+	/** Runtimes whose tool calls are recorded (they run the status hook) */
+	COVERED_RUNTIMES: ['claude-code'],
+	/** Runtimes that are not covered, said in every ranking */
+	NOT_COVERED_RUNTIMES: ['codex', 'gemini-cli', 'in-process agents (crewly-agent)'],
+	/** Most traces one ranking reads */
+	MAX_TRACES_PER_RANKING: 400,
 } as const;

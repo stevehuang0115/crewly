@@ -9,7 +9,7 @@
 # Wired by the backend into the per-session settings file it already passes
 # with `claude --settings <file>` (the control-plane guard's file) for:
 #   Notification, PermissionRequest, Stop, UserPromptSubmit, PreToolUse,
-#   PostToolUse, SubagentStart, SubagentStop, SessionStart
+#   PostToolUse, PostToolUseFailure, SubagentStart, SubagentStop, SessionStart
 #
 # Usage: bash report.sh            # hook JSON on stdin
 #
@@ -19,7 +19,8 @@
 # source (kept only as plain identifiers, [A-Za-z_], max 64 chars), tool_use_id and
 # agent_id (kept only as [A-Za-z0-9_-], max 128 chars), and tool_name for
 # PostToolUse (kept only as [A-Za-z0-9_-], max 64 chars; never tool_input) —
-# and sends those plus the session name. agent_id is also sent for PostToolUse
+# and sends those plus the session name (PostToolUseFailure is treated like PostToolUse: tool name and
+# tool-use id only, never the error text; the backend pairs it with its PreToolUse for tool timing). agent_id is also sent for PostToolUse
 # (Claude Code sets it only for a subagent's tool call). Nothing else from stdin is sent,
 # printed or logged.
 #
@@ -118,7 +119,7 @@ case "$EVENT" in
 		TOOL_NAME="$(field tool_name '^[A-Za-z0-9_-]{1,64}$')"
 		if [ "${CREWLY_BOARD_PUSH:-1}" != "0" ]; then TOOL_INPUT="$(tool_input_json)"; fi
 		;;
-	PostToolUse)
+	PostToolUse|PostToolUseFailure)
 		TOOL_USE_ID="$(field tool_use_id "$ID_PATTERN")"
 		TOOL_NAME="$(field tool_name '^[A-Za-z0-9_-]{1,64}$')"
 		# Set only inside a subagent: its context is not the agent's, so the

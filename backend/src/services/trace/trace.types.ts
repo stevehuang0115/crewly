@@ -41,6 +41,8 @@ export const TRACE_EVENT_TYPES = [
 	'turn.unsolicited',
 	'message.agent',
 	'skill.call',
+	// One agent tool call: tool, skill name (Bash running a skill script), duration, failed/retry (never the command)
+	'tool.call',
 	'guard.block',
 	'error',
 	'message.outbound',

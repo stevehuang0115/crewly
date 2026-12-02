@@ -23,6 +23,7 @@ import { traceSubagentSendBack } from '../../services/trace/trace-recorder.js';
 import { HOOK_NOTE_JOIN_RESERVE, joinHookNotes, ownerHookNoteFor } from '../../services/messaging/owner-hook-message.js';
 import { urgentHookNoteFor } from '../../services/messaging/urgent-message.js';
 import { WindDownService } from '../../services/system/wind-down.service.js';
+import { ToolTimingService } from '../../services/trace/tool-timing.service.js';
 import { getBoardActivity } from '../../services/board/board-activity.tracker.js';
 import { parseToolInput } from '../../services/board/board-activity.normalizer.js';
 import { reportRuntimeWorking } from '../../services/runtime-fallback/effective-runtime.js';
@@ -131,6 +132,25 @@ export function receiveAgentHook(req: Request, res: Response): void {
 		toolName = body.toolName;
 	}
 
+	// Tool timing: pair PreToolUse with PostToolUse / PostToolUseFailure by tool-use id and
+	// record one `tool.call` (names and numbers only; the command is read once for the
+	// skill name and never kept).
+	try {
+		const timing = ToolTimingService.getInstance();
+		if (event === 'PreToolUse' && ids.toolUseId && toolName) {
+			const raw = (req.body as { toolInput?: { command?: unknown } }).toolInput?.command;
+			timing.onStart({ session: sessionName, toolUseId: ids.toolUseId, toolName, ...(typeof raw === 'string' ? { command: raw } : {}), at: Date.now() });
+		} else if ((event === 'PostToolUse' || event === 'PostToolUseFailure') && ids.toolUseId) {
+			timing.onEnd(sessionName, ids.toolUseId, event === 'PostToolUseFailure', Date.now());
+		}
+	} catch {
+		// timing must never break a hook
+	}
+	// A failed tool call is not a state change the board, the turn state or the notes care about.
+	if (event === 'PostToolUseFailure') {
+		res.status(202).json({ success: true, recorded: false });
+		return;
+	}
 	// Owner board (crewly#1247): what the agent is doing. The tool input slice (PreToolUse
 	// only) is reduced to a path / command name / host here and never stored raw.
 	try {

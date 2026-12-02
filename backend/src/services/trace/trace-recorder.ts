@@ -12,7 +12,7 @@
 
 import type { Request } from '../../types/v2/request.types.js';
 import { blockedOnOf, blockedUntilOf, type WorkItem, type WorkItemStatus } from '../../types/v2/work-item.types.js';
-import { OPEN_ITEMS_CONSTANTS } from '../../constants.js';
+import { OPEN_ITEMS_CONSTANTS, TRACE_CONSTANTS } from '../../constants.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
 import { readProjectTicketLink } from '../../types/project-ticket.types.js';
 import { formatTicketNumber } from '../../types/v2/ticket.types.js';
@@ -867,6 +867,38 @@ export function traceHarness(type: Extract<TraceEventType, `harness.${string}` |
 			outcome: input.outcome ?? 'info',
 			refs: { ...(workItemId ? { workItemId } : {}), ...(input.session ? { session: input.session } : {}) },
 			...(input.data ? { data: input.data } : {}),
+		});
+	}, false);
+}
+
+/** Most `tool.call` events kept per trace (see TRACE_CONSTANTS.MAX_TOOL_CALLS_PER_TRACE). */
+const toolCallsByTrace = new Map<string, number>();
+
+/**
+ * One agent tool call finished: record `tool.call` in the trace the session
+ * is on. Names and numbers only (tool, skill name, ms, failed, retry).
+ *
+ * @param input - Session, tool name, optional skill name, duration, failed, retry
+ * @returns True when recorded (false when the session is on no trace or the trace's tool-call budget is used up)
+ */
+export function traceToolCall(input: { session: string; tool: string; skill?: string; durationMs: number; failed: boolean; retry: boolean }): boolean {
+	return safely(() => {
+		const ctx = getTraceContext();
+		const traceId = ctx.currentTrace(input.session);
+		if (!traceId) return false;
+		const used = toolCallsByTrace.get(traceId) ?? 0;
+		if (used >= TRACE_CONSTANTS.MAX_TOOL_CALLS_PER_TRACE) return false;
+		toolCallsByTrace.set(traceId, used + 1);
+		if (toolCallsByTrace.size > 200) toolCallsByTrace.delete(toolCallsByTrace.keys().next().value as string);
+		return ctx.record({
+			traceId,
+			type: 'tool.call',
+			actor: { kind: 'agent', session: input.session },
+			summary: `${input.tool}${input.skill ? ` (${input.skill})` : ''} ${input.durationMs} ms${input.failed ? ' failed' : ''}`,
+			// 'info' on purpose: a failed tool call (a grep with no match) is not a failed run
+			outcome: 'info',
+			refs: { session: input.session, ...(input.skill ? { skill: input.skill } : {}) },
+			data: { tool: input.tool, ...(input.skill ? { skill: input.skill } : {}), ms: input.durationMs, failed: input.failed, retry: input.retry },
 		});
 	}, false);
 }
