@@ -5,6 +5,7 @@ User-visible changes. Newest first.
 ## Unreleased
 
 ### Fixed
+- **A backend whose connections to Crewly Cloud had gone dead repairs itself.** Once, every Cloud call from one backend failed with an unhelpful "fetch failed" for an hour while the Cloud itself was fine. The log now names the real reason, and after five failed calls in five minutes the backend rebuilds its connection pool, so the next call starts clean.
 - **`reply-channel --channel <Slack channel id>` reaches the bridged Crewly channel.** A Slack id such as `C0C46TTBNNP` was posted as is and answered 404 `channel_not_found`. The skill now looks up the Crewly channel for it (the same lookup `#name` uses); an id with no bridged channel is refused with a hint to use the Crewly id or `#name`.
 - **A cancelled ticket task no longer hands the ticket back to someone else's old task.** When a task was cancelled and named another task as its replacement, the ticket followed that name even when the other task was another agent's old work, so the work came back to the previous owner. The ticket now follows only a replacement that is its own work or the same agent's, and otherwise returns to ready.
 - **A message to an agent whose paste has not rendered yet is queued instead of refused.** When the text pasted into an agent's input box had not appeared by the end of the wait, the sender got a 409 `input_not_ours` and resent by hand, although the paste was on record and goes out once it renders. The sender is now told it is queued (202). Text the harness did not write in the box still refuses with 409.
