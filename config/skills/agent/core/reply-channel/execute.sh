@@ -24,8 +24,8 @@ Usage:
   bash execute.sh '{"channelId":"chan-1","content":"hi","clientMessageId":"cmid-abc"}'
 
 Options:
-  --channel   | -c   Target channel id, or '#name' of a Crewly channel
-                     (see list-channels) — required
+  --channel   | -c   Target channel id, '#name' of a Crewly channel, or its
+                     Slack channel id (C…) (see list-channels) — required
   --content   | -m   Reply text (required unless piped via stdin)
   --content-file     Read reply text from a file path
   --thread    | -t   Thread root message id — reply inside that thread
@@ -193,11 +193,20 @@ if [ -z "$CHANNEL_ID" ]; then
   exit 2
 fi
 
-# A Crewly channel by name ('#tech-brief'): look its id up first.
+# A Crewly channel by name ('#tech-brief') or by its Slack channel id
+# ('C0C46TTBNNP', CREW-958): look the Crewly channel up first. The chat API only
+# knows Crewly ids, so a Slack id posted as is answered 404 channel_not_found.
+SLACK_CHANNEL_ID_PATTERN='^[CG][A-Z0-9]{8,}$'
+LOOKUP_KIND=""
 if [[ "$CHANNEL_ID" == \#* ]]; then
+  LOOKUP_KIND="No channel ${CHANNEL_ID}"
+elif [[ "$CHANNEL_ID" =~ $SLACK_CHANNEL_ID_PATTERN ]]; then
+  LOOKUP_KIND="${CHANNEL_ID} is a Slack channel id and no Crewly channel is bridged to it; pass the Crewly channel id or its #name"
+fi
+if [ -n "$LOOKUP_KIND" ]; then
   REF_ENC=$(REF="$CHANNEL_ID" python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["REF"], safe=""))')
   if ! LOOKUP=$(api_call GET "/channels/${REF_ENC}" 2>&1); then
-    echo "{\"success\":false,\"error\":\"No channel ${CHANNEL_ID} — run list-channels to see yours\"}" >&2
+    echo "{\"success\":false,\"error\":\"${LOOKUP_KIND} — run list-channels to see yours\"}" >&2
     exit 1
   fi
   RESOLVED=$(printf '%s' "$LOOKUP" | python3 -c '
@@ -208,7 +217,7 @@ except Exception:
     pass
 ' 2>/dev/null || true)
   if [ -z "$RESOLVED" ]; then
-    echo "{\"success\":false,\"error\":\"No channel ${CHANNEL_ID} — run list-channels to see yours\"}" >&2
+    echo "{\"success\":false,\"error\":\"${LOOKUP_KIND} — run list-channels to see yours\"}" >&2
     exit 1
   fi
   CHANNEL_ID="$RESOLVED"
