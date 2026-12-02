@@ -1,5 +1,5 @@
 import { computeKeyId, generateMachineKeys, signJson } from './keysync-crypto.js';
-import { approveMachine, createGenesis, currentEpoch, derivePin, evaluateTrust, recipients, revokeMachine, type Signer } from './keysync-trust.js';
+import { approveMachine, createGenesis, currentEpoch, derivePin, evaluateTrust, orderNewRecords, recipients, revokeMachine, type Signer } from './keysync-trust.js';
 import type { CertPayload, LogRecord, Pin } from './keysync.types.js';
 
 const ACCT = 'acct-1';
@@ -240,3 +240,70 @@ describe('evaluateTrust', () => {
     });
   });
 });
+
+describe('order of records does not decide trust (orderNewRecords)', () => {
+  // G genesis (day 1); A approved day 2; H approved by A day 3 (before A is revoked); A revoked by G day 4; H2 approved by A day 5 (after).
+  function scenario() {
+    const G = machine('G'); const A = machine('A'); const H = machine('H'); const H2 = machine('H2');
+    const g = createGenesis(ACCT, G, t(1));
+    const recs: LogRecord[] = [
+      { kind: 'cert', cert: g.cert },
+      cert(approveMachine(ACCT, G, pub(A), 0, t(2))),
+      cert(approveMachine(ACCT, A, pub(H), 0, t(3))),
+      rev(revokeMachine(ACCT, G, 'A', 0, t(4))),
+      cert(approveMachine(ACCT, A, pub(H2), 1, t(5))),
+    ];
+    return { pin: g.pin, recs };
+  }
+  const perms = <T,>(a: T[]): T[][] => (a.length <= 1 ? [a] : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((p) => [x, ...p])));
+
+  it('a fresh machine reaches the same answer from every presentation order (all 120 permutations)', () => {
+    const { pin, recs } = scenario();
+    const outcomes = new Set<string>();
+    let checked = 0;
+    for (const p of perms(recs)) {
+      const r = evaluateTrust(orderNewRecords(p.map((rec, i) => ({ rec, logSeq: i })), false), pin);
+      outcomes.add(JSON.stringify([...r.trusted.keys()].sort()) + JSON.stringify([...r.revoked].sort()));
+      checked++;
+    }
+    expect(checked).toBe(120);
+    expect([...outcomes]).toEqual(['["G","H"]["A"]']);
+  });
+
+  it('after a local revocation of A, a record A signed that was not yet accepted stays void wherever Cloud places it', () => {
+    const { pin, recs } = scenario();
+    const known = recs.slice(0, 2).concat(recs[3]); // genesis, A, revocation of A applied locally
+    const late = recs[4]; // H2, approved by A: new to this machine
+    // Cloud claims it sits at position 0, before everything
+    const appended = [...known, ...orderNewRecords([{ rec: late, logSeq: -1 }], true)];
+    const r = evaluateTrust(appended, pin);
+    expect(r.trusted.has('H2')).toBe(false);
+    expect(r.ignored.map((i) => i.reason)).toContain('approver-not-trusted');
+    // the same record placed first by a naive Cloud-order evaluation WOULD be accepted (why the local log matters)
+    // (a record that claims epoch 0 and whose position Cloud puts before the revocation)
+    const lateRec = late.kind === 'cert' ? { kind: 'cert' as const, cert: { ...late.cert, payload: { ...late.cert.payload, epoch: 0 } } } : late;
+    expect(evaluateTrust([recs[0], recs[1], lateRec, recs[3]], pin).trusted.has('H2')).toBe(false); // bad signature: payload changed
+    expect(evaluateTrust([recs[0], recs[1], recs[2], recs[3]], pin).trusted.has('H')).toBe(true); // H was accepted before the revocation
+  });
+
+  it('Cloud logSeq is ignored for a machine with an empty log and used for later records', () => {
+    const { recs } = scenario();
+    const swapped = [{ rec: recs[1], logSeq: 9 }, { rec: recs[0], logSeq: 8 }];
+    expect(orderNewRecords(swapped, false)[0]).toBe(recs[0]);
+    const later = [{ rec: recs[4], logSeq: 1 }, { rec: recs[3], logSeq: 2 }];
+    expect(orderNewRecords(later, true)[0]).toBe(recs[4]);
+  });
+
+  it('a certificate sorts after its approver even when every certificate carries the same time (chain of 6, 8 random runs)', () => {
+    for (let run = 0; run < 8; run++) {
+      const ms = Array.from({ length: 6 }, (_, i) => machine(`M${i}`));
+      const g = createGenesis(ACCT, ms[0], t(1));
+      const recs: LogRecord[] = [{ kind: 'cert', cert: g.cert }];
+      for (let i = 1; i < ms.length; i++) recs.push(cert(approveMachine(ACCT, ms[i - 1], pub(ms[i]), 0, t(1))));
+      const shuffled = [...recs].sort(() => Math.random() - 0.5);
+      const r = evaluateTrust(orderNewRecords(shuffled.map((rec) => ({ rec })), false), g.pin);
+      expect(r.trusted.size).toBe(6);
+    }
+  });
+});
+
