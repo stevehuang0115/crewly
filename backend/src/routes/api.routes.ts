@@ -24,6 +24,7 @@ import { createSlackThreadRouter } from '../controllers/slack/slack-thread.route
 import { createMemoryRouter } from '../controllers/memory/memory.routes.js';
 import { createWikiRouter } from '../controllers/wiki/wiki.routes.js';
 import { createCredentialsRouter } from '../controllers/credentials/credentials.routes.js';
+import { createKeysyncRouter } from '../controllers/keysync/keysync.routes.js';
 import { createQualityGateRouter } from './modules/quality-gate.routes.js';
 import { createMarketplaceRouter } from '../controllers/marketplace/index.js';
 import { createTemplateRouter } from '../controllers/template/index.js';
@@ -167,6 +168,8 @@ export function createApiRoutes(apiController: ApiController): Router {
 
   // Credentials routes for OAuth tokens and API keys used by skills
   router.use('/credentials', createCredentialsRouter());
+  // Settings API key sync across machines (CREW-1393); off until the owner turns it on
+  router.use('/keysync', createKeysyncRouter());
 
   // Quality gate routes for running quality checks before task completion
   router.use('/quality-gates', createQualityGateRouter());

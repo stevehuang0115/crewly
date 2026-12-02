@@ -174,7 +174,7 @@ Delivery uses polling (every 60 s and on start/after a local change) in PR 1; th
 
 ## 8. Settings UI (summary, design with Ava)
 
-Settings -> API keys gets a "Key sync" block: off/on state; this machine's name and fingerprint; list of machines with state and last seen; pending machines with Approve / Reject; Revoke per machine with the rotate checklist; "Turn off on this machine"; last sync time and last error in plain words. Masked values stay masked. A key changed by sync shows "from <machine>" once. A machine not yet approved shows only the waiting state. The same actions exist as CLI commands (`crewly keysync status|approve|revoke`) for a headless machine.
+Settings -> API keys gets a "Key sync" block: off/on state; this machine's name and fingerprint; list of machines with state and last seen; pending machines with Approve / Reject; Revoke per machine with the rotate checklist; "Turn off on this machine"; last sync time and last error in plain words. Masked values stay masked. A key changed by sync shows "from <machine>" once. A machine not yet approved shows only the waiting state. The same actions exist as CLI commands (`crewly keysync status|approve|revoke`) for a headless machine. As built (CREW-1393 part 3): the backend serves `GET /api/keysync/status` and `POST /api/keysync/{enable,sync,approve,reject,revoke,leave}` on the local port; the CLI is `crewly keysync status|enable|sync|approve <id> --fingerprint <fp>|reject <id>|revoke <id>|leave`. `approve` is refused without the fingerprint the owner read on the other screen. The `keySync.enabled` setting is written by `enable` and `leave`; at start-up the service starts only when it is true.
 
 ## 9. Migration for machines already signed in
 
