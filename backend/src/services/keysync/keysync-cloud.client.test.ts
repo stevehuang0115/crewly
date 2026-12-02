@@ -115,4 +115,22 @@ describe('HttpKeysyncCloud', () => {
     expect(cleanDeviceName('x'.repeat(100))).toHaveLength(80);
     expect(cleanDeviceName('\u0001\u0002')).toBe('');
   });
+
+  it('reads every signed revocation of a machine (list, deduped by signature), falls back to the single field, and drops malformed ones', async () => {
+    const G = generateMachineKeys(); const A = generateMachineKeys();
+    const gs = { machineId: 'G', keys: G };
+    const r1 = revokeMachine('acct', gs, 'A', 0, '2026-12-02T06:02:00.000Z');
+    const r2 = revokeMachine('acct', { machineId: 'A', keys: A }, 'A', 1, '2026-12-02T06:03:00.000Z');
+    const base = { deviceName: 'n', signPub: 's', boxPub: 'b', keyId: 'k', state: 'revoked', genesis: false, createdAt: 't', lastSeenAt: 't' };
+    const answers = [res(200, { success: true, data: { machines: [
+      { machineId: 'A', ...base, revocation: revocationToWire(r1), revocations: [revocationToWire(r1), revocationToWire(r2), revocationToWire(r1), { sig: 'x' }] },
+      { machineId: 'B', ...base, revocation: revocationToWire(r1) },
+      { machineId: 'C', ...base },
+    ] } })];
+    const c = new HttpKeysyncCloud(conn(), (async () => answers.shift()) as unknown as typeof fetch);
+    const [a, b, d] = await c.listMachines();
+    expect(a.revocations).toEqual([r1, r2]);
+    expect(b.revocations).toEqual([r1]);
+    expect(d.revocations).toBeUndefined();
+  });
 });

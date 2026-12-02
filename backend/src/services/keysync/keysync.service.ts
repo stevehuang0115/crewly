@@ -334,7 +334,12 @@ export class KeysyncService {
     const fresh: FreshRecord[] = [];
     for (const m of machines) {
       if (m.certificate && !known.has(`c:${m.certificate.sig}`)) fresh.push({ rec: { kind: 'cert', cert: m.certificate }, logSeq: m.logSeq });
-      if (m.revocation && !known.has(`r:${m.revocation.sig}`)) fresh.push({ rec: { kind: 'revoke', revocation: m.revocation }, logSeq: m.logSeq });
+      for (const revocation of m.revocations ?? []) {
+        if (!known.has(`r:${revocation.sig}`)) {
+          known.add(`r:${revocation.sig}`);
+          fresh.push({ rec: { kind: 'revoke', revocation }, logSeq: m.logSeq });
+        }
+      }
     }
     if (fresh.length === 0) return;
     // The local log is append-only: what this machine already accepted never moves, whatever Cloud says now.
@@ -624,9 +629,7 @@ export class KeysyncService {
         }));
       }
       await this.enqueue(envelopes);
-      await this.deps.cloud.revokeMachine(machineId, revocation).catch((err) => {
-        if (!(err instanceof KeysyncCloudError && err.status === 409 && err.code === 'already_revoked')) throw err; // another machine got there first
-      });
+      await this.deps.cloud.revokeMachine(machineId, revocation);
       this.log.info('keysync: machine revoked', { machineId, notifiedDirectly: envelopes.length });
       return this.buildStatus();
     });

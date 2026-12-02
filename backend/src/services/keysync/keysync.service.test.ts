@@ -321,10 +321,52 @@ describe('KeysyncService (three in-process machines against a fake Cloud)', () =
     expect(rig.cloud.machines.get('A')?.deviceName).toHaveLength(80);
   });
 
-  it('revoking a machine that is already revoked at Cloud is not an error', async () => {
+  it('revoking a machine Cloud already shows as revoked is recorded, not an error', async () => {
     const { A } = await pair(rig);
     rig.cloud.machines.set('B', { ...rig.cloud.machines.get('B')!, state: 'revoked' });
     await expect(A.svc.revoke('B')).resolves.toBeDefined();
+    expect(rig.cloud.lastRevokeResult).toEqual({ recorded: true, duplicate: false, stateChanged: false });
+    expect(rig.cloud.machines.get('B')?.revocations).toHaveLength(1);
+  });
+
+  it('every revocation in a machine\'s list is checked, not only the first (a forged one in front does not hide the real one)', async () => {
+    const { A } = await pair(rig);
+    const C = await machine(rig, 'C', 'iMac');
+    await C.svc.enable(); await A.svc.sync();
+    await A.svc.approve('C', fp(rig, 'C'));
+    await C.svc.sync();
+    rig.cloud.hostile.dropEnvelopesTo.add('C'); // C learns about the revocation only from the record list
+    await A.svc.revoke('B');
+    rig.cloud.hostile.presentMachines = (_who, real) => real.map((m) => {
+      const real1 = m.revocations?.[0];
+      if (m.machineId !== 'B' || !real1) return m;
+      return { ...m, revocations: [{ ...real1, sig: Buffer.from('forged-signature-bytes-forged-signature-bytes-forged-signature-bytes!!').toString('base64') }, real1] };
+    });
+    const status = await C.svc.sync();
+    expect(status.machines.find((m) => m.machineId === 'B')?.state).toBe('revoked');
+  });
+
+  it('stolen B revokes C first; C (now revoked at Cloud) still gets its revocation of B recorded, and a machine that joins later sees both sides', async () => {
+    const { A, B } = await pair(rig);
+    const C = await machine(rig, 'C', 'iMac');
+    await C.svc.enable(); await A.svc.sync();
+    rig.clock.t += 60_000; // C is approved a minute after B
+    await A.svc.approve('C', fp(rig, 'C'));
+    await B.svc.sync(); await C.svc.sync();
+    await B.svc.revoke('C'); // B is approved earlier than C
+    expect(rig.cloud.machines.get('C')?.state).toBe('revoked');
+    await C.svc.revoke('B'); // C has not heard yet and revokes B back
+    expect(rig.cloud.lastRevokeResult).toEqual({ recorded: true, duplicate: false, stateChanged: false });
+    expect(rig.cloud.machines.get('B')?.state).toBe('trusted'); // an untrusted record does not cut B off in Cloud
+    expect(rig.cloud.machines.get('B')?.revocations).toHaveLength(1);
+    expect(rig.cloud.machines.get('C')?.revocations).toHaveLength(1);
+    const D = await machine(rig, 'D', 'iPad');
+    await D.svc.enable();
+    await A.svc.sync(); await A.svc.approve('D', fp(rig, 'D'));
+    const status = await D.svc.sync();
+    // both revocations reach D through the list: the earlier-approved B stands, C is removed
+    expect(status.machines.find((m) => m.machineId === 'B')?.state).toBe('trusted');
+    expect(status.machines.find((m) => m.machineId === 'C')?.state).toBe('revoked');
   });
 
   it('a Cloud outage never blocks a local save; the change is sent on the next poll', async () => {

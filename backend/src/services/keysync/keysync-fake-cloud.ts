@@ -26,7 +26,7 @@ import type { Envelope, SignedCert, SignedRevoke } from './keysync.types.js';
 interface StoredEnvelope { cursor: string; envelope: Envelope }
 
 /** The limits the real Cloud applies (crewly-services keysync.contract.ts). */
-const LIMITS = { MAX_MACHINES: 20, MAX_RECORD_BYTES: 4096, MAX_BATCH: 50, DEFAULT_PAGE: 100, MAX_PAGE: 200, MAX_ACK: 200, REJECT_BLOCK_MS: 24 * 3600_000 } as const;
+const LIMITS = { MAX_REVOCATIONS_PER_REVOKER: 3, MAX_SIGNATURE_RECORD: 256, MAX_MACHINES: 20, MAX_RECORD_BYTES: 4096, MAX_BATCH: 50, DEFAULT_PAGE: 100, MAX_PAGE: 200, MAX_ACK: 200, REJECT_BLOCK_MS: 24 * 3600_000 } as const;
 const ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const TYPES = ['apply', 'snapshot', 'revoke', 'resync-request'];
 
@@ -34,6 +34,8 @@ const TYPES = ['apply', 'snapshot', 'revoke', 'resync-request'];
 export class FakeKeysyncCloud {
   readonly machines = new Map<string, CloudMachineRecord & { genesis?: boolean; blockedUntil?: number }>();
   readonly envelopes: StoredEnvelope[] = [];
+  /** What Cloud answered to the last revocation (recorded / duplicate / stateChanged). */
+  lastRevokeResult: { recorded: boolean; duplicate: boolean; stateChanged: boolean } | null = null;
   private cursorCounter = 0;
   private createdCounter = 0;
 
@@ -62,7 +64,7 @@ export class FakeKeysyncCloud {
       listMachines: async () => this.list(machineId),
       postCertificate: async (id, cert) => this.approve(machineId, id, cert),
       rejectMachine: async (id) => this.reject(machineId, id),
-      revokeMachine: async (id, rev) => this.revoke(machineId, id, rev),
+      revokeMachine: async (id, rev) => { this.lastRevokeResult = this.revoke(machineId, id, rev); },
       postEnvelopes: async (envs) => this.postEnvelopes(machineId, envs),
       fetchEnvelopes: async (after, limit) => this.fetch(machineId, after, limit),
       ackEnvelopes: async (ids) => this.ack(machineId, ids),
@@ -109,7 +111,7 @@ export class FakeKeysyncCloud {
     const me = this.machines.get(caller);
     if (!me) throw new KeysyncCloudError(403, 'not_registered');
     let out = [...this.machines.values()].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '')).map((m) => ({ ...m }));
-    if (this.hostile.hideRevocations) out = out.map(({ revocation: _r, ...rest }) => rest as CloudMachineRecord);
+    if (this.hostile.hideRevocations) out = out.map(({ revocations: _r, ...rest }) => rest as CloudMachineRecord);
     return this.hostile.presentMachines ? this.hostile.presentMachines(caller, out) : out;
   }
 
@@ -140,19 +142,30 @@ export class FakeKeysyncCloud {
     this.machines.set(targetId, { ...target, state: 'rejected', blockedUntil: Date.now() + LIMITS.REJECT_BLOCK_MS });
   }
 
-  private revoke(caller: string, targetId: string, rev: SignedRevoke): void {
-    const self = caller === targetId;
-    if (!self) this.requireTrusted(caller);
+  /**
+   * Any REGISTERED machine may post a signed revocation (so a revoked machine's
+   * revocation of its revoker still lands). Cloud stores every one (deduped by
+   * signature, at most 3 per revoker and target). Its own delivery state
+   * changes only when the poster is trusted or the target itself, never the
+   * first machine except by itself.
+   */
+  private revoke(caller: string, targetId: string, rev: SignedRevoke): { recorded: boolean; duplicate: boolean; stateChanged: boolean } {
+    const me = this.machines.get(caller);
+    if (!me) throw new KeysyncCloudError(403, 'not_registered');
     const target = this.machines.get(targetId);
     if (!target) throw new KeysyncCloudError(404, 'not_found');
-    if (target.state === 'revoked') throw new KeysyncCloudError(409, 'already_revoked');
-    if (target.genesis && !self) throw new KeysyncCloudError(409, 'genesis_protected');
-    if (self && target.state !== 'trusted' && target.state !== 'pending') throw new KeysyncCloudError(403, 'not_trusted');
     const wire = revocationToWire(rev);
     this.checkRecord(wire, 'revocation', ['revokedBy', 'epoch', 'sig'], targetId);
     if (wire['revokedBy'] !== caller) throw new KeysyncCloudError(400, 'bad_revocation');
-    this.machines.set(targetId, { ...target, state: 'revoked', revocation: rev });
-    for (let i = this.envelopes.length - 1; i >= 0; i--) if (this.envelopes[i].envelope.to.machineId === targetId) this.envelopes.splice(i, 1);
+    if (typeof wire['sig'] !== 'string' || wire['sig'].length === 0 || wire['sig'].length > LIMITS.MAX_SIGNATURE_RECORD) throw new KeysyncCloudError(400, 'bad_revocation');
+    const existing = target.revocations ?? [];
+    if (existing.some((r) => r.sig === rev.sig)) return { recorded: false, duplicate: true, stateChanged: false };
+    if (existing.filter((r) => r.payload.by === caller).length >= LIMITS.MAX_REVOCATIONS_PER_REVOKER) throw new KeysyncCloudError(409, 'too_many_revocations');
+    const self = caller === targetId;
+    const mayChangeState = (self || me.state === 'trusted') && !(target.genesis && !self) && (target.state === 'trusted' || target.state === 'pending');
+    this.machines.set(targetId, { ...target, revocations: [...existing, rev], ...(mayChangeState ? { state: 'revoked' as const } : {}) });
+    if (mayChangeState) for (let i = this.envelopes.length - 1; i >= 0; i--) if (this.envelopes[i].envelope.to.machineId === targetId) this.envelopes.splice(i, 1);
+    return { recorded: true, duplicate: false, stateChanged: mayChangeState };
   }
 
   private postEnvelopes(caller: string, envs: Envelope[]): void {

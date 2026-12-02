@@ -20,7 +20,8 @@ export interface CloudMachineRecord {
   keyId: string;
   state: 'pending' | 'trusted' | 'revoked' | 'rejected';
   certificate?: SignedCert;
-  revocation?: SignedRevoke;
+  /** Every signed revocation of this machine, oldest first (Cloud keeps all, deduped by signature). */
+  revocations?: SignedRevoke[];
   /** Position in the account's record log, when Cloud provides one. */
   logSeq?: number;
   createdAt?: string;
@@ -187,10 +188,17 @@ export class HttpKeysyncCloud implements KeysyncCloudApi {
   async listMachines(): Promise<CloudMachineRecord[]> {
     const r = await this.call<{ machines: Array<Record<string, unknown>> }>('GET', K.ENDPOINTS.MACHINES);
     return (r?.machines ?? []).map((m) => {
-      const { certificate, revocation, ...rest } = m;
+      const { certificate, revocation, revocations, ...rest } = m;
       const cert = certFromWire(certificate);
-      const rev = revocationFromWire(revocation);
-      return { ...rest, ...(cert ? { certificate: cert } : {}), ...(rev ? { revocation: rev } : {}) } as unknown as CloudMachineRecord;
+      // `revocations` is the list; the single `revocation` is kept by Cloud for older clients
+      const wire = Array.isArray(revocations) ? revocations : revocation ? [revocation] : [];
+      const seen = new Set<string>();
+      const revs: SignedRevoke[] = [];
+      for (const w of wire) {
+        const r = revocationFromWire(w);
+        if (r && !seen.has(r.sig)) { seen.add(r.sig); revs.push(r); }
+      }
+      return { ...rest, ...(cert ? { certificate: cert } : {}), ...(revs.length > 0 ? { revocations: revs } : {}) } as unknown as CloudMachineRecord;
     });
   }
 
