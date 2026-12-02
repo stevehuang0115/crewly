@@ -1125,7 +1125,7 @@ export class ProjectTicketWorkflowService {
   async syncTicket(projectPath: string, id: string): Promise<TicketSyncOutcome> {
     const ticket = await this.tickets.get(projectPath, id);
     if (!ticket || ticket.status !== 'in_progress' || !ticket.workItemId) return 'unchanged';
-    const end = await this.followChain(ticket.workItemId);
+    const end = await this.followChain(ticket.workItemId, { projectPath, id });
     let outcome: TicketSyncOutcome = 'unchanged';
     await this.tickets.mutate(projectPath, id, 'crewly', (t) => {
       // Re-checked under the lock: a human or another sync may have moved it.
@@ -1363,7 +1363,7 @@ export class ProjectTicketWorkflowService {
    */
   private async findLiveLinkedWorkItem(projectPath: string, t: ProjectTicket): Promise<WorkItem | null> {
     if (t.workItemId) {
-      const end = await this.followChain(t.workItemId);
+      const end = await this.followChain(t.workItemId, { projectPath, id: t.id });
       if (end.kind === 'live') return end.wi;
     }
     const root = path.resolve(projectPath);
@@ -1380,10 +1380,19 @@ export class ProjectTicketWorkflowService {
   /**
    * Follow a WorkItem through its successors to where the work stands now.
    *
+   * A successor that a cancel merely NAMED (`metadata.supersededBy`, which any
+   * agent may write for any id) is followed only when it is this ticket's work:
+   * it carries the ticket's link, or it is the same agent's item. Otherwise the
+   * ticket would be handed to whoever owns the named item (CREW-1141: a cancelled
+   * item naming an old item of another agent moved the ticket back to that
+   * agent). A `succeeded_by` disposition is written by the harness and is
+   * always followed.
+   *
    * @param startId - The ticket's WorkItem
+   * @param ticket - The ticket the chain belongs to, when known (enables the check above)
    * @returns Where the chain ends
    */
-  async followChain(startId: string): Promise<ChainEnd> {
+  async followChain(startId: string, ticket?: { projectPath: string; id: string }): Promise<ChainEnd> {
     let current = startId;
     for (let hop = 0; hop < PROJECT_TICKET_CONSTANTS.MAX_SUCCESSOR_HOPS; hop++) {
       const wi = await this.pool.findWorkItem(current);
@@ -1393,7 +1402,8 @@ export class ProjectTicketWorkflowService {
       const superseded = wi.metadata?.[SUPERSEDED_BY_METADATA_KEY];
       const supersededBy = Array.isArray(superseded) && typeof superseded[0] === 'string' ? superseded[0] : undefined;
       const disposition = getWorkItemDisposition(wi);
-      const successor = supersededBy ?? (disposition?.kind === 'succeeded_by' ? disposition.successorWorkItemId : undefined);
+      let successor = disposition?.kind === 'succeeded_by' ? disposition.successorWorkItemId : undefined;
+      if (!successor && supersededBy && (!ticket || await this.isTicketWork(supersededBy, wi, ticket))) successor = supersededBy;
       if (successor && successor !== current) {
         current = successor;
         continue;
@@ -1408,6 +1418,24 @@ export class ProjectTicketWorkflowService {
       return { kind: 'pending' };
     }
     return { kind: 'pending' };
+  }
+
+  /**
+   * Whether a WorkItem named as a cancelled item's successor carries on this
+   * ticket's work: it is linked to the ticket, or it is the cancelled item's
+   * own agent's. An id that does not resolve is not followed.
+   *
+   * @param successorId - The named successor
+   * @param cancelled - The cancelled item that named it
+   * @param ticket - The ticket
+   * @returns True when the ticket may follow the successor
+   */
+  private async isTicketWork(successorId: string, cancelled: WorkItem, ticket: { projectPath: string; id: string }): Promise<boolean> {
+    const succ = await this.pool.findWorkItem(successorId);
+    if (!succ) return false;
+    const link = readProjectTicketLink(succ.metadata);
+    if (link) return link.id === ticket.id && path.resolve(link.projectPath) === path.resolve(ticket.projectPath);
+    return !!succ.target && succ.target === cancelled.target;
   }
 
   /**
