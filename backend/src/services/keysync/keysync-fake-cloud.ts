@@ -32,6 +32,8 @@ export class FakeKeysyncCloud {
     dropEnvelopesTo: new Set<string>(),
     /** Revocations are accepted but never shown in the machine list. */
     hideRevocations: false,
+    /** Fetch returns envelopes in reverse of the order they were stored. */
+    reverseFetch: false,
     /** Replaces the machine list a given machine sees. */
     presentMachines: null as null | ((forMachine: string, real: CloudMachineRecord[]) => CloudMachineRecord[]),
   };
@@ -147,10 +149,9 @@ export class FakeKeysyncCloud {
 
   private fetch(caller: string, after?: string, limit: number = K.MAX_ENVELOPES_PER_CALL): CloudEnvelopeItem[] {
     this.requireTrusted(caller);
-    return this.envelopes
-      .filter((e) => e.envelope.to.machineId === caller && (!after || e.cursor > after))
-      .slice(0, limit)
-      .map((e) => structuredClone(e));
+    const mine = this.envelopes.filter((e) => e.envelope.to.machineId === caller && (!after || e.cursor > after));
+    if (this.hostile.reverseFetch) mine.reverse();
+    return mine.slice(0, limit).map((e) => structuredClone(e));
   }
 
   private ack(caller: string, ids: string[]): void {

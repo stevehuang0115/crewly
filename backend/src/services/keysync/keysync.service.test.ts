@@ -252,6 +252,55 @@ describe('KeysyncService (three in-process machines against a fake Cloud)', () =
     });
   });
 
+  it('envelopes that Cloud lists out of order (newest first) are all applied, in sender order, and acknowledged', async () => {
+    const { A, B } = await pair(rig);
+    await setKey(A, 'gemini', VALUE('g1')); await A.svc.sync();
+    await setKey(A, 'gemini', VALUE('g2')); await A.svc.sync();
+    await setKey(A, 'anthropic', VALUE('n1')); await A.svc.sync();
+    rig.cloud.hostile.reverseFetch = true;
+    const status = await B.svc.sync();
+    expect(await keyOf(B, 'gemini')).toBe(VALUE('g2'));
+    expect(await keyOf(B, 'anthropic')).toBe(VALUE('n1'));
+    expect(status.updatesMissing).toBe(false);
+    expect(rig.cloud.envelopes.filter((e) => e.envelope.to.machineId === 'B')).toHaveLength(0);
+  });
+
+  it('a jump in the sender sequence shows updates missing and sends a snapshot request', async () => {
+    const { A, B } = await pair(rig);
+    await setKey(A, 'gemini', VALUE('g1')); await A.svc.sync();
+    const lost = rig.cloud.envelopes.findIndex((e) => e.envelope.to.machineId === 'B');
+    rig.cloud.envelopes.splice(lost, 1); // Cloud lost one envelope
+    await setKey(A, 'anthropic', VALUE('n1')); await A.svc.sync();
+    const before = rig.cloud.envelopes.filter((e) => e.envelope.to.machineId === 'A').length;
+    const status = await B.svc.sync();
+    expect(status.updatesMissing).toBe(true);
+    expect(rig.cloud.envelopes.filter((e) => e.envelope.to.machineId === 'A').length).toBeGreaterThan(before);
+    await A.svc.sync(); // A answers the request with a snapshot
+    expect((await B.svc.sync()).updatesMissing).toBe(false);
+    expect(await keyOf(B, 'gemini')).toBe(VALUE('g1'));
+  });
+
+  it('more envelopes than one page are all read in one poll', async () => {
+    const { A, B } = await pair(rig);
+    for (let i = 0; i < 55; i++) { await setKey(A, 'gemini', VALUE(`g${i}`)); await A.svc.sync(); }
+    await B.svc.sync();
+    expect(await keyOf(B, 'gemini')).toBe(VALUE('g54'));
+    expect(rig.cloud.envelopes.filter((e) => e.envelope.to.machineId === 'B')).toHaveLength(0);
+  });
+
+  it('a machine that joins later reaches the same trust whatever order Cloud lists the records in', async () => {
+    const { A, B } = await pair(rig);
+    const C = await machine(rig, 'C', 'iMac');
+    await C.svc.enable();
+    await B.svc.sync();
+    await B.svc.approve('C', fp(rig, 'C')); // C is approved by B, not by genesis
+    rig.cloud.hostile.presentMachines = (_who, real) => [...real].reverse();
+    const status = await C.svc.sync();
+    expect(status.state).toBe('active');
+    expect(status.machines.filter((m) => m.state !== 'pending').map((m) => m.machineId).sort()).toEqual(['A', 'B', 'C']);
+    void A;
+  });
+
   it('a Cloud outage never blocks a local save; the change is sent on the next poll', async () => {
     const { A, B } = await pair(rig);
     const real = rig.cloud.as('A');

@@ -26,7 +26,7 @@ import { KeysyncCloudError, type CloudMachineRecord, type KeysyncCloudApi } from
 import { chunkChanges, createEnvelope, openEnvelope, type EnvelopeBody } from './keysync-envelope.js';
 import { KeysyncKeyStore } from './keysync-keystore.js';
 import { applyChangeToApiKeys, diffApiKeys, isValidChange, parseSlot, SlotStore } from './keysync-slots.js';
-import { approveMachine, createGenesis, currentEpoch, derivePin, evaluateTrust, recipients, revokeMachine, type Signer } from './keysync-trust.js';
+import { approveMachine, createGenesis, currentEpoch, derivePin, evaluateTrust, orderNewRecords, recipients, revokeMachine, type FreshRecord, type Signer } from './keysync-trust.js';
 import { SecretString } from './secret-string.js';
 import type { Envelope, LogRecord, Pin, SignedRevoke, SlotChange, TrustResult } from './keysync.types.js';
 
@@ -301,15 +301,19 @@ export class KeysyncService {
   private async requestResyncIfStale(): Promise<void> {
     const last = this.meta.lastSyncAt ? Date.parse(this.meta.lastSyncAt) : NaN;
     if (!Number.isFinite(last) || this.now().getTime() - last <= K.RETENTION_MS) return;
+    await this.saveMeta({ lastSyncAt: this.now().toISOString() });
+    await this.sendResyncRequests(recipients(this.trust!, this.deps.machineId));
+  }
+
+  private async sendResyncRequests(targets: Array<{ machineId: string; keyId: string; boxPub: string }>): Promise<void> {
     const envelopes: Envelope[] = [];
-    for (const r of recipients(this.trust!, this.deps.machineId)) {
+    for (const r of targets) {
       envelopes.push(createEnvelope({
         accountId: this.deps.accountId,
         from: { machineId: this.deps.machineId, keyId: this.keyId, signPriv: this.keys!.signPriv },
         to: r, seq: await this.store.nextSendSeq(r.machineId), body: { type: 'resync-request' }, now: this.now().toISOString(),
       }));
     }
-    await this.saveMeta({ lastSyncAt: this.now().toISOString() });
     await this.enqueue(envelopes);
     this.log.info('keysync: resync requested', { machines: envelopes.length });
   }
@@ -327,19 +331,15 @@ export class KeysyncService {
     this.cloudMachines = machines;
     for (const m of machines) this.machineNames.set(m.machineId, m.deviceName);
     const known = new Set(this.records.map((r) => (r.kind === 'cert' ? `c:${r.cert.sig}` : `r:${r.revocation.sig}`)));
-    const fresh: Array<{ rec: LogRecord; order: [number, string, string] }> = [];
+    const fresh: FreshRecord[] = [];
     for (const m of machines) {
-      if (m.certificate && !known.has(`c:${m.certificate.sig}`)) {
-        fresh.push({ rec: { kind: 'cert', cert: m.certificate }, order: [m.logSeq ?? Number.MAX_SAFE_INTEGER, m.certificate.payload.approvedAt, m.machineId] });
-      }
-      if (m.revocation && !known.has(`r:${m.revocation.sig}`)) {
-        fresh.push({ rec: { kind: 'revoke', revocation: m.revocation }, order: [m.logSeq ?? Number.MAX_SAFE_INTEGER, m.revocation.payload.revokedAt, m.machineId] });
-      }
+      if (m.certificate && !known.has(`c:${m.certificate.sig}`)) fresh.push({ rec: { kind: 'cert', cert: m.certificate }, logSeq: m.logSeq });
+      if (m.revocation && !known.has(`r:${m.revocation.sig}`)) fresh.push({ rec: { kind: 'revoke', revocation: m.revocation }, logSeq: m.logSeq });
     }
     if (fresh.length === 0) return;
-    // Within one poll, certificates come before revocations at the same position; ties by time then id.
-    fresh.sort((a, b) => a.order[0] - b.order[0] || (a.order[1] < b.order[1] ? -1 : a.order[1] > b.order[1] ? 1 : 0) || (a.order[2] < b.order[2] ? -1 : 1) || (a.rec.kind === 'cert' ? -1 : 1));
-    this.records.push(...fresh.map((f) => f.rec));
+    // The local log is append-only: what this machine already accepted never moves, whatever Cloud says now.
+    // Only records new to it are ordered, deterministically (see orderNewRecords).
+    this.records.push(...orderNewRecords(fresh, this.records.length > 0));
     await this.writeFile(K.FILES.LOG, { records: this.records } satisfies PersistedLog);
     this.recompute();
   }
@@ -350,31 +350,44 @@ export class KeysyncService {
     this.recompute();
   }
 
+  /**
+   * Fetch every un-acked envelope (not by cursor: Cloud's cursors follow
+   * server time, so an envelope can appear behind one already read), handle
+   * each page in (sender, seq) order, dedupe by `seq`, then acknowledge it.
+   * A jump in a sender's `seq` means updates are missing: say so and ask that
+   * machine for a snapshot.
+   */
   private async pullEnvelopes(): Promise<void> {
     const state = await this.store.loadState();
-    const items = await this.deps.cloud.fetchEnvelopes(state.cursor);
-    if (items.length === 0) return;
     const me = { accountId: this.deps.accountId, machineId: this.deps.machineId, keyId: this.keyId, boxPriv: this.keys!.boxPriv, boxPub: this.keys!.boxPub };
-    const toAck: string[] = [];
-    let cursor = state.cursor;
+    const gaps = new Set<string>();
     let examined = 0;
-    for (const item of items) {
-      examined++;
-      cursor = item.cursor;
-      toAck.push(item.envelope.id);
-      const last = state.recvSeq[item.envelope.from.machineId] ?? 0;
-      const r = openEnvelope(item.envelope, me, this.trust!, last);
-      if (!r.ok) {
-        this.log.warn('keysync: envelope not accepted', { reason: r.reason, from: item.envelope.from.machineId, seq: item.envelope.seq });
-        continue;
+    for (let page = 0; page < K.MAX_PULL_PAGES; page++) {
+      const items = await this.deps.cloud.fetchEnvelopes(undefined, K.MAX_ENVELOPES_PER_CALL);
+      if (items.length === 0) break;
+      items.sort((a, b) => (a.envelope.from.machineId < b.envelope.from.machineId ? -1 : a.envelope.from.machineId > b.envelope.from.machineId ? 1 : a.envelope.seq - b.envelope.seq));
+      for (const item of items) {
+        examined++;
+        const last = state.recvSeq[item.envelope.from.machineId] ?? 0;
+        const r = openEnvelope(item.envelope, me, this.trust!, last);
+        if (!r.ok) {
+          this.log.warn('keysync: envelope not accepted', { reason: r.reason, from: item.envelope.from.machineId, seq: item.envelope.seq });
+          continue;
+        }
+        if (r.seq > last + 1) gaps.add(r.from);
+        state.recvSeq[r.from] = r.seq;
+        await this.store.saveState({ ...(await this.store.loadState()), recvSeq: state.recvSeq });
+        await this.handleBody(r.body, r.from);
       }
-      if (r.seq > last + 1) await this.saveMeta({ updatesMissing: true });
-      state.recvSeq[r.from] = r.seq;
-      await this.handleBody(r.body, r.from);
+      await this.deps.cloud.ackEnvelopes(items.map((i) => i.envelope.id));
+      if (items.length < K.MAX_ENVELOPES_PER_CALL) break;
     }
-    await this.store.saveState({ ...(await this.store.loadState()), recvSeq: state.recvSeq, cursor });
-    await this.deps.cloud.ackEnvelopes(toAck);
-    this.log.info('keysync: envelopes handled', { examined });
+    if (examined > 0) this.log.info('keysync: envelopes handled', { examined });
+    if (gaps.size > 0) {
+      await this.saveMeta({ updatesMissing: true });
+      await this.sendResyncRequests([...gaps].map((id) => this.trust!.trusted.get(id)).filter((m): m is NonNullable<typeof m> => !!m && !this.trust!.revoked.has(m.machineId)));
+      this.log.warn('keysync: updates are missing, snapshot requested', { from: [...gaps] });
+    }
   }
 
   private async handleBody(body: EnvelopeBody, from: string): Promise<void> {
