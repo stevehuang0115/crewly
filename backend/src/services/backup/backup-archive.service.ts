@@ -51,6 +51,7 @@ const GLOBAL_EXCLUDE_TOPLEVEL = new Set<string>([
   'device.json',
   'cloud',
   'credentials',
+  'keysync', // private halves of the key-sync machine keys (CREW-1393)
   'telegram-credentials.json',
   'runtime.json',
   '.orchestrator-state',

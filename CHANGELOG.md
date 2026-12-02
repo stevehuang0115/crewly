@@ -7,6 +7,7 @@ User-visible changes. Newest first.
 ### Added
 
 - **Key sync core, part 1 (CREW-1393, no behaviour change yet).** The pure building blocks of end-to-end encrypted Settings API key sync: sealed-box crypto on Node `crypto`, the local key store (0700/0600), the trust chain with root pinning and the revocation rules, envelopes with replay protection, and per-slot counters with tombstones. Nothing is wired in and sync stays off.
+- **Key sync core, part 2 (CREW-1393, still off by default).** The key sync service (genesis, register, approve with fingerprint, revoke with the signed direct envelope, poll, resync, outbox), the Cloud client for the keysync endpoints, a fake Cloud for tests, a `SettingsService` hook for `apiKeys` changes with a `sync` source (no echo), `settings.json` written 0600, `keysync/` kept out of backups, and the `keySync.enabled` setting (default off). Not yet wired to a route, the CLI or start-up.
 
 ### Fixed
 - **A Codex agent that resumes a long conversation now reaches ready.** The start-up wait looked only for banner text (`OpenAI Codex`, `model:` …); a resumed conversation pushes the banner off screen, so a Codex agent sitting at its input prompt was reported as never ready and its start failed after 60 s. The wait now also accepts the input prompt itself, using the same check the registration gate uses; booting, working and sign-in screens still count as not ready.
