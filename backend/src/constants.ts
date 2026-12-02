@@ -11011,6 +11011,21 @@ export const NETWORK_STATUS_CONSTANTS = {
 	 * running through a Cloud outage.
 	 */
 	OFFLINE_ERROR_CODES: ['ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'ENETDOWN', 'EHOSTUNREACH'],
+	/**
+	 * Transport failures of `fetch` before it got an answer, after which the
+	 * connection pool may be holding dead sockets (2026-12-02: one backend failed
+	 * every Cloud call for an hour while a fresh process reached Cloud in 0.2 s).
+	 * `UND_ERR_*` codes also count, and so does a bare `fetch failed` with no code.
+	 */
+	FETCH_TRANSPORT_ERROR_CODES: ['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ECONNABORTED'],
+	/** Consecutive fetch transport failures inside the window that make the fetch pool be rebuilt */
+	POOL_RESET_AFTER_FAILURES: 5,
+	/** The failures must fall inside this window (older ones are forgotten) */
+	POOL_RESET_WINDOW_MS: 5 * 60_000,
+	/** After a rebuild, the next one waits at least this long, so a real outage does not rebuild on every call */
+	POOL_RESET_COOLDOWN_MS: 2 * 60_000,
+	/** Longest error message kept in a log line about a failed fetch */
+	FETCH_FAILURE_MESSAGE_MAX: 200,
 } as const;
 
 /**

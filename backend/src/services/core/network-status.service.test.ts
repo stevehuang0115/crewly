@@ -145,3 +145,73 @@ describe('NetworkStatusService', () => {
 		});
 	});
 });
+
+describe('NetworkStatusService fetch pool rebuild', () => {
+	let svc: NetworkStatusService;
+	let clock = 0;
+	let reset: jest.Mock;
+	const N = NETWORK_STATUS_CONSTANTS.POOL_RESET_AFTER_FAILURES;
+
+	/** undici's shape for a dead pooled connection: `fetch failed`, code on the cause. */
+	const poolFailure = (code = 'UND_ERR_SOCKET'): Error =>
+		Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('other side closed https://api.crewlyai.com/x?token=abc'), { code }) });
+
+	beforeEach(() => {
+		NetworkStatusService.resetInstance();
+		svc = NetworkStatusService.getInstance();
+		clock = 1_000_000;
+		svc.now = () => clock;
+		reset = jest.fn(() => true);
+		Object.assign(svc, { poolReset: reset });
+		warn.mockClear();
+	});
+
+	it('rebuilds the fetch pool after N transport failures, so the next call uses a fresh one', () => {
+		for (let i = 0; i < N - 1; i++) svc.recordFailure('cloud-sync', poolFailure());
+		expect(reset).not.toHaveBeenCalled();
+		svc.recordFailure('cloud-sync', poolFailure());
+		expect(reset).toHaveBeenCalledTimes(1);
+	});
+
+	it('counts a bare "fetch failed" with no code', () => {
+		for (let i = 0; i < N; i++) svc.recordFailure('relay', new TypeError('fetch failed'));
+		expect(reset).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not count a lost network, a refused connection or an HTTP error', () => {
+		for (let i = 0; i < N + 2; i++) {
+			svc.recordFailure('cloud-sync', poolFailure('ENOTFOUND'));
+			svc.recordFailure('cloud-sync', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+			svc.recordFailure('cloud-sync', { status: 502 });
+		}
+		expect(reset).not.toHaveBeenCalled();
+	});
+
+	it('forgets failures older than the window and after a success', () => {
+		for (let i = 0; i < N - 1; i++) svc.recordFailure('cloud-sync', poolFailure());
+		clock += NETWORK_STATUS_CONSTANTS.POOL_RESET_WINDOW_MS + 1;
+		svc.recordFailure('cloud-sync', poolFailure());
+		expect(reset).not.toHaveBeenCalled();
+		for (let i = 0; i < N - 2; i++) svc.recordFailure('cloud-sync', poolFailure());
+		svc.recordSuccess('cloud-sync');
+		svc.recordFailure('cloud-sync', poolFailure());
+		expect(reset).not.toHaveBeenCalled();
+	});
+
+	it('waits out the cooldown before rebuilding again', () => {
+		for (let i = 0; i < N; i++) svc.recordFailure('cloud-sync', poolFailure());
+		for (let i = 0; i < N; i++) svc.recordFailure('cloud-sync', poolFailure());
+		expect(reset).toHaveBeenCalledTimes(1);
+		clock += NETWORK_STATUS_CONSTANTS.POOL_RESET_COOLDOWN_MS;
+		for (let i = 0; i < N; i++) svc.recordFailure('cloud-sync', poolFailure());
+		expect(reset).toHaveBeenCalledTimes(2);
+	});
+
+	it('logs the real cause code and message without the URL', () => {
+		svc.recordFailure('cloud-sync', poolFailure('UND_ERR_CONNECT_TIMEOUT'));
+		const call = warn.mock.calls.find((c) => c[0] === 'Fetch failed');
+		expect(call?.[1]).toMatchObject({ source: 'cloud-sync', code: 'UND_ERR_CONNECT_TIMEOUT' });
+		expect(JSON.stringify(call?.[1])).not.toContain('crewlyai.com');
+		expect(JSON.stringify(call?.[1])).not.toContain('token');
+	});
+});
