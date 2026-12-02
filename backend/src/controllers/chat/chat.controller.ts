@@ -1061,12 +1061,23 @@ export async function agentResponse(
       ? agentHeader === ORCHESTRATOR_SESSION_NAME
       : senderType === 'orchestrator' || isOrcName(String(senderName));
     // An answer to an owner decision goes in the card's thread (D-890, 2026-10-19).
+    let decisionRefusal: string | undefined;
     const decisionPlace = isOrchestratorPost && !isAgentStatusMarker(String(content))
       ? await placeOrcPostInDecisionThread(
           { session: ORCHESTRATOR_SESSION_NAME, crossPost: req.body?.crossPost === true, ...(typeof req.body?.decisionId === 'string' && req.body.decisionId ? { decisionId: req.body.decisionId } : {}) },
           orcDecisionPlacementDeps(),
-        ).catch(() => null)
+        ).catch(async (err: unknown) => {
+          // A NAMED decision whose card cannot take the post is refused, never placed elsewhere.
+          const { DecisionPlacementError } = await import('../../services/orc/orc-post-placement.js');
+          if (err instanceof DecisionPlacementError) decisionRefusal = err.message;
+          return null;
+        })
       : null;
+    if (decisionRefusal) {
+      logger.warn('Orchestrator post naming a decision refused', { preview: String(content).substring(0, 80), reason: decisionRefusal });
+      res.status(409).json({ success: false, error: decisionRefusal });
+      return;
+    }
     if (decisionPlace) {
       if (decisionPlace.conversationId !== conversationId) {
         logger.info('Orchestrator answer to a decision placed in the card thread', { decisionId: decisionPlace.decisionId, requestedConversationId: conversationId, conversationId: decisionPlace.conversationId });

@@ -2,7 +2,7 @@
  * Tests for the orchestrator post placement (conversation + thread).
  */
 
-import { planOrcPostPlacement, placeOrcPostInDecisionThread, type OrcDecisionPlacementDeps } from './orc-post-placement.js';
+import { planOrcPostPlacement, placeOrcPostInDecisionThread, resolveOrcDecisionTarget, DecisionPlacementError, type OrcDecisionPlacementDeps } from './orc-post-placement.js';
 import { ORC_REPLY_ROUTE_CONSTANTS } from '../../constants.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
 
@@ -91,5 +91,46 @@ describe('placeOrcPostInDecisionThread (D-890, 2026-10-19)', () => {
     expect(await placeOrcPostInDecisionThread({ session: 'crewly-orc' }, deps({ decision: async () => ({ ...card, asker: 'pia', requestedBy: 'pia' }) }))).toBeNull();
     expect(await placeOrcPostInDecisionThread({ session: 'crewly-orc' }, deps({ decision: async () => ({ id: 'D-890', asker: 'crewly-orc' }) }))).toBeNull();
     expect(await placeOrcPostInDecisionThread({ session: 'crewly-orc' }, deps({ conversationOfSlackThread: async () => null }))).toBeNull();
+  });
+});
+
+describe('a post that NAMES a decision is never placed anywhere but its card thread (2026-12-02)', () => {
+  const card = { id: 'D-178', asker: 'crewly-orc', slackChannelId: 'D0ORC', threadTs: '222.2' };
+  const deps = (over: Partial<OrcDecisionPlacementDeps> = {}): OrcDecisionPlacementDeps => ({
+    promptReference: () => undefined,
+    lastDelivered: () => '[CHAT:colleague-crewly-orc-1] hello',
+    decision: async (id) => (id === 'D-178' ? card : null),
+    conversationOfSlackThread: async (ch) => (ch === 'D0ORC' ? { conversationId: 'orc-dm' } : null),
+    ...over,
+  });
+  const named = { session: 'crewly-orc', decisionId: 'D-178' };
+
+  it('refuses a card that does not exist', async () => {
+    await expect(placeOrcPostInDecisionThread({ ...named, decisionId: 'D-999' }, deps())).rejects.toBeInstanceOf(DecisionPlacementError);
+  });
+
+  it('refuses a card someone else asked', async () => {
+    await expect(placeOrcPostInDecisionThread(named, deps({ decision: async () => ({ ...card, asker: 'pia' }) }))).rejects.toThrow(/not asked by you/);
+  });
+
+  it('refuses a card with no thread of its own', async () => {
+    await expect(placeOrcPostInDecisionThread(named, deps({ decision: async () => ({ id: 'D-178', asker: 'crewly-orc' }) }))).rejects.toThrow(/no Slack thread/);
+  });
+
+  it('refuses a card whose thread is not tied to a conversation, instead of falling back', async () => {
+    await expect(placeOrcPostInDecisionThread(named, deps({ conversationOfSlackThread: async () => null }))).rejects.toThrow(/NOT delivered/);
+  });
+
+  it('a lookup that fails refuses too', async () => {
+    await expect(placeOrcPostInDecisionThread(named, deps({ decision: async () => { throw new Error('boom'); } }))).rejects.toBeInstanceOf(DecisionPlacementError);
+  });
+
+  it('places a good card in its own thread', async () => {
+    expect(await placeOrcPostInDecisionThread(named, deps())).toEqual({ conversationId: 'orc-dm', thread: 'D0ORC:222.2', decisionId: 'D-178' });
+  });
+
+  it('resolveOrcDecisionTarget: a thread with no conversation still gives the Slack thread', async () => {
+    const t = await resolveOrcDecisionTarget('d-178', 'crewly-orc', deps({ conversationOfSlackThread: async () => null }));
+    expect(t).toEqual({ ok: true, decisionId: 'D-178', slackChannelId: 'D0ORC', threadTs: '222.2', thread: 'D0ORC:222.2' });
   });
 });
