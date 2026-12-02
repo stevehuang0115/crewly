@@ -54,7 +54,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(reply).encode('utf-8'))
     def do_GET(self):
         # Channel lookup by name (reply-channel --channel '#name').
-        if self.path.startswith('/api/channels/%23tech-brief'):
+        if self.path.startswith('/api/channels/%23tech-brief') or self.path.startswith('/api/channels/C0C46TTBNNP'):
             self.send_response(200)
             body = {'success': True, 'data': {'id': 'huddle-77', 'name': 'tech-brief'}}
         else:
@@ -185,6 +185,20 @@ else
   PASS=$((PASS + 1)); echo "  ✓ unknown channel name fails"
 fi
 assert_contains "unknown name points at list-channels" "$OUT" 'list-channels'
+
+# --- Test 7b: a Slack channel id is resolved to the bridged Crewly channel (CREW-958) ---
+echo "test 7b: --channel <Slack channel id>"
+: > "$STUB_LOG"
+OUT=$(run_skill --channel 'C0C46TTBNNP' --content "posting by slack id" 2>&1 </dev/null || true)
+LOG=$(cat "$STUB_LOG" 2>/dev/null || echo '{}')
+assert_contains "posts to the Crewly channel id, not the Slack id" "$LOG" '/api/chat/channels/huddle-77/messages'
+if OUT=$(run_skill --channel 'C0ZZZZZZZZZ' --content "x" 2>&1 </dev/null); then
+  FAIL=$((FAIL + 1)); echo "  ✗ expected non-zero exit for an unbridged Slack channel id"
+else
+  PASS=$((PASS + 1)); echo "  ✓ unbridged Slack channel id fails"
+fi
+assert_contains "refusal names the Slack id and the fix" "$OUT" 'is a Slack channel id and no Crewly channel is bridged'
+assert_contains "refusal points at list-channels" "$OUT" 'list-channels'
 
 # --- Test 8: --file is repeatable and sent with the project path ---
 echo "test 8: --file"
