@@ -411,6 +411,36 @@ describe('ProjectTicketWorkflowService', () => {
       expect(t.log.at(-1)).toContain('cancelled: stale — back to ready');
     });
 
+    describe('a cancelled item that names another item as its successor', () => {
+      const oldItem = (id: string, target: string, extra: Partial<WorkItem> = {}): WorkItem =>
+        ({ id, type: 'delegate', owner: 'team_lead', target, title: 'old', description: 'old', status: 'queued', createdAt: '', retryCount: 0, maxRetries: 2, ...extra }) as WorkItem;
+
+      it('does not move the ticket to the old claimer when the named item is not this ticket\'s work', async () => {
+        const s = await started();
+        // An older item of ANOTHER agent that has nothing to do with this ticket.
+        pool.items.set('old-1', oldItem('old-1', qa.session));
+        pool.set(s.workItem.id, { status: 'cancelled', cancelReason: 'duplicate', metadata: { ...pool.items.get(s.workItem.id)!.metadata, supersededBy: ['old-1'] } });
+        expect(await wf.syncTicket(project.path, s.ticket.id)).toBe('returned');
+        expect(await wf.get('p1', s.ticket.id)).toMatchObject({ status: 'ready', assignee: null, workItemId: null });
+      });
+
+      it('still follows a successor that is the same agent\'s item', async () => {
+        const s = await started();
+        pool.items.set('dup-1', oldItem('dup-1', dev.session));
+        pool.set(s.workItem.id, { status: 'cancelled', cancelReason: 'duplicate', metadata: { ...pool.items.get(s.workItem.id)!.metadata, supersededBy: ['dup-1'] } });
+        expect(await wf.syncTicket(project.path, s.ticket.id)).toBe('relinked');
+        expect((await wf.get('p1', s.ticket.id)).workItemId).toBe('dup-1');
+      });
+
+      it('still follows a successor that carries this ticket\'s link', async () => {
+        const s = await started();
+        pool.items.set('moved-1', oldItem('moved-1', qa.session, { metadata: { projectTicket: { projectPath: project.path, id: s.ticket.id } } }));
+        pool.set(s.workItem.id, { status: 'cancelled', cancelReason: 're-routed', metadata: { ...pool.items.get(s.workItem.id)!.metadata, supersededBy: ['moved-1'] } });
+        expect(await wf.syncTicket(project.path, s.ticket.id)).toBe('relinked');
+        expect(await wf.get('p1', s.ticket.id)).toMatchObject({ workItemId: 'moved-1', assignee: qa.session });
+      });
+    });
+
     it('cancelled with a "verified" note after done work → done, not back to ready (#1125)', async () => {
       const s = await started();
       pool.set(s.workItem.id, { status: 'cancelled', cancelReason: 'Verified: PR merged, all checks pass' });
