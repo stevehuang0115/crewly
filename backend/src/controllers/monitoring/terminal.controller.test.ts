@@ -43,6 +43,12 @@ jest.mock('../../services/session/index.js', () => ({
 				const { TuiInputGuardError } = jest.requireActual<typeof import('../../services/session/tui-input-guard.js')>('../../services/session/tui-input-guard.js');
 				throw new TuiInputGuardError('before-submit', { state: 'foreign', text: '按这个草稿回吧GUARD', lineCount: 1 });
 			}
+			if (message === 'NOPAINT') {
+				// Pasted into a box proved empty; the paste never rendered in time.
+				const { TuiInputGuardError } = jest.requireActual<typeof import('../../services/session/tui-input-guard.js')>('../../services/session/tui-input-guard.js');
+				backend.getSession(name).write(`\x1b[200~${message}\x1b[201~`);
+				throw new TuiInputGuardError('before-submit', { state: 'empty', text: '', lineCount: 0 });
+			}
 			const session = backend.getSession(name);
 			session.write(`\x1b[200~${message}\x1b[201~`);
 			await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -556,6 +562,23 @@ describe('TerminalController', () => {
 			jest.useRealTimers();
 			expect(mockRes.status).toHaveBeenCalledWith(409);
 			expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'input_not_ours' }));
+			expect(mockSession.write).not.toHaveBeenCalledWith('\r');
+		});
+
+		// CREW-1152 / CREW-842: a paste that did not render in time left the box
+		// reading empty; the sender got a 409 and resent by hand. Our paste is on
+		// record and goes out later, so the message is queued, not refused.
+		it('queues with 202, not 409, when the box is still empty after our paste (CREW-1152)', async () => {
+			mockReq = {
+				params: { sessionName: 'test-session' } as any,
+				body: { data: 'NOPAINT', mode: 'message' },
+			};
+			mockGetQueueSize.mockReturnValue(1);
+			await terminalController.writeToSession(mockReq as Request, mockRes as Response);
+			expect(mockEnqueue).toHaveBeenCalledWith('test-session', 'NOPAINT');
+			expect(mockRes.status).toHaveBeenCalledWith(202);
+			expect(mockRes.status).not.toHaveBeenCalledWith(409);
+			expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ queued: true, position: 1, queueSize: 1 }));
 			expect(mockSession.write).not.toHaveBeenCalledWith('\r');
 		});
 
@@ -2111,6 +2134,29 @@ describe('TerminalController', () => {
 				expect(mockEnqueue).toHaveBeenCalledWith('test-session', 'Hello agent');
 				expect(mockRes.status).toHaveBeenCalledWith(202);
 				expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ queued: true, spendCapped: true }));
+			});
+		});
+
+		describe('force delivery when the guard refuses (CREW-1152)', () => {
+			const force = async (message: string): Promise<void> => {
+				mockReq = { params: { sessionName: 'test-session' } as any, body: { message, force: true } };
+				await terminalController.deliverMessage.call(mockApiContext, mockReq as Request, mockRes as Response);
+			};
+
+			it('queues with 202 when the box is still empty after our paste', async () => {
+				const holdForBusyAgent = jest.fn<() => { position: number; queueSize: number }>().mockReturnValue({ position: 1, queueSize: 1 });
+				mockApiContext.agentRegistrationService.holdForBusyAgent = holdForBusyAgent;
+				await force('NOPAINT');
+				expect(holdForBusyAgent).toHaveBeenCalledWith('test-session', 'NOPAINT');
+				expect(mockRes.status).toHaveBeenCalledWith(202);
+				expect(mockRes.status).not.toHaveBeenCalledWith(409);
+				expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ queued: true }));
+			});
+
+			it('still refuses with 409 when the box holds text the harness did not write', async () => {
+				await force('GUARD');
+				expect(mockRes.status).toHaveBeenCalledWith(409);
+				expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'input_not_ours' }));
 			});
 		});
 
