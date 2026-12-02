@@ -34,6 +34,8 @@ import type { Envelope, LogRecord, Pin, SignedRevoke, SlotChange, TrustResult } 
 export interface KeysyncSettingsPort {
   getApiKeys(): Promise<ApiKeysSettings | undefined>;
   applyApiKeys(next: ApiKeysSettings): Promise<void>;
+  /** Write as a normal local edit (it syncs like any change). */
+  setApiKeysLocal(next: ApiKeysSettings): Promise<void>;
   onApiKeysChanged(listener: ApiKeysChangeListener): () => void;
 }
 
@@ -78,6 +80,20 @@ export interface KeysyncStatus {
   updatesMissing: boolean;
   replacedCount: number;
   lastUpdatedFrom?: { deviceName: string; at: string };
+  /** Machines (ids) whose approver was removed; the owner approves them again. */
+  approvedByRemoved: string[];
+  /** 'started-elsewhere': we asked to be first, Cloud has a circle that no trusted machine can speak for. */
+  circleHint: 'none' | 'started-elsewhere';
+}
+
+/** One value a join replaced: names and dates only, never the value. */
+export interface ReplacedView {
+  id: string;
+  provider: string;
+  scope: 'global' | 'runtime' | 'skill';
+  name?: string;
+  replacedAt: string;
+  expiresAt: string;
 }
 
 interface PersistedLog {
@@ -94,6 +110,7 @@ interface Meta {
   lastError?: string;
   updatesMissing?: boolean;
   lastUpdatedFrom?: { deviceName: string; at: string };
+  circleHint?: 'started-elsewhere';
 }
 
 const normalizeFingerprint = (s: string): string => s.replace(/[\s-]/g, '').toUpperCase();
@@ -240,12 +257,14 @@ export class KeysyncService {
         const hasCircle = existing.some((m) => m.machineId !== this.deps.machineId && (m.state === 'trusted' || m.certificate));
         const genesis = createGenesis(this.deps.accountId, this.signer, this.now().toISOString());
         let isGenesis = false;
+        let refusedGenesis = false;
         if (!hasCircle) {
           try {
             await this.deps.cloud.registerMachine(this.deps.machineId, { ...body, genesis: true });
             isGenesis = true;
           } catch (err) {
             if (!(err instanceof KeysyncCloudError && err.status === 409 && err.code === 'genesis_exists')) throw err;
+            refusedGenesis = true;
           }
         }
         if (isGenesis) {
@@ -259,6 +278,12 @@ export class KeysyncService {
           this.log.info('keysync: turned on as the first machine', { machineId: this.deps.machineId });
         } else {
           await this.deps.cloud.registerMachine(this.deps.machineId, body);
+          if (refusedGenesis) {
+            // Cloud has a circle. If no trusted machine is in it, nobody can approve us: say so.
+            const after = await this.deps.cloud.listMachines().catch(() => [] as CloudMachineRecord[]);
+            const someoneCanApprove = after.some((m) => m.machineId !== this.deps.machineId && m.state === 'trusted');
+            await this.saveMeta({ circleHint: someoneCanApprove ? undefined : 'started-elsewhere' });
+          }
           this.log.info('keysync: registered, waiting for approval', { machineId: this.deps.machineId });
         }
       } else {
@@ -673,9 +698,59 @@ export class KeysyncService {
     });
   }
 
+  /**
+   * The values a join replaced and that are still kept: provider, place and
+   * dates only, never the value.
+   *
+   * @returns The kept entries, oldest first
+   */
+  listReplaced(): Promise<ReplacedView[]> {
+    return this.serial(async () => {
+      await this.load();
+      const entries = await this.store.loadReplaced(this.now().getTime());
+      return entries.flatMap((e) => {
+        const p = parseSlot(e.slot);
+        if (!p) return [];
+        return [{
+          id: `${e.slot}@${e.replacedAt}`,
+          provider: p.provider,
+          scope: p.section === 'global' ? 'global' as const : p.section === 'runtimeOverrides' ? 'runtime' as const : 'skill' as const,
+          ...(p.name ? { name: p.name } : {}),
+          replacedAt: e.replacedAt,
+          expiresAt: new Date(Date.parse(e.replacedAt) + K.REPLACED_RETENTION_MS).toISOString(),
+        }];
+      });
+    });
+  }
+
+  /**
+   * Put replaced values back as normal local edits, so they sync to the other
+   * machines like any change. Entries are removed once restored.
+   *
+   * @param ids - Ids from {@link KeysyncService.listReplaced}
+   * @returns How many were restored
+   */
+  restoreReplaced(ids: string[]): Promise<number> {
+    return this.serial(async () => {
+      await this.load();
+      const wanted = new Set(ids);
+      const entries = (await this.store.loadReplaced(this.now().getTime())).filter((e) => wanted.has(`${e.slot}@${e.replacedAt}`));
+      if (entries.length === 0) return 0;
+      let next = (await this.deps.settings.getApiKeys()) ?? { global: {} };
+      for (const e of entries) {
+        next = applyChangeToApiKeys(next, { slot: e.slot, op: 'set', value: new SecretString(e.value), ...(e.source ? { source: e.source } : {}), counter: 0, by: this.deps.machineId });
+      }
+      await this.deps.settings.setApiKeysLocal(next);
+      const done = new Set(entries.map((e) => `${e.slot}@${e.replacedAt}`));
+      await this.store.filterReplaced((e) => !done.has(`${e.slot}@${e.replacedAt}`), this.now().getTime());
+      this.log.info('keysync: replaced values restored', { count: entries.length, slots: entries.map((e) => e.slot) });
+      return entries.length;
+    });
+  }
+
   private async buildStatus(): Promise<KeysyncStatus> {
     const replaced = this.keys ? (await this.store.loadReplaced(this.now().getTime())).length : 0;
-    if (!this.keys) return { state: 'off', machines: [], updatesMissing: false, replacedCount: 0 };
+    if (!this.keys) return { state: 'off', machines: [], updatesMissing: false, replacedCount: 0, approvedByRemoved: [], circleHint: 'none' };
     const t = this.trust;
     const state: KeysyncStatus['state'] =
       !this.pin ? 'waiting'
@@ -701,6 +776,8 @@ export class KeysyncService {
       ...(this.meta.lastError ? { lastError: this.meta.lastError } : {}),
       updatesMissing: !!this.meta.updatesMissing,
       replacedCount: replaced,
+      approvedByRemoved: this.cloudMachines.filter((m) => m.state === 'trusted' && m.machineId !== this.deps.machineId && !t?.trusted.has(m.machineId) && !t?.revoked.has(m.machineId)).map((m) => m.machineId),
+      circleHint: state === 'waiting' && this.meta.circleHint ? this.meta.circleHint : 'none',
       ...(this.meta.lastUpdatedFrom ? { lastUpdatedFrom: this.meta.lastUpdatedFrom } : {}),
     };
   }

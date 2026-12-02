@@ -37,7 +37,14 @@ vi.mock('../../services/settings.service', () => ({
   },
 }));
 
+vi.mock('./KeySyncCard', () => ({ KeySyncCard: () => <div data-testid="keysync-card-stub" /> }));
+
 describe('ApiKeysTab', () => {
+  it('mounts the Key sync card', () => {
+    render(<ApiKeysTab />);
+    expect(screen.getByTestId('keysync-card-stub')).toBeInTheDocument();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockUseSettings.mockReturnValue({

@@ -32,7 +32,7 @@ import { teamExportCommand, teamImportCommand, type TeamExportOptions, type Team
 import { loginCommand, statusCommand as cloudStatusCommand, logoutCommand, type LoginOptions } from './commands/cloud.js';
 import {
   keysyncApproveCommand, keysyncEnableCommand, keysyncLeaveCommand, keysyncRejectCommand,
-  keysyncRevokeCommand, keysyncStatusCommand, keysyncSyncCommand,
+  keysyncRestoreReplacedCommand, keysyncRevokeCommand, keysyncStatusCommand, keysyncSyncCommand,
 } from './commands/keysync.js';
 import { DEFAULT_WEB_PORT } from './constants.js';
 import { getLocalVersion, registerCliModuleDir } from './utils/version-check.js';
@@ -376,6 +376,12 @@ keysyncCmd
   .action(keysyncApproveCommand);
 keysyncCmd.command('reject <machineId>').description('Reject a waiting machine').action(keysyncRejectCommand);
 keysyncCmd.command('revoke <machineId>').description('Remove a machine from the circle (then rotate the provider keys)').action(keysyncRevokeCommand);
+keysyncCmd
+  .command('restore-replaced')
+  .description('List the local keys a join replaced (kept 7 days) and put chosen ones back')
+  .option('--list', 'Only list them')
+  .option('--yes', 'Do not ask for confirmation')
+  .action(keysyncRestoreReplacedCommand);
 keysyncCmd.command('leave').description('Turn key sync off on this machine (local keys stay)').action(keysyncLeaveCommand);
 
 // Error handling

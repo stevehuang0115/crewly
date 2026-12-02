@@ -11,7 +11,7 @@ jest.mock('axios', () => ({
 }));
 
 import {
-  keysyncApproveCommand, keysyncEnableCommand, keysyncLeaveCommand, keysyncRejectCommand, keysyncRevokeCommand, keysyncStatusCommand, printStatus,
+  keysyncApproveCommand, keysyncEnableCommand, keysyncLeaveCommand, keysyncRejectCommand, keysyncRestoreReplacedCommand, keysyncRevokeCommand, keysyncStatusCommand, printStatus,
   type KeysyncStatusData,
 } from './keysync.js';
 
@@ -41,7 +41,8 @@ describe('crewly keysync', () => {
     expect(mockGet.mock.calls[0][0]).toBe('http://localhost:3000/api/keysync/status');
     expect(text).toContain('AAAA-BBBB-CCCC-DDDD');
     expect(text).toContain('MacBook [pending]');
-    expect(text).toContain('crewly keysync approve B --fingerprint JJJJ-KKKK-LLLL-MMMM');
+    expect(text).toContain('crewly keysync approve B --fingerprint <the fingerprint shown on MacBook>');
+    expect(text).not.toContain('JJJJ-KKKK-LLLL-MMMM'); // the waiting machine's fingerprint is read on ITS screen, never printed here
     expect(text).toContain('updates are missing');
     expect(text).toContain('2 local key(s)');
     expect(text).toContain('send: 502');
@@ -84,6 +85,59 @@ describe('crewly keysync', () => {
     await keysyncEnableCommand();
     expect(out.join('\n')).toContain('crewly cloud login');
     expect(process.exitCode).toBe(1);
+  });
+
+  describe('restore-replaced', () => {
+    const items = [
+      { id: 'apiKeys.global.openai@t1', provider: 'openai', scope: 'global', replacedAt: '2026-12-02T14:05:00.000Z', expiresAt: '2026-12-09T14:05:00.000Z' },
+      { id: 'apiKeys.runtimeOverrides.codex.gemini@t1', provider: 'gemini', scope: 'runtime', name: 'codex', replacedAt: '2026-12-02T14:05:00.000Z', expiresAt: '2026-12-09T14:05:00.000Z' },
+    ];
+
+    it('--list prints provider, place and dates only and restores nothing', async () => {
+      mockGet.mockResolvedValue({ data: { success: true, data: items } });
+      await keysyncRestoreReplacedCommand({ list: true });
+      const text = out.join('\n');
+      expect(text).toContain('openai (global)');
+      expect(text).toContain('gemini (runtime codex)');
+      expect(text).toContain('2026-12-02 14:05');
+      expect(mockPost).not.toHaveBeenCalled();
+    });
+
+    it('asks which, confirms, then restores only the chosen ids', async () => {
+      mockGet.mockResolvedValue({ data: { success: true, data: items } });
+      mockPost.mockResolvedValue({ data: { success: true, data: { restored: 1 } } });
+      const answers = ['2', 'y'];
+      await keysyncRestoreReplacedCommand({}, async () => answers.shift() ?? '');
+      expect(mockPost.mock.calls[0][1]).toEqual({ ids: ['apiKeys.runtimeOverrides.codex.gemini@t1'] });
+      expect(out.join('\n')).toContain('Restored 1');
+    });
+
+    it('cancel (empty answer, or no at the confirmation) restores nothing; --yes skips the confirmation; bad numbers fail', async () => {
+      mockGet.mockResolvedValue({ data: { success: true, data: items } });
+      await keysyncRestoreReplacedCommand({}, async () => '');
+      const a = ['1', 'n'];
+      await keysyncRestoreReplacedCommand({}, async () => a.shift() ?? '');
+      expect(mockPost).not.toHaveBeenCalled();
+      await keysyncRestoreReplacedCommand({}, async () => '9');
+      expect(process.exitCode).toBe(1);
+      process.exitCode = undefined;
+      mockPost.mockResolvedValue({ data: { success: true, data: { restored: 2 } } });
+      await keysyncRestoreReplacedCommand({ yes: true }, async () => 'all');
+      expect(mockPost.mock.calls[0][1]).toEqual({ ids: items.map((i) => i.id) });
+    });
+
+    it('says so when nothing is kept', async () => {
+      mockGet.mockResolvedValue({ data: { success: true, data: [] } });
+      await keysyncRestoreReplacedCommand({ list: true });
+      expect(out.join('\n')).toContain('Nothing to restore');
+    });
+  });
+
+  it('tells the owner about a machine approved by a removed one and about another machine that already started sync', () => {
+    printStatus({ ...status, approvedByRemoved: ['B'], circleHint: 'started-elsewhere' });
+    const text = out.join('\n');
+    expect(text).toContain('MacBook was approved by a machine that was removed');
+    expect(text).toContain('Another machine already started key sync');
   });
 
   it('shows the changed-circle state loudly', () => {

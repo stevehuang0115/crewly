@@ -179,6 +179,17 @@ export class KeysyncKeyStore {
   }
 
   /**
+   * Forget replaced entries (after they were restored).
+   *
+   * @param keep - Predicate: true for entries to keep
+   * @param now - Current time (ms)
+   */
+  async filterReplaced(keep: (e: ReplacedEntry) => boolean, now = Date.now()): Promise<void> {
+    const kept = (await this.loadReplaced(now)).filter(keep);
+    await this.writeJson(K.FILES.REPLACED, kept);
+  }
+
+  /**
    * Check the directory and every file for a mode wider than 0700 / 0600 and
    * repair it. Sync must not run on a key file other users can read.
    *

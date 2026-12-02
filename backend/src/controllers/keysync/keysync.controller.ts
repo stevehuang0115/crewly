@@ -26,8 +26,8 @@ const MACHINE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
  * @param deps - Service lookup and flag writer
  * @returns One handler per endpoint
  */
-export function createKeysyncHandlers(deps: KeysyncControllerDeps): Record<'status' | 'enable' | 'sync' | 'approve' | 'reject' | 'revoke' | 'leave', RequestHandler> {
-  const run = (job: (svc: KeysyncService, req: Request) => Promise<unknown>, needsBody?: 'machine' | 'machine+fingerprint'): RequestHandler =>
+export function createKeysyncHandlers(deps: KeysyncControllerDeps): Record<'status' | 'enable' | 'sync' | 'approve' | 'reject' | 'revoke' | 'leave' | 'replaced' | 'restoreReplaced', RequestHandler> {
+  const run = (job: (svc: KeysyncService, req: Request) => Promise<unknown>, needsBody?: 'machine' | 'machine+fingerprint' | 'ids'): RequestHandler =>
     async (req: Request, res: Response) => {
       try {
         const svc = await deps.getService();
@@ -35,7 +35,13 @@ export function createKeysyncHandlers(deps: KeysyncControllerDeps): Record<'stat
           res.status(409).json({ success: false, error: 'Sign in to Crewly Cloud first (crewly cloud login).' });
           return;
         }
-        if (needsBody) {
+        if (needsBody === 'ids') {
+          const { ids } = (req.body ?? {}) as { ids?: unknown };
+          if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100 || !ids.every((i) => typeof i === 'string' && i.length <= 300)) {
+            res.status(400).json({ success: false, error: 'ids must be a list of replaced-entry ids' });
+            return;
+          }
+        } else if (needsBody) {
           const { machineId, fingerprint } = (req.body ?? {}) as { machineId?: unknown; fingerprint?: unknown };
           if (typeof machineId !== 'string' || !MACHINE_ID_RE.test(machineId)) {
             res.status(400).json({ success: false, error: 'machineId is required' });
@@ -68,6 +74,8 @@ export function createKeysyncHandlers(deps: KeysyncControllerDeps): Record<'stat
     approve: run((svc, req) => svc.approve(req.body.machineId, req.body.fingerprint), 'machine+fingerprint'),
     reject: run((svc, req) => svc.reject(req.body.machineId), 'machine'),
     revoke: run((svc, req) => svc.revoke(req.body.machineId), 'machine'),
+    replaced: run((svc) => svc.listReplaced()),
+    restoreReplaced: run(async (svc, req) => ({ restored: await svc.restoreReplaced(req.body.ids) }), 'ids'),
     leave: run(async (svc) => {
       await svc.leave();
       await deps.setEnabled(false);

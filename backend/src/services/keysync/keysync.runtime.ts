@@ -61,6 +61,7 @@ export async function getKeysyncService(): Promise<KeysyncService | null> {
     settings: {
       getApiKeys: async () => (await settings.getSettings()).apiKeys,
       applyApiKeys: async (next) => { await settings.applySyncedApiKeys(next); },
+      setApiKeysLocal: async (next) => { await settings.setApiKeysLocal(next); },
       onApiKeysChanged: (l) => settings.onApiKeysChanged(l),
     },
   });
