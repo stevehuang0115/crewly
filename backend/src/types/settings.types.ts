@@ -232,6 +232,15 @@ export interface ApiKeyConfig {
 }
 
 /**
+ * Key sync switch (CREW-1393). Off by default: a machine with no sync works
+ * exactly as before.
+ */
+export interface KeySyncSettings {
+  /** True once the owner turned key sync on for this machine */
+  enabled: boolean;
+}
+
+/**
  * API Keys settings with global keys and per-level overrides
  *
  * Override resolution order: skill → runtime → global → env var fallback
@@ -293,6 +302,9 @@ export interface CrewlySettings {
   /** API key management settings */
   apiKeys?: ApiKeysSettings;
 
+  /** Settings API key sync across machines (CREW-1393); off unless the owner turned it on */
+  keySync?: KeySyncSettings;
+
 }
 
 /**
@@ -310,6 +322,9 @@ export interface UpdateSettingsInput {
 
   /** Partial API keys settings */
   apiKeys?: Partial<ApiKeysSettings>;
+
+  /** Partial key sync settings */
+  keySync?: Partial<KeySyncSettings>;
 
 }
 
@@ -434,6 +449,7 @@ export function getDefaultSettings(): CrewlySettings {
       runtimeOverrides: {},
       skillOverrides: {},
     },
+    keySync: { enabled: false },
   };
 }
 
@@ -596,6 +612,9 @@ export function mergeSettings(
           skillOverrides: { ...existingApiKeys.skillOverrides, ...updatedApiKeys.skillOverrides },
         }
       : existingApiKeys,
+    ...(existing.keySync || updates.keySync
+      ? { keySync: { enabled: false, ...existing.keySync, ...updates.keySync } }
+      : {}),
   };
 }
 
@@ -616,6 +635,9 @@ export function hasSettingsUpdates(settings: UpdateSettingsInput): boolean {
     return true;
   }
   if (settings.apiKeys && Object.keys(settings.apiKeys).length > 0) {
+    return true;
+  }
+  if (settings.keySync && Object.keys(settings.keySync).length > 0) {
     return true;
   }
   return false;

@@ -11282,9 +11282,27 @@ export const KEYSYNC_CONSTANTS = {
     SLOTS: 'slots.json',
     REPLACED: 'replaced.json',
     STATE: 'state.json',
+    OUTBOX: 'outbox.json',
+    LOG: 'log.json',
   },
   /** Local values overwritten at join are kept this long. */
   REPLACED_RETENTION_MS: 7 * 24 * 60 * 60 * 1000,
+  /** Poll interval for pending envelopes and machine records. */
+  POLL_INTERVAL_MS: 60_000,
+  /** Cloud keeps undelivered envelopes this long; a machine offline longer asks for a snapshot. */
+  RETENTION_MS: 30 * 24 * 60 * 60 * 1000,
+  /** Re-read envelopes from this long before the last cursor (two Cloud nodes' clocks differ). */
+  CURSOR_OVERLAP_MS: 5_000,
+  /** Most envelopes per upload call and per fetch. */
+  MAX_ENVELOPES_PER_CALL: 50,
+  /** Request timeout to Cloud. */
+  HTTP_TIMEOUT_MS: 15_000,
+  ENDPOINTS: {
+    MACHINES: '/api/cloud/keysync/machines',
+    ENVELOPES: '/api/cloud/keysync/envelopes',
+    ACK: '/api/cloud/keysync/envelopes/ack',
+    ALL: '/api/cloud/keysync',
+  },
   /** The settings slot-name root. */
   SLOT_ROOT: 'apiKeys',
 } as const;

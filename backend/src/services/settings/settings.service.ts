@@ -18,6 +18,7 @@ import {
   mergeSettings,
   AIRuntime,
   ApiKeyProvider,
+  ApiKeysSettings,
   ApiKeyResolutionContext,
   resolveApiKey,
 } from '../../types/settings.types.js';
@@ -30,6 +31,16 @@ import {
 // ============================================================================
 // Custom Error Classes
 // ============================================================================
+
+/** File mode of settings.json: it holds provider API keys. */
+const SETTINGS_FILE_MODE = 0o600;
+
+/** Listener for changes of the `apiKeys` section; `source` is `'sync'` for writes made by key sync. */
+export type ApiKeysChangeListener = (
+  before: ApiKeysSettings | undefined,
+  after: ApiKeysSettings | undefined,
+  source: 'local' | 'sync',
+) => void;
 
 /**
  * Error thrown when settings validation fails
@@ -85,6 +96,7 @@ export class SettingsService {
   private readonly settingsFile: string;
   private settingsCache: CrewlySettings | null = null;
   private readonly changeListeners = new Set<(settings: CrewlySettings) => void>();
+  private readonly apiKeyListeners = new Set<ApiKeysChangeListener>();
 
   /**
    * Create a new SettingsService instance
@@ -132,6 +144,38 @@ export class SettingsService {
     return () => {
       this.changeListeners.delete(listener);
     };
+  }
+
+  /**
+   * Subscribe to changes of the `apiKeys` section (key sync, CREW-1393).
+   * Called after the file is written, once per save that changed the section,
+   * with a `source` of `'sync'` for writes made by key sync itself so the
+   * subscriber does not send them back. Listener errors are swallowed.
+   *
+   * @param listener - Called with the section before and after
+   * @returns Unsubscribe function
+   */
+  onApiKeysChanged(listener: ApiKeysChangeListener): () => void {
+    this.apiKeyListeners.add(listener);
+    return () => {
+      this.apiKeyListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Write an `apiKeys` section that arrived through key sync. Same save path
+   * as every other write, but listeners see `source: 'sync'`.
+   *
+   * @param apiKeys - The complete new section
+   * @returns The saved settings
+   */
+  async applySyncedApiKeys(apiKeys: ApiKeysSettings): Promise<CrewlySettings> {
+    const current = await this.getSettings();
+    const next: CrewlySettings = { ...current, apiKeys };
+    await this.saveSettings(next, 'sync');
+    this.settingsCache = next;
+    this.notifyChanged(next);
+    return next;
   }
 
   private notifyChanged(settings: CrewlySettings): void {
@@ -404,9 +448,20 @@ export class SettingsService {
    *
    * @param settings - Settings to save
    */
-  private async saveSettings(settings: CrewlySettings): Promise<void> {
+  private async saveSettings(settings: CrewlySettings, source: 'local' | 'sync' = 'local'): Promise<void> {
+    const before = this.apiKeyListeners.size > 0 ? (await this.getSettings()).apiKeys : undefined;
     await fs.mkdir(this.settingsDir, { recursive: true });
-    await atomicWriteJson(this.settingsFile, settings);
+    // 0600: the file holds provider API keys (and, with key sync, keys from other machines)
+    await atomicWriteJson(this.settingsFile, settings, { mode: SETTINGS_FILE_MODE });
+    if (this.apiKeyListeners.size > 0 && JSON.stringify(before ?? null) !== JSON.stringify(settings.apiKeys ?? null)) {
+      for (const listener of this.apiKeyListeners) {
+        try {
+          listener(before, settings.apiKeys, source);
+        } catch {
+          // A subscriber must never break a settings save
+        }
+      }
+    }
   }
 }
 

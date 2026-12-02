@@ -565,6 +565,14 @@ describe('Settings Types', () => {
   });
 
   describe('mergeSettings', () => {
+    it('keySync is off by default, survives a merge, and an update turns it on (CREW-1393)', () => {
+      const d = getDefaultSettings();
+      expect(d.keySync).toEqual({ enabled: false });
+      expect(mergeSettings(d, { general: { keepAwakeOnPower: false } }).keySync).toEqual({ enabled: false });
+      expect(mergeSettings(d, { keySync: { enabled: true } }).keySync).toEqual({ enabled: true });
+      expect(hasSettingsUpdates({ keySync: { enabled: true } })).toBe(true);
+    });
+
     it('should merge partial updates into existing settings', () => {
       const existing = getDefaultSettings();
       const update: UpdateSettingsInput = {

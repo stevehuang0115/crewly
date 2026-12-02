@@ -36,6 +36,56 @@ describe('SettingsService', () => {
     resetSettingsService();
   });
 
+  describe('settings.json mode and apiKeys listener (CREW-1393)', () => {
+    it('writes settings.json as 0600 whatever the umask, and narrows an existing wider file', async () => {
+      const file = path.join(testDir, 'settings.json');
+      await fs.writeFile(file, '{}', { mode: 0o644 });
+      await fs.chmod(file, 0o644);
+      const old = process.umask(0o000);
+      try {
+        await service.updateSettings({ general: { keepAwakeOnPower: false } });
+      } finally {
+        process.umask(old);
+      }
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+    });
+
+    it('tells apiKeys listeners about local changes only when the section changed', async () => {
+      const seen: Array<[unknown, unknown, string]> = [];
+      service.onApiKeysChanged((b, a, src) => seen.push([b, a, src]));
+      await service.updateSettings({ general: { keepAwakeOnPower: false } });
+      expect(seen).toHaveLength(0);
+      await service.updateSettings({ apiKeys: { global: { openai: 'PLACEHOLDER-1' } } });
+      expect(seen).toHaveLength(1);
+      expect(seen[0][2]).toBe('local');
+      expect((seen[0][1] as { global: { openai: string } }).global.openai).toBe('PLACEHOLDER-1');
+    });
+
+    it('marks writes made by key sync with source sync, and the listener can unsubscribe', async () => {
+      const sources: string[] = [];
+      const off = service.onApiKeysChanged((_b, _a, src) => sources.push(src));
+      await service.applySyncedApiKeys({ global: { gemini: 'PLACEHOLDER-2' } });
+      expect(sources).toEqual(['sync']);
+      expect((await service.getSettings()).apiKeys?.global.gemini).toBe('PLACEHOLDER-2');
+      off();
+      await service.updateSettings({ apiKeys: { global: { gemini: 'PLACEHOLDER-3' } } });
+      expect(sources).toEqual(['sync']);
+    });
+
+    it('a throwing listener does not break the save', async () => {
+      service.onApiKeysChanged(() => { throw new Error('boom'); });
+      await expect(service.updateSettings({ apiKeys: { global: { openai: 'PLACEHOLDER' } } })).resolves.toBeDefined();
+    });
+
+    it('reset and section reset tell listeners the keys went away', async () => {
+      await service.updateSettings({ apiKeys: { global: { openai: 'PLACEHOLDER' } } });
+      const seen: Array<unknown> = [];
+      service.onApiKeysChanged((_b, a) => seen.push(a));
+      await service.resetSection('apiKeys');
+      expect(seen).toHaveLength(1);
+    });
+  });
+
   describe('onChange', () => {
     it('notifies subscribers after update, survives a throwing listener, and unsubscribes', async () => {
       const seen: Array<boolean | undefined> = [];
