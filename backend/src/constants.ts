@@ -11287,6 +11287,9 @@ export const KEYSYNC_CONSTANTS = {
   },
   /** Local values overwritten at join are kept this long. */
   REPLACED_RETENTION_MS: 7 * 24 * 60 * 60 * 1000,
+  /** At start-up, how often and how long to wait for the Cloud connection before giving up. */
+  START_ATTEMPTS: 10,
+  START_RETRY_MS: 30_000,
   /** Poll interval for pending envelopes and machine records. */
   POLL_INTERVAL_MS: 60_000,
   /** Cloud keeps undelivered envelopes this long; a machine offline longer asks for a snapshot. */

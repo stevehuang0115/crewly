@@ -63,6 +63,7 @@ import {
 	TEAM_LEAD_CONSTANTS,
 } from './constants.js';
 import { getSettingsService } from './services/settings/index.js';
+import { startKeysyncIfEnabled } from './services/keysync/keysync.runtime.js';
 import { MemoryService } from './services/memory/memory.service.js';
 import { getImprovementStartupService } from './services/orchestrator/improvement-startup.service.js';
 import { dedicatedDecisionFor } from './services/people/dedicated-agent.js';
@@ -5018,6 +5019,7 @@ void (async () => {
 			// specs/unified-conversations-cloud-store.md §B). On by default for a
 			// signed-in machine; CREWLY_CONVERSATION_SYNC=0 turns it off.
 			void this.startConversationCloudSync();
+			void startKeysyncIfEnabled();
 
 			// "Waiting on you" (§F): tickets in 待验收 go to Crewly Cloud as text
 			// snapshots, so the portal lists them for every machine.

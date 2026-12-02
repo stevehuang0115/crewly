@@ -30,6 +30,10 @@ import { ticketsCommand, type TicketsOptions } from './commands/tickets.js';
 import { teamMoveCommand, teamMovesCommand, teamMachinesCommand, teamMoveRollbackCommand, type TeamMoveOptions } from './commands/team-move.js';
 import { teamExportCommand, teamImportCommand, type TeamExportOptions, type TeamImportOptions } from './commands/team-export.js';
 import { loginCommand, statusCommand as cloudStatusCommand, logoutCommand, type LoginOptions } from './commands/cloud.js';
+import {
+  keysyncApproveCommand, keysyncEnableCommand, keysyncLeaveCommand, keysyncRejectCommand,
+  keysyncRevokeCommand, keysyncStatusCommand, keysyncSyncCommand,
+} from './commands/keysync.js';
 import { DEFAULT_WEB_PORT } from './constants.js';
 import { getLocalVersion, registerCliModuleDir } from './utils/version-check.js';
 import { setCliModuleDir } from './utils/package-root.js';
@@ -357,6 +361,22 @@ cloudCmd
   .command('logout')
   .description('Disconnect from CrewlyAI Cloud')
   .action(logoutCommand);
+
+const keysyncCmd = program
+  .command('keysync')
+  .description('Sync Settings API keys across your machines, end-to-end encrypted (needs `crewly cloud login`)');
+
+keysyncCmd.command('status').description('Show key sync state, fingerprints and machines').action(keysyncStatusCommand);
+keysyncCmd.command('enable').description('Turn key sync on for this machine').action(keysyncEnableCommand);
+keysyncCmd.command('sync').description('Check for changes now').action(keysyncSyncCommand);
+keysyncCmd
+  .command('approve <machineId>')
+  .description('Approve a waiting machine after comparing its fingerprint on both screens')
+  .requiredOption('--fingerprint <fingerprint>', 'The fingerprint shown on the other machine (XXXX-XXXX-XXXX-XXXX)')
+  .action(keysyncApproveCommand);
+keysyncCmd.command('reject <machineId>').description('Reject a waiting machine').action(keysyncRejectCommand);
+keysyncCmd.command('revoke <machineId>').description('Remove a machine from the circle (then rotate the provider keys)').action(keysyncRevokeCommand);
+keysyncCmd.command('leave').description('Turn key sync off on this machine (local keys stay)').action(keysyncLeaveCommand);
 
 // Error handling
 program.exitOverride();
