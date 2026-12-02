@@ -25,6 +25,7 @@ import { LoadingSpinner } from '@crewly/ui/LoadingSpinner';
 import { CollapsibleSection } from '@crewly/ui';
 import { Toggle } from '@crewly/ui/Toggle';
 import { FormInput } from '@crewly/ui/Form';
+import { KeySyncCard } from './KeySyncCard';
 
 /**
  * Display name for each provider
@@ -265,6 +266,8 @@ export const ApiKeysTab: React.FC = () => {
           {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : 'Save changes'}
         </Button>
       </div>
+
+      <KeySyncCard providersWithKeys={API_KEY_PROVIDERS.filter((p) => !!localApiKeys.global?.[p])} />
 
       {saveStatus === 'error' && saveError && (
         <Alert variant="error">{saveError}</Alert>

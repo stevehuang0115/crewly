@@ -72,6 +72,14 @@ describe('SettingsService', () => {
       expect(sources).toEqual(['sync']);
     });
 
+    it('setApiKeysLocal writes as a normal local edit (listeners see source local)', async () => {
+      const sources: string[] = [];
+      service.onApiKeysChanged((_b, _a, src) => sources.push(src));
+      await service.setApiKeysLocal({ global: { openai: 'PLACEHOLDER-4' } });
+      expect(sources).toEqual(['local']);
+      expect((await service.getSettings()).apiKeys?.global.openai).toBe('PLACEHOLDER-4');
+    });
+
     it('a throwing listener does not break the save', async () => {
       service.onApiKeysChanged(() => { throw new Error('boom'); });
       await expect(service.updateSettings({ apiKeys: { global: { openai: 'PLACEHOLDER' } } })).resolves.toBeDefined();

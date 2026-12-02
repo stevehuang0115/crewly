@@ -8,6 +8,8 @@
  * - POST /reject   — `{ machineId }`
  * - POST /revoke   — `{ machineId }`
  * - POST /leave    — turn it off on this machine
+ * - GET  /replaced — values a join replaced (provider and dates only)
+ * - POST /restore-replaced — `{ ids }`: put them back as normal edits
  *
  * @module controllers/keysync/keysync.routes
  */
@@ -36,5 +38,7 @@ export function createKeysyncRouter(deps?: KeysyncControllerDeps): Router {
   router.post('/reject', h.reject);
   router.post('/revoke', h.revoke);
   router.post('/leave', h.leave);
+  router.get('/replaced', h.replaced);
+  router.post('/restore-replaced', h.restoreReplaced);
   return router;
 }

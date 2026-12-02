@@ -178,6 +178,23 @@ export class SettingsService {
     return next;
   }
 
+  /**
+   * Write an `apiKeys` section as a normal local edit (listeners see
+   * `source: 'local'`, so key sync sends it like any other change). Used when
+   * the owner restores a value a join replaced.
+   *
+   * @param apiKeys - The complete new section
+   * @returns The saved settings
+   */
+  async setApiKeysLocal(apiKeys: ApiKeysSettings): Promise<CrewlySettings> {
+    const current = await this.getSettings();
+    const next: CrewlySettings = { ...current, apiKeys };
+    await this.saveSettings(next, 'local');
+    this.settingsCache = next;
+    this.notifyChanged(next);
+    return next;
+  }
+
   private notifyChanged(settings: CrewlySettings): void {
     for (const listener of this.changeListeners) {
       try {

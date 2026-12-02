@@ -41,6 +41,7 @@ async function machine(rig: Rig, id: string, name = id, initial?: Record<string,
     settings: {
       getApiKeys: async () => (await settings.getSettings()).apiKeys,
       applyApiKeys: async (n) => { await settings.applySyncedApiKeys(n); },
+      setApiKeysLocal: async (n) => { await settings.setApiKeysLocal(n); },
       onApiKeysChanged: (l) => settings.onApiKeysChanged(l),
     },
   });
@@ -154,6 +155,62 @@ describe('KeysyncService (three in-process machines against a fake Cloud)', () =
     expect((await fs.stat(path.join(B.home, 'keysync', ACCT, 'replaced.json'))).mode & 0o777).toBe(0o600);
     await A.svc.sync();
     expect(await keyOf(A, 'anthropic')).toBe(VALUE('b-only'));
+  });
+
+  it('replaced values: listed by provider and date only (never the value), restored as a normal edit that syncs, then gone from the list', async () => {
+    const A = await machine(rig, 'A', 'Mac mini', { openai: VALUE('a1') });
+    const B = await machine(rig, 'B', 'MacBook', { openai: VALUE('b-old') });
+    await A.svc.enable(); await B.svc.enable(); await A.svc.sync();
+    await A.svc.approve('B', fp(rig, 'B'));
+    await B.svc.sync();
+    const listed = await B.svc.listReplaced();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ provider: 'openai', scope: 'global' });
+    expect(JSON.stringify(listed)).not.toContain(VALUE('b-old'));
+    expect(Date.parse(listed[0].expiresAt) - Date.parse(listed[0].replacedAt)).toBe(7 * 24 * 3600_000);
+    expect(await B.svc.restoreReplaced(['nope@x'])).toBe(0);
+    expect(await B.svc.restoreReplaced([listed[0].id])).toBe(1);
+    expect(await keyOf(B, 'openai')).toBe(VALUE('b-old'));
+    expect(await B.svc.listReplaced()).toHaveLength(0);
+    expect((await B.svc.status()).replacedCount).toBe(0);
+    await B.svc.sync(); await A.svc.sync();
+    expect(await keyOf(A, 'openai')).toBe(VALUE('b-old')); // restored value is a normal edit: the other machine gets it
+    rig.clock.t += 8 * 24 * 3600_000;
+    expect(await B.svc.listReplaced()).toHaveLength(0);
+  });
+
+  it('an entry past 7 days is neither listed nor restorable', async () => {
+    const A = await machine(rig, 'A', 'Mac mini', { openai: VALUE('a1') });
+    const B = await machine(rig, 'B', 'MacBook', { openai: VALUE('b-old') });
+    await A.svc.enable(); await B.svc.enable(); await A.svc.sync();
+    await A.svc.approve('B', fp(rig, 'B'));
+    await B.svc.sync();
+    const [entry] = await B.svc.listReplaced();
+    rig.clock.t += 8 * 24 * 3600_000;
+    expect(await B.svc.restoreReplaced([entry.id])).toBe(0);
+    expect(await keyOf(B, 'openai')).toBe(VALUE('a1'));
+  });
+
+  it('a machine Cloud calls trusted but this machine does not (approver removed before it was seen) is listed in approvedByRemoved, not approvable (Cloud: not_pending)', async () => {
+    const { A } = await pair(rig);
+    const C = await machine(rig, 'C', 'iMac');
+    await C.svc.enable();
+    rig.cloud.machines.set('C', { ...rig.cloud.machines.get('C')!, state: 'trusted' });
+    const before = await A.svc.sync();
+    expect(before.approvedByRemoved).toEqual(['C']);
+    expect(before.machines.find((m) => m.machineId === 'C')?.state).toBe('pending');
+    await expect(A.svc.approve('C', fp(rig, 'C'))).rejects.toThrow(/no such pending machine/);
+    await A.svc.revoke('C'); // the owner's way out: remove it, it turns key sync on again
+    expect((await A.svc.status()).approvedByRemoved).toEqual([]);
+  });
+
+  it('a machine told "genesis exists" while no trusted machine is there says another machine already started sync', async () => {
+    rig.cloud.machines.set('P', { machineId: 'P', deviceName: 'Mac P', signPub: 's', boxPub: 'b', keyId: 'k', state: 'pending', createdAt: '2026-01-01T00:00:01.000Z' });
+    const Q = await machine(rig, 'Q', 'Mac Q');
+    await Q.svc.enable();
+    const status = await Q.svc.status();
+    expect(status.state).toBe('waiting');
+    expect(status.circleHint).toBe('started-elsewhere');
   });
 
   it('Cloud stores no plaintext value and no slot name from a full flow', async () => {

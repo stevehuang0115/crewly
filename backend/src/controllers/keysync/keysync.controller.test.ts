@@ -7,7 +7,7 @@ import { createKeysyncRouter } from './keysync.routes.js';
 const status = { state: 'active', machines: [], updatesMissing: false, replacedCount: 0 };
 const svc = {
   status: jest.fn(async () => status), enable: jest.fn(async () => status), sync: jest.fn(async () => status),
-  approve: jest.fn(async () => status), reject: jest.fn(async () => status), revoke: jest.fn(async () => status), leave: jest.fn(async () => undefined),
+  approve: jest.fn(async () => status), listReplaced: jest.fn(async () => [{ id: 'a@t', provider: 'openai', scope: 'global', replacedAt: 't', expiresAt: 'u' }]), restoreReplaced: jest.fn(async () => 1), reject: jest.fn(async () => status), revoke: jest.fn(async () => status), leave: jest.fn(async () => undefined),
 };
 const setEnabled = jest.fn(async () => undefined);
 let current: unknown = svc;
@@ -55,6 +55,20 @@ describe('keysync routes', () => {
     await request(app()).post('/api/keysync/reject').send({}).expect(400);
     await request(app()).post('/api/keysync/revoke').send({ machineId: 'B' }).expect(200);
     expect(svc.revoke).toHaveBeenCalledWith('B');
+  });
+
+  it('lists replaced values (no values) and restores by id; ids are validated', async () => {
+    const list = await request(app()).get('/api/keysync/replaced');
+    expect(list.status).toBe(200);
+    expect(list.body.data).toEqual([{ id: 'a@t', provider: 'openai', scope: 'global', replacedAt: 't', expiresAt: 'u' }]);
+    await request(app()).post('/api/keysync/restore-replaced').send({}).expect(400);
+    await request(app()).post('/api/keysync/restore-replaced').send({ ids: [] }).expect(400);
+    await request(app()).post('/api/keysync/restore-replaced').send({ ids: [5] }).expect(400);
+    expect(svc.restoreReplaced).not.toHaveBeenCalled();
+    const ok = await request(app()).post('/api/keysync/restore-replaced').send({ ids: ['a@t'] });
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toEqual({ restored: 1 });
+    expect(svc.restoreReplaced).toHaveBeenCalledWith(['a@t']);
   });
 
   it('a Cloud refusal is a 502 with the status and code, a keysync rule is a 400', async () => {
