@@ -687,9 +687,15 @@ export abstract class RuntimeAgentService {
 
 				// Check if any ready pattern is found in the output
 				const hasReadySignal = readyPatterns.some((pattern) => output.includes(pattern));
+				// A resumed conversation fills the pane with its old transcript and
+				// pushes the start-up banner (the usual ready text) off screen, while
+				// the runtime already sits at its input prompt (CREW-1391). The
+				// stricter prompt check covers that case; it never says ready for a
+				// booting, working or sign-in screen.
+				const atInputPrompt = !hasReadySignal && this.isReadyForInput(output);
 
-				if (hasReadySignal) {
-					const detectedPattern = readyPatterns.find((p) => output.includes(p));
+				if (hasReadySignal || atInputPrompt) {
+					const detectedPattern = atInputPrompt ? 'input-prompt' : readyPatterns.find((p) => output.includes(p));
 					this.logger.info('Runtime ready pattern detected', {
 						sessionName,
 						runtimeType: this.getRuntimeType(),
