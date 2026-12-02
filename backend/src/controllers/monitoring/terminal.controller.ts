@@ -885,6 +885,10 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 				await createSessionCommandHelper(backend).sendMessage(sessionName, withFyiBlock(dataStr, fyis.map((f) => f.data)));
 				typed = true;
 			} catch (guardErr) {
+				if (guardErr instanceof TuiInputGuardError && isPasteStillRendering(guardErr)) {
+					queuePasteHeldMessage(res, sessionName, dataStr, registration, 'pending-paste');
+					return;
+				}
 				if (guardErr instanceof TuiInputGuardError) {
 					res.status(409).json({
 						success: false,
@@ -1334,6 +1338,23 @@ function mapKeyToSequence(key: string): string {
  * Response: { success: true, verified: true }
  */
 /**
+ * Whether a guard refusal only means "our paste has not shown up yet".
+ *
+ * The refusal that names an EMPTY box at the submit step is not foreign text:
+ * the harness pasted into a box it had proved empty, and the paste did not
+ * render within the wait (a busy or slow runtime). The paste is on record, so
+ * the next delivery or the watcher submits it when it appears. A hard 409
+ * there made the sender resend by hand (CREW-1152, CREW-842). Text we cannot
+ * attribute (`foreign`, `unknown`) still refuses with 409.
+ *
+ * @param err - The guard refusal
+ * @returns True when the message should be queued, not refused
+ */
+function isPasteStillRendering(err: TuiInputGuardError): boolean {
+	return err.stage === 'before-submit' && err.reading.state === 'empty';
+}
+
+/**
  * Queue a message whose guarded write was held because an earlier paste of
  * ours is still settling in the recipient's input box (`TuiPasteHoldError`).
  *
@@ -1591,6 +1612,10 @@ export async function deliverMessage(this: ApiContext, req: Request, res: Respon
 			try {
 				await createSessionCommandHelper(backend).sendMessage(sessionName, message);
 			} catch (guardErr) {
+				if (guardErr instanceof TuiInputGuardError && isPasteStillRendering(guardErr)) {
+					queuePasteHeldMessage(res, sessionName, message, this?.agentRegistrationService, 'pending-paste');
+					return;
+				}
 				if (guardErr instanceof TuiInputGuardError) {
 					res.status(409).json({
 						success: false,
