@@ -112,6 +112,21 @@ describe('agent-status hook (report.sh)', () => {
 		expect(r.stdout + r.stderr).toBe('');
 	});
 
+	it('a PostToolUseFailure sends the tool name and tool-use id only, never the input or the error text', async () => {
+		const r = await runHook({
+			hook_event_name: 'PostToolUseFailure',
+			tool_name: 'Bash',
+			tool_use_id: 'toolu_9',
+			tool_input: { command: `curl -H "x-api-key: ${SECRET}"` },
+			error: `failed with ${SECRET}`,
+		});
+		expect(r.status).toBe(0);
+		expect(received).toHaveLength(1);
+		expect(JSON.parse(received[0].body)).toEqual({ event: 'PostToolUseFailure', toolUseId: 'toolu_9', toolName: 'Bash' });
+		expect(received[0].body).not.toContain(SECRET);
+		expect(r.stdout + r.stderr).toBe('');
+	});
+
 	it('drops a field that is not a plain identifier instead of sending it', async () => {
 		await runHook({ hook_event_name: 'Notification', notification_type: `x","leak":"${SECRET}` });
 		expect(received).toHaveLength(1);
