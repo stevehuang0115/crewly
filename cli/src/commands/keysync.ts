@@ -20,7 +20,23 @@ import chalk from 'chalk';
 import axios from 'axios';
 import { DEFAULT_WEB_PORT } from '../constants.js';
 
-const BACKEND_URL = `http://localhost:${DEFAULT_WEB_PORT}`;
+/**
+ * The local backend's URL: `WEB_PORT` (the setting every other crewly command
+ * uses) or the default port. A `WEB_PORT` that is set but not a valid port is an
+ * error, never a silent fall back to the default: that would send an isolated
+ * home's command to a different, live backend.
+ *
+ * @param env - Environment (tests inject one)
+ * @returns `http://localhost:<port>`
+ * @throws Error when `WEB_PORT` is set to something that is not a port number
+ */
+export function backendUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.WEB_PORT;
+  if (raw === undefined || raw === '') return `http://localhost:${DEFAULT_WEB_PORT}`;
+  const port = Number(raw);
+  if (!/^\d+$/.test(raw) || port < 1 || port > 65535) throw new Error(`WEB_PORT is "${raw}", which is not a port number (1-65535). Unset it to use the default port ${DEFAULT_WEB_PORT}.`);
+  return `http://localhost:${port}`;
+}
 const KEYSYNC_API = '/api/keysync';
 const API_TIMEOUT_MS = 30_000;
 
@@ -69,7 +85,7 @@ const STATE_TEXT: Record<KeysyncStatusData['state'], string> = {
 
 async function call<T = KeysyncStatusData>(method: 'get' | 'post', path: string, body?: unknown): Promise<T | undefined> {
   try {
-    const url = `${BACKEND_URL}${KEYSYNC_API}${path}`;
+    const url = `${backendUrl()}${KEYSYNC_API}${path}`;
     const res = method === 'get'
       ? await axios.get(url, { timeout: API_TIMEOUT_MS })
       : await axios.post(url, body ?? {}, { timeout: API_TIMEOUT_MS });
