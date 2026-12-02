@@ -151,6 +151,19 @@ describe('CodexRuntimeService', () => {
 			await expect(service.waitForRuntimeReady('test-session', 1000, 10)).resolves.toBe(true);
 		});
 
+		it('is not ready while the update prompt is still showing (the answer has not landed)', async () => {
+			mockSessionHelper.capturePane.mockReturnValue([
+				'  Update available! 0.50.0 -> 0.51.0',
+				'',
+				'› 1. Update now',
+				'  2. Skip',
+				'  3. Skip until next version',
+				'',
+				'  Press enter to continue',
+			].join('\n'));
+			await expect(service.waitForRuntimeReady('test-session', 60, 10)).resolves.toBe(false);
+		});
+
 		it('is not ready on a sign-in screen that also paints the prompt glyph', async () => {
 			mockSessionHelper.capturePane.mockReturnValue(['  Sign in with ChatGPT to use Codex', '', '› Ask Codex to do anything', '', '  ? for shortcuts'].join('\n'));
 			await expect(service.waitForRuntimeReady('test-session', 60, 10)).resolves.toBe(false);
