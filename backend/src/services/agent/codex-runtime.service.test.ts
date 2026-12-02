@@ -129,6 +129,39 @@ describe('CodexRuntimeService', () => {
 		});
 	});
 
+	// CREW-1391: Nova's restore resumed an old conversation. The pane held its
+	// transcript and the idle prompt, with no start-up banner on screen, so no
+	// banner ready pattern matched for 60 s and init failed.
+	describe('waitForRuntimeReady on a resumed conversation (CREW-1391)', () => {
+		const RESUMED_SCREEN = [
+			'• Replied to the owner. On the day the January dates are out I will update and check',
+			'  the 19 links with tracking parameters, then hand over the distribution pack.',
+			' ',
+			'  Worked for 8s • 3:13 PM',
+			' ',
+			' ',
+			'› Ask Codex to do anything',
+			' ',
+			'  GPT-6.2-Sol default · ~/projects/ce-core · Read Crewly init prompt',
+			'  ← for agents · ? for shortcuts                                        ⚠ 1 warning · f2 to view',
+		].join('\n');
+
+		it('is ready at the input prompt although no start-up banner is on screen', async () => {
+			mockSessionHelper.capturePane.mockReturnValue(RESUMED_SCREEN);
+			await expect(service.waitForRuntimeReady('test-session', 1000, 10)).resolves.toBe(true);
+		});
+
+		it('is not ready on a sign-in screen that also paints the prompt glyph', async () => {
+			mockSessionHelper.capturePane.mockReturnValue(['  Sign in with ChatGPT to use Codex', '', '› Ask Codex to do anything', '', '  ? for shortcuts'].join('\n'));
+			await expect(service.waitForRuntimeReady('test-session', 60, 10)).resolves.toBe(false);
+		});
+
+		it('is not ready on a resumed screen that is still working', async () => {
+			mockSessionHelper.capturePane.mockReturnValue(RESUMED_SCREEN.replace('Worked for 8s • 3:13 PM', '⠋ Working (3s · esc to interrupt)'));
+			await expect(service.waitForRuntimeReady('test-session', 60, 10)).resolves.toBe(false);
+		});
+	});
+
 	describe('isReadyForInput', () => {
 		const CODEX_IDLE_SCREEN = [
 			'╭──────────────────────────────────────────────────────────╮',
