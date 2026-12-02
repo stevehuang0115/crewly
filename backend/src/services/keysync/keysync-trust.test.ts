@@ -1,0 +1,242 @@
+import { computeKeyId, generateMachineKeys, signJson } from './keysync-crypto.js';
+import { approveMachine, createGenesis, currentEpoch, derivePin, evaluateTrust, recipients, revokeMachine, type Signer } from './keysync-trust.js';
+import type { CertPayload, LogRecord, Pin } from './keysync.types.js';
+
+const ACCT = 'acct-1';
+const machine = (id: string): Signer => ({ machineId: id, keys: generateMachineKeys() });
+const kid = (m: Signer): string => computeKeyId(m.keys.signPub, m.keys.boxPub);
+const t = (n: number): string => `2026-12-0${n}T00:00:00.000Z`;
+const cert = (c: ReturnType<typeof approveMachine>): LogRecord => ({ kind: 'cert', cert: c });
+const rev = (r: ReturnType<typeof revokeMachine>): LogRecord => ({ kind: 'revoke', revocation: r });
+const pub = (m: Signer) => ({ machineId: m.machineId, signPub: m.keys.signPub, boxPub: m.keys.boxPub });
+
+/** genesis G, then A approved by G (day 2), B approved by G (day 3). */
+function circle(): { G: Signer; A: Signer; B: Signer; log: LogRecord[]; pin: Pin } {
+  const G = machine('G'); const A = machine('A'); const B = machine('B');
+  const g = createGenesis(ACCT, G, t(1));
+  const log: LogRecord[] = [{ kind: 'cert', cert: g.cert }, cert(approveMachine(ACCT, G, pub(A), 0, t(2))), cert(approveMachine(ACCT, G, pub(B), 0, t(3)))];
+  return { G, A, B, log, pin: g.pin };
+}
+const ids = (r: ReturnType<typeof evaluateTrust>): string[] => [...r.trusted.keys()].sort();
+
+describe('evaluateTrust', () => {
+  it('trusts a valid chain and reports how many records it examined', () => {
+    const { log, pin } = circle();
+    const r = evaluateTrust(log, pin);
+    expect(ids(r)).toEqual(['A', 'B', 'G']);
+    expect(r.examined).toBe(3);
+    expect(r.ignored).toEqual([]);
+    expect(r.circleChanged).toBe(false);
+  });
+
+  it('an empty log trusts nothing and says it examined nothing', () => {
+    const { pin } = circle();
+    const r = evaluateTrust([], pin);
+    expect(r.trusted.size).toBe(0);
+    expect(r.examined).toBe(0);
+  });
+
+  it('a machine approved by a machine that is not trusted is ignored (chain not rooted at genesis)', () => {
+    const { log, pin } = circle();
+    const X = machine('X'); const Y = machine('Y');
+    const bogus = approveMachine(ACCT, X, pub(Y), 0, t(4));
+    const r = evaluateTrust([...log, cert(bogus)], pin);
+    expect(r.trusted.has('Y')).toBe(false);
+    expect(r.ignored.map((i) => i.reason)).toContain('approver-not-trusted');
+  });
+
+  it('a forged certificate (signed with the wrong key) is ignored', () => {
+    const { log, pin, A } = circle();
+    const Z = machine('Z');
+    const forged = approveMachine(ACCT, A, pub(Z), 0, t(4));
+    forged.sig = signJson(generateMachineKeys().signPriv, forged.payload);
+    const r = evaluateTrust([...log, cert(forged)], pin);
+    expect(r.trusted.has('Z')).toBe(false);
+    expect(r.ignored.map((i) => i.reason)).toContain('bad-signature');
+  });
+
+  it('a certificate whose key id does not match its keys is ignored', () => {
+    const { log, pin, G } = circle();
+    const Z = machine('Z');
+    const c = approveMachine(ACCT, G, pub(Z), 0, t(4));
+    (c.payload as CertPayload).keyId = '0000000000000000';
+    c.sig = signJson(G.keys.signPriv, c.payload);
+    expect(evaluateTrust([...log, cert(c)], pin).ignored.map((i) => i.reason)).toContain('key-id-mismatch');
+  });
+
+  it('a cycle of approvals without a genesis gives nothing', () => {
+    const P = machine('P'); const Q = machine('Q');
+    const pin = createGenesis(ACCT, machine('G'), t(1)).pin;
+    const r = evaluateTrust([cert(approveMachine(ACCT, P, pub(Q), 0, t(2))), cert(approveMachine(ACCT, Q, pub(P), 0, t(2)))], pin);
+    expect(r.trusted.size).toBe(0);
+  });
+
+  it('a machine cannot be re-registered under a different key', () => {
+    const { log, pin, G } = circle();
+    const A2 = machine('A');
+    const r = evaluateTrust([...log, cert(approveMachine(ACCT, G, pub(A2), 0, t(4)))], pin);
+    expect(r.ignored.map((i) => i.reason)).toContain('key-mismatch');
+    expect(r.trusted.get('A')?.keyId).not.toBe(kid(A2));
+  });
+
+  describe('root pinning', () => {
+    it('Cloud presents a parallel genesis and chain: none of it is trusted, the circle is flagged changed', () => {
+      const { log, pin } = circle();
+      const E = machine('E'); const F = machine('F');
+      const evil = createGenesis(ACCT, E, t(1));
+      const evilLog: LogRecord[] = [{ kind: 'cert', cert: evil.cert }, cert(approveMachine(ACCT, E, pub(F), 0, t(2)))];
+      for (const presented of [evilLog, [...evilLog, ...log], [...log, ...evilLog]]) {
+        const r = evaluateTrust(presented, pin);
+        expect(r.trusted.has('E')).toBe(false);
+        expect(r.trusted.has('F')).toBe(false);
+        expect(r.circleChanged).toBe(true);
+        expect(recipients(r, 'A').map((m) => m.machineId)).not.toContain('E');
+      }
+    });
+
+    it('a second genesis with the same machine id but another key is not accepted', () => {
+      const { log, pin } = circle();
+      const G2 = machine('G');
+      const r = evaluateTrust([...log, { kind: 'cert', cert: createGenesis(ACCT, G2, t(5)).cert }], pin);
+      expect(r.circleChanged).toBe(true);
+      expect(r.trusted.get('G')?.keyId).toBe(pin.genesisKeyId);
+    });
+
+    it('records of another account are ignored', () => {
+      const { pin } = circle();
+      const O = machine('O');
+      expect(evaluateTrust([{ kind: 'cert', cert: createGenesis('other-acct', O, t(1)).cert }], pin).ignored[0].reason).toBe('other-account');
+    });
+
+    it('derivePin walks the chain to the genesis and pins it', () => {
+      const { log, pin, A } = circle();
+      const p = derivePin(ACCT, 'A', log);
+      expect(p.genesisKeyId).toBe(pin.genesisKeyId);
+      expect(p.chain.map((c) => c.payload.machineId)).toEqual(['G', 'A']);
+      expect(evaluateTrust(log, p).trusted.has('A')).toBe(true);
+      expect(kid(A)).toBe(p.chain[1].payload.keyId);
+    });
+
+    it('derivePin refuses a root the owner did not confirm, a broken link and a missing chain', () => {
+      const { log } = circle();
+      expect(() => derivePin(ACCT, 'A', log, 'ffffffffffffffff')).toThrow('not the one the owner confirmed');
+      expect(() => derivePin(ACCT, 'nobody', log)).toThrow('no certificate chain');
+      const tampered = structuredClone(log);
+      (tampered[1] as { cert: { sig: string } }).cert.sig = 'AAAA';
+      expect(() => derivePin(ACCT, 'A', tampered)).toThrow('signature invalid');
+    });
+  });
+
+  describe('revocation rules', () => {
+    it('a revocation removes the machine and counts one epoch', () => {
+      const { log, pin, G, B } = circle();
+      const r = evaluateTrust([...log, rev(revokeMachine(ACCT, G, 'B', 0, t(4)))], pin);
+      expect(ids(r)).toEqual(['A', 'G']);
+      expect(r.revoked.has('B')).toBe(true);
+      expect(currentEpoch(r)).toBe(1);
+      expect(recipients(r, 'G').map((m) => m.machineId)).toEqual(['A']);
+      expect(kid(B)).toBeDefined();
+    });
+
+    it('a revoked machine cannot be brought back by a later certificate', () => {
+      const { log, pin, G, B } = circle();
+      const r = evaluateTrust([...log, rev(revokeMachine(ACCT, G, 'B', 0, t(4))), cert(approveMachine(ACCT, G, pub(B), 1, t(5)))], pin);
+      expect(r.trusted.has('B')).toBe(false);
+      expect(r.ignored.map((i) => i.reason)).toContain('machine-revoked');
+    });
+
+    it('a revocation signed by a revoked machine is void', () => {
+      const { log, pin, G, A, B } = circle();
+      const r = evaluateTrust([...log, rev(revokeMachine(ACCT, G, 'A', 0, t(4))), rev(revokeMachine(ACCT, A, 'B', 1, t(5)))], pin);
+      expect(r.trusted.has('B')).toBe(true);
+      expect(r.ignored.map((i) => i.reason)).toContain('revoker-not-trusted');
+      expect(kid(B)).toBeDefined();
+    });
+
+    it('approvals signed after the signer\'s own revocation are void; its earlier approvals stand', () => {
+      const { log, pin, G, A } = circle();
+      const early = machine('EARLY'); const late = machine('LATE');
+      const r = evaluateTrust([
+        ...log,
+        cert(approveMachine(ACCT, A, pub(early), 0, t(4))),
+        rev(revokeMachine(ACCT, G, 'A', 0, t(5))),
+        cert(approveMachine(ACCT, A, pub(late), 1, t(6))),
+      ], pin);
+      expect(r.trusted.has('EARLY')).toBe(true);
+      expect(r.trusted.has('LATE')).toBe(false);
+      expect(r.trusted.has('A')).toBe(false);
+    });
+
+    it('mutual revocation: the earlier-approved machine wins, whatever the log order', () => {
+      const { log, pin, A, B } = circle(); // A approved day 2, B day 3
+      const aRevB = rev(revokeMachine(ACCT, A, 'B', 0, t(4)));
+      const bRevA = rev(revokeMachine(ACCT, B, 'A', 0, t(4)));
+      for (const order of [[aRevB, bRevA], [bRevA, aRevB]]) {
+        const r = evaluateTrust([...log, ...order], pin);
+        expect(ids(r)).toEqual(['A', 'G']);
+        expect(r.revoked.has('B')).toBe(true);
+        expect(r.revoked.has('A')).toBe(false);
+      }
+    });
+
+    it('mutual revocation with equal approval time: the lower key id wins', () => {
+      const G = machine('G'); const A = machine('A'); const B = machine('B');
+      const g = createGenesis(ACCT, G, t(1));
+      const log: LogRecord[] = [{ kind: 'cert', cert: g.cert }, cert(approveMachine(ACCT, G, pub(A), 0, t(2))), cert(approveMachine(ACCT, G, pub(B), 0, t(2)))];
+      const [low, high] = kid(A) < kid(B) ? [A, B] : [B, A];
+      for (const order of [[0, 1], [1, 0]]) {
+        const recs = [rev(revokeMachine(ACCT, low, high.machineId, 0, t(4))), rev(revokeMachine(ACCT, high, low.machineId, 0, t(4)))];
+        const r = evaluateTrust([...log, recs[order[0]], recs[order[1]]], g.pin);
+        expect(r.trusted.has(low.machineId)).toBe(true);
+        expect(r.trusted.has(high.machineId)).toBe(false);
+      }
+    });
+
+    it('the genesis machine cannot be revoked by another, only by itself', () => {
+      const { log, pin, A, G } = circle();
+      const byOther = evaluateTrust([...log, rev(revokeMachine(ACCT, A, 'G', 0, t(4)))], pin);
+      expect(byOther.trusted.has('G')).toBe(true);
+      expect(byOther.ignored.map((i) => i.reason)).toContain('genesis-protected');
+      const bySelf = evaluateTrust([...log, rev(revokeMachine(ACCT, G, 'G', 0, t(4)))], pin);
+      expect(bySelf.trusted.has('G')).toBe(false);
+    });
+
+    it('a machine can remove itself', () => {
+      const { log, pin, B } = circle();
+      expect(evaluateTrust([...log, rev(revokeMachine(ACCT, B, 'B', 0, t(4)))], pin).trusted.has('B')).toBe(false);
+    });
+
+    it('a stolen trusted machine that revokes the owner machines first loses to the earlier-approved ones', () => {
+      const { log, pin, A, B } = circle();
+      // B (the stolen one, approved later) revokes A and G-approved helper first; A revokes B back
+      const r = evaluateTrust([...log, rev(revokeMachine(ACCT, B, 'A', 0, t(4))), rev(revokeMachine(ACCT, A, 'B', 0, t(5)))], pin);
+      expect(r.trusted.has('A')).toBe(true);
+      expect(r.trusted.has('B')).toBe(false);
+    });
+
+    it('a duplicate revocation does not bump the epoch twice', () => {
+      const { log, pin, G } = circle();
+      const r = evaluateTrust([...log, rev(revokeMachine(ACCT, G, 'B', 0, t(4))), rev(revokeMachine(ACCT, G, 'B', 1, t(5)))], pin);
+      expect(currentEpoch(r)).toBe(1);
+      expect(r.ignored.map((i) => i.reason)).toContain('already-revoked');
+    });
+
+    it('a revocation that names a different key id for the revoker is ignored even when correctly signed', () => {
+      const { log, pin, G } = circle();
+      const r = revokeMachine(ACCT, G, 'B', 0, t(4));
+      r.payload.byKeyId = '0000000000000000';
+      r.sig = signJson(G.keys.signPriv, r.payload);
+      const res = evaluateTrust([...log, rev(r)], pin);
+      expect(res.trusted.has('B')).toBe(true);
+      expect(res.ignored.map((i) => i.reason)).toContain('revoker-not-trusted');
+    });
+
+    it('a revocation with a bad signature is ignored', () => {
+      const { log, pin, G } = circle();
+      const bad = revokeMachine(ACCT, G, 'B', 0, t(4));
+      bad.sig = signJson(generateMachineKeys().signPriv, bad.payload);
+      const r = evaluateTrust([...log, rev(bad)], pin);
+      expect(r.trusted.has('B')).toBe(true);
+    });
+  });
+});
