@@ -95,7 +95,7 @@ export function decodeChanges(plaintext: Buffer): SlotChange[] | null {
       if (raw.op === 'delete') { out.push({ slot: raw.slot, op: 'delete', counter: raw.counter, by: raw.by }); continue; }
       if (raw.op !== 'set') return null;
       if (typeof raw.value === 'string') out.push({ slot: raw.slot, op: 'set', value: new SecretString(raw.value), counter: raw.counter, by: raw.by });
-      else if (raw.value && typeof raw.value.key === 'string') {
+      else if (raw.value && typeof raw.value.key === 'string' && (raw.value.source === 'global' || raw.value.source === 'custom')) {
         out.push({ slot: raw.slot, op: 'set', value: new SecretString(raw.value.key), source: raw.value.source, counter: raw.counter, by: raw.by });
       } else return null;
     }

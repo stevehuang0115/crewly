@@ -1,4 +1,4 @@
-import { computeKeyId, generateMachineKeys } from './keysync-crypto.js';
+import { computeKeyId, envelopeSigBytes, generateMachineKeys, signBytes } from './keysync-crypto.js';
 import { chunkChanges, createEnvelope, decodeChanges, encodeChanges, openEnvelope, type ReceiverIdentity } from './keysync-envelope.js';
 import { SecretString } from './secret-string.js';
 import { approveMachine, createGenesis, evaluateTrust, revokeMachine, type Signer } from './keysync-trust.js';
@@ -99,6 +99,27 @@ describe('keysync-envelope', () => {
     expect(reject(mkEnv(5), B, trust, 5)).toBe('replay');
     expect(reject(mkEnv(4), B, trust, 5)).toBe('replay');
     expect(reject(mkEnv(6), B, trust, 5)).toBe('accepted');
+  });
+
+  it('a validly signed envelope with a short tag or a long iv is rejected as undecryptable', () => {
+    const env = mkEnv();
+    const resign = (patch: Partial<Envelope>): Envelope => {
+      const e = { ...env, ...patch };
+      const header = { v: e.v, id: e.id, type: e.type, accountId: e.accountId, from: e.from, to: e.to, seq: e.seq, createdAt: e.createdAt, eph: e.eph };
+      return { ...e, sig: signBytes(A.keys.signPriv, envelopeSigBytes(header, { eph: e.eph, iv: e.iv, ct: e.ct, tag: e.tag })) };
+    };
+    const short = Buffer.from(env.tag, 'base64').subarray(0, 8).toString('base64');
+    const long = Buffer.concat([Buffer.from(env.iv, 'base64'), Buffer.alloc(4)]).toString('base64');
+    expect(reject(resign({ tag: short }))).toBe('cannot-decrypt');
+    expect(reject(resign({ iv: long }))).toBe('cannot-decrypt');
+    expect(reject(resign({}))).toBe('accepted');
+  });
+
+  it('a set value whose source is missing or not exactly global or custom is rejected', () => {
+    const mk = (source: unknown): Buffer => Buffer.from(JSON.stringify({ changes: [{ slot: 'apiKeys.runtimeOverrides.r.openai', op: 'set', value: { key: 'PLACEHOLDER', source }, counter: 1, by: 'm' }] }));
+    expect(decodeChanges(mk('custom'))).not.toBeNull();
+    expect(decodeChanges(mk('global'))).not.toBeNull();
+    for (const bad of [undefined, 'Custom', 'other', '', 5, null]) expect(decodeChanges(mk(bad))).toBeNull();
   });
 
   it('rejects a body that is not valid changes', () => {

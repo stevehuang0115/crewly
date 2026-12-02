@@ -54,6 +54,10 @@ export interface SealedParts {
   tag: string;
 }
 
+/** AES-256-GCM sizes of the sealed box: 12-byte IV, 16-byte tag. */
+const GCM_IV_BYTES = 12;
+const GCM_TAG_BYTES = 16;
+
 const b64 = (b: Buffer): string => b.toString('base64');
 const unb64 = (s: string): Buffer => Buffer.from(s, 'base64');
 
@@ -237,8 +241,8 @@ export function sealBox(
   });
   const key = deriveKey(shared, ephPubDer, recipientDer);
   const full: SealHeader = { ...header, eph: b64(ephPubDer) };
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const iv = randomBytes(GCM_IV_BYTES);
+  const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: GCM_TAG_BYTES });
   cipher.setAAD(headerAad(full));
   const ct = Buffer.concat([cipher.update(padPlaintext(plaintext)), cipher.final()]);
   return { header: full, parts: { eph: full.eph, iv: b64(iv), ct: b64(ct), tag: b64(cipher.getAuthTag()) } };
@@ -256,15 +260,19 @@ export function sealBox(
  */
 export function openBox(header: SealHeader, parts: SealedParts, boxPriv: string, boxPub: string): Buffer {
   if (parts.eph !== header.eph) throw new Error('keysync header mismatch');
+  const iv = unb64(parts.iv);
+  const tag = unb64(parts.tag);
+  // exact sizes first: Node would accept a shorter GCM tag, which weakens the authentication
+  if (iv.length !== GCM_IV_BYTES || tag.length !== GCM_TAG_BYTES) throw new Error('keysync bad iv or tag length');
   const ephDer = unb64(header.eph);
   const shared = diffieHellman({
     privateKey: createPrivateKey({ key: unb64(boxPriv), format: 'der', type: 'pkcs8' }),
     publicKey: createPublicKey({ key: ephDer, format: 'der', type: 'spki' }),
   });
   const key = deriveKey(shared, ephDer, unb64(boxPub));
-  const decipher = createDecipheriv('aes-256-gcm', key, unb64(parts.iv));
+  const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: GCM_TAG_BYTES });
   decipher.setAAD(headerAad(header));
-  decipher.setAuthTag(unb64(parts.tag));
+  decipher.setAuthTag(tag);
   return unpadPlaintext(Buffer.concat([decipher.update(unb64(parts.ct)), decipher.final()]));
 }
 
