@@ -82,6 +82,12 @@ export interface AutoUpdateState {
 	backoffUntil: string | null;
 	/** Target version the owner was already told about (one failure DM per version) */
 	failureNotifiedVersion: string | null;
+	/** Kind and reason of the last failure, to tell a repeat from a new problem */
+	lastFailureSignature: string | null;
+	/** Failures in a row with the same signature and target version */
+	sameFailureCount: number;
+	/** Target version the updater gave up on after repeated identical failures; cleared by a newer version */
+	stoppedVersion: string | null;
 }
 
 /** Marker persisted before an upgrade restart and read on the next boot. */
@@ -393,6 +399,9 @@ export function emptyAutoUpdateState(): AutoUpdateState {
 		consecutiveFailures: 0,
 		backoffUntil: null,
 		failureNotifiedVersion: null,
+		lastFailureSignature: null,
+		sameFailureCount: 0,
+		stoppedVersion: null,
 	};
 }
 
@@ -481,7 +490,10 @@ export function composeUpgradedNotice(version: string, deviceName: string): stri
  * @param reason - Last failure reason
  * @returns The notice text
  */
-export function composeFailureNotice(version: string, deviceName: string, failures: number, reason: string): string {
+export function composeFailureNotice(version: string, deviceName: string, failures: number, reason: string, stopped = false): string {
+	if (stopped) {
+		return `Crewly could not auto-upgrade to ${version} (machine: ${deviceName}, failed the same way ${failures} times): ${reason}. It has stopped retrying ${version}; it tries again when a newer version is published. To upgrade now, close Crewly and run npm install -g crewly@${version} on this machine.`;
+	}
 	return `Crewly could not auto-upgrade to ${version} (machine: ${deviceName}, ${failures} failures in a row): ${reason}. It will retry later; you can also run crewly upgrade on this machine.`;
 }
 

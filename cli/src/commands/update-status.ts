@@ -173,6 +173,7 @@ export function formatUpdateStatus(input: UpdateStatusInput): string[] {
 		`Last result:       ${r ? `${r.outcome}${r.version ? ` ${r.version}` : ''} at ${r.at}${r.message ? ` — ${r.message}` : ''}` : 'none'}`,
 	);
 	if (state.consecutiveFailures > 0) lines.push(`Failures in a row: ${state.consecutiveFailures}`);
+	if (state.stoppedVersion) lines.push(`Stopped retrying:   ${state.stoppedVersion} (same failure repeated; tries again when a newer version is published)`);
 	if (state.backoffUntil && Date.parse(state.backoffUntil) > Date.now()) lines.push(`Next attempt after: ${state.backoffUntil}`);
 	lines.push(`Log:               ${input.logFile}`);
 	return lines;

@@ -1362,6 +1362,15 @@ export const AUTO_UPDATE_CONSTANTS = {
 	FAILURE_BACKOFF_MS: 6 * 60 * 60 * 1000,
 	/** Consecutive failures before the owner is told (once per target version) */
 	FAILURE_NOTIFY_THRESHOLD: 2,
+	/**
+	 * The same failure (same kind, same reason) for the same target version this
+	 * many times in a row stops the retries until a newer version is published.
+	 * A machine that fails the same way twice will fail it a third time (npm
+	 * EBUSY on Windows retried 49 times, 2026-12-02); the owner is told once.
+	 */
+	FAILURE_STOP_THRESHOLD: 2,
+	/** Characters of the failure reason compared to decide that two failures are the same */
+	FAILURE_SIGNATURE_MAX_CHARS: 120,
 	/** Upper bound for one `npm install -g` (ms) — 10 minutes */
 	INSTALL_TIMEOUT_MS: 10 * 60 * 1000,
 	/** Sanitised npm output lines written to the backend log when an install fails */

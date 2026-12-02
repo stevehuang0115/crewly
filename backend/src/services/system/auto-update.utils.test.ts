@@ -258,6 +258,15 @@ describe('auto-update.utils', () => {
 			expect(text).toContain('steamfun-ops');
 			expect(text).toContain('2');
 			expect(text).toContain('EACCES');
+			expect(text).toContain('retry later');
+		});
+
+		it('composes the stopped notice: says it stopped, and how to upgrade by hand', () => {
+			const text = composeFailureNotice('1.20.144', 'steamfun-ops', 2, 'npm exited with 4: EBUSY', true);
+			expect(text).toContain('stopped retrying 1.20.144');
+			expect(text).toContain('EBUSY');
+			expect(text).toContain('npm install -g crewly@1.20.144');
+			expect(text).not.toContain('retry later');
 		});
 	});
 });
