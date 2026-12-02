@@ -380,6 +380,40 @@ describe('order of records does not decide trust (orderNewRecords)', () => {
     }
   });
 
+  it('stolen X revokes Y at the same moment and approves a backdated helper H: any logSeq, fresh machine or one with history', () => {
+    for (const yFirst of [true, false]) { // who was approved first
+      const G = machine('G'); const X = machine('X'); const Y = machine('Y'); const H = machine('H');
+      const g = createGenesis(ACCT, G, t(1));
+      const cx = cert(approveMachine(ACCT, G, pub(X), 0, yFirst ? t(3) : t(2)));
+      const cy = cert(approveMachine(ACCT, G, pub(Y), 0, yFirst ? t(2) : t(3)));
+      const revX = rev(revokeMachine(ACCT, Y, 'X', 0, t(6)));
+      const revY = rev(revokeMachine(ACCT, X, 'Y', 0, t(6)));
+      const helper = cert(approveMachine(ACCT, X, pub(H), 0, t(1))); // backdated
+      const expectTrusted = yFirst ? ['G', 'Y'] : ['G', 'H', 'X'];
+      const expectRevoked = yFirst ? ['X'] : ['Y'];
+      const patterns = [(i: number) => i, (i: number) => -i, (i: number) => (i * 5) % 7];
+      let checked = 0;
+      for (const p of perms([{ kind: 'cert', cert: g.cert } as LogRecord, cx, cy, revX, revY, helper])) {
+        for (const seq of patterns) {
+          const r = evaluateTrust(orderNewRecords(p.map((rec, i) => ({ rec, logSeq: seq(i) })), false), g.pin);
+          expect([...r.trusted.keys()].sort()).toEqual(expectTrusted);
+          expect([...r.revoked]).toEqual(expectRevoked);
+          checked++;
+        }
+      }
+      expect(checked).toBe(2160);
+      // a machine that already holds the three certificates and receives the rest in one batch
+      const local = [{ kind: 'cert', cert: g.cert } as LogRecord, cx, cy];
+      for (const p of perms([revX, revY, helper])) {
+        for (const seq of patterns) {
+          const r = evaluateTrust([...local, ...orderNewRecords(p.map((rec, i) => ({ rec, logSeq: seq(i) })), true)], g.pin);
+          expect([...r.trusted.keys()].sort()).toEqual(expectTrusted);
+          expect([...r.revoked]).toEqual(expectRevoked);
+        }
+      }
+    }
+  });
+
   it('a machine that leaves (revokes itself) keeps the helpers it approved earlier', () => {
     const G = machine('G'); const X = machine('X'); const H = machine('H');
     const g = createGenesis(ACCT, G, t(1));
