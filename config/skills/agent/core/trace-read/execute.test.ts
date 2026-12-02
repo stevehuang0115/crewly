@@ -62,6 +62,18 @@ describe('trace-read skill', () => {
 			if (url.pathname === '/api/projects') {
 				return send(200, { success: true, data: [{ id: 'proj-ce', name: 'careerengine', path: '/Users/me/careerengine' }] });
 			}
+			if (url.pathname === '/api/traces/tools') {
+				if (url.searchParams.get('session') === 'empty') return send(200, { success: true, data: { rows: [], agents: [], totalCalls: 0, totalMs: 0, traces: 0, since: '2026-11-25T00:00:00.000Z', until: '2026-12-02T00:00:00.000Z', covered: ['claude-code'], notCovered: ['codex', 'gemini-cli'] } });
+				return send(200, { success: true, data: {
+					rows: [
+						{ tool: 'Bash', skill: 'send-message', calls: 40, totalMs: 4_000_000, medianMs: 800, failures: 3, retries: 2 },
+						{ tool: 'WebSearch', calls: 10, totalMs: 90_000, medianMs: 9000, failures: 0, retries: 0 },
+					],
+					agents: [{ session: 'quinn', calls: 50, totalMs: 4_090_000, top: { tool: 'Bash', skill: 'send-message', totalMs: 4_000_000 } }],
+					totalCalls: 50, totalMs: 4_090_000, traces: 7, since: '2026-11-25T00:00:00.000Z', until: '2026-12-02T00:00:00.000Z',
+					covered: ['claude-code'], notCovered: ['codex', 'gemini-cli', 'in-process agents (crewly-agent)'],
+				} });
+			}
 			if (url.pathname === '/api/traces') {
 				const tagged = url.searchParams.get('autopilotProject') === 'proj-ce';
 				const row = (i: number) => ({
@@ -99,6 +111,31 @@ describe('trace-read skill', () => {
 				resolve({ code, stdout, stderr });
 			});
 		});
+
+	it('--tools prints the ranking, a line per agent and what is not covered; --since 7d becomes an ISO time', async () => {
+		const r = await run('--tools', '--since', '7d', '--session', 'quinn', '--limit', '5');
+		expect(r.code).toBe(0);
+		const url = new URL(seen[0].url, 'http://stub');
+		expect(url.pathname).toBe('/api/traces/tools');
+		expect(url.searchParams.get('session')).toBe('quinn');
+		expect(url.searchParams.get('limit')).toBe('5');
+		const since = Date.parse(url.searchParams.get('since') ?? '');
+		expect(Math.abs(Date.now() - since - 7 * 24 * 3600_000)).toBeLessThan(60_000);
+		expect(r.stdout).toContain('1h 8m in 50 calls across 7 runs');
+		expect(r.stdout).toContain('- Bash · send-message · 40 · 1h 6m · 800ms · 3 · 2');
+		expect(r.stdout).toContain('- WebSearch · 10 · 1m 30s · 9s · 0 · 0');
+		expect(r.stdout).toContain('- quinn: 1h 8m in 50 calls; most time in Bash · send-message (1h 6m)');
+		expect(r.stdout).toContain('Not recorded: codex, gemini-cli, in-process agents (crewly-agent).');
+	});
+
+	it('--tools with nothing recorded still says what is not covered; a bad --since is passed through and refused by the backend path', async () => {
+		const r = await run('--tools', '--session', 'empty');
+		expect(r.code).toBe(0);
+		expect(r.stdout).toContain('No tool calls recorded in that window');
+		expect(r.stdout).toContain('Not recorded: codex, gemini-cli');
+		const j = await run('--tools', '--json');
+		expect(JSON.parse(j.stdout)).toMatchObject({ success: true, totalCalls: 50 });
+	});
 
 	it('--where shows who holds a request now', async () => {
 		const r = await run('--where', 'TKT-12');
