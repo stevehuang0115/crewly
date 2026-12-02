@@ -294,14 +294,15 @@ describe('order of records does not decide trust (orderNewRecords)', () => {
     expect(orderNewRecords(later, true)[0]).toBe(recs[4]);
   });
 
-  it('a certificate sorts after its approver even when both carry the same time', () => {
-    const G = machine('G'); const A = machine('A'); const H = machine('H');
-    const g = createGenesis(ACCT, G, t(1));
-    const a = cert(approveMachine(ACCT, G, pub(A), 0, t(2)));
-    const h = cert(approveMachine(ACCT, A, pub(H), 0, t(2)));
-    for (const input of [[h, a, { kind: 'cert', cert: g.cert } as LogRecord], [a, h, { kind: 'cert', cert: g.cert } as LogRecord]]) {
-      const r = evaluateTrust(orderNewRecords(input.map((rec) => ({ rec })), false), g.pin);
-      expect([...r.trusted.keys()].sort()).toEqual(['A', 'G', 'H']);
+  it('a certificate sorts after its approver even when every certificate carries the same time (chain of 6, 8 random runs)', () => {
+    for (let run = 0; run < 8; run++) {
+      const ms = Array.from({ length: 6 }, (_, i) => machine(`M${i}`));
+      const g = createGenesis(ACCT, ms[0], t(1));
+      const recs: LogRecord[] = [{ kind: 'cert', cert: g.cert }];
+      for (let i = 1; i < ms.length; i++) recs.push(cert(approveMachine(ACCT, ms[i - 1], pub(ms[i]), 0, t(1))));
+      const shuffled = [...recs].sort(() => Math.random() - 0.5);
+      const r = evaluateTrust(orderNewRecords(shuffled.map((rec) => ({ rec })), false), g.pin);
+      expect(r.trusted.size).toBe(6);
     }
   });
 });
