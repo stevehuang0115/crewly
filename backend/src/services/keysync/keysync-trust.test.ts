@@ -347,6 +347,39 @@ describe('order of records does not decide trust (orderNewRecords)', () => {
     expect(r.revoked.has('X')).toBe(true);
   });
 
+  it('a mutual-revocation deadlock is broken by a revocation, never by a backdated certificate: both outcomes, every order', () => {
+    // A and B revoke each other; H is signed by A with the earliest time of all (backdated)
+    const build = (aFirst: boolean) => {
+      const G = machine('G'); const A = machine('A'); const B = machine('B'); const H = machine('H');
+      const g = createGenesis(ACCT, G, t(1));
+      const recs: LogRecord[] = [
+        { kind: 'cert', cert: g.cert },
+        cert(approveMachine(ACCT, G, pub(A), 0, aFirst ? t(2) : t(3))),
+        cert(approveMachine(ACCT, G, pub(B), 0, aFirst ? t(3) : t(2))),
+        rev(revokeMachine(ACCT, A, 'B', 0, t(6))),
+        rev(revokeMachine(ACCT, B, 'A', 0, t(6))),
+        cert(approveMachine(ACCT, A, pub(H), 0, t(1))), // backdated: sorts before everything else
+      ];
+      return { pin: g.pin, recs };
+    };
+    for (const aFirst of [true, false]) {
+      const { pin, recs } = build(aFirst);
+      let checked = 0;
+      for (const p of perms(recs)) {
+        const r = evaluateTrust(orderNewRecords(p.map((rec) => ({ rec })), false), pin);
+        if (aFirst) { // A was approved first: A stands, B is removed, A's helper is fine
+          expect([...r.trusted.keys()].sort()).toEqual(['A', 'G', 'H']);
+          expect([...r.revoked]).toEqual(['B']);
+        } else { // B was approved first: B stands, A is removed, A's helper is void
+          expect([...r.trusted.keys()].sort()).toEqual(['B', 'G']);
+          expect([...r.revoked]).toEqual(['A']);
+        }
+        checked++;
+      }
+      expect(checked).toBe(720);
+    }
+  });
+
   it('a machine that leaves (revokes itself) keeps the helpers it approved earlier', () => {
     const G = machine('G'); const X = machine('X'); const H = machine('H');
     const g = createGenesis(ACCT, G, t(1));

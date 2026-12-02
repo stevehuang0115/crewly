@@ -269,7 +269,7 @@ const signerOf = (r: LogRecord): { machineId: string; keyId: string } | null =>
  *     the machine really signed earlier but this machine never saw is voided
  *     too; the owner approves again). A machine's revocation of itself does
  *     not count (leaving is always allowed). Two machines that revoke each
- *     other form a cycle: the order then falls back to the base order below,
+ *     other form a cycle: it is broken with a revocation (never a certificate),
  *     and the earlier-approved rule in evaluateTrust decides the outcome.
  * Among records those rules leave free: signed time, certificates before
  * revocations, then signature; Cloud's `logSeq` comes first only for a
@@ -308,7 +308,11 @@ export function orderNewRecords(fresh: FreshRecord[], hasHistory: boolean): LogR
   const placed = new Set<number>();
   while (placed.size < base.length) {
     let pick = base.findIndex((_, i) => !placed.has(i) && [...preds[i]].every((j) => placed.has(j)));
-    if (pick < 0) pick = base.findIndex((_, i) => !placed.has(i)); // a cycle of revocations: fall back to the base order
+    // A deadlock (machines that revoke each other): break it with a revocation only, never with a
+    // certificate, so a record signed by a machine being revoked cannot jump the queue; the
+    // earlier-approved rule in evaluateTrust then decides which side stands.
+    if (pick < 0) pick = base.findIndex((r, i) => !placed.has(i) && r.kind === 'revoke');
+    if (pick < 0) pick = base.findIndex((_, i) => !placed.has(i));
     placed.add(pick);
     out.push(base[pick]);
   }
