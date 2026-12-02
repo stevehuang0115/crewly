@@ -198,3 +198,13 @@ the same fallback. The same happened to scheduled reports in `#pro-ce`,
    `[SCHEDULED]` message delivered after the owner's message, or up to
    `AUTO_WORKING_SCHEDULED_GRACE_MS` before it. The watch stays open, so the
    agent's next turn (on the owner's message) still gets its placeholder.
+
+## Addendum (2026-12-02): `reply --decision` is placed from the card only
+
+An orchestrator post that names a decision goes to that card's own Slack thread and nowhere else.
+`resolveOrcDecisionTarget` reads the card record: the card must exist, be the session's, and carry
+`slackChannelId` + `threadTs`. If the thread has a chat conversation, the post goes through chat
+routing in it; if not, it is posted straight to the thread. A card that cannot take the post is
+refused with a 409 and a clear error. The post never falls back to the last conversation or turn
+origin (D-178 and D-181 landed in colleague DMs that way). The implied decision (a `[DECISION …]`
+note just delivered, no `--decision`) keeps its older "place as before" fallback.
