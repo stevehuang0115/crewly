@@ -118,6 +118,7 @@ function makeDeps(over: Partial<AgentReplyDeps> = {}) {
     deliver: deliver as unknown as AgentReplyDeps['deliver'],
     ownsConversation: async (_s, c) => c === 'dm-ella' || c === 'room-1' || c === 'broken',
     postOrcSlack,
+    decisionTarget: async (id) => ({ ok: false, decisionId: id, error: 'no such card' }),
     workDestination: async () => makeWorkDeps().wd,
     deliverReply: (input) => deliverReply(input, replyDeliveryFor(deps)),
     ...over,
@@ -304,6 +305,40 @@ describe('POST /api/chat/reply', () => {
     // Unnamed: the harness places the post (agent-response defaults to the turn origin).
     expect(r.body).toEqual(expect.objectContaining({ senderType: 'orchestrator' }));
     expect(r.body.conversationId).toBeUndefined();
+  });
+
+  describe('the orchestrator naming a decision (reply --decision)', () => {
+    const card = { ok: true as const, decisionId: 'D-178', slackChannelId: 'D0OWNER', threadTs: '1796.8', thread: 'D0OWNER:1796.8' };
+
+    it('answers in the card thread even when its turn came from another Slack thread', async () => {
+      OrcReplyRouteService.getInstance().noteDelivery('crewly-orc', '[CHAT:colleague-orc:abcd1234] hi [SLACK:D0COLLEAGUE:1790.5]');
+      const { deps, postOrcSlack, agentResponse } = makeDeps({ decisionTarget: async () => card });
+      const res = mockRes();
+      await createAgentReplyHandler(deps)(req({ content: 'Context.', decision: 'D-178' }, 'crewly-orc'), res, next);
+      expect(postOrcSlack).toHaveBeenCalledWith({ channelId: 'D0OWNER', threadTs: '1796.8', text: 'Context.' });
+      expect(agentResponse).not.toHaveBeenCalled();
+    });
+
+    it('a card thread that has a chat conversation goes through chat routing with the decision named', async () => {
+      OrcReplyRouteService.getInstance().noteDelivery('crewly-orc', '[CHAT:colleague-orc:abcd1234] hi [SLACK:D0COLLEAGUE:1790.5]');
+      const { deps, postOrcSlack, agentResponse } = makeDeps({ decisionTarget: async () => ({ ...card, conversationId: 'orc-dm' }) });
+      const r = req({ content: 'Context.', decision: 'D-178' }, 'crewly-orc');
+      await createAgentReplyHandler(deps)(r, mockRes(), next);
+      expect(postOrcSlack).not.toHaveBeenCalled();
+      expect(agentResponse).toHaveBeenCalled();
+      expect(r.body).toEqual(expect.objectContaining({ decisionId: 'D-178' }));
+    });
+
+    it('a card that cannot take the post refuses it and posts nowhere', async () => {
+      OrcReplyRouteService.getInstance().noteDelivery('crewly-orc', '[CHAT:colleague-orc:abcd1234] hi [SLACK:D0COLLEAGUE:1790.5]');
+      const { deps, postOrcSlack, agentResponse, deliver } = makeDeps({ decisionTarget: async (id) => ({ ok: false, decisionId: id, error: 'no thread' }) });
+      const res = mockRes();
+      await createAgentReplyHandler(deps)(req({ content: 'Context.', decision: 'D-178' }, 'crewly-orc'), res, next);
+      expect(res.statusCode).toBe(409);
+      expect(postOrcSlack).not.toHaveBeenCalled();
+      expect(agentResponse).not.toHaveBeenCalled();
+      expect(deliver).not.toHaveBeenCalled();
+    });
   });
 
   it('the orchestrator\'s named thread and work item are passed on for placement', async () => {
