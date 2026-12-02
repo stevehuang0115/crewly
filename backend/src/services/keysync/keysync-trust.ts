@@ -239,3 +239,57 @@ export function recipients(result: TrustResult, selfMachineId: string): TrustedM
 export function currentEpoch(result: TrustResult): number {
   return result.revoked.size;
 }
+
+/** A record new to this machine, with the position Cloud gave it, if any. */
+export interface FreshRecord {
+  rec: LogRecord;
+  logSeq?: number;
+}
+
+const stamp = (r: LogRecord): string => (r.kind === 'cert' ? r.cert.payload.approvedAt : r.revocation.payload.revokedAt);
+const sigOf = (r: LogRecord): string => (r.kind === 'cert' ? r.cert.sig : r.revocation.sig);
+
+/**
+ * Order records that are new to this machine, deterministically.
+ *
+ * Trust must not depend on the order Cloud presents records in. A machine
+ * therefore keeps its own append-only first-seen record log (what it already
+ * accepted never moves) and only the records NEW to it are ordered here:
+ * by the signed time, then genesis first and a certificate after the
+ * certificate of its approver, then certificates before revocations, then
+ * signature (a total order). Cloud's `logSeq` may order records new to a
+ * machine that already has a log; a machine with an empty log ignores it, so
+ * every fresh machine reaches the same answer from the same set of records
+ * whatever order Cloud lists them in.
+ *
+ * @param fresh - Records not yet in the local log
+ * @param hasHistory - Whether the local log already has records
+ * @returns The records in the order to append them
+ */
+export function orderNewRecords(fresh: FreshRecord[], hasHistory: boolean): LogRecord[] {
+  const certOf = new Map<string, SignedCert>();
+  for (const f of fresh) if (f.rec.kind === 'cert') certOf.set(f.rec.cert.payload.machineId, f.rec.cert);
+  const depth = (r: LogRecord): number => {
+    if (r.kind !== 'cert') return Number.MAX_SAFE_INTEGER;
+    let d = 0;
+    let cur: SignedCert | undefined = r.cert;
+    const seen = new Set<string>();
+    while (cur && cur.payload.approvedBy !== cur.payload.machineId) {
+      if (seen.has(cur.payload.machineId)) return Number.MAX_SAFE_INTEGER - 1;
+      seen.add(cur.payload.machineId);
+      d++;
+      cur = certOf.get(cur.payload.approvedBy);
+    }
+    return cur ? d : 1_000_000 + d;
+  };
+  const useSeq = hasHistory && fresh.length > 0 && fresh.every((f) => typeof f.logSeq === 'number');
+  const cmp = (x: string | number, y: string | number): number => (x < y ? -1 : x > y ? 1 : 0);
+  return [...fresh]
+    .sort((a, b) =>
+      (useSeq ? cmp(a.logSeq!, b.logSeq!) : 0) ||
+      cmp(stamp(a.rec), stamp(b.rec)) ||
+      cmp(depth(a.rec), depth(b.rec)) ||
+      cmp(a.rec.kind === 'cert' ? 0 : 1, b.rec.kind === 'cert' ? 0 : 1) ||
+      cmp(sigOf(a.rec), sigOf(b.rec)))
+    .map((f) => f.rec);
+}

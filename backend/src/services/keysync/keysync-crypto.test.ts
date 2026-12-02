@@ -81,6 +81,18 @@ describe('keysync-crypto', () => {
       expect(() => openBox(h2, p2, b.boxPriv, b.boxPub)).toThrow();
     });
 
+    it('rejects an iv that is not 12 bytes and a tag that is not 16 bytes before any decryption', () => {
+      const { header: h, parts } = sealBox(header(toB), Buffer.from('{"a":1}'), b.boxPub);
+      const cut = (x: string, n: number): string => Buffer.from(x, 'base64').subarray(0, n).toString('base64');
+      const longer = (x: string): string => Buffer.concat([Buffer.from(x, 'base64'), Buffer.alloc(4)]).toString('base64');
+      expect(() => openBox(h, { ...parts, tag: cut(parts.tag, 8) }, b.boxPriv, b.boxPub)).toThrow('bad iv or tag length');
+      expect(() => openBox(h, { ...parts, tag: cut(parts.tag, 4) }, b.boxPriv, b.boxPub)).toThrow('bad iv or tag length');
+      expect(() => openBox(h, { ...parts, tag: longer(parts.tag) }, b.boxPriv, b.boxPub)).toThrow('bad iv or tag length');
+      expect(() => openBox(h, { ...parts, iv: longer(parts.iv) }, b.boxPriv, b.boxPub)).toThrow('bad iv or tag length');
+      expect(() => openBox(h, { ...parts, iv: cut(parts.iv, 8) }, b.boxPriv, b.boxPub)).toThrow('bad iv or tag length');
+      expect(openBox(h, parts, b.boxPriv, b.boxPub).toString()).toBe('{"a":1}');
+    });
+
     it('fails for the wrong recipient key', () => {
       const { header: h, parts } = sealBox(header(toB), Buffer.from('{}'), b.boxPub);
       expect(() => openBox(h, parts, a.boxPriv, a.boxPub)).toThrow();
