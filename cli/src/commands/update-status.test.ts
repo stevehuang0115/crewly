@@ -96,6 +96,9 @@ describe('update-status', () => {
 				consecutiveFailures: 2,
 				backoffUntil: future,
 				failureNotifiedVersion: '1.20.144',
+				lastFailureSignature: null,
+				sameFailureCount: 0,
+				stoppedVersion: null,
 			},
 			mode: 'enabled',
 			logFile: '/l',
@@ -103,6 +106,31 @@ describe('update-status', () => {
 		expect(lines.join('\n')).toContain('Failures in a row: 2');
 		expect(lines.join('\n')).toContain(`Next attempt after: ${future}`);
 		expect(lines.join('\n')).toContain('backend last saw');
+	});
+
+	it('shows that retries stopped after the same failure', () => {
+		const future = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+		const lines = formatUpdateStatus({
+			installedVersion: '1.20.143',
+			runningVersion: '1.20.143',
+			healthLatest: null,
+			state: {
+				currentVersion: '1.20.143',
+				latestVersion: '1.20.144',
+				lastCheckAt: null,
+				mode: 'disabled-env',
+				lastResult: { outcome: 'install-failed', at: 'x', version: '1.20.144', message: 'EACCES' },
+				consecutiveFailures: 2,
+				backoffUntil: future,
+				failureNotifiedVersion: '1.20.144',
+				lastFailureSignature: null,
+				sameFailureCount: 0,
+				stoppedVersion: '1.20.144',
+			},
+			mode: 'enabled',
+			logFile: '/l',
+		});
+		expect(lines.join('\n')).toContain('Stopped retrying:   1.20.144');
 	});
 
 	it('resolves the live mode: dev checkout, env, setting', () => {

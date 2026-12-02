@@ -335,6 +335,13 @@ export class AutoUpdateService {
 			this.busySince = null;
 			return { outcome: 'up-to-date', version: latest };
 		}
+		if (state.stoppedVersion) {
+			if (state.stoppedVersion === latest) {
+				return { outcome: 'skipped', detail: `stopped after repeated identical failures on ${latest}` };
+			}
+			// A newer version is out: a fresh start.
+			this.updateState({ stoppedVersion: null, lastFailureSignature: null, sameFailureCount: 0, consecutiveFailures: 0, backoffUntil: null });
+		}
 
 		// Quiet window: idle now, and still idle a minute later.
 		const quiet = await this.isQuiet();
@@ -658,9 +665,16 @@ export class AutoUpdateService {
 		const backoffUntil = new Date(now + AUTO_UPDATE_CONSTANTS.FAILURE_BACKOFF_MS).toISOString();
 		this.log(`Auto-update to ${version} failed (${outcome}, ${failures} in a row): ${reason}. Next attempt after ${backoffUntil}; not restarting.`);
 		this.deps.logger.warn('Auto-update failed; backing off', { outcome, version, failures, reason, ...details });
-		const notify = sendOwnerNotice && failures >= AUTO_UPDATE_CONSTANTS.FAILURE_NOTIFY_THRESHOLD && state.failureNotifiedVersion !== version;
+		const signature = `${outcome}|${version}|${reason.slice(0, AUTO_UPDATE_CONSTANTS.FAILURE_SIGNATURE_MAX_CHARS)}`;
+		const sameCount = state.lastFailureSignature === signature ? state.sameFailureCount + 1 : 1;
+		const stopped = sameCount >= AUTO_UPDATE_CONSTANTS.FAILURE_STOP_THRESHOLD;
+		if (stopped) this.log(`Auto-update to ${version} failed the same way ${sameCount} times; not retrying ${version}. A newer version starts again.`);
+		const notify = sendOwnerNotice && (failures >= AUTO_UPDATE_CONSTANTS.FAILURE_NOTIFY_THRESHOLD || stopped) && state.failureNotifiedVersion !== version;
 		this.updateState({
 			consecutiveFailures: failures,
+			lastFailureSignature: signature,
+			sameFailureCount: sameCount,
+			stoppedVersion: stopped ? version : state.stoppedVersion,
 			backoffUntil,
 			lastResult: { outcome, at: new Date(now).toISOString(), version, message: reason },
 			...(notify ? { failureNotifiedVersion: version } : {}),
@@ -668,7 +682,7 @@ export class AutoUpdateService {
 		if (notify) {
 			void this.notify(async (device) => ({
 				title: `Crewly auto-upgrade failed (machine: ${device})`,
-				message: composeFailureNotice(version, device, failures, reason),
+				message: composeFailureNotice(version, device, stopped ? sameCount : failures, reason, stopped),
 			}));
 		}
 		return { outcome, version, detail: reason };
@@ -703,6 +717,9 @@ export class AutoUpdateService {
 			consecutiveFailures: 0,
 			backoffUntil: null,
 			failureNotifiedVersion: null,
+			lastFailureSignature: null,
+			sameFailureCount: 0,
+			stoppedVersion: null,
 			currentVersion: running,
 			lastResult: { outcome: 'upgraded', at: new Date(this.deps.now()).toISOString(), version: running, message: `from ${marker.fromVersion}` },
 		});
