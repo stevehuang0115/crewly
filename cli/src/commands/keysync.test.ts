@@ -12,7 +12,7 @@ jest.mock('axios', () => ({
 
 import {
   keysyncApproveCommand, keysyncEnableCommand, keysyncLeaveCommand, keysyncRejectCommand, keysyncRestoreReplacedCommand, keysyncRevokeCommand, keysyncStatusCommand, printStatus,
-  type KeysyncStatusData,
+  backendUrl, type KeysyncStatusData,
 } from './keysync.js';
 
 const status: KeysyncStatusData = {
@@ -26,13 +26,15 @@ const status: KeysyncStatusData = {
 
 describe('crewly keysync', () => {
   let out: string[];
+  const savedPort = process.env.WEB_PORT;
   beforeEach(() => {
+    delete process.env.WEB_PORT; // tests must not depend on the port of the shell they run in
     jest.clearAllMocks();
     out = [];
     jest.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { out.push(a.join(' ')); });
     process.exitCode = undefined;
   });
-  afterEach(() => { jest.restoreAllMocks(); process.exitCode = undefined; });
+  afterEach(() => { jest.restoreAllMocks(); process.exitCode = undefined; if (savedPort === undefined) delete process.env.WEB_PORT; else process.env.WEB_PORT = savedPort; });
 
   it('status prints state, fingerprints, machines and the exact approve command with the fingerprint to compare', async () => {
     mockGet.mockResolvedValue({ data: { success: true, data: status } });
@@ -85,6 +87,31 @@ describe('crewly keysync', () => {
     await keysyncEnableCommand();
     expect(out.join('\n')).toContain('crewly cloud login');
     expect(process.exitCode).toBe(1);
+  });
+
+  describe('which backend it talks to', () => {
+    it('uses WEB_PORT when set, the default port otherwise', () => {
+      expect(backendUrl({})).toBe('http://localhost:3000');
+      expect(backendUrl({ WEB_PORT: '' })).toBe('http://localhost:3000');
+      expect(backendUrl({ WEB_PORT: '8801' })).toBe('http://localhost:8801');
+    });
+
+    it('a WEB_PORT that is not a port number is an error, never the default', () => {
+      for (const bad of ['abc', '0', '70000', '88 01', '-1', '8801x']) expect(() => backendUrl({ WEB_PORT: bad })).toThrow(/not a port number/);
+    });
+
+    it('commands call the non-default port, and with a bad WEB_PORT they call nothing and fail', async () => {
+      process.env.WEB_PORT = '8802';
+      mockGet.mockResolvedValue({ data: { success: true, data: status } });
+      await keysyncStatusCommand();
+      expect(mockGet.mock.calls[0][0]).toBe('http://localhost:8802/api/keysync/status');
+      mockGet.mockClear();
+      process.env.WEB_PORT = 'nope';
+      await keysyncStatusCommand();
+      expect(mockGet).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+      expect(out.join('\n')).toContain('not a port number');
+    });
   });
 
   describe('restore-replaced', () => {
