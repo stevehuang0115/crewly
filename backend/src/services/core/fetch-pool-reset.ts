@@ -98,7 +98,10 @@ export function isFetchTransportFailure(error: unknown): boolean {
 	if (chain.length === 0) return false;
 	const info = describeFetchFailure(error);
 	if (info.code) {
-		if (info.code.startsWith('UND_ERR_')) return true;
+		// ERR_HTTP2_*: the pool keeps handing out an HTTP/2 session that is
+		// already destroyed (ERR_HTTP2_INVALID_SESSION, 2026-12-01, mac-mini:
+		// every Cloud call failed until a restart).
+		if (info.code.startsWith('UND_ERR_') || info.code.startsWith('ERR_HTTP2_')) return true;
 		return (NETWORK_STATUS_CONSTANTS.FETCH_TRANSPORT_ERROR_CODES as readonly string[]).includes(info.code);
 	}
 	return typeof chain[0].message === 'string' && chain[0].message === 'fetch failed';

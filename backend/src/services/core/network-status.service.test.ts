@@ -173,6 +173,15 @@ describe('NetworkStatusService fetch pool rebuild', () => {
 		expect(reset).toHaveBeenCalledTimes(1);
 	});
 
+	it('rebuilds the pool when it keeps handing out a destroyed HTTP/2 session', () => {
+		const h2 = (): Error =>
+			Object.assign(new TypeError('fetch failed'), {
+				cause: Object.assign(new Error('The session has been destroyed'), { code: 'ERR_HTTP2_INVALID_SESSION' }),
+			});
+		for (let i = 0; i < N; i++) svc.recordFailure('cloud-sync', h2());
+		expect(reset).toHaveBeenCalledTimes(1);
+	});
+
 	it('counts a bare "fetch failed" with no code', () => {
 		for (let i = 0; i < N; i++) svc.recordFailure('relay', new TypeError('fetch failed'));
 		expect(reset).toHaveBeenCalledTimes(1);
