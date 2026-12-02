@@ -12,6 +12,7 @@
 #   bash execute.sh --since 2026-10-01T00:00:00Z [--until ISO] [--limit 10]   # recent runs, one line each
 #       [--project <id|name|path>] [--day YYYY-MM-DD] [--label <ticket label>]   # narrow the list (#1472)
 #   bash execute.sh --where TKT-12 | --where <request id>             # who holds it NOW, doing what, since when
+#   bash execute.sh --tools [--since 7d|ISO] [--until ISO] [--session NAME] [--limit 15]   # which tools cost the most time
 #   Options: [--max-chars 4000] [--stall-minutes 30] [--json]
 # =============================================================================
 set -euo pipefail
@@ -31,6 +32,8 @@ Usage:
       [--project ID|NAME|PATH]                     Only runs of that autopilot project (members and supervisors)
       [--day YYYY-MM-DD] [--label LABEL]           Only runs tagged with that autopilot day / ticket label
   bash execute.sh --where TKT-12 | --where ID      Where an owner request is NOW: who holds it, doing what, for how long
+  bash execute.sh --tools [--since 7d|ISO] [--until ISO] [--session NAME] [--limit 15]
+                                                   Ranking of agent tool time (total, calls, median, failures, retries) and a line per agent
 Options:
   --max-chars N       Size bound of the output (default 4000, 600..64000; one run's summary is at most 16000)
   --stall-minutes N   A gap with no progress longer than this is a stall (default 30)
@@ -39,10 +42,12 @@ A week is more than 100 runs for a busy project: page it with --since / --until 
 EOF_USAGE
 }
 
-WHERE=""; TRACE=""; WORK_ITEM=""; TICKET=""; REQUEST=""; EXPERIMENT=""; SINCE=""; UNTIL=""; PROJECT=""; DAY=""; LABEL=""; LIMIT="10"; MAX_CHARS="4000"; STALL=""; JSON_OUT="0"
+TOOLS="0"; SESSION_FILTER=""; WHERE=""; TRACE=""; WORK_ITEM=""; TICKET=""; REQUEST=""; EXPERIMENT=""; SINCE=""; UNTIL=""; PROJECT=""; DAY=""; LABEL=""; LIMIT="10"; MAX_CHARS="4000"; STALL=""; JSON_OUT="0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --tools)          TOOLS="1"; shift ;;
+    --session)        [ $# -ge 2 ] || error_exit "--session requires a session name"; SESSION_FILTER="$2"; shift 2 ;;
     --where)          [ $# -ge 2 ] || error_exit "--where requires a request id or TKT-n"; WHERE="$2"; shift 2 ;;
     --trace|-t)       [ $# -ge 2 ] || error_exit "--trace requires a value"; TRACE="$2"; shift 2 ;;
     --work-item|-w)   [ $# -ge 2 ] || error_exit "--work-item requires a value"; WORK_ITEM="$2"; shift 2 ;;
@@ -80,6 +85,47 @@ SUMMARY_MAX="$MAX_CHARS"
 enc() { jq -rn --arg v "$1" '$v|@uri'; }
 STALL_QS=""
 [ -n "$STALL" ] && STALL_QS="&stallMinutes=$(enc "$STALL")"
+
+# --- Which tools cost the most time (backed by GET /api/traces/tools) --------
+if [ "$TOOLS" = "1" ]; then
+  # --since takes an ISO time or a relative span (7d, 36h); the backend defaults to 7 days.
+  SINCE_ISO=""
+  if [ -n "$SINCE" ]; then
+    if [[ "$SINCE" =~ ^([0-9]+)([dh])$ ]]; then
+      SPAN=${BASH_REMATCH[1]}; [ "${BASH_REMATCH[2]}" = "d" ] && SPAN=$((SPAN * 24))
+      SINCE_ISO=$(jq -nr --argjson h "$SPAN" '(now - $h * 3600) | todate')
+    else
+      SINCE_ISO="$SINCE"
+    fi
+  fi
+  QS="limit=$(enc "$LIMIT")"
+  [ -n "$SINCE_ISO" ] && QS="${QS}&since=$(enc "$SINCE_ISO")"
+  [ -n "$UNTIL" ] && QS="${QS}&until=$(enc "$UNTIL")"
+  [ -n "$SESSION_FILTER" ] && QS="${QS}&session=$(enc "$SESSION_FILTER")"
+  if ! RESP=$(api_call_full GET "/traces/tools?${QS}"); then
+    error_exit "Could not read the tool ranking (check --since / --until / --session)"
+  fi
+  if [ "$JSON_OUT" = "1" ]; then
+    printf '%s' "$RESP" | jq -c '{success: true} + .data'
+    exit 0
+  fi
+  printf '%s' "$RESP" | jq -r --argjson max "$MAX_CHARS" '
+    def dur: if . < 1000 then "\(. | floor)ms" else (. / 1000 | floor) as $s
+      | if $s < 60 then "\($s)s" elif $s < 3600 then "\($s / 60 | floor)m \($s % 60)s" else "\($s / 3600 | floor)h \(($s % 3600) / 60 | floor)m" end end;
+    def name: if .skill then "\(.tool) · \(.skill)" else .tool end;
+    .data as $d
+    | (if $d.totalCalls == 0 then "No tool calls recorded in that window (\($d.since[0:16] | sub("T"; " ")) to \($d.until[0:16] | sub("T"; " ")))."
+       else ([ "Tool time \($d.since[0:10]) to \($d.until[0:10]): \($d.totalMs | dur) in \($d.totalCalls) calls across \($d.traces) runs",
+               "By total time (tool · calls · total · median · failed · retried):" ]
+             + [ $d.rows[] | "- \(name) · \(.calls) · \(.totalMs | dur) · \(.medianMs | dur) · \(.failures) · \(.retries)" ]
+             + [ "Per agent:" ]
+             + [ $d.agents[] | "- \(.session): \(.totalMs | dur) in \(.calls) calls; most time in \(.top | name) (\(.top.totalMs | dur))" ]
+             | join("\n")) end)
+      + "\nRecorded for: \($d.covered | join(", ")). Not recorded: \($d.notCovered | join(", "))."
+      + "\nTool calls of an agent that is on no run are not recorded." as $text
+    | if ($text | length) > $max then $text[0:($max - 1)] + "…" else $text end'
+  exit 0
+fi
 
 # --- Where a request is now (backed by GET /api/requests/:id/whereabouts) ---
 if [ -n "$WHERE" ]; then

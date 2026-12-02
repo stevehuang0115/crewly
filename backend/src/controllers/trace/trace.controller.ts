@@ -15,7 +15,8 @@
  */
 
 import { Router, type Request, type Response } from 'express';
-import { TRACE_CONSTANTS } from '../../constants.js';
+import { TOOL_TIMING_CONSTANTS, TRACE_CONSTANTS } from '../../constants.js';
+import { rankTools } from '../../services/trace/tool-ranking.js';
 import { readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
 import { getTraceStore } from '../../services/trace/trace-store.js';
 import { startGoalTrace } from '../../services/trace/trace-recorder.js';
@@ -231,6 +232,55 @@ async function allowTraceRead(req: Request, res: Response, id: string): Promise<
 	if (await mayReadTrace(caller, entry)) return true;
 	res.status(403).json({ success: false, error: 'This autopilot trace belongs to a project you do not work on' });
 	return false;
+}
+
+/** Longest session name accepted by the tool ranking filter. */
+const TOOL_SESSION_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * GET /api/traces/tools: which tools cost the agents the most time.
+ *
+ * Reads the `tool.call` events of the traces active in the window (names and
+ * numbers only) and ranks them by total time. Autopilot traces the caller may
+ * not read are left out, like in the run list.
+ *
+ * @param req - Query: since / until (ISO; default the last 7 days), session, limit (rows, default 15, at most 100)
+ * @param res - `{ success, data: ToolRanking & { since, until, traces } }`
+ */
+export async function getToolRanking(req: Request, res: Response): Promise<void> {
+	const untilRaw = queryString(req.query.until);
+	const until = untilRaw ? new Date(untilRaw) : new Date();
+	const sinceRaw = queryString(req.query.since);
+	const since = sinceRaw ? new Date(sinceRaw) : new Date(until.getTime() - 7 * 24 * 60 * 60 * 1000);
+	if (Number.isNaN(since.getTime()) || Number.isNaN(until.getTime())) {
+		res.status(400).json({ success: false, error: 'since and until must be ISO dates' });
+		return;
+	}
+	if (until < since) {
+		res.status(400).json({ success: false, error: 'until must not be before since' });
+		return;
+	}
+	const session = queryString(req.query.session);
+	if (session && !TOOL_SESSION_PATTERN.test(session)) {
+		res.status(400).json({ success: false, error: 'session is not a valid session name' });
+		return;
+	}
+	const limit = Math.min(100, Math.max(1, queryInt(req.query.limit, 15)));
+	const store = getTraceStore();
+	const caller = callerOf(req);
+	const cache = readCache();
+	const entries = store.list({ since, limit: TOOL_TIMING_CONSTANTS.MAX_TRACES_PER_RANKING });
+	const events = [];
+	let traces = 0;
+	for (const entry of entries) {
+		if (!(await mayReadTrace(caller, entry, cache))) continue;
+		const all = await store.readAll(entry.traceId);
+		if (!all) continue;
+		traces += 1;
+		for (const e of all.events) if (e.type === 'tool.call') events.push(e);
+	}
+	const ranking = rankTools(events, { since: since.getTime(), until: until.getTime(), ...(session ? { session } : {}), limit });
+	res.json({ success: true, data: { ...ranking, since: since.toISOString(), until: until.toISOString(), traces } });
 }
 
 /**
@@ -485,6 +535,9 @@ export function createTraceRouter(): Router {
 	const router = Router();
 	router.get('/', (req, res, next) => {
 		listTraces(req, res).catch(next);
+	});
+	router.get('/tools', (req, res, next) => {
+		getToolRanking(req, res).catch(next);
 	});
 	router.get('/by-ref', traceByRef);
 	router.post('/', startTrace);
