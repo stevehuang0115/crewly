@@ -37,6 +37,8 @@ describe('isFetchTransportFailure', () => {
 		expect(isFetchTransportFailure(failed('UND_ERR_SOCKET'))).toBe(true);
 		expect(isFetchTransportFailure(failed('ECONNRESET'))).toBe(true);
 		expect(isFetchTransportFailure(failed('ETIMEDOUT'))).toBe(true);
+		expect(isFetchTransportFailure(failed('ERR_HTTP2_INVALID_SESSION', 'The session has been destroyed'))).toBe(true);
+		expect(isFetchTransportFailure(failed('ERR_HTTP2_GOAWAY_SESSION'))).toBe(true);
 		expect(isFetchTransportFailure(new TypeError('fetch failed'))).toBe(true);
 		expect(isFetchTransportFailure(failed())).toBe(true);
 	});
