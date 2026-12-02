@@ -301,6 +301,32 @@ describe('KeysyncService (three in-process machines against a fake Cloud)', () =
     void A;
   });
 
+  it('one refused recipient does not stop the others: the batch is retried per envelope and only the refused one is dropped', async () => {
+    const { A, B } = await pair(rig);
+    const C = await machine(rig, 'C', 'iMac');
+    await C.svc.enable(); await A.svc.sync();
+    await A.svc.approve('C', fp(rig, 'C'));
+    await B.svc.sync(); await C.svc.sync();
+    rig.cloud.machines.set('C', { ...rig.cloud.machines.get('C')!, state: 'revoked' }); // Cloud-side removal A has not heard of
+    await setKey(A, 'gemini', VALUE('g-after'));
+    await A.svc.sync(); await B.svc.sync();
+    expect(await keyOf(B, 'gemini')).toBe(VALUE('g-after'));
+    const box = JSON.parse(await fs.readFile(path.join(A.home, 'keysync', ACCT, 'outbox.json'), 'utf8').catch(() => '{"envelopes":[]}'));
+    expect(box.envelopes).toHaveLength(0);
+  });
+
+  it('a device name Cloud would clean (control characters, spaces, 100 characters) still registers: the proof signs the cleaned name', async () => {
+    const A = await machine(rig, 'A', ` Mac\u0007 mini ${'x'.repeat(100)}`);
+    await expect(A.svc.enable()).resolves.toBeDefined();
+    expect(rig.cloud.machines.get('A')?.deviceName).toHaveLength(80);
+  });
+
+  it('revoking a machine that is already revoked at Cloud is not an error', async () => {
+    const { A } = await pair(rig);
+    rig.cloud.machines.set('B', { ...rig.cloud.machines.get('B')!, state: 'revoked' });
+    await expect(A.svc.revoke('B')).resolves.toBeDefined();
+  });
+
   it('a Cloud outage never blocks a local save; the change is sent on the next poll', async () => {
     const { A, B } = await pair(rig);
     const real = rig.cloud.as('A');
