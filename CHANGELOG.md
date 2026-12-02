@@ -4,6 +4,10 @@ User-visible changes. Newest first.
 
 ## Unreleased
 
+### Added
+
+- **Key sync core, part 1 (CREW-1393, no behaviour change yet).** The pure building blocks of end-to-end encrypted Settings API key sync: sealed-box crypto on Node `crypto`, the local key store (0700/0600), the trust chain with root pinning and the revocation rules, envelopes with replay protection, and per-slot counters with tombstones. Nothing is wired in and sync stays off.
+
 ### Fixed
 - **A Codex agent that resumes a long conversation now reaches ready.** The start-up wait looked only for banner text (`OpenAI Codex`, `model:` …); a resumed conversation pushes the banner off screen, so a Codex agent sitting at its input prompt was reported as never ready and its start failed after 60 s. The wait now also accepts the input prompt itself, using the same check the registration gate uses; booting, working and sign-in screens still count as not ready.
 - **`reply --decision D-n` answers in that card's own Slack thread, or says why it cannot.** From the orchestrator it could land in whatever conversation it had last touched (a colleague DM) when the card's thread was not tied to a chat conversation, or when its current turn came from another Slack thread. The target now comes from the card only: a card that does not exist, is not yours or has no thread of its own is refused with a clear error, and a thread with no chat conversation is posted to directly.

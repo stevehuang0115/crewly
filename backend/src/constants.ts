@@ -11242,3 +11242,49 @@ export const STARTUP_BLOCK_CONSTANTS = {
 	/** Health status of an orchestrator whose start-up is blocked (never `ok`) */
 	HEALTH_STATUS: 'degraded',
 } as const;
+
+/**
+ * Settings API key sync (CREW-1393, specs/2026-12-02-settings-key-sync.md).
+ * The wire format and the limits are part of the contract with crewly-auth.
+ */
+export const KEYSYNC_CONSTANTS = {
+  /** Envelope / record format version; an unknown version is ignored. */
+  VERSION: 1,
+  /** HKDF `info` for the sealed box. */
+  HKDF_INFO: 'crewly-keysync-v1',
+  /** Text prefix signed by a machine when it registers with Cloud. */
+  REGISTER_SIGNATURE_PREFIX: 'crewly-keysync-register-v1',
+  /** Sealed plaintext is zero-padded to a multiple of this many bytes. */
+  PAD_BLOCK_BYTES: 512,
+  /** Largest plaintext per envelope. */
+  MAX_PLAINTEXT_BYTES: 16 * 1024,
+  /** Cloud accepts at most this many bytes per envelope (serialised). */
+  MAX_ENVELOPE_BYTES: 8 * 1024,
+  /** Plaintext budget per envelope so the sealed envelope stays under MAX_ENVELOPE_BYTES. */
+  PLAINTEXT_BUDGET_BYTES: 4 * 1024,
+  /** Most slots one account may sync. */
+  MAX_SLOTS: 200,
+  /** Characters of the key id (hex of SHA-256 prefix). */
+  KEY_ID_HEX_LENGTH: 16,
+  /** Fingerprint: 80 bits as 4 groups of 4 base32 characters. */
+  FINGERPRINT_BITS: 80,
+  FINGERPRINT_GROUP: 4,
+  /** Base32 alphabet without look-alike characters (no I, O, 0, 1). */
+  FINGERPRINT_ALPHABET: 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789',
+  /** Directory and file modes of the local key material. */
+  DIR_MODE: 0o700,
+  FILE_MODE: 0o600,
+  /** Local files under ~/.crewly/keysync/<accountId>/. */
+  DIR_NAME: 'keysync',
+  FILES: {
+    MACHINE_KEYS: 'machine-keys.json',
+    PIN: 'pin.json',
+    SLOTS: 'slots.json',
+    REPLACED: 'replaced.json',
+    STATE: 'state.json',
+  },
+  /** Local values overwritten at join are kept this long. */
+  REPLACED_RETENTION_MS: 7 * 24 * 60 * 60 * 1000,
+  /** The settings slot-name root. */
+  SLOT_ROOT: 'apiKeys',
+} as const;

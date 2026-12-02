@@ -55,7 +55,7 @@ Each machine holds two key pairs, generated on the machine, never exported:
 
 Sealed box (one per envelope, ECIES-style): the sender makes an ephemeral X25519 pair, computes `crypto.diffieHellman` with the recipient's box public key, derives a 32-byte key with `crypto.hkdfSync('sha256', shared, salt = ephemeralPub || recipientPub, info = 'crewly-keysync-v1', 32)`, and encrypts with AES-256-GCM (12-byte random IV, 16-byte tag). The header (section 4) is the AAD, so an envelope cannot be re-addressed or re-labelled. The envelope is then signed with the sender's Ed25519 key over `canonical(header) || ciphertext || tag`. Reasons for these choices: all primitives are in Node's `crypto`, they are standard (RFC 7748, RFC 5869, RFC 8032, GCM), and the existing code already uses AES-256-GCM.
 
-Public keys travel as base64 of the DER SPKI encoding (`publicKey.export({ type: 'spki', format: 'der' })`). Key id: `keyId = hex(SHA-256(signPubDer || boxPubDer)).slice(0, 16)` (Cloud recomputes it on registration). Fingerprint shown to the owner: the first 80 bits of `SHA-256(signPubDer || boxPubDer)` as 4 groups of 5 base32 characters (for example `ABCDE-FGHJK-LMNPQ-RSTUV`), the same on both screens. Collision-resistance of 80 bits is enough for an interactive "compare these" step; a 2^80 second-preimage attack to impersonate a machine at approval time is not practical in the minutes the pairing lives.
+Public keys travel as base64 of the DER SPKI encoding (`publicKey.export({ type: 'spki', format: 'der' })`). Key id: `keyId = hex(SHA-256(signPubDer || boxPubDer)).slice(0, 16)` (Cloud recomputes it on registration). Fingerprint shown to the owner: the first 80 bits of `SHA-256(signPubDer || boxPubDer)` as 4 groups of 4 base32 characters from an alphabet without look-alikes (no I, O, 0, 1), for example `6D8S-FU66-KUAJ-F64J` (16 characters carry exactly 80 bits), the same on both screens. Collision-resistance of 80 bits is enough for an interactive "compare these" step; a 2^80 second-preimage attack to impersonate a machine at approval time is not practical in the minutes the pairing lives.
 
 Private half storage: `~/.crewly/keysync/<accountId>/machine-keys.json`, directory 0700, file 0600, written with `atomicWriteFile({ mode: 0o600 })`. Same trust boundary as `cloud/config.json` and `master.key`: anyone who can read the user's home directory can read it. We do not wrap it with `master.key` (it sits next to it and adds nothing) and do not use the OS keychain (a native dependency; revisit later). Private keys are never logged, never sent, and not included in backups (the existing backup push must exclude `keysync/`; test for it).
 
@@ -112,7 +112,7 @@ One envelope per (change, recipient machine). JSON, `v: 1`; unknown `v` is ignor
 
 A `set` of an `ApiKeyConfig` slot carries `{ "key": "<value>", "source": "custom" }` as `value`. The slot name is inside the ciphertext, so Cloud does not learn which providers a user uses.
 
-Limits: plaintext at most 16 KB per envelope (a snapshot is split across envelopes if needed), at most 200 slots.
+Limits: the serialised envelope is at most 8 KB (Cloud's cap), which in practice allows about 4 KB of plaintext, so a snapshot is split across envelopes by size (`chunkChanges`); at most 200 slots per account. The sealed plaintext is capped at 16 KB as a hard ceiling.
 
 ## 5. Change, delete and conflicts
 
