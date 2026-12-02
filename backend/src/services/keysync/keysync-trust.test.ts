@@ -267,7 +267,8 @@ describe('order of records does not decide trust (orderNewRecords)', () => {
       checked++;
     }
     expect(checked).toBe(120);
-    expect([...outcomes]).toEqual(['["G","H"]["A"]']);
+    // H was approved by A, who is revoked in the same batch: H is void and must be approved again
+    expect([...outcomes]).toEqual(['["G"]["A"]']);
   });
 
   it('after a local revocation of A, a record A signed that was not yet accepted stays void wherever Cloud places it', () => {
@@ -286,12 +287,110 @@ describe('order of records does not decide trust (orderNewRecords)', () => {
     expect(evaluateTrust([recs[0], recs[1], recs[2], recs[3]], pin).trusted.has('H')).toBe(true); // H was accepted before the revocation
   });
 
-  it('Cloud logSeq is ignored for a machine with an empty log and used for later records', () => {
-    const { recs } = scenario();
-    const swapped = [{ rec: recs[1], logSeq: 9 }, { rec: recs[0], logSeq: 8 }];
-    expect(orderNewRecords(swapped, false)[0]).toBe(recs[0]);
-    const later = [{ rec: recs[4], logSeq: 1 }, { rec: recs[3], logSeq: 2 }];
-    expect(orderNewRecords(later, true)[0]).toBe(recs[4]);
+  it('Cloud logSeq is ignored for a machine with an empty log and orders only free records for one with history', () => {
+    const G = machine('G'); const A = machine('A'); const B = machine('B');
+    const g = createGenesis(ACCT, G, t(1));
+    const ca = cert(approveMachine(ACCT, G, pub(A), 0, t(2)));
+    const cb = cert(approveMachine(ACCT, G, pub(B), 0, t(3)));
+    const free = [{ rec: cb, logSeq: 1 }, { rec: ca, logSeq: 2 }];
+    expect(orderNewRecords(free, false)[0]).toBe(ca); // empty log: signed time decides
+    expect(orderNewRecords(free, true)[0]).toBe(cb); // history: logSeq orders the free records
+    expect(orderNewRecords([{ rec: ca, logSeq: 9 }, { rec: { kind: 'cert', cert: g.cert }, logSeq: 8 }], false)[0]).toEqual({ kind: 'cert', cert: g.cert });
+  });
+
+  // (a)+(b) backdated helper: X is revoked, and X signs a helper H with a time before the revocation
+  function backdated() {
+    const G = machine('G'); const X = machine('X'); const H = machine('H');
+    const g = createGenesis(ACCT, G, t(1));
+    const recs: LogRecord[] = [
+      { kind: 'cert', cert: g.cert },
+      cert(approveMachine(ACCT, G, pub(X), 0, t(2))),
+      rev(revokeMachine(ACCT, G, 'X', 0, t(5))),
+      cert(approveMachine(ACCT, X, pub(H), 1, t(3))), // backdated: signed after the revocation, claims day 3
+    ];
+    return { pin: g.pin, recs, X, H };
+  }
+
+  it('a backdated helper signed by a machine revoked in the same batch is never trusted: every order, every logSeq, fresh machine', () => {
+    const { pin, recs } = backdated();
+    let checked = 0;
+    for (const p of perms(recs)) {
+      for (const seq of [(i: number) => i, (i: number) => -i, (i: number) => (i * 7) % 5]) {
+        const r = evaluateTrust(orderNewRecords(p.map((rec, i) => ({ rec, logSeq: seq(i) })), false), pin);
+        expect([...r.trusted.keys()].sort()).toEqual(['G']);
+        expect([...r.revoked]).toEqual(['X']);
+        checked++;
+      }
+    }
+    expect(checked).toBe(72);
+  });
+
+  it('the same for a machine with history (revocation and helper arrive together, any logSeq)', () => {
+    const { pin, recs } = backdated();
+    const local = [recs[0], recs[1]];
+    for (const seqs of [[5, 1], [1, 5], [3, 3]]) {
+      for (const order of [[recs[2], recs[3]], [recs[3], recs[2]]]) {
+        const fresh = order.map((rec, i) => ({ rec, logSeq: seqs[i] }));
+        const r = evaluateTrust([...local, ...orderNewRecords(fresh, true)], pin);
+        expect(r.trusted.has('H')).toBe(false);
+        expect(r.revoked.has('X')).toBe(true);
+      }
+    }
+  });
+
+  it('(c) a certificate X signed that this machine already holds stays valid after X is revoked', () => {
+    const { pin, recs, X, H } = backdated();
+    const early = cert(approveMachine(ACCT, X, pub(H), 0, t(3))); // signed while X was trusted, accepted before the revocation arrived
+    const known = [recs[0], recs[1], early];
+    const r = evaluateTrust([...known, ...orderNewRecords([{ rec: recs[2] }], true)], pin);
+    expect(r.trusted.has('H')).toBe(true);
+    expect(r.revoked.has('X')).toBe(true);
+  });
+
+  it('a machine that leaves (revokes itself) keeps the helpers it approved earlier', () => {
+    const G = machine('G'); const X = machine('X'); const H = machine('H');
+    const g = createGenesis(ACCT, G, t(1));
+    const recs: LogRecord[] = [
+      { kind: 'cert', cert: g.cert },
+      cert(approveMachine(ACCT, G, pub(X), 0, t(2))),
+      cert(approveMachine(ACCT, X, pub(H), 0, t(3))),
+      rev(revokeMachine(ACCT, X, 'X', 0, t(4))),
+    ];
+    for (const p of perms(recs)) {
+      const r = evaluateTrust(orderNewRecords(p.map((rec) => ({ rec })), false), g.pin);
+      expect([...r.trusted.keys()].sort()).toEqual(['G', 'H']);
+      expect([...r.revoked]).toEqual(['X']);
+    }
+  });
+
+  it('free records come out in signed-time order (six certificates, shuffled)', () => {
+    const G = machine('G');
+    const ms = Array.from({ length: 6 }, (_, i) => machine(`F${i}`));
+    const recs = ms.map((m, i) => cert(approveMachine(ACCT, G, pub(m), 0, t(2 + i))));
+    const out = orderNewRecords([...recs].reverse().map((rec) => ({ rec })), false);
+    expect(out).toEqual(recs);
+  });
+
+  it('(d) mutual revocation in one batch: the earlier-approved machine wins whatever the order and logSeq', () => {
+    const G = machine('G'); const A = machine('A'); const B = machine('B');
+    const g = createGenesis(ACCT, G, t(1));
+    const recs: LogRecord[] = [
+      { kind: 'cert', cert: g.cert },
+      cert(approveMachine(ACCT, G, pub(A), 0, t(2))),
+      cert(approveMachine(ACCT, G, pub(B), 0, t(3))),
+      rev(revokeMachine(ACCT, A, 'B', 0, t(5))),
+      rev(revokeMachine(ACCT, B, 'A', 0, t(5))),
+    ];
+    let checked = 0;
+    for (const p of perms(recs)) {
+      for (const seq of [(i: number) => i, (i: number) => -i]) {
+        const r = evaluateTrust(orderNewRecords(p.map((rec, i) => ({ rec, logSeq: seq(i) })), false), g.pin);
+        expect([...r.trusted.keys()].sort()).toEqual(['A', 'G']);
+        expect([...r.revoked]).toEqual(['B']);
+        checked++;
+      }
+    }
+    expect(checked).toBe(240);
   });
 
   it('a certificate sorts after its approver even when every certificate carries the same time (chain of 6, 8 random runs)', () => {

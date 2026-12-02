@@ -249,47 +249,68 @@ export interface FreshRecord {
 const stamp = (r: LogRecord): string => (r.kind === 'cert' ? r.cert.payload.approvedAt : r.revocation.payload.revokedAt);
 const sigOf = (r: LogRecord): string => (r.kind === 'cert' ? r.cert.sig : r.revocation.sig);
 
+const signerOf = (r: LogRecord): { machineId: string; keyId: string } | null =>
+  r.kind === 'cert'
+    ? (r.cert.payload.approvedBy === r.cert.payload.machineId ? null : { machineId: r.cert.payload.approvedBy, keyId: r.cert.payload.approverKeyId })
+    : { machineId: r.revocation.payload.by, keyId: r.revocation.payload.byKeyId };
+
 /**
- * Order records that are new to this machine, deterministically.
+ * Order records that are new to this machine, deterministically, so that no
+ * signed time and no Cloud position can put a record ahead of the revocation
+ * of the machine that signed it.
  *
  * Trust must not depend on the order Cloud presents records in. A machine
- * therefore keeps its own append-only first-seen record log (what it already
- * accepted never moves) and only the records NEW to it are ordered here:
- * by the signed time, then genesis first and a certificate after the
- * certificate of its approver, then certificates before revocations, then
- * signature (a total order). Cloud's `logSeq` may order records new to a
- * machine that already has a log; a machine with an empty log ignores it, so
- * every fresh machine reaches the same answer from the same set of records
- * whatever order Cloud lists them in.
+ * keeps its own append-only first-seen record log (what it already accepted
+ * never moves) and only the records NEW to it are ordered here. Hard rules,
+ * which no timestamp or `logSeq` can override (both are attacker-controlled):
+ *  1. a record comes after the certificate of the machine that signed it;
+ *  2. a record signed by a machine that is revoked by another record in the
+ *     same batch comes after that revocation, so it is void (a certificate
+ *     the machine really signed earlier but this machine never saw is voided
+ *     too; the owner approves again). A machine's revocation of itself does
+ *     not count (leaving is always allowed). Two machines that revoke each
+ *     other form a cycle: the order then falls back to the base order below,
+ *     and the earlier-approved rule in evaluateTrust decides the outcome.
+ * Among records those rules leave free: signed time, certificates before
+ * revocations, then signature; Cloud's `logSeq` comes first only for a
+ * machine that already has a log and only when every record has one, and is
+ * ignored by a machine with an empty log. Records signed by a machine this
+ * machine already revoked are void in evaluateTrust whatever their position.
  *
  * @param fresh - Records not yet in the local log
  * @param hasHistory - Whether the local log already has records
  * @returns The records in the order to append them
  */
 export function orderNewRecords(fresh: FreshRecord[], hasHistory: boolean): LogRecord[] {
-  const certOf = new Map<string, SignedCert>();
-  for (const f of fresh) if (f.rec.kind === 'cert') certOf.set(f.rec.cert.payload.machineId, f.rec.cert);
-  const depth = (r: LogRecord): number => {
-    if (r.kind !== 'cert') return Number.MAX_SAFE_INTEGER;
-    let d = 0;
-    let cur: SignedCert | undefined = r.cert;
-    const seen = new Set<string>();
-    while (cur && cur.payload.approvedBy !== cur.payload.machineId) {
-      if (seen.has(cur.payload.machineId)) return Number.MAX_SAFE_INTEGER - 1;
-      seen.add(cur.payload.machineId);
-      d++;
-      cur = certOf.get(cur.payload.approvedBy);
-    }
-    return cur ? d : 1_000_000 + d;
-  };
   const useSeq = hasHistory && fresh.length > 0 && fresh.every((f) => typeof f.logSeq === 'number');
   const cmp = (x: string | number, y: string | number): number => (x < y ? -1 : x > y ? 1 : 0);
-  return [...fresh]
-    .sort((a, b) =>
-      (useSeq ? cmp(a.logSeq!, b.logSeq!) : 0) ||
-      cmp(stamp(a.rec), stamp(b.rec)) ||
-      cmp(depth(a.rec), depth(b.rec)) ||
-      cmp(a.rec.kind === 'cert' ? 0 : 1, b.rec.kind === 'cert' ? 0 : 1) ||
-      cmp(sigOf(a.rec), sigOf(b.rec)))
-    .map((f) => f.rec);
+  const base = [...fresh].sort((a, b) =>
+    (useSeq ? cmp(a.logSeq!, b.logSeq!) : 0) ||
+    cmp(stamp(a.rec), stamp(b.rec)) ||
+    cmp(a.rec.kind === 'cert' ? 0 : 1, b.rec.kind === 'cert' ? 0 : 1) ||
+    cmp(sigOf(a.rec), sigOf(b.rec))).map((f) => f.rec);
+
+  // preds[i] = indexes in `base` that must be placed before base[i]
+  const preds: Set<number>[] = base.map(() => new Set<number>());
+  base.forEach((r, i) => {
+    const signer = signerOf(r);
+    if (!signer) return;
+    base.forEach((q, j) => {
+      if (i === j) return;
+      if (q.kind === 'cert' && q.cert.payload.machineId === signer.machineId && q.cert.payload.keyId === signer.keyId) preds[i].add(j);
+      if (q.kind === 'revoke' && q.revocation.payload.revoke === signer.machineId && q.revocation.payload.by !== signer.machineId) {
+        preds[i].add(j);
+      }
+    });
+  });
+
+  const out: LogRecord[] = [];
+  const placed = new Set<number>();
+  while (placed.size < base.length) {
+    let pick = base.findIndex((_, i) => !placed.has(i) && [...preds[i]].every((j) => placed.has(j)));
+    if (pick < 0) pick = base.findIndex((_, i) => !placed.has(i)); // a cycle of revocations: fall back to the base order
+    placed.add(pick);
+    out.push(base[pick]);
+  }
+  return out;
 }
