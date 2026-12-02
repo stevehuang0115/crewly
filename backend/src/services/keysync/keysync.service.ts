@@ -22,7 +22,7 @@ import type { ApiKeysChangeListener } from '../settings/settings.service.js';
 import {
   computeFingerprint, computeKeyId, registrationText, signBytes, type MachineKeyMaterial,
 } from './keysync-crypto.js';
-import { KeysyncCloudError, type CloudMachineRecord, type KeysyncCloudApi } from './keysync-cloud.client.js';
+import { KeysyncCloudError, cleanDeviceName, type CloudMachineRecord, type KeysyncCloudApi } from './keysync-cloud.client.js';
 import { chunkChanges, createEnvelope, openEnvelope, type EnvelopeBody } from './keysync-envelope.js';
 import { KeysyncKeyStore } from './keysync-keystore.js';
 import { applyChangeToApiKeys, diffApiKeys, isValidChange, parseSlot, SlotStore } from './keysync-slots.js';
@@ -231,7 +231,7 @@ export class KeysyncService {
       const created = await this.store.loadOrCreateKeys();
       this.keys = created.keys;
       const keyId = this.keyId;
-      const name = this.deps.deviceName;
+      const name = cleanDeviceName(this.deps.deviceName);
       const selfSig = signBytes(this.keys.signPriv, Buffer.from(registrationText(this.deps.machineId, keyId, name)));
       const body = { deviceName: name, signPub: this.keys.signPub, boxPub: this.keys.boxPub, keyId, selfSig };
       if (!this.pin) {
@@ -502,19 +502,31 @@ export class KeysyncService {
     const box = (await this.readFile<Outbox>(K.FILES.OUTBOX)) ?? { envelopes: [] };
     if (box.envelopes.length === 0) return;
     const rest = [...box.envelopes];
+    const refused = (e: unknown): boolean => e instanceof KeysyncCloudError && e.status === 409;
+    let dropped = 0;
     try {
       while (rest.length > 0) {
-        await this.deps.cloud.postEnvelopes(rest.slice(0, K.MAX_ENVELOPES_PER_CALL));
-        rest.splice(0, K.MAX_ENVELOPES_PER_CALL);
+        const batch = rest.slice(0, K.MAX_ENVELOPES_PER_CALL);
+        try {
+          await this.deps.cloud.postEnvelopes(batch);
+        } catch (err) {
+          // Cloud refuses a whole batch when one envelope is addressed to a machine that is no
+          // longer trusted (409). Send them one by one so the others still go; drop only the refused.
+          if (!refused(err)) throw err;
+          for (const env of batch) {
+            try {
+              await this.deps.cloud.postEnvelopes([env]);
+            } catch (inner) {
+              if (!refused(inner)) throw inner;
+              dropped++;
+            }
+          }
+        }
+        rest.splice(0, batch.length);
         await this.writeFile(K.FILES.OUTBOX, { envelopes: rest });
       }
+      if (dropped > 0) this.log.warn('keysync: envelopes dropped, recipient not trusted', { dropped });
     } catch (err) {
-      // a refused envelope (recipient revoked meanwhile) must not block the queue for ever
-      if (err instanceof KeysyncCloudError && err.status === 409) {
-        await this.writeFile(K.FILES.OUTBOX, { envelopes: [] });
-        this.log.warn('keysync: outbox dropped, recipient not trusted', { dropped: rest.length });
-        return;
-      }
       this.fail('send', err);
     }
   }
@@ -612,7 +624,9 @@ export class KeysyncService {
         }));
       }
       await this.enqueue(envelopes);
-      await this.deps.cloud.revokeMachine(machineId, revocation);
+      await this.deps.cloud.revokeMachine(machineId, revocation).catch((err) => {
+        if (!(err instanceof KeysyncCloudError && err.status === 409 && err.code === 'already_revoked')) throw err; // another machine got there first
+      });
       this.log.info('keysync: machine revoked', { machineId, notifiedDirectly: envelopes.length });
       return this.buildStatus();
     });

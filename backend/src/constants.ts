@@ -11296,6 +11296,8 @@ export const KEYSYNC_CONSTANTS = {
   RETENTION_MS: 30 * 24 * 60 * 60 * 1000,
   /** Re-read envelopes from this long before the last cursor (two Cloud nodes' clocks differ). */
   CURSOR_OVERLAP_MS: 5_000,
+  /** Longest device name Cloud keeps. */
+  DEVICE_NAME_MAX: 80,
   /** Most pages of waiting envelopes read in one poll. */
   MAX_PULL_PAGES: 20,
   /** Most envelopes per upload call and per fetch. */

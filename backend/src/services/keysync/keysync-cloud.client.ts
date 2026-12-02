@@ -51,6 +51,79 @@ export class KeysyncCloudError extends Error {
   }
 }
 
+/**
+ * Longest device name Cloud keeps (it also cleans control characters). The
+ * registration proof signs the CLEANED name, so clean it the same way first.
+ *
+ * @param name - Device name as the machine reports it
+ * @returns The name exactly as Cloud will store and verify it
+ */
+export function cleanDeviceName(name: string): string {
+  return name.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, K.DEVICE_NAME_MAX);
+}
+
+const CERT_FIELDS = ['v', 'accountId', 'machineId', 'keyId', 'signPub', 'boxPub', 'approvedBy', 'approverKeyId', 'approvedAt', 'epoch'] as const;
+const REVOKE_FIELDS = ['v', 'accountId', 'by', 'byKeyId', 'revoke', 'epoch', 'revokedAt'] as const;
+
+/**
+ * A certificate as Cloud wants it: one flat object (the signed fields and
+ * `sig`), which already carries the `machineId`, `keyId`, `approvedBy`,
+ * `approverKeyId` and `epoch` Cloud checks.
+ *
+ * @param cert - Local certificate
+ * @returns Wire record
+ */
+export function certToWire(cert: SignedCert): Record<string, unknown> {
+  return { ...cert.payload, sig: cert.sig };
+}
+
+/**
+ * A revocation as Cloud wants it: the signed fields and `sig`, plus the two
+ * names Cloud checks (`machineId` = the revoked machine, `revokedBy`). The
+ * two extra names are not signed and are dropped again on the way back.
+ *
+ * @param rev - Local revocation
+ * @returns Wire record
+ */
+export function revocationToWire(rev: SignedRevoke): Record<string, unknown> {
+  return { ...rev.payload, machineId: rev.payload.revoke, revokedBy: rev.payload.by, sig: rev.sig };
+}
+
+const pick = (w: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> | null => {
+  const out: Record<string, unknown> = {};
+  for (const f of fields) {
+    if (w[f] === undefined) return null;
+    out[f] = w[f];
+  }
+  return out;
+};
+
+/**
+ * Rebuild a certificate from Cloud's record. Only the signed fields are
+ * kept, so anything Cloud adds is ignored; a record that lacks one is dropped
+ * (and never trusted).
+ *
+ * @param w - Wire record
+ * @returns Certificate or undefined
+ */
+export function certFromWire(w: unknown): SignedCert | undefined {
+  if (!w || typeof w !== 'object' || typeof (w as Record<string, unknown>).sig !== 'string') return undefined;
+  const payload = pick(w as Record<string, unknown>, CERT_FIELDS);
+  return payload ? { payload: payload as unknown as SignedCert['payload'], sig: (w as { sig: string }).sig } : undefined;
+}
+
+/**
+ * Rebuild a revocation from Cloud's record (signed fields only).
+ *
+ * @param w - Wire record
+ * @returns Revocation or undefined
+ */
+export function revocationFromWire(w: unknown): SignedRevoke | undefined {
+  if (!w || typeof w !== 'object' || typeof (w as Record<string, unknown>).sig !== 'string') return undefined;
+  const payload = pick(w as Record<string, unknown>, REVOKE_FIELDS);
+  return payload ? { payload: payload as unknown as SignedRevoke['payload'], sig: (w as { sig: string }).sig } : undefined;
+}
+
 /** The endpoint table (spec section 6). */
 export interface KeysyncCloudApi {
   registerMachine(machineId: string, body: RegisterBody): Promise<{ state: CloudMachineRecord['state'] }>;
@@ -101,20 +174,28 @@ export class HttpKeysyncCloud implements KeysyncCloudApi {
     }
     if (res.status === 204) return undefined as T;
     const text = await res.text();
-    return (text ? JSON.parse(text) : undefined) as T;
+    if (!text) return undefined as T;
+    const parsed = JSON.parse(text) as { data?: T };
+    return parsed.data as T; // Cloud answers { success, data }
   }
 
-  registerMachine(machineId: string, body: RegisterBody): Promise<{ state: CloudMachineRecord['state'] }> {
-    return this.call('PUT', `${K.ENDPOINTS.MACHINES}/${encodeURIComponent(machineId)}`, body);
+  async registerMachine(machineId: string, body: RegisterBody): Promise<{ state: CloudMachineRecord['state'] }> {
+    const r = await this.call<{ machine: { state: CloudMachineRecord['state'] } }>('PUT', `${K.ENDPOINTS.MACHINES}/${encodeURIComponent(machineId)}`, body);
+    return { state: r.machine.state };
   }
 
   async listMachines(): Promise<CloudMachineRecord[]> {
-    const r = await this.call<{ machines: CloudMachineRecord[] }>('GET', K.ENDPOINTS.MACHINES);
-    return r?.machines ?? [];
+    const r = await this.call<{ machines: Array<Record<string, unknown>> }>('GET', K.ENDPOINTS.MACHINES);
+    return (r?.machines ?? []).map((m) => {
+      const { certificate, revocation, ...rest } = m;
+      const cert = certFromWire(certificate);
+      const rev = revocationFromWire(revocation);
+      return { ...rest, ...(cert ? { certificate: cert } : {}), ...(rev ? { revocation: rev } : {}) } as unknown as CloudMachineRecord;
+    });
   }
 
   postCertificate(machineId: string, cert: SignedCert): Promise<void> {
-    return this.call('POST', `${K.ENDPOINTS.MACHINES}/${encodeURIComponent(machineId)}/certificate`, { certificate: cert });
+    return this.call('POST', `${K.ENDPOINTS.MACHINES}/${encodeURIComponent(machineId)}/certificate`, { certificate: certToWire(cert) });
   }
 
   rejectMachine(machineId: string): Promise<void> {
@@ -122,7 +203,7 @@ export class HttpKeysyncCloud implements KeysyncCloudApi {
   }
 
   revokeMachine(machineId: string, revocation: SignedRevoke): Promise<void> {
-    return this.call('POST', `${K.ENDPOINTS.MACHINES}/${encodeURIComponent(machineId)}/revoke`, { revocation });
+    return this.call('POST', `${K.ENDPOINTS.MACHINES}/${encodeURIComponent(machineId)}/revoke`, { revocation: revocationToWire(revocation) });
   }
 
   postEnvelopes(envelopes: Envelope[]): Promise<void> {
