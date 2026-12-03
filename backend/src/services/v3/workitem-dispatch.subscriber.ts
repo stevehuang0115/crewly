@@ -158,6 +158,9 @@ export function dispatchNoticeWorkItemIds(message: string): string[] | null {
  * (`FINISHED_WORK_ITEM_STATUSES`), plus `blocked` (CREW-843: Nova blocked WI
  * 19826009 on a stopped team, and the stale brief was started on wake).
  */
+/** Reason of the outcome for a brief that was not written because its WorkItem already finished (CREW-966). */
+const BRIEF_FINISHED_REASON = 'work item already finished; no brief to push';
+
 const UNWANTED_DIRECT_BRIEF_STATUSES: ReadonlySet<string> = new Set([...FINISHED_WORK_ITEM_STATUSES, 'blocked']);
 
 /**
@@ -667,6 +670,15 @@ export class WorkItemDispatchSubscriber {
     const worktreeHint = await this.resolveWorktreeHint(workItem);
     const message = this.buildDispatchMessage(workItem, freshNote, worktreeHint);
 
+    // The brief was prepared from a snapshot taken before the (slow) steps above.
+    // An agent that finished the item meanwhile has nothing to be briefed on, and
+    // a write now meets its own half-typed turn: refused HTTP 409, traced as a
+    // failed redelivery (CREW-966).
+    if (await this.finishedMeanwhile(workItem.id)) {
+      this.dispatched.delete(key);
+      return { status: 'held', reason: BRIEF_FINISHED_REASON };
+    }
+
     try {
       const target = workItem.target;
       const res = await writeWithRetry(
@@ -725,6 +737,10 @@ export class WorkItemDispatchSubscriber {
       this.dispatched.delete(key);
       const status = (err as { response?: { status?: number } })?.response?.status;
       const errorText = err instanceof Error ? err.message : String(err);
+      // Refused because the agent was busy finishing this very item: not a failure.
+      if (status === 409 && (await this.finishedMeanwhile(workItem.id))) {
+        return { status: 'held', reason: BRIEF_FINISHED_REASON };
+      }
       // Warn, not debug: this is the one line that says why a brief did not
       // land (404 session gone, 409 input box not ours, 5xx, no response).
       this.logger.warn('Dispatch HTTP write failed — the brief did not reach the agent', {
@@ -738,6 +754,22 @@ export class WorkItemDispatchSubscriber {
         reason: status ? `write refused (HTTP ${status})` : `write failed (${errorText})`,
         ...(status ? { httpStatus: status } : {}),
       };
+    }
+  }
+
+  /**
+   * Whether the pool now shows the WorkItem finished (done_by_worker, done, verified, cancelled, failed).
+   * Fails open: an unreadable pool or an unknown item counts as not finished.
+   *
+   * @param workItemId - WorkItem to look up
+   * @returns True when its current status is a finished one
+   */
+  private async finishedMeanwhile(workItemId: string): Promise<boolean> {
+    try {
+      const current = await TaskPoolService.getInstance().findWorkItem(workItemId);
+      return !!current && (current.status === 'done_by_worker' || FINISHED_WORK_ITEM_STATUSES.has(current.status));
+    } catch {
+      return false;
     }
   }
 
@@ -1002,6 +1034,8 @@ export class WorkItemDispatchSubscriber {
       }
       this.lastRepushAt.set(key, now);
     }
+    // A brief for an item that finished meanwhile is neither re-pushed nor a failure.
+    if (!reached && outcome.status === 'held' && outcome.reason === BRIEF_FINISHED_REASON) return outcome;
     traceHarness('harness.redelivery', {
       workItem,
       session: workItem.target,

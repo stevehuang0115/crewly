@@ -138,6 +138,45 @@ describe('WorkItemDispatchSubscriber', () => {
     });
   });
 
+  describe('no brief for an item that finished meanwhile (CREW-966)', () => {
+    const poolShowing = (...statuses: string[]): void => {
+      const findWorkItem = jest.fn();
+      for (const status of statuses) findWorkItem.mockResolvedValueOnce({ status });
+      findWorkItem.mockResolvedValue({ status: statuses[statuses.length - 1] });
+      jest.spyOn(TaskPoolService, 'getInstance').mockReturnValue({ findWorkItem } as unknown as TaskPoolService);
+    };
+
+    it('a re-push for an item the agent just handed in writes nothing and is not traced as a failure', async () => {
+      poolShowing('done_by_worker');
+      const out = await WorkItemDispatchSubscriber.getInstance().redispatchOutcome(makeWorkItem({ id: 'wi-f1', target: 'ce-wren' }));
+      expect(out).toEqual({ status: 'held', reason: expect.stringContaining('already finished') });
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+      expect(mockTraceHarness).not.toHaveBeenCalledWith('harness.redelivery', expect.anything());
+    });
+
+    it('a write refused with 409 because the agent finished the item meanwhile is held, not failed', async () => {
+      poolShowing('running', 'done_by_worker');
+      mockedAxios.post.mockRejectedValueOnce(Object.assign(new Error('Request failed with status code 409'), { response: { status: 409 } }));
+      const out = await WorkItemDispatchSubscriber.getInstance().redispatchOutcome(makeWorkItem({ id: 'wi-f2', target: 'ce-wren' }));
+      expect(out.status).toBe('held');
+      expect(mockTraceHarness).not.toHaveBeenCalledWith('harness.redelivery', expect.anything());
+    });
+
+    it('a 409 for an item that is still open stays a failed write', async () => {
+      poolShowing('running');
+      mockedAxios.post.mockRejectedValueOnce(Object.assign(new Error('Request failed with status code 409'), { response: { status: 409 } }));
+      const out = await WorkItemDispatchSubscriber.getInstance().redispatchOutcome(makeWorkItem({ id: 'wi-f3', target: 'ce-wren' }));
+      expect(out.status).toBe('failed');
+      expect(out.reason).toContain('HTTP 409');
+    });
+
+    it('an item still open is pushed as before', async () => {
+      poolShowing('queued');
+      const out = await WorkItemDispatchSubscriber.getInstance().redispatchOutcome(makeWorkItem({ id: 'wi-f4', target: 'ce-wren' }));
+      expect(out.status).toBe('delivered');
+    });
+  });
+
   describe('singleton', () => {
     it('returns the same instance', () => {
       const a = WorkItemDispatchSubscriber.getInstance();
