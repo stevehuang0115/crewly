@@ -54,6 +54,14 @@ jest.mock('../../services/monitoring/activity-monitor.service.js', () => ({
 }));
 
 const mockGetSettings = jest.fn<any>();
+const mockAppsList = jest.fn<() => Promise<unknown[]>>().mockResolvedValue([]);
+jest.mock('../../services/apps/apps-registry.service.js', () => ({
+  AppsRegistryService: class {
+    list(): Promise<unknown[]> {
+      return mockAppsList();
+    }
+  },
+}));
 jest.mock('../../services/settings/settings.service.js', () => ({
   getSettingsService: jest.fn(() => ({
     getSettings: mockGetSettings,
@@ -1210,6 +1218,41 @@ describe('Teams Handlers', () => {
           success: true,
         })
       );
+    });
+
+    it('tells the orchestrator and the activity log which apps the deleted team published (CREW-735)', async () => {
+      const team = {
+        id: 'team-123', name: 'Test Team', createdAt: '', updatedAt: '',
+        members: [{ id: 'm1', name: 'Milo', role: 'developer', sessionName: 'edu-game-milo-13e8d3ca' }],
+      };
+      mockRequest.params = { id: 'team-123' };
+      mockStorageService.getTeams.mockResolvedValue([team]);
+      mockStorageService.deleteTeam.mockResolvedValue(undefined);
+      mockTmuxService.sessionExists.mockResolvedValue(true);
+      mockAppsList.mockResolvedValueOnce([
+        { appId: 'vm4p556kuj', name: 'AZ', url: 'u', agentSession: 'edu-game-milo-13e8d3ca' },
+        { appId: 'other', name: 'Other', url: 'u', agentSession: 'someone-else' },
+      ]);
+
+      await teamsHandlers.deleteTeam.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+      const sent = mockTmuxService.sendMessage.mock.calls.map((c: unknown[]) => String(c[1])).join('\n');
+      expect(sent).toContain('Apps this team published (1)');
+      expect(sent).toContain('vm4p556kuj');
+      expect(sent).not.toContain('Other (other)');
+      expect(mockRecordActivity).toHaveBeenCalledWith(expect.objectContaining({ before: expect.objectContaining({ apps: ['vm4p556kuj'] }) }));
+    });
+
+    it('still deletes the team when the app registry cannot be read', async () => {
+      mockRequest.params = { id: 'team-123' };
+      mockStorageService.getTeams.mockResolvedValue([{ id: 'team-123', name: 'T', members: [], createdAt: '', updatedAt: '' }]);
+      mockStorageService.deleteTeam.mockResolvedValue(undefined);
+      mockTmuxService.sessionExists.mockResolvedValue(false);
+      mockAppsList.mockRejectedValueOnce(new Error('EACCES'));
+
+      await teamsHandlers.deleteTeam.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+      expect(mockStorageService.deleteTeam).toHaveBeenCalledWith('team-123');
     });
 
     it('should return 404 when trying to delete non-existent team', async () => {
