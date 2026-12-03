@@ -300,3 +300,50 @@ describe('one usage fixture, three counters (CREW-149)', () => {
     expect(s.total.budget.unattributedTokens).toBe(9_000);
   });
 });
+
+describe('the day row carries the day total, not only the run trace (CREW-158)', () => {
+  const usage = (session: string, hour: number, input: number) =>
+    ev('usage', at(3, hour), { actor: { kind: 'agent', session }, refs: { session }, data: { model: 'claude-sonnet-4-5', input, output: 0 } });
+  const tokensOf = (e: TraceEvent): number => usageOfEvent(e)!.total;
+
+  it('sums usage on the run, triage and ticket traces into the day, and names the run trace share', () => {
+    const run = usage('orc', 20, 1000);
+    const triage = usage('triage', 9, 3000);
+    const work = usage('dev', 10, 7000);
+    const s = computeAutopilotStats({
+      projectId: 'p',
+      days: ['2026-10-03'],
+      dailyBudgetTokens: 1_000_000,
+      stallMinutes: 30,
+      now: new Date(2026, 9, 3, 23),
+      traces: [
+        { entry: entry('run', 'autopilot', '2026-10-03'), events: [run] },
+        { entry: { ...entry('tri', 'autopilot', '2026-10-03'), root: { ...entry('tri', 'autopilot', '2026-10-03').root, kind: 'triage' } } as TraceIndexEntry, events: [triage] },
+        { entry: entry('t1', 'ticket', '2026-10-03', [], 'CE-1'), events: [status('CE-1', 'ready', 'in_progress', at(3, 8)), work] },
+      ],
+    });
+    const day = s.days[0];
+    expect(day.tokens).toBe(tokensOf(run) + tokensOf(triage) + tokensOf(work));
+    expect(day.runTraceTokens).toBe(tokensOf(run) + tokensOf(triage));
+    expect(day.runTraceTokens).toBeLessThan(day.tokens);
+    expect(s.total.tokens).toBe(day.tokens);
+    expect(s.total.runTraceTokens).toBe(day.runTraceTokens);
+  });
+
+  it('a day whose run trace has no usage still shows the ticket usage (the 10/3 case)', () => {
+    const work = usage('dev', 10, 5000);
+    const s = computeAutopilotStats({
+      projectId: 'p',
+      days: ['2026-10-03'],
+      dailyBudgetTokens: 1_000_000,
+      stallMinutes: 30,
+      now: new Date(2026, 9, 3, 23),
+      traces: [
+        { entry: entry('run', 'autopilot', '2026-10-03'), events: [] },
+        { entry: entry('t1', 'ticket', '2026-10-03', [], 'CE-1'), events: [status('CE-1', 'ready', 'in_progress', at(3, 8)), work] },
+      ],
+    });
+    expect(s.days[0].runTraceTokens).toBe(0);
+    expect(s.days[0].tokens).toBe(tokensOf(work));
+  });
+});

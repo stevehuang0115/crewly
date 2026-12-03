@@ -136,6 +136,12 @@ export interface AutopilotPeriodStats {
   interventions: InterventionCounts;
   /** Tokens / USD of the traced autopilot work (run + ticket traces), by event day */
   tokens: number;
+  /**
+   * Part of `tokens` recorded on the autopilot run and triage traces themselves.
+   * `tokens` is the day's total over every traced session (run, triage and
+   * ticket traces); a run trace read alone shows only this part (CREW-158).
+   */
+  runTraceTokens: number;
   costUsd: number;
   budget: BudgetUse;
   /** Time paused on the daily budget */
@@ -199,6 +205,7 @@ interface Acc {
   stalls: StallCounts;
   interventions: InterventionCounts;
   tokens: number;
+  runTraceTokens: number;
   costUsd: number;
   ledgerTokens: number;
   ledgerRawTokens: number;
@@ -226,6 +233,7 @@ function newAcc(): Acc {
     stalls: { count: 0, totalMs: 0, byCause: emptyByCause() },
     interventions: { nudges: 0, redeliveries: 0, wakes: 0, corrections: 0, guardBlocks: 0, misroutes: 0, total: 0 },
     tokens: 0,
+    runTraceTokens: 0,
     costUsd: 0,
     ledgerTokens: 0,
     ledgerRawTokens: 0,
@@ -270,6 +278,7 @@ function finish(a: Acc, budget: number, labelled = false): AutopilotPeriodStats 
     stalls: { count: a.stalls.count, totalMs: a.stalls.totalMs, byCause: Object.fromEntries(Object.entries(a.stalls.byCause).map(([k, v]) => [k, { ...v }])) as StallCounts['byCause'] },
     interventions: { ...a.interventions },
     tokens: a.tokens,
+    runTraceTokens: a.runTraceTokens,
     costUsd: Math.round(a.costUsd * 10_000) / 10_000,
     budget: {
       dailyBudgetTokens: budget,
@@ -536,6 +545,7 @@ export function computeAutopilotStats(input: AutopilotStatsInput): AutopilotStat
         if (run && label) continue;
         both((a) => {
           a.tokens += usage.total;
+          if (run) a.runTraceTokens += usage.total;
           a.costUsd += usage.costUsd;
         });
         continue;
