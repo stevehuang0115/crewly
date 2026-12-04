@@ -1,3 +1,4 @@
+import { remoteLabel } from '../messaging/remote-message-framing.js';
 import { resolveColleague, agentEntries } from './colleague-resolver.js';
 import type { DirectoryEntry } from '../slack/slack-directory.service.js';
 
@@ -55,5 +56,14 @@ describe('resolveColleague', () => {
   it('lists who exists for an empty query', () => {
     const r = resolveColleague(dir, '  ', { fromSession: 'steamfun-fern' });
     expect(r.kind === 'none' && r.candidates.map((c) => c.name)).toEqual(['Pia']);
+  });
+});
+
+describe('replying to the name a received message shows', () => {
+  it('finds a colleague whose name loses brackets or colons in the header', () => {
+    for (const name of ['Pia (Flopost)', 'Ops: Vera', '[QA] Max']) {
+      const entries = [{ name, mention: null, botUserId: null, agentSession: 'sess-x', team: 'T', machine: 'air', source: 'this-account' as const, inChannel: false, kind: 'agent' as const }];
+      expect(resolveColleague(entries, remoteLabel(name)).kind).toBe('found');
+    }
   });
 });
