@@ -1214,7 +1214,7 @@ export class DecisionService {
   private async answerThreadReply(message: ThreadReplyMessage): Promise<InteractionOutcome> {
     if (!message.threadTs || message.threadTs === message.ts) return { handled: false, reason: 'not a thread reply' };
     if (message.authorAgentSession) return { handled: false, reason: 'written by an agent' };
-    // A hand-off copy is assembled by the machine that asked for it: it routes work, it never answers.
+    // A hand-off copy routes work to an agent; it is not an answer.
     if (message.handoffTo) return { handled: false, reason: 'a hand-off copy' };
     if (!message.userId || !this.deps.isOwner(message.userId)) return { handled: false, reason: 'not the owner' };
     const candidates = await this.deps.store.list(
