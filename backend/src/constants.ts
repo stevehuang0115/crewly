@@ -1045,6 +1045,8 @@ export const CHAT_ROUTING_CONSTANTS = {
 	MESSAGE_PREFIX: 'CHAT',
 	/** Message format prefix for Google Chat routing (distinguishes from Slack) */
 	GOOGLE_CHAT_PREFIX: 'GCHAT',
+	/** Prefix of a message from another computer: never CHAT, which means the owner */
+	REMOTE_PREFIX: 'REMOTE-IN',
 	/** chat-v2 channel id prefix for recorded Google Chat conversations */
 	GOOGLE_CHAT_CHANNEL_PREFIX: 'gchat',
 	/** chat-v2 channel id prefix for recorded Telegram conversations */
