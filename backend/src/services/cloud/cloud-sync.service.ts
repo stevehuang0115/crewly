@@ -18,13 +18,14 @@
 import { EventEmitter } from 'events';
 import { promises as fsp } from 'fs';
 import { atomicWriteJson } from '../../utils/file-io.utils.js';
+import { RelaySignatureGate } from './relay-signature.js';
 import { homedir } from 'os';
 import { dirname, join } from 'path';
 import { randomUUID } from 'crypto';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { NetworkStatusService, warnUnlessOfflineRepeat } from '../core/network-status.service.js';
 import { StorageService } from '../core/storage.service.js';
-import { CLOUD_SYNC_CONSTANTS } from '../../constants.js';
+import { CLOUD_SYNC_CONSTANTS, RELAY_SIGNATURE_CONSTANTS } from '../../constants.js';
 import type {
   CloudSyncConfig,
   CloudSyncHealth,
@@ -245,6 +246,13 @@ export class CloudSyncService extends EventEmitter {
   private errorRecoveryAttempts = 0;
   /** Our assigned queue ID from Cloud relay queue registration (for message polling) */
   private queueId: string | null = null;
+  /** Checks Cloud's signature on relayed messages */
+  private readonly signatureGate = new RelaySignatureGate({
+    accountId: () => this.accountIdFromToken(),
+    queueIds: () => [this.queueId, this.config?.deviceId].filter((id): id is string => !!id),
+    storeFile: () => join(this.crewlyHome ?? process.env['CREWLY_HOME'] ?? join(homedir(), '.crewly'), 'cloud', RELAY_SIGNATURE_CONSTANTS.SEEN_FILENAME),
+    logger: LoggerService.getInstance().createComponentLogger('RelaySignature'),
+  });
   /** Why the last queue registration failed, for /cloud/status. */
   private queueError: string | null = null;
 
@@ -896,6 +904,17 @@ export class CloudSyncService extends EventEmitter {
     }
   }
 
+  /** The account id in this machine's own session token. */
+  private accountIdFromToken(): string | null {
+    try {
+      const part = this.config?.token.split('.')[1];
+      const sub = part ? (JSON.parse(Buffer.from(part, 'base64url').toString()) as { sub?: unknown }).sub : null;
+      return typeof sub === 'string' && sub ? sub : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Derive a deterministic pairing code from the JWT token's user ID.
    * Both devices of the same user will produce the same code.
@@ -1242,6 +1261,7 @@ export class CloudSyncService extends EventEmitter {
         // FOREIGN_ACCOUNT_ENVELOPE_KEY). Read only from the top level of the
         // wrapper, never from `data`.
         let fromAnotherAccount = false;
+        let msgSigned: unknown;
 
         // Try to unwrap our wrapped payload format
         try {
@@ -1251,6 +1271,7 @@ export class CloudSyncService extends EventEmitter {
             msgPayload = parsed.data;
             msgEncrypted = parsed.encrypted ?? false;
             msgFromDeviceName = parsed.fromDeviceName || '';
+            msgSigned = parsed.signed;
             fromAnotherAccount = Object.prototype.hasOwnProperty.call(parsed, CLOUD_SYNC_CONSTANTS.FOREIGN_ACCOUNT_ENVELOPE_KEY);
           }
         } catch {
@@ -1275,9 +1296,21 @@ export class CloudSyncService extends EventEmitter {
           continue;
         }
 
+        const verdict = this.signatureGate.check(msgType, msgSigned);
+        if (verdict.action === 'drop') {
+          messageIds.push(msgId);
+          this.processedMessageIds.add(msgId);
+          continue;
+        }
+        if (verdict.action === 'use') {
+          msgPayload = verdict.data;
+          // A signed request names the portal to answer; nothing outer is trusted.
+          if (verdict.replyTo) msgFromDeviceName = verdict.replyTo;
+        }
+
         const msg: IncomingMessage = {
           id: msgId,
-          from: raw.fromDeviceId || raw.from || '',
+          from: verdict.action === 'use' && verdict.replyTo ? '' : raw.fromDeviceId || raw.from || '',
           fromDeviceName: msgFromDeviceName,
           type: msgType,
           payload: msgPayload,
