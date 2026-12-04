@@ -23,6 +23,8 @@ import { COLLEAGUE_MESSAGE_CONSTANTS } from '../../constants.js';
 import type { DirectoryEntry } from '../slack/slack-directory.service.js';
 import { ColleagueLoopGuard } from './colleague-loop-guard.js';
 import { colleagueLabel, describeCandidates, formatColleagueMessage } from './colleague-framing.js';
+import { sanitizeAppDataString } from '../apps/app-wake-message.js';
+import { remoteLabel } from '../messaging/remote-message-framing.js';
 import { isColleagueWireMessage, type ColleagueSendResult, type ColleagueWireMessage } from './colleague-message.types.js';
 import { resolveColleague } from './colleague-resolver.js';
 
@@ -254,10 +256,11 @@ export class ColleagueMessageService {
     if (!target) return { handled: true, delivered: false, reason: 'no_such_agent' };
 
     const peerKey = `${wire.from.instanceId}:${wire.from.session}`;
-    const peerLabel = colleagueLabel(wire.from.name, wire.from.team, wire.from.deviceName);
+    // Kept in chat history, which agents read back: cleaned like the delivery.
+    const peerLabel = colleagueLabel(remoteLabel(wire.from.name), wire.from.team ? remoteLabel(wire.from.team) : null, remoteLabel(wire.from.deviceName));
     const record = (extra: Record<string, unknown>): void =>
       this.deps.record({
-        agentSession: wire.toSession, peerKey, peerLabel, direction: 'in', messageId: wire.id, text,
+        agentSession: wire.toSession, peerKey, peerLabel, direction: 'in', messageId: wire.id, text: sanitizeAppDataString(text),
         extra: { ...(wire.replyTo ? { replyTo: wire.replyTo } : {}), ...extra },
       });
 
