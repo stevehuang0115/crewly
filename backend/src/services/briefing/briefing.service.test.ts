@@ -110,6 +110,9 @@ interface Harness {
 }
 
 /** A service over fakes. */
+/** `ownerWords` of each posted owner message. */
+const wordsFlags: boolean[] = [];
+
 function harness(init: Partial<Harness['state']> = {}): Harness {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'briefing-'));
   const state: Harness['state'] = { decisions: init.decisions ?? [], requests: init.requests ?? [], reviews: init.reviews ?? [] };
@@ -152,8 +155,9 @@ function harness(init: Partial<Harness['state']> = {}): Harness {
       { agentSession: 'leo', displayName: 'Leo', teamName: 'Content' },
       { agentSession: 'max', displayName: 'Max', teamName: 'Web' },
     ],
-    postOwnerMessage: async (target, text) => {
+    postOwnerMessage: async (target, text, ownerWords) => {
       posted.push({ target, text });
+      wordsFlags.push(ownerWords === true);
       return { channelId: target.channelId ?? `dm-${target.agentSession}`, ...(target.threadId ? { threadId: target.threadId } : {}) };
     },
     findAgentReply: async (agentSession, channelId, _threadId, sinceMs) => {
@@ -317,6 +321,16 @@ describe('answers', () => {
     await h.service.answer('d:D-7', { text: '先发英文版' });
     expect(h.decisions.answerInWords).toHaveBeenCalledWith('D-7', '先发英文版', 'voice');
     expect(h.posted).toEqual([]);
+  });
+
+  it.each([
+    [{ text: 'Yes, include it' }, [true]],
+    [{ optionKey: 'Include it' }, [false]],
+  ])('marks only the owner\'s own words as theirs (%j)', async (input, flags) => {
+    wordsFlags.length = 0;
+    const h = harness({ requests: [questionRequest()] });
+    await h.service.answer('q:req-1:q-abc-1', input);
+    expect(wordsFlags).toEqual(flags);
   });
 
   it('a question from a reply: the words are posted in that conversation', async () => {

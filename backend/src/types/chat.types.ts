@@ -290,6 +290,9 @@ export interface ChatConversation {
  * Input for sending a new message
  */
 export interface SendMessageInput {
+  /** True only for a request authenticated as the owner (set by the server). */
+  ownerVerified?: boolean;
+
   /** Message content */
   content: string;
 

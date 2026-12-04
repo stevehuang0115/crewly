@@ -381,6 +381,7 @@ describe('ChatV2RelayAdapter', () => {
     const msg = r.result as { senderType: string; content: string };
     expect(msg.senderType).toBe('user');
     expect(msg.content).toBe('hello relay');
+    expect(service.getRecentOwnerMessageContents(0)).toEqual(['hello relay']);
   });
 
   it('sendMessage with origin cloud-talk is recorded as a Cloud Talk turn (G3)', async () => {

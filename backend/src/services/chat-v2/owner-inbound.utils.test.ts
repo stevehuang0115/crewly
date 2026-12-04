@@ -60,6 +60,7 @@ describe('recordMessengerOwnerTurn', () => {
       senderType: 'user',
       senderId: 'steve',
       content: 'go ahead',
+      ownerVerified: false,
       metadata: { telegramChatId: '42', source: 'telegram' },
     });
   });

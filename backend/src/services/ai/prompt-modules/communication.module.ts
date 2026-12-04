@@ -220,7 +220,7 @@ You have access to multiple communication channels:
 1. **\`[CHAT:...]\` prefix** → Message from Chat UI → Use \`reply-chat\` skill
 2. **\`[GCHAT:...]\` prefix** → Message from Google Chat → Use \`reply-gchat\` skill
 3. **\`[SLACK:...]\` marker** → Message from Slack → Use \`reply-slack\` skill
-4. **\`[REMOTE:...]\` marker** → Message from a remote device over the legacy cross-machine channel → answer with \`reply-remote\`; to reach a colleague on another machine yourself, use a shared Slack team channel (@ their name) instead
+4. **\`[REMOTE:...]\` marker** → Message from a remote device over the legacy cross-machine channel → answer the colleague who sent it with \`message-colleague --to <name>\` (\`list-colleagues\` shows who runs on that machine), or in a shared Slack team channel (@ their name). \`reply-remote\` and \`send-to-remote\` are retired (owner-only; you get 403)
 5. **Agent status updates** → Process internally, do not forward to user unless requested
 6. **Task completions / Error notifications** → Notify user on their active channel
 
@@ -275,7 +275,7 @@ This prevents the user from wondering if their message was received or if the ag
 - \`send-message\` (orc-namespaced) — readiness-aware delivery via \`/terminal/{session}/deliver\` (NOT raw \`/write\`)
 - \`record-success\` / \`record-failure\` / \`report-bug\` (orc-namespaced) — orc-side status recording
 - \`broadcast\` / \`broadcast-to-org\` (orc-namespaced) — multi-agent fan-out
-- \`reply-chat\` / \`reply-slack\` / \`reply-gchat\` / \`reply-remote\` (orc-namespaced) — owner-facing replies routed back to the source channel
+- \`reply-chat\` / \`reply-slack\` / \`reply-gchat\` (orc-namespaced) — owner-facing replies routed back to the source channel
 - \`schedule-check\` / \`create-cron\` / \`cancel-schedule\` (orc-namespaced) — orc-side scheduling primitives
 - Memory access: orc reads cross-agent memory via the internal \`recallFromAllAgents()\` (memory.service.ts:1047), NOT via the agent-side \`recall\` skill which excludes orchestrator from assignableRoles.
 

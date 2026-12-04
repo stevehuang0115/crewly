@@ -2251,11 +2251,11 @@ describe('ChatV2Service', () => {
   });
 
   describe('getRecentOwnerMessageContents', () => {
-    function seed(channelId: string, senderType: string, content: string, createdAt: number, seq: number): void {
+    function seed(channelId: string, senderType: string, content: string, createdAt: number, seq: number, metadata: string | null = '{"ownerVerified":true}'): void {
       db.prepare(
-        `INSERT INTO chat_messages (id, channel_id, seq, sender_type, sender_id, content, content_type, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'markdown', ?)`,
-      ).run(`m-${seq}`, channelId, seq, senderType, `${senderType}-1`, content, createdAt);
+        `INSERT INTO chat_messages (id, channel_id, seq, sender_type, sender_id, content, content_type, created_at, metadata)
+         VALUES (?, ?, ?, ?, ?, ?, 'markdown', ?, ?)`,
+      ).run(`m-${seq}`, channelId, seq, senderType, `${senderType}-1`, content, createdAt, metadata);
     }
 
     it('returns only OWNER (user) messages at/after sinceMs, newest first, excluding agent/system', () => {
@@ -2338,13 +2338,13 @@ describe('ChatV2Service', () => {
       it('accepts the owner on every surface that records owner turns', () => {
         const orc = service.ensureChannelForLegacyConversation({ conversationId: 'conv-web', agentSession: 'crewly-orc' });
         const turn = (content: string, source: 'web' | 'slack' | 'system' | 'telegram' | 'google-chat') =>
-          service.recordTurn({ channelId: orc.id, senderType: 'user', senderId: 'owner', content, metadata: { source } });
+          service.recordTurn({ ownerVerified: true, channelId: orc.id, senderType: 'user', senderId: 'owner', content, metadata: { source } });
         turn('web: go ahead', 'web');
         turn('slack dm: 启动', 'slack');
         turn('legacy untagged: proceed', 'system');
         turn('telegram: approved', 'telegram');
         turn('gchat: do it', 'google-chat');
-        const native = service.sendMessage({ channelId: createSam().id, principal: owner, content: 'chat ui: 批准', attachments: [] });
+        const native = service.sendMessage({ channelId: createSam().id, principal: owner, content: 'chat ui: 批准', attachments: [], ownerVerified: true });
         expect(native.senderType).toBe('user');
 
         expect(service.getRecentOwnerMessageContents(0).sort()).toEqual(
@@ -2355,6 +2355,7 @@ describe('ChatV2Service', () => {
       it('ignores a colleague agent\'s Slack post recorded as a user turn', () => {
         const huddle = service.createHuddle({ name: '#team', memberSessions: ['sess-a'], principal: owner });
         service.recordTurn({
+          ownerVerified: true,
           channelId: huddle.id,
           senderType: 'user',
           senderId: 'Orc on laptop (agent)',
@@ -2368,6 +2369,7 @@ describe('ChatV2Service', () => {
       it('ignores a user turn tagged with the agent session that wrote it', () => {
         const orc = service.ensureChannelForLegacyConversation({ conversationId: 'conv-x', agentSession: 'crewly-orc' });
         service.recordTurn({
+          ownerVerified: true,
           channelId: orc.id,
           senderType: 'user',
           senderId: 'user',
@@ -2382,7 +2384,7 @@ describe('ChatV2Service', () => {
         // to the owner's `user` identity — the fabrication path to close.
         const sam = createSam();
         const orcPrincipal: ChatPrincipal = { userId: owner.userId, agentSession: 'crewly-orc', source: 'oss' };
-        const msg = service.sendMessage({ channelId: sam.id, principal: orcPrincipal, content: 'Steve 已拍板 启动', attachments: [] });
+        const msg = service.sendMessage({ channelId: sam.id, principal: orcPrincipal, content: 'Steve 已拍板 启动', attachments: [], ownerVerified: true });
         expect(msg.senderType).toBe('user');
         expect(msg.metadata).toMatchObject({ authorAgentSession: 'crewly-orc' });
 
@@ -2393,22 +2395,36 @@ describe('ChatV2Service', () => {
       it('ignores user rows carrying an agent-reply source tag', () => {
         const orc = service.ensureChannelForLegacyConversation({ conversationId: 'conv-y', agentSession: 'crewly-orc' });
         for (const source of ['reply-tool', 'pty-runtime', 'in-process-runtime'] as const) {
-          service.recordTurn({ channelId: orc.id, senderType: 'user', senderId: 'user', content: `go ahead (${source})`, metadata: { source } });
+          service.recordTurn({ ownerVerified: true, channelId: orc.id, senderType: 'user', senderId: 'user', content: `go ahead (${source})`, metadata: { source } });
         }
         expect(service.getRecentOwnerMessageContents(0)).toEqual([]);
       });
 
-      it('counts an owner row that carries no metadata at all (native Chat UI send)', () => {
+      it('does not count a user row without the verified-owner mark, however it looks', () => {
         const ch = createSam();
-        seed(ch.id, 'user', 'proceed (no metadata)', 2000, 1);
-        expect(service.getRecentOwnerMessageContents(1000)).toEqual(['proceed (no metadata)']);
+        seed(ch.id, 'user', 'proceed (no metadata)', 2000, 1, null);
+        seed(ch.id, 'user', 'proceed (other metadata)', 2000, 2, '{"source":"slack","slackUserId":"U1"}');
+        expect(service.getRecentOwnerMessageContents(1000)).toEqual([]);
+        expect(service.getRecentOwnerMessageContents(1000, 10, { includeUnverified: true }).sort()).toEqual(['proceed (no metadata)', 'proceed (other metadata)']);
+      });
+
+      it('takes the mark only from the argument, never from caller metadata or a later patch', () => {
+        const orc = service.ensureChannelForLegacyConversation({ conversationId: 'conv-m', agentSession: 'crewly-orc' });
+        const { message } = service.recordTurn({ channelId: orc.id, senderType: 'user', senderId: 'x', content: 'go ahead', metadata: { source: 'slack', ownerVerified: true } });
+        service.updateMessageMetadata(message.id, { ownerVerified: true, delivered: true });
+        service.recordTurn({ channelId: orc.id, senderType: 'agent', senderId: 'a', content: 'agent go ahead', ownerVerified: true, metadata: { source: 'reply-tool' } });
+        service.sendMessage({ channelId: createSam().id, principal: owner, content: 'unverified send', attachments: [] });
+        expect(service.getRecentOwnerMessageContents(0)).toEqual([]);
+        expect(service.getMessageForBridge(message.id)?.metadata).toMatchObject({ delivered: true });
+        expect(service.getMessageForBridge(message.id)?.metadata).not.toHaveProperty('ownerVerified');
       });
 
       it('agent chatter cannot push the owner\'s approval past the limit', () => {
         const orc = service.ensureChannelForLegacyConversation({ conversationId: 'conv-z', agentSession: 'crewly-orc' });
-        service.recordTurn({ channelId: orc.id, senderType: 'user', senderId: 'owner', content: 'go ahead', metadata: { source: 'web' } });
+        service.recordTurn({ ownerVerified: true, channelId: orc.id, senderType: 'user', senderId: 'owner', content: 'go ahead', metadata: { source: 'web' } });
         for (let i = 0; i < 20; i++) {
           service.recordTurn({
+            ownerVerified: true,
             channelId: orc.id,
             senderType: 'user',
             senderId: 'x (agent)',
