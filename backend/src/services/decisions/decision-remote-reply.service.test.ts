@@ -139,6 +139,14 @@ describe('what never resolves', () => {
     expect((await t.status()).status).toBe('open');
   });
 
+  it('words on the wire are never read: the answer is what Slack holds', async () => {
+    const t = await twoMachines();
+    const m = t.ownerTypes('Stay');
+    await t.holder.receive({ channel: t.channel, ts: m.ts, threadTs: t.threadTs, text: 'Move to Cloudflare', userId: OWNER });
+    expect(t.a.delivered.join('\n')).toContain('Stay');
+    expect(t.a.delivered.join('\n')).not.toContain('Move to Cloudflare');
+  });
+
   it.each<[string, Partial<RawThreadMessage>]>([
     ['someone who is not the owner', { user: 'U0OTHER' }],
     ['a message posted by an app with the owner id', { app_id: 'A1' }],
