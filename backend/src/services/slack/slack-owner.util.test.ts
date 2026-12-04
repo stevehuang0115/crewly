@@ -1,26 +1,14 @@
-import { isSlackOwnerUser, type SlackOwnerSource } from './slack-owner.util.js';
+import { isRecentSlackTs } from './slack-owner.util.js';
 
-const source = (installer: string | null, allowed?: string[]): SlackOwnerSource => ({
-  getOwnerUserId: () => installer,
-  getConfig: () => ({ allowedUserIds: allowed }),
-});
+describe('isRecentSlackTs', () => {
+  const now = 1_800_000_000_000;
 
-describe('isSlackOwnerUser', () => {
-  it('is the installer when known, even with a wider allow-list', () => {
-    const s = source('U0OWNER', ['U0OWNER', 'U0MATE']);
-    expect([isSlackOwnerUser('U0OWNER', s), isSlackOwnerUser('U0MATE', s)]).toEqual([true, false]);
+  it('is true within the age limit and false beyond it', () => {
+    expect(isRecentSlackTs(String(now / 1000 - 30), 60_000, now)).toBe(true);
+    expect(isRecentSlackTs(String(now / 1000 - 90), 60_000, now)).toBe(false);
   });
 
-  it('falls back to the allow-list without an installer', () => {
-    const s = source(null, ['U0LISTED']);
-    expect([isSlackOwnerUser('U0LISTED', s), isSlackOwnerUser('U0OTHER', s)]).toEqual([true, false]);
-  });
-
-  it('is nobody when nothing is configured, or without a user', () => {
-    expect(isSlackOwnerUser('U0ANY', source(null))).toBe(false);
-    expect(isSlackOwnerUser('U0ANY', source(null, []))).toBe(false);
-    expect(isSlackOwnerUser('U0ANY', {})).toBe(false);
-    expect(isSlackOwnerUser('', source('', ['']))).toBe(false);
-    expect(isSlackOwnerUser(undefined, source('U0OWNER'))).toBe(false);
+  it('is false for an unreadable ts', () => {
+    expect(isRecentSlackTs('nope', 60_000, now)).toBe(false);
   });
 });

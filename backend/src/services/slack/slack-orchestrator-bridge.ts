@@ -7,7 +7,7 @@
  * @module services/slack/bridge
  */
 
-import { isSlackOwnerUser } from './slack-owner.util.js';
+import { isConfiguredDecisionOwner } from '../decisions/decision.wiring.js';
 import { pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
 import { EventEmitter } from 'events';
@@ -2750,7 +2750,7 @@ Just type naturally to chat with the orchestrator!`;
       senderType: 'user',
       senderId: args.userId ?? 'slack-user',
       content: args.content,
-      ownerVerified: !args.handoff && !args.authorAgentSession && isSlackOwnerUser(args.slackUserId),
+      ownerVerified: !args.handoff && !args.authorAgentSession && isConfiguredDecisionOwner(args.slackUserId ?? ''),
       metadata: {
         source: 'slack',
         slackChannelId: args.channelId,
