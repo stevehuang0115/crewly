@@ -4,6 +4,10 @@ User-visible changes. Newest first.
 
 ## Unreleased
 
+### Changed
+
+- **Stricter owner check when unconfigured.** Answering decision cards and using Slack commands now needs a configured owner: your `SLACK_ALLOWED_USERS` list, or else the person who installed the Slack workspace through Crewly Cloud. With neither, nobody is treated as the owner; a token-only Slack setup should set `SLACK_ALLOWED_USERS`.
+
 ### Added
 
 - **Key sync core, part 1 (CREW-1393, no behaviour change yet).** The pure building blocks of end-to-end encrypted Settings API key sync: sealed-box crypto on Node `crypto`, the local key store (0700/0600), the trust chain with root pinning and the revocation rules, envelopes with replay protection, and per-slot counters with tombstones. Nothing is wired in and sync stays off.
