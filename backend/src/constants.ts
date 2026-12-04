@@ -2886,6 +2886,23 @@ export const SLACK_AGENT_IDENTITY_CONSTANTS = {
 	REQUEST_TIMEOUT_MS: 15_000,
 } as const;
 
+/** Cloud's signature on relayed Slack events and portal requests. */
+export const RELAY_SIGNATURE_CONSTANTS = {
+	/** Drop what Cloud did not sign. Turn on only with a pinned key and the signing service live. */
+	ENFORCE: false as boolean,
+	/** Cloud public keys by key id (base64 SPKI DER, Ed25519). Add a new one a release before Cloud uses it. */
+	PUBLIC_KEYS: {} as Readonly<Record<string, string>>,
+	VERSION: 1,
+	/** The relay holds events while a machine sleeps (ms) */
+	EVENT_MAX_AGE_MS: 24 * 60 * 60 * 1000,
+	REQUEST_MAX_AGE_MS: 5 * 60 * 1000,
+	CLOCK_SKEW_MS: 5 * 60 * 1000,
+	/** Seen event ids kept at most */
+	SEEN_MAX: 20_000,
+	/** Under CREWLY_HOME/cloud */
+	SEEN_FILENAME: 'relay-seen-events.json',
+} as const;
+
 /**
  * Slack v3 — "Crewly Cloud owns Slack". Cloud installs the master Slack app
  * once per account, receives Slack events over HTTP and pushes them to the
