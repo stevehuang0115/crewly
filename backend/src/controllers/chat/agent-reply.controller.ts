@@ -28,6 +28,7 @@ import { parseSlackThreadKey } from '../../services/slack/slack-thread-key.js';
 import { getOwnerMessageWatchdog, type OwnerMessageEntry } from '../../services/messaging/owner-message-watchdog.service.js';
 import { AgentPostLog } from '../../services/messaging/queue-priority.js';
 import { reportOwnerThreadAgentPost } from '../../services/messaging/owner-thread-sentinel.service.js';
+import { OpenItemsService } from '../../services/open-items/open-items.service.js';
 import { reportAgentPostForFollowThrough } from '../../services/agent/follow-through.service.js';
 import { LoggerService, type ComponentLogger } from '../../services/core/logger.service.js';
 import { agentResponse, deliverAgentReplyToConversation, isAgentsOwnConversation } from './chat.controller.js';
@@ -74,6 +75,22 @@ async function defaultDecisionTarget(id: string, session: string): Promise<OrcDe
 }
 
 /**
+ * Add the promises just closed as delivered to a `--none` result.
+ *
+ * @param result - The ticket review's answer (null when not a chat ticket)
+ * @param delivered - Promises closed because their delivery is in the thread
+ * @returns The combined answer
+ */
+export function withDeliveredPromises(result: NoReplyResult | null, delivered: number): NoReplyResult | null {
+  if (!result || delivered === 0) return result;
+  return {
+    ...result,
+    closed: result.closed + delivered,
+    message: `Closed ${delivered} promise${delivered === 1 ? '' : 's'} already delivered in the thread. ${result.message}`,
+  };
+}
+
+/**
  * Default orchestrator Slack post: same send + bookkeeping as `/api/slack/send`.
  *
  * @param input - Channel, thread and text
@@ -113,7 +130,9 @@ const defaultDeps: AgentReplyDeps = {
   ticketNoReply: async (agentSession, ticket) => {
     const review = getTicketReviewService();
     if (!review) throw new Error('ticket review is not ready yet');
-    return review.noReplyNeeded(ticket, agentSession);
+    // A promise already delivered in the thread (by the agent or its delegate) closes here too.
+    const delivered = (await OpenItemsService.getInstance()?.closeDelivered(ticket)) ?? 0;
+    return withDeliveredPromises(await review.noReplyNeeded(ticket, agentSession), delivered);
   },
   settleNoReply: async (agentSession, slackChannelId, threadTs) => {
     const { getSlackTypingPlaceholderService } = await import('../../services/slack/slack-typing-placeholder.service.js');

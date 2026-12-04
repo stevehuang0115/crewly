@@ -11,7 +11,7 @@ import {
   OwnerMessageWatchdogService,
   setOwnerMessageWatchdog,
 } from '../../services/messaging/owner-message-watchdog.service.js';
-import { createAgentReplyHandler, type AgentReplyDeps } from './agent-reply.controller.js';
+import { createAgentReplyHandler, withDeliveredPromises, type AgentReplyDeps } from './agent-reply.controller.js';
 import type { WorkDestinationDeps } from '../../services/orc/work-item-destination.wiring.js';
 import { deliverReply, resetReplyDeliveryGuardForTesting, type ReplyDeliveryDeps } from '../../services/orc/reply-destination.wiring.js';
 import { AgentPromptReferenceService } from '../../services/orc/agent-prompt-reference.service.js';
@@ -706,5 +706,14 @@ describe('POST /api/chat/reply — references (2026-10-02)', () => {
     await createAgentReplyHandler(deps)(req({ content: 'x', ticket: 'TKT-999' }, 'owen'), res, next);
     expect(res.statusCode).toBe(409);
     expect((res.body as { error: string }).error).toBe('Your message was NOT delivered: there is no ticket TKT-999. Run: reply "<your message>"');
+  });
+});
+
+describe('withDeliveredPromises (reply --none on a delivered promise)', () => {
+  const base = { closed: 0, ticket: 'TKT-170', status: 'running' as const, message: 'TKT-170 is running: no confirmation is pending on it.' };
+  it('counts and says what it closed; leaves the answer alone otherwise', () => {
+    expect(withDeliveredPromises(base, 1)).toMatchObject({ closed: 1, message: `Closed 1 promise already delivered in the thread. ${base.message}` });
+    expect(withDeliveredPromises(base, 0)).toBe(base);
+    expect(withDeliveredPromises(null, 2)).toBeNull();
   });
 });
