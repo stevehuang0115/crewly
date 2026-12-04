@@ -416,7 +416,8 @@ export class MessageRouterService {
 
     // Enqueue through the message queue (same as Slack/Chat messages) so the
     // orchestrator gets proper routing metadata. The [REMOTE:deviceId] prefix
-    // tells the orchestrator to use reply-remote skill for responses.
+    // tells the orchestrator the message came from another machine; it answers
+    // with message-colleague or in a shared Slack channel.
     try {
       const conversationId = `remote-${fromDeviceId}`;
       const content = `[REMOTE from ${fromName}] (${msgType}) ${messageContent}`;

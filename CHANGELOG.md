@@ -6,6 +6,7 @@ User-visible changes. Newest first.
 
 ### Changed
 
+- **Remote messages are answered another way.** The orchestrator is now told to answer a `[REMOTE:...]` message with `message-colleague` or in a shared Slack channel; `reply-remote` and `send-to-remote` are retired.
 - **Raw cross-machine send is owner only.** `POST /api/cloud/send` now refuses agents, so the deprecated `send-to-remote` and `reply-remote` skills no longer send. Agents reach colleagues on other machines through a shared Slack channel or `message-colleague`.
 
 ### Added
