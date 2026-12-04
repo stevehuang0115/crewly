@@ -20,6 +20,8 @@
  */
 
 import type { SlackIncomingMessage, SlackNotification, SlackOutgoingMessage } from '../../types/slack.types.js';
+import type { SlackConfig } from '../../types/slack.types.js';
+import { isSlackOwner } from './slack-owner-check.js';
 import type {
 	HarnessReloginService,
 	OwnerReplyScope,
@@ -37,6 +39,8 @@ const DM_CHANNEL_PREFIX = 'D';
 export interface ReloginDmSlackApi {
 	isConnected(): boolean;
 	getOwnerUserId: (() => string | null) | null;
+	/** Slack config, for the owner check when no installer is known */
+	getConfig?(): SlackConfig | null;
 	isAgentOwnedConversation: ((channelId: string) => boolean) | null;
 	openDirectMessage(userId: string, botToken?: string): Promise<string>;
 	sendMessage(message: SlackOutgoingMessage): Promise<string>;
@@ -236,7 +240,7 @@ export class SlackReloginDmService implements ReloginOwnerNotifier {
 		if (!message.channelId?.startsWith(DM_CHANNEL_PREFIX)) return null;
 		const slack = this.getSlack();
 		const ownerId = slack.getOwnerUserId?.() ?? null;
-		if (ownerId && message.userId !== ownerId) return null;
+		if (!isSlackOwner(message.userId, slack.getConfig?.(), ownerId)) return null;
 		// The owner's DM with the orc's own bot: where they talk to the orc
 		// (2026-09-26: 「帮我重新登陆claude code」 was written there).
 		if (message.agentSession) return message.agentSession === ORCHESTRATOR_SESSION_NAME ? 'orc' : 'agent';
