@@ -18,6 +18,7 @@ import { DecisionService } from '../decisions/decision.service.js';
 import { defaultDeadline } from '../decisions/decision-contract.js';
 import { formatWhen } from '../decisions/decision-card.js';
 import { LoggerService } from '../core/logger.service.js';
+import { getChatV2Service } from '../chat-v2/chat-v2.singleton.js';
 import { staleCommitmentNotice } from './stale-commitment.js';
 import { OpenItemsService, slackPlaceOf, type FollowUpInput, type QuestionCardInput } from './open-items.service.js';
 import { findLeadSessionFor } from '../../utils/team.utils.js';
@@ -118,6 +119,21 @@ export function createOpenItemsService(input: OpenItemsWiringInput): OpenItemsSe
   return new OpenItemsService({
     requests: RequestService.getInstance(),
     listWorkItems: () => pool().getAllItems(),
+    threadPosts: async (request) =>
+      request.chatRef
+        ? getChatV2Service()
+            .listThreadForBridge(request.chatRef.channelId, request.chatRef.threadRootId)
+            .map((m) => ({
+              id: m.id,
+              channelId: request.chatRef!.channelId,
+              threadId: request.chatRef!.threadRootId,
+              senderType: m.senderType,
+              senderId: m.senderId,
+              content: m.content,
+              createdAt: m.createdAt,
+              ...(m.metadata || m.attachments?.length ? { metadata: { ...(m.metadata ?? {}), ...(m.attachments?.length ? { attachments: m.attachments } : {}) } } : {}),
+            }))
+        : [],
     createFollowUp: async (fu: FollowUpInput) => {
       const wi = buildFollowUpWorkItem(fu);
       await pool().addToPool(wi);
