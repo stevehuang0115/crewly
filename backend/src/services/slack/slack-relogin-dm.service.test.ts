@@ -107,6 +107,23 @@ describe('SlackReloginDmService.sendToOwner', () => {
 	});
 });
 
+describe('who may command in a DM when no installer is known', () => {
+	const dmFrom = (userId: string) => inbound({ channelId: 'DORC', agentSession: 'crewly-orc', userId });
+
+	it('is nobody without an allow-list', () => {
+		const dm = new SlackReloginDmService(() => fakeSlack({ getOwnerUserId: () => null }));
+		expect(dm.ownerDmScope(dmFrom('UANY'))).toBeNull();
+		expect(dm.isOwnerDmReply(dmFrom('UANY'))).toBe(false);
+	});
+
+	it('is a listed user when there is an allow-list', () => {
+		const slack = fakeSlack({ getOwnerUserId: () => null, getConfig: () => ({ allowedUserIds: ['ULISTED'] }) as never });
+		const dm = new SlackReloginDmService(() => slack);
+		expect(dm.ownerDmScope(dmFrom('ULISTED'))).toBe('orc');
+		expect(dm.ownerDmScope(dmFrom('UANY'))).toBeNull();
+	});
+});
+
 describe('SlackReloginDmService.isOwnerDmReply', () => {
 	it('accepts the owner writing in the DM the re-login went to', async () => {
 		const dm = new SlackReloginDmService(() => fakeSlack());
@@ -143,8 +160,8 @@ describe('SlackReloginDmService.isOwnerDmReply', () => {
 		expect(dm.ownerDmScope(inbound({ channelId: 'C1', agentSession: 'ella-1' }))).toBeNull();
 	});
 
-	it('without a known DM channel or owner id, accepts any master-bot DM', () => {
-		const dm = new SlackReloginDmService(() => fakeSlack({ getOwnerUserId: null }));
+	it('without a known DM channel or installer, accepts a listed user in any master-bot DM', () => {
+		const dm = new SlackReloginDmService(() => fakeSlack({ getOwnerUserId: null, getConfig: () => ({ allowedUserIds: ['UANY'] }) as never }));
 		expect(dm.isOwnerDmReply(inbound({ channelId: 'DANY', userId: 'UANY' }))).toBe(true);
 	});
 });
@@ -152,7 +169,7 @@ describe('SlackReloginDmService.isOwnerDmReply', () => {
 describe('createReloginReplyInterceptor', () => {
 	it('offers owner DM text to the coordinator and returns its verdict', () => {
 		const coordinator = { handleOwnerReply: jest.fn(() => true) };
-		const dm = new SlackReloginDmService(() => fakeSlack({ getOwnerUserId: null }));
+		const dm = new SlackReloginDmService(() => fakeSlack());
 		const intercept = createReloginReplyInterceptor(dm, coordinator);
 		expect(intercept(inbound({ text: 'the-code-1234567890' }))).toBe(true);
 		expect(coordinator.handleOwnerReply).toHaveBeenCalledWith('the-code-1234567890', { channelId: 'DOWNER', threadTs: '1' }, 'orc');
@@ -255,7 +272,7 @@ describe('resolveOrcTurnReplyTarget', () => {
 describe('createConsentReplyInterceptor', () => {
 	it('offers owner DM text to the consent service and returns its verdict', () => {
 		const consent = { handleOwnerReply: jest.fn(() => true) };
-		const dm = new SlackReloginDmService(() => fakeSlack({ getOwnerUserId: null }));
+		const dm = new SlackReloginDmService(() => fakeSlack());
 		const intercept = createConsentReplyInterceptor(dm, consent);
 		expect(intercept(inbound({ text: 'accept bypass' }))).toBe(true);
 		expect(consent.handleOwnerReply).toHaveBeenCalledWith('accept bypass', { channelId: 'DOWNER', threadTs: '1' }, false);
