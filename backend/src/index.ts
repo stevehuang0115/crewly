@@ -7621,7 +7621,7 @@ void (async () => {
 
 	private async startDecisionCards(): Promise<void> {
 		try {
-			const { createDecisionService, attachDecisionSlackListeners, attachSkipAllCommand } = await import('./services/decisions/decision.wiring.js');
+			const { createDecisionService, attachDecisionSlackListeners, attachRemoteDecisionReplies, attachSkipAllCommand } = await import('./services/decisions/decision.wiring.js');
 			const { DecisionService } = await import('./services/decisions/decision.service.js');
 			const RUNNING: ReadonlySet<string> = new Set(['running', 'accepted', 'proposed']);
 			const sendToAgent = async (session: string, text: string): Promise<boolean> => {
@@ -7670,6 +7670,10 @@ void (async () => {
 			DecisionService.getInstance()?.stop();
 			DecisionService.setInstance(decisions);
 			attachDecisionSlackListeners(decisions);
+			// A typed card reply that reaches another machine of the account.
+			await attachRemoteDecisionReplies(decisions).catch((err) =>
+				this.logger.warn('Cross-machine card replies not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }),
+			);
 			// "skip all old cards" / 「清掉旧卡片」 in the owner's orc DM.
 			await attachSkipAllCommand(decisions).catch((err) =>
 				this.logger.warn('Skip-all command not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }),

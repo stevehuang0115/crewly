@@ -436,7 +436,7 @@ function tomorrowAt(now: Date, hour: number): Date {
 
 /** The fields of an inbound Slack message a thread reply needs. */
 export type ThreadReplyMessage = Pick<SlackIncomingMessage, 'channelId' | 'threadTs' | 'ts' | 'text' | 'userId' | 'authorAgentSession'> &
-  Partial<Pick<SlackIncomingMessage, 'files'>>;
+  Partial<Pick<SlackIncomingMessage, 'files' | 'handoffTo'>>;
 
 /**
  * What makes two calls the same thread reply (besides channel and ts).
@@ -445,7 +445,7 @@ export type ThreadReplyMessage = Pick<SlackIncomingMessage, 'channelId' | 'threa
  * @returns A fingerprint
  */
 function threadReplyFingerprint(m: ThreadReplyMessage): string {
-  return [m.userId ?? '', m.authorAgentSession ?? '', String(m.files?.length ?? 0), m.text ?? ''].join('\u0000');
+  return [m.userId ?? '', m.authorAgentSession ?? '', m.handoffTo ?? '', String(m.files?.length ?? 0), m.text ?? ''].join('\u0000');
 }
 
 /** Why a decision was withdrawn because its team moved to another machine. */
@@ -1214,6 +1214,8 @@ export class DecisionService {
   private async answerThreadReply(message: ThreadReplyMessage): Promise<InteractionOutcome> {
     if (!message.threadTs || message.threadTs === message.ts) return { handled: false, reason: 'not a thread reply' };
     if (message.authorAgentSession) return { handled: false, reason: 'written by an agent' };
+    // A hand-off copy routes work to an agent; it is not an answer.
+    if (message.handoffTo) return { handled: false, reason: 'a hand-off copy' };
     if (!message.userId || !this.deps.isOwner(message.userId)) return { handled: false, reason: 'not the owner' };
     const candidates = await this.deps.store.list(
       (d) =>
