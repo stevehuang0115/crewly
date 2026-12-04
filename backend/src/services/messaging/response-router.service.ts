@@ -267,8 +267,7 @@ export class ResponseRouterService {
    * Route a response back to a remote device via CloudSync.
    *
    * Cross-machine messages are fire-and-forget on the response side —
-   * the orchestrator answers explicitly with message-colleague or in a shared
-   * Slack channel.
+   * the orchestrator uses reply-remote skill for explicit replies.
    * This handler is mainly for logging and future auto-reply support.
    */
   private routeToRemoteDevice(message: QueuedMessage, response: string): void {
@@ -282,8 +281,8 @@ export class ResponseRouterService {
       responseLength: response.length,
     });
 
-    // Nothing is sent back from here: the orchestrator sees the
-    // [REMOTE:deviceId:deviceName] marker and its prompt tells it how to answer
-    // (message-colleague, or a shared Slack channel).
+    // Auto-reply is handled by the orchestrator via reply-remote skill,
+    // triggered by the [REMOTE:deviceId:deviceName] marker in the delivered content.
+    // The orchestrator's skills reference tells it to use reply-remote for these messages.
   }
 }

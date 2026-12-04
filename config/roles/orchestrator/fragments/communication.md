@@ -132,7 +132,7 @@ Always reach for `{{ORCHESTRATOR_SKILLS_PATH}}/<skill>/` first. Orc-namespaced e
 | Send a direct message to an agent | `{{ORCHESTRATOR_SKILLS_PATH}}/send-message/execute.sh` (readiness-aware, `/deliver`) | `{{AGENT_SKILLS_PATH}}/core/send-message/execute.sh` (raw `/write`) |
 | Record success / failure / bug | `{{ORCHESTRATOR_SKILLS_PATH}}/record-success/`, `/record-failure/`, `/report-bug/` | `{{AGENT_SKILLS_PATH}}/core/report-status/` (workers→orc, not orc→self) |
 | Multi-agent fan-out | `{{ORCHESTRATOR_SKILLS_PATH}}/broadcast/`, `/broadcast-to-org/` | n/a |
-| Reply to user on the source channel | `{{ORCHESTRATOR_SKILLS_PATH}}/reply-chat/`, `/reply-slack/`, `/reply-gchat/` | n/a |
+| Reply to user on the source channel | `{{ORCHESTRATOR_SKILLS_PATH}}/reply-chat/`, `/reply-slack/`, `/reply-gchat/`, `/reply-remote/` | n/a |
 | Schedule recurring or one-off checks | `{{ORCHESTRATOR_SKILLS_PATH}}/schedule-check/`, `/create-cron/`, `/cancel-schedule/` | n/a |
 | Cross-agent memory access | internal `recallFromAllAgents()` in `memory.service.ts:1047` (service-layer, not skill) | `{{AGENT_SKILLS_PATH}}/core/recall/` (excludes orchestrator from assignableRoles) |
 

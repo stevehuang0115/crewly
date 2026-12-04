@@ -602,7 +602,7 @@ export class QueueProcessorService extends EventEmitter {
       }
 
       // Inject [REMOTE:deviceId:deviceName] marker for cross-machine messages so
-      // the orchestrator knows the message came from another machine.
+      // the orchestrator knows to use reply-remote skill for responses.
       if (message.source === MESSAGE_SOURCES.REMOTE && message.sourceMetadata?.fromDeviceId) {
         const fromDeviceId = message.sourceMetadata.fromDeviceId as string;
         const fromDeviceName = (message.sourceMetadata.fromDeviceName as string) || fromDeviceId;

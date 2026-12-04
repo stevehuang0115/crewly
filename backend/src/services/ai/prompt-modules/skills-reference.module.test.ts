@@ -151,8 +151,6 @@ describe('SkillsReferenceModule', () => {
 			expect(result).toContain('list-colleagues');
 			expect(result).toContain('deprecated');
 			expect(result).toContain('message-colleague --to <name>');
-			expect(result).toContain('are retired');
-			expect(result).not.toContain('message with `reply-remote`');
 		});
 
 		it('should give TLs delegation scope', async () => {

@@ -8,7 +8,6 @@ User-visible changes. Newest first.
 
 - **Cards say why they ignore you when no Slack owner is set up.** On an install with neither a known installer nor `SLACK_ALLOWED_USERS`, a click, reaction or reply on a decision card gets one line in its thread (once per card).
 - **One stricter Slack owner check.** Answering decision cards, using Slack commands (including replies in the owner DM such as login codes, skip-all, team pause, spend cap and autopilot speed) and being treated as the owner's message now need a known owner: the person who installed the Slack workspace through Crewly Cloud, or, only when no installer is known, your `SLACK_ALLOWED_USERS` list. With neither, nobody is treated as the owner; a token-only Slack setup should set `SLACK_ALLOWED_USERS`.
-- **Remote messages are answered another way.** The orchestrator is now told to answer a `[REMOTE:...]` message with `message-colleague` or in a shared Slack channel; `reply-remote` and `send-to-remote` are retired.
 - **Raw cross-machine send is owner only.** `POST /api/cloud/send` now refuses agents, so the deprecated `send-to-remote` and `reply-remote` skills no longer send. Agents reach colleagues on other machines through a shared Slack channel or `message-colleague`.
 
 ### Added
