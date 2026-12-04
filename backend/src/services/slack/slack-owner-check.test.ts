@@ -1,5 +1,5 @@
 import type { SlackConfig } from '../../types/slack.types.js';
-import { isSlackOwner } from './slack-owner-check.js';
+import { hasSlackOwner, isSlackOwner } from './slack-owner-check.js';
 
 const listed = { allowedUserIds: ['U_LISTED'] } as SlackConfig;
 const open = { allowedUserIds: [] } as unknown as SlackConfig;
@@ -23,5 +23,11 @@ describe('isSlackOwner', () => {
 
 	it('is never an empty user id', () => {
 		expect([isSlackOwner('', open, ''), isSlackOwner(undefined, null, null)]).toEqual([false, false]);
+	});
+});
+
+describe('hasSlackOwner', () => {
+	it('is false only when neither an installer nor an allow-list is known', () => {
+		expect([hasSlackOwner(null, null), hasSlackOwner(open, undefined), hasSlackOwner(null, 'U_OWNER'), hasSlackOwner(listed, null)]).toEqual([false, false, true, true]);
 	});
 });

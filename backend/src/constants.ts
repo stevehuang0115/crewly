@@ -8318,6 +8318,8 @@ export const REFUSED_DECISION_REPLY_CONSTANTS = {
 } as const;
 
 export const DECISION_CONSTANTS = {
+	/** Posted once in a card's thread when it is used on an install with no known Slack owner */
+	NO_OWNER_HINT: 'Only the owner can answer this card. Sign Crewly into this Slack workspace with Crewly Cloud, or set SLACK_ALLOWED_USERS.',
 	/**
 	 * Layout revision of the card blocks. Bump whenever the card layout changes
 	 * (buttons added/removed): open cards drawn with an older revision are

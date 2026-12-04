@@ -10,7 +10,7 @@
 import { DECISION_REMOTE_REPLY_CONSTANTS, ORCHESTRATOR_SESSION_NAME, RECURRING_CHANGE_HANDOFF_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS } from '../../constants.js';
 import type { Team } from '../../types/index.js';
 import type { SlackIncomingMessage, SlackInteractionEvent, SlackReactionEvent } from '../../types/slack.types.js';
-import { isSlackOwner } from '../slack/slack-owner-check.js';
+import { hasSlackOwner, isSlackOwner } from '../slack/slack-owner-check.js';
 import { LoggerService } from '../core/logger.service.js';
 import { getSlackService } from '../slack/slack.service.js';
 import { getSlackAgentIdentityService } from '../slack/slack-agent-identity.service.js';
@@ -159,6 +159,7 @@ export function createDecisionService(input: DecisionWiringInput): DecisionServi
     slack: () => getSlackService(),
     instanceId: () => getSlackInstanceRegistryService()?.getInstanceId() ?? '',
     isOwner: isDecisionOwner,
+    ownerConfigured: () => hasSlackOwner(getSlackService().getConfig(), getSlackService().getOwnerUserId?.() ?? null),
     ownerUserId: () => getSlackService().getOwnerUserId?.() ?? null,
     userName: async (userId) => (await getSlackService().getUserBasic(userId).catch(() => null))?.name,
     identityOf,

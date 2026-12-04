@@ -123,6 +123,8 @@ export interface DecisionServiceDeps {
   instanceId: () => string;
   /** Whether a Slack user may answer (the owner) */
   isOwner: (slackUserId: string) => boolean;
+  /** Whether any Slack owner is known; absent = assume so (no hint) */
+  ownerConfigured?: () => boolean;
   /** The owner's Slack user id, for mentions in reminders */
   ownerUserId?: () => string | null;
   /** Display name of a Slack user ("Steve") */
@@ -1107,6 +1109,7 @@ export class DecisionService {
     const user = payload.user?.id ?? '';
     if (!user || !this.deps.isOwner(user)) {
       this.logger.info('Decision click by someone other than the owner — ignored', { decisionId: decision.id, user });
+      await this.hintNoOwner(decision);
       return this.redrawRejected({ handled: false, reason: 'not the owner', decision });
     }
     if (decision.status !== 'open') return this.redrawRejected({ handled: false, reason: `already ${decision.status}`, decision });
@@ -1114,6 +1117,38 @@ export class DecisionService {
       value.o === 'remind' ? { kind: 'remind' } : value.o === DECISION_CONSTANTS.SKIP_OPTION ? skipChoice(decision) : { kind: 'option', key: value.o };
     const out = await this.apply(decision, choice, 'button', user);
     return out.handled ? out : this.redrawRejected(out);
+  }
+
+  /**
+   * On an install with no known Slack owner every answer is ignored, so say
+   * why in the card's thread — once per card, however often it is used.
+   *
+   * @param decision - The card's decision
+   */
+  private async hintNoOwner(decision: OwnerDecision): Promise<void> {
+    if (decision.status !== 'open' || !decision.card || this.deps.ownerConfigured?.() !== false) return;
+    // Claimed in the store first, so two clicks at once post one line.
+    const claimed = await this.deps.store
+      .update(decision.id, (cur) => (cur.ownerHintAt ? null : { ownerHintAt: this.now().toISOString() }))
+      .catch(() => null);
+    if (claimed) await this.postInThread(claimed, DECISION_CONSTANTS.NO_OWNER_HINT);
+  }
+
+  /**
+   * {@link hintNoOwner} for a reply written in a card's thread.
+   *
+   * @param message - The thread reply
+   */
+  private async hintNoOwnerInThread(message: ThreadReplyMessage): Promise<void> {
+    if (this.deps.ownerConfigured?.() !== false) return;
+    const [card] = await this.deps.store.list(
+      (d) =>
+        d.status === 'open' &&
+        !!d.card &&
+        d.card.slackChannelId === message.channelId &&
+        (d.card.threadTs === message.threadTs || d.card.messageTs === message.threadTs),
+    );
+    if (card) await this.hintNoOwner(card);
   }
 
   /**
@@ -1144,7 +1179,10 @@ export class DecisionService {
     const decision = await this.deps.store.findByCard(channel, ts);
     if (!decision) return { handled: false, reason: 'not a decision card' };
     if (decision.status !== 'open') return { handled: false, reason: `already ${decision.status}`, decision };
-    if (!event.user || !this.deps.isOwner(event.user)) return { handled: false, reason: 'not the owner', decision };
+    if (!event.user || !this.deps.isOwner(event.user)) {
+      if (event.user) await this.hintNoOwner(decision);
+      return { handled: false, reason: 'not the owner', decision };
+    }
     const choice = choiceFromReaction(decision, event.reaction);
     if (!choice) return { handled: false, reason: `reaction :${event.reaction}: means nothing here`, decision };
     // A system decision takes only an unambiguous answer: ❌ = its "no" option.
@@ -1216,7 +1254,10 @@ export class DecisionService {
     if (message.authorAgentSession) return { handled: false, reason: 'written by an agent' };
     // A hand-off copy routes work to an agent; it is not an answer.
     if (message.handoffTo) return { handled: false, reason: 'a hand-off copy' };
-    if (!message.userId || !this.deps.isOwner(message.userId)) return { handled: false, reason: 'not the owner' };
+    if (!message.userId || !this.deps.isOwner(message.userId)) {
+      if (message.userId) await this.hintNoOwnerInThread(message);
+      return { handled: false, reason: 'not the owner' };
+    }
     const candidates = await this.deps.store.list(
       (d) =>
         d.status === 'open' &&
