@@ -6632,6 +6632,8 @@ export const CLOUD_CONSTANTS = {
  * @see docs/cloud-sync-design.md
  */
 export const CLOUD_SYNC_CONSTANTS = {
+	/** The only message types a caller that is not the owner may send to another machine (POST /api/cloud/send) */
+	AGENT_SENDABLE_MESSAGE_TYPES: ['cross-machine'] as readonly string[],
 	/**
 	 * The relay's error text when a queue id is held by another account. Its
 	 * 403 also covers a failed token check ("jwt expired"), which must not be

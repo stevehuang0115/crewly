@@ -129,7 +129,6 @@ const ROUTES: RouteCase[] = [
   { name: 'cloud device cancel', method: 'post', path: '/api/cloud/device/cancel', relay: true },
   // Routes that hand out credentials (specs/2026-10-04-agent-credential-isolation.md)
   { name: 'cloud mobile-pair (Cloud tokens)', method: 'post', path: '/api/cloud/mobile-pair', relay: true },
-  { name: 'raw cross-machine send', method: 'post', path: '/api/cloud/send', relay: true },
   { name: 'workspace token (raw Google token)', method: 'get', path: '/api/workspace/token?userId=nobody', relay: true },
   // Connector sharing and management
   { name: 'google sharing', method: 'post', path: '/api/google/sharing', body: {} },

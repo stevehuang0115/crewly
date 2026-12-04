@@ -845,35 +845,52 @@ describe('Cloud Controller', () => {
   // ----- sendCloudMessage -------------------------------------------------
 
   describe('sendCloudMessage()', () => {
-    const body = { toDeviceId: 'dev-2', type: 'cross-machine', payload: { message: 'hi' } };
+    const callers = {
+      owner: null,
+      agent: { kind: 'agent', via: 'badge', session: 'team-sam' },
+      'no credential': { kind: 'anonymous', via: 'none' },
+    } as const;
 
-    /** Call the route as the given caller and return the response mock. */
-    async function call(identity: Parameters<typeof setCallerIdentity>[1] | 'owner'): Promise<Response> {
-      const req = mockReq({ body, headers: {} });
-      if (identity === 'owner') markOwner(req);
-      else setCallerIdentity(req, identity);
+    /** Call the route as the given caller with the given type. */
+    async function call(who: keyof typeof callers, type: unknown): Promise<Response> {
+      const req = mockReq({ body: { toDeviceId: 'dev-2', type, payload: { message: 'hi' } }, headers: {} });
+      if (who === 'owner') markOwner(req);
+      else setCallerIdentity(req, callers[who] as unknown as Parameters<typeof setCallerIdentity>[1]);
       const res = mockRes();
       await sendCloudMessage(req, res, mockNext);
       return res;
     }
 
-    it('lets the owner past the caller check', async () => {
-      const res = await call('owner');
-      expect(res.status).not.toHaveBeenCalledWith(401);
-      expect(res.status).not.toHaveBeenCalledWith(403);
-      expect(mockSyncSend).toHaveBeenCalledWith('dev-2', 'cross-machine', body.payload);
+    it.each(['cross-machine', 'slack_event', 'api_request'])('lets the owner send %s', async (type) => {
+      await call('owner', type);
+      expect(mockSyncSend).toHaveBeenCalledWith('dev-2', type, { message: 'hi' });
     });
 
-    it('refuses an agent, without sending', async () => {
-      const res = await call({ kind: 'agent', via: 'badge', session: 'team-sam' } as unknown as Parameters<typeof setCallerIdentity>[1]);
+    it.each(['agent', 'no credential'] as const)('lets a caller that is not the owner (%s) send cross-machine', async (who) => {
+      await call(who, 'cross-machine');
+      expect(mockSyncSend).toHaveBeenCalledWith('dev-2', 'cross-machine', { message: 'hi' });
+    });
+
+    it.each([
+      'slack_event',
+      'api_request',
+      'owner_consent_reply',
+      'owner_relogin_reply',
+      'command',
+      'Cross-Machine',
+      'cross-machine ',
+      ['cross-machine'],
+      undefined,
+    ])('refuses an agent sending %j with 403, without sending', async (type) => {
+      const res = await call('agent', type);
       expect(res.status).toHaveBeenCalledWith(403);
-      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'owner_only' }));
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'type_not_allowed' }));
       expect(mockSyncSend).not.toHaveBeenCalled();
     });
 
-    it('refuses a caller with no credential', async () => {
-      const res = await call({ kind: 'anonymous', via: 'none' } as unknown as Parameters<typeof setCallerIdentity>[1]);
-      expect(res.status).toHaveBeenCalledWith(401);
+    it('refuses another type from a caller with no credential', async () => {
+      const res = await call('no credential', 'slack_event');
+      expect(res.status).toHaveBeenCalledWith(403);
       expect(mockSyncSend).not.toHaveBeenCalled();
     });
   });

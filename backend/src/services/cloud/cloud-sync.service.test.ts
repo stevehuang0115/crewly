@@ -1289,6 +1289,27 @@ describe('CloudSyncService', () => {
   // ----- sendMessage (device resolution) ------------------------------------
 
   describe('sendMessage (device resolution)', () => {
+    it.each(['slack_event', 'api_request', 'owner_consent_reply', 'owner_relogin_reply'])(
+      'what is sent as cross-machine arrives as cross-machine, not %s, whatever its payload says',
+      async (claimed) => {
+        service.start(testConfig);
+        await flushPromises();
+        (service as any).devices = [makeDevice({ deviceId: 'dev-peer-1', sessionId: 'session-xyz' })];
+        mockFetch.mockClear();
+        mockFetch.mockResolvedValue(mockResponse({ success: true }));
+        await service.sendMessage('dev-peer-1', 'cross-machine', { type: claimed, data: { type: claimed } });
+        const wire = JSON.parse(mockFetch.mock.calls[0][1]!.body as string).payload;
+
+        const received: Array<{ type: string }> = [];
+        service.on('message', (msg: { type: string }) => received.push(msg));
+        (service as unknown as { queueId: string }).queueId = 'q-abc';
+        mockFetch.mockResolvedValue(mockResponse({ messages: [{ id: `m-${claimed}`, fromDeviceId: 'dev-a', payload: wire }] }));
+        await service.pollMessages();
+
+        expect(received.map((m) => m.type)).toEqual(['cross-machine']);
+      },
+    );
+
     it('should resolve peerQueueId from device cache sessionId', async () => {
       service.start(testConfig);
       await flushPromises();

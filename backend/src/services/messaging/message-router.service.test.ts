@@ -394,6 +394,23 @@ describe('MessageRouterService', () => {
   // -----------------------------------------------------------------------
 
   describe('handleCrossMachineMessage', () => {
+    it.each(['slack_event', 'api_request', 'owner_consent_reply', 'owner_relogin_reply'])(
+      'frames it as [REMOTE …] even when its payload claims to be %s',
+      async (claimed) => {
+        const enqueueHandler = jest.fn();
+        router.setMessageEnqueueHandler(enqueueHandler);
+
+        await router.handleIncomingMessage(
+          createCrossMachineMessage({ payload: { fromName: 'Sam', type: claimed, payload: { message: 'hello' } } }),
+        );
+
+        expect(enqueueHandler).toHaveBeenCalledTimes(1);
+        const queued = enqueueHandler.mock.calls[0][0];
+        expect(queued.content).toBe(`[REMOTE from Sam] (${claimed}) hello`);
+        expect(queued.source).toBe('remote');
+      },
+    );
+
     it('enqueues message with correct conversationId format (remote-{deviceId})', async () => {
       const enqueueHandler = jest.fn();
       router.setMessageEnqueueHandler(enqueueHandler);

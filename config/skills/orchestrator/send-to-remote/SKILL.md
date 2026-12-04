@@ -3,8 +3,6 @@ name: send-to-remote
 description: "RETIRED: owner only, agents get 403. Reach a colleague on another machine with message-colleague or a shared Slack team channel."
 category: communication
 ---
-> **Refused for agents.** `POST /api/cloud/send` is owner only. Use a shared Slack channel or `message-colleague` instead.
-
 > **Deprecated (2026-09-18).** Cross-machine collaboration moved to Slack: put the teams of both machines in one Slack channel and @ colleagues by name (`list-colleagues` lists them). Do not start new conversations with this skill.
 
 

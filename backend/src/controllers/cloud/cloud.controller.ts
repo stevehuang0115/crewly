@@ -18,7 +18,7 @@ import { CLOUD_CONSTANTS, CLOUD_SYNC_CONSTANTS, AUTH_CONSTANTS } from '../../con
 import type { CloudTier } from '../../constants.js';
 import type { MessageType } from '../../services/cloud/cloud-sync.types.js';
 import { verifyJwt, signJwt } from './cloud-google-auth.controller.js';
-import { rejectNonOwner, rejectUnverifiedCaller } from '../../middleware/caller-identity.middleware.js';
+import { isOwnerCaller, rejectNonOwner, rejectUnverifiedCaller } from '../../middleware/caller-identity.middleware.js';
 
 // ---------------------------------------------------------------------------
 // License Feature Mapping
@@ -562,20 +562,23 @@ export async function getCloudTemplates(req: Request, res: Response, next: NextF
  *
  * Send a message to another device via the Cloud Sync message queue.
  * Requires an active CloudSyncService (i.e. connected to Cloud).
- * Owner only: the message type is free-form, so agents are refused.
+ * The owner may send any type. Every other caller may send only
+ * {@link CLOUD_SYNC_CONSTANTS.AGENT_SENDABLE_MESSAGE_TYPES}: other types are
+ * acted on by the receiving machine as if the system had sent them.
  *
  * @param req - Request with body: { toDeviceId, type, payload }
  * @param res - Response returning { success, message }
  * @param next - Next function for error propagation
  */
 export async function sendCloudMessage(req: Request, res: Response, next: NextFunction): Promise<void> {
-  if (
-    rejectNonOwner(req, res, {
+  const requestedType = (req.body as { type?: unknown } | undefined)?.type;
+  const agentSendable = typeof requestedType === 'string' && CLOUD_SYNC_CONSTANTS.AGENT_SENDABLE_MESSAGE_TYPES.includes(requestedType);
+  if (!isOwnerCaller(req) && !agentSendable) {
+    res.status(403).json({
       success: false,
-      error: 'owner_only',
-      message: 'Only the owner can send a raw message to another machine. To reach a colleague there, use a shared Slack channel or message-colleague.',
-    })
-  ) {
+      error: 'type_not_allowed',
+      message: `Only the owner can send this message type to another machine. Others may send: ${CLOUD_SYNC_CONSTANTS.AGENT_SENDABLE_MESSAGE_TYPES.join(', ')}.`,
+    });
     return;
   }
   try {
