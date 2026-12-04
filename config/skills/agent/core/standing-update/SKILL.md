@@ -93,7 +93,7 @@ Write the answer as it stands now, not a log of what happened.
 | `--page` / `-P` | `page` | Yes | Page id (table above) |
 | `--project` / `-p` | `projectPath` | Project pages | Project path (default: `$CREWLY_PROJECT_PATH`) |
 | `--session` / `-s` | `sessionName` | Agent page | Your session (default: `$CREWLY_SESSION_NAME`) |
-| `--heading` / `-H` | `heading` | Yes | Section heading, one line, ≤ 80 chars |
+| `--heading` / `-H` | `heading` | Yes | Section heading, one line. New headings ≤ 80 chars; to replace or remove an existing section give its heading in full, whatever its length |
 | `--body` / `-b`, `--body-file` | `body` | Yes | Section body; `""` removes the section |
 | `--cites` / `-c` | `cites` | Unless removing | Comma-separated citations (JSON: array or string) |
 
