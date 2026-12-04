@@ -7,7 +7,7 @@
  * @module services/slack/bridge
  */
 
-import { isConfiguredDecisionOwner } from '../decisions/decision.wiring.js';
+import { isDecisionOwner } from '../decisions/decision.wiring.js';
 import { pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
 import { EventEmitter } from 'events';
@@ -49,6 +49,7 @@ import type { MessageQueueService } from '../messaging/message-queue.service.js'
 import type { SlackThreadStoreService } from './slack-thread-store.service.js';
 import { getOwnerMessageWatchdog } from '../messaging/owner-message-watchdog.service.js';
 import { isOwnerAuthored } from './slack-auto-working.service.js';
+import { isSlackOwner } from './slack-owner-check.js';
 import { ORCHESTRATOR_SESSION_NAME, MESSAGE_QUEUE_CONSTANTS, SLACK_IMAGE_CONSTANTS, SLACK_FILE_DOWNLOAD_CONSTANTS, SLACK_FILE_FETCH_CONSTANTS, SLACK_BRIDGE_CONSTANTS, AUDITOR_SCHEDULER_CONSTANTS, THREAD_STATUS_CONSTANTS, OWNER_EVIDENCE_METADATA, WIKI_RECORD_ATTACH_CONSTANTS } from '../../constants.js';
 import { readFreeBytes } from '../worktree/low-disk-guard.js';
 import { LoggerService } from '../core/logger.service.js';
@@ -693,7 +694,15 @@ export class SlackOrchestratorBridge extends EventEmitter {
       }
 
       // Parse command intent
-      const command = this.parseCommand(message.text);
+      const parsed = this.parseCommand(message.text);
+      // Commands are the owner's. A post by one of the account's own agents
+      // is never a command; it goes on as ordinary conversation.
+      const isCommand = SLACK_BRIDGE_CONSTANTS.OWNER_COMMAND_INTENTS.includes(parsed.intent);
+      const command: ParsedSlackCommand = isCommand && message.authorAgentSession ? { ...parsed, intent: 'conversation' } : parsed;
+      const commandRefused =
+        isCommand &&
+        !message.authorAgentSession &&
+        !isSlackOwner(message.userId, this.slackService.getConfig(), this.slackService.getOwnerUserId?.() ?? null);
 
       // Add typing indicator
       if (this.config.showTypingIndicator) {
@@ -708,7 +717,10 @@ export class SlackOrchestratorBridge extends EventEmitter {
       let response: string;
       let fromOrcReply = false;
       let isOrchestratorRoute = false;
-      switch (command.intent) {
+      switch (commandRefused ? 'refused' : command.intent) {
+        case 'refused':
+          response = SLACK_BRIDGE_CONSTANTS.OWNER_COMMAND_REFUSAL;
+          break;
         case 'help':
           response = this.getHelpMessage();
           break;
@@ -2680,7 +2692,7 @@ Just type naturally to chat with the orchestrator!`;
   ): void {
     try {
       if (!context?.channelId || !context.messageTs) return;
-      if (!isOwnerAuthored({ userId: context.messageUserId, authorAgentSession }, this.slackService.getOwnerUserId?.() ?? null)) return;
+      if (!isOwnerAuthored({ userId: context.messageUserId, authorAgentSession }, this.slackService.getOwnerUserId?.() ?? null, this.slackService.getConfig?.())) return;
       getOwnerMessageWatchdog()?.track({
         surface: 'slack',
         slackChannelId: context.channelId,
@@ -2750,7 +2762,7 @@ Just type naturally to chat with the orchestrator!`;
       senderType: 'user',
       senderId: args.userId ?? 'slack-user',
       content: args.content,
-      ownerVerified: !args.handoff && !args.authorAgentSession && isConfiguredDecisionOwner(args.slackUserId ?? ''),
+      ownerVerified: !args.handoff && !args.authorAgentSession && isDecisionOwner(args.slackUserId ?? ''),
       metadata: {
         source: 'slack',
         slackChannelId: args.channelId,

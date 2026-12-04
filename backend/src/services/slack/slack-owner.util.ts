@@ -1,6 +1,6 @@
 /**
  * Helpers for taking a Slack message as the owner's word. Who the owner is
- * comes from `isConfiguredDecisionOwner` (decisions wiring), the one rule.
+ * comes from `isDecisionOwner` (decisions wiring), the one rule.
  *
  * @module services/slack/slack-owner.util
  */

@@ -16,7 +16,7 @@ chat history. A row counts only when its channel proved who sent it.
 
 | Channel | Marked when |
 |---|---|
-| Slack (agent DM, team room, orchestrator) | sender passes `isConfiguredDecisionOwner`, the one Slack owner rule: the installer when known, else `slack.allowedUserIds`, else nobody. Never an agent's post or a handed-over copy. |
+| Slack (agent DM, team room, orchestrator) | sender passes `isDecisionOwner`, the one Slack owner rule: the installer when known, else `slack.allowedUserIds`, else nobody. Never an agent's post or a handed-over copy. |
 | Slack backfill | same, and the post is at most 10 minutes old (the row is dated at backfill time) |
 | Dashboard / portal / phone chat | the request is authenticated as the owner |
 | Cloud Talk, Drive mode | the turn was fetched from Cloud; Drive answers only for the owner's own words |

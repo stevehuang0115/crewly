@@ -25,7 +25,7 @@
  * @module services/slack/slack-team-channel.service
  */
 
-import { isConfiguredDecisionOwner } from '../decisions/decision.wiring.js';
+import { isDecisionOwner } from '../decisions/decision.wiring.js';
 import { isRecentSlackTs } from './slack-owner.util.js';
 import { isSessionPaused, pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
@@ -54,6 +54,7 @@ import type {
   SlackContextMessage,
   SlackThreadContext,
 } from '../../types/slack.types.js';
+import type { SlackConfig } from '../../types/slack.types.js';
 import type { ChatMessageDTO } from '../chat-v2/types.js';
 import { describeSlackError } from './slack.service.js';
 import type { ChatV2Service } from '../chat-v2/chat-v2.service.js';
@@ -102,6 +103,8 @@ import { AGENT_COORDINATION_CONSTANTS } from '../../constants.js';
 
 /** The slice of SlackService this service uses. */
 export interface TeamChannelSlackApi {
+  /** Slack config, for the owner check when no installer is known */
+  getConfig?(): SlackConfig | null;
   isConnected(): boolean;
   createChannel(name: string): Promise<SlackChannelInfo>;
   renameChannel(channelId: string, name: string): Promise<string | null>;
@@ -2132,7 +2135,7 @@ export class SlackTeamChannelService {
       content: message.text ?? '',
       threadId,
       mentions: resolved.mentions,
-      ownerVerified: !message.handoffTo && !remoteAgent && !message.authorAgentSession && isConfiguredDecisionOwner(message.userId ?? ''),
+      ownerVerified: !message.handoffTo && !remoteAgent && !message.authorAgentSession && isDecisionOwner(message.userId ?? ''),
       metadata: {
         source: 'slack' as const,
         slackChannelId: message.channelId,
@@ -2188,7 +2191,7 @@ export class SlackTeamChannelService {
     // take minutes), and a routing that reaches dispatch after a rescue ran
     // stops there — no double delivery.
     const routeGuard =
-      !remoteAgent && isOwnerAuthored(message, this.deps.getOwnerUserId?.())
+      !remoteAgent && isOwnerAuthored(message, this.deps.getOwnerUserId?.(), this.deps.slack.getConfig?.())
         ? this.armRouteGuard(message, mapping, persisted, threadId ?? persisted.id)
         : null;
     try {
@@ -2363,7 +2366,7 @@ export class SlackTeamChannelService {
         ...new Set([...(planned ? [...planned.keys()] : []), ...members.map((m) => m.sessionName)]),
       ].filter((session) => !silentByDefault(session));
       const autoWatch =
-        this.deps.autoWorking && this.deps.typing && autoWatchCandidates.length > 0 && isOwnerAuthored(message, this.deps.getOwnerUserId?.())
+        this.deps.autoWorking && this.deps.typing && autoWatchCandidates.length > 0 && isOwnerAuthored(message, this.deps.getOwnerUserId?.(), this.deps.slack.getConfig?.())
           ? this.deps.autoWorking.watch({
               slackChannelId: message.channelId,
               threadTs: slackThreadTs,
@@ -2472,7 +2475,7 @@ export class SlackTeamChannelService {
       // nothing meanwhile (2026-10-23, #air-edu-game). Only for a recipient
       // that owes a reply or the message's only recipient — a room broadcast
       // must not grow a line per listener.
-      if (this.deps.typing && dispatch?.dispatched && isOwnerAuthored(message, this.deps.getOwnerUserId?.())) {
+      if (this.deps.typing && dispatch?.dispatched && isOwnerAuthored(message, this.deps.getOwnerUserId?.(), this.deps.slack.getConfig?.())) {
         const dispatchedTo = (dispatch.huddleOutcomes ?? []).filter((o) => o.dispatched);
         for (const o of dispatchedTo) {
           if (!o.queued || o.deferred || typingTargets.some((t) => t.session === o.sessionName)) continue;
@@ -2520,7 +2523,7 @@ export class SlackTeamChannelService {
         // With one responder the other awake agents no longer hear it, so an
         // optional responder that stays silent needs the fallback in any room.
         const optionalResponder = !!oneResponder && (dispatch.huddleOutcomes ?? []).length > 0 && allOptional;
-        if (((presence?.ownsSharedMessage && allOptional) || optionalResponder) && !handoffTo && isOwnerAuthored(message, this.deps.getOwnerUserId?.())) {
+        if (((presence?.ownsSharedMessage && allOptional) || optionalResponder) && !handoffTo && isOwnerAuthored(message, this.deps.getOwnerUserId?.(), this.deps.slack.getConfig?.())) {
           this.watchUnanswered(message, mapping, persisted, dispatchOptions.threadId, recipients, heldBy);
         }
       } else if (!remoteAgent) {
@@ -2563,9 +2566,9 @@ export class SlackTeamChannelService {
         const cardAsker = pinned?.reason === 'decision-consumed' && pinned.alreadyHas ? pinned.alreadyHas : null;
         const answeredElsewhere = !!pinned && !pinned.session && !watchHere && !cardAsker;
         const watchable = watchHere || !!cardAsker || (!answeredElsewhere && !presence?.deferredElsewhere && !presence?.fallbackElsewhere);
-        if (!handoffTo && watchable && isOwnerAuthored(message, this.deps.getOwnerUserId?.())) {
+        if (!handoffTo && watchable && isOwnerAuthored(message, this.deps.getOwnerUserId?.(), this.deps.slack.getConfig?.())) {
           this.watchUnanswered(message, mapping, persisted, dispatchOptions.threadId, recipients, heldBy, noteOnly, cardAsker);
-        } else if (!handoffTo && presence?.takeoverBackup && isOwnerAuthored(message, this.deps.getOwnerUserId?.())) {
+        } else if (!handoffTo && presence?.takeoverBackup && isOwnerAuthored(message, this.deps.getOwnerUserId?.(), this.deps.slack.getConfig?.())) {
           // Deferred to the room's owner machine: if its agent never answers
           // (broken runtime, asleep), this one backup machine takes over.
           this.watchUnanswered(message, mapping, persisted, dispatchOptions.threadId, recipients, heldBy, false, null, true);
@@ -3186,7 +3189,7 @@ export class SlackTeamChannelService {
           threadId,
           // A backfilled row is dated now, so only a post that is still recent
           // can count as the owner saying it now.
-          ownerVerified: !m.isBot && isRecentSlackTs(m.ts, SLACK_THREAD_CONTEXT_CONSTANTS.BACKFILL_OWNER_MAX_AGE_MS) && isConfiguredDecisionOwner(m.userId ?? ''),
+          ownerVerified: !m.isBot && isRecentSlackTs(m.ts, SLACK_THREAD_CONTEXT_CONSTANTS.BACKFILL_OWNER_MAX_AGE_MS) && isDecisionOwner(m.userId ?? ''),
           metadata: {
             source: 'slack',
             slackChannelId: message.channelId,
@@ -3229,7 +3232,7 @@ export class SlackTeamChannelService {
   private async pingerName(message: SlackIncomingMessage): Promise<string> {
     const known = message.user?.realName || message.user?.name;
     if (known && known !== message.userId) return known;
-    const fallback = isOwnerAuthored(message, this.deps.getOwnerUserId?.()) ? 'The owner' : 'Someone';
+    const fallback = isOwnerAuthored(message, this.deps.getOwnerUserId?.(), this.deps.slack.getConfig?.()) ? 'The owner' : 'Someone';
     if (!message.userId || !this.deps.slack.getUserInfo) return fallback;
     const info = await this.bounded(this.deps.slack.getUserInfo(message.userId).catch(() => null), null, 'sender name', message);
     const name = info?.realName && info.realName !== message.userId ? info.realName : info?.name && info.name !== message.userId ? info.name : '';

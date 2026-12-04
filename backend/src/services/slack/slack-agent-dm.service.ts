@@ -13,7 +13,7 @@
  * @module services/slack/slack-agent-dm.service
  */
 
-import { isConfiguredDecisionOwner } from '../decisions/decision.wiring.js';
+import { isDecisionOwner } from '../decisions/decision.wiring.js';
 import { pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
 import { notePerson } from '../people/people-directory.service.js';
@@ -21,6 +21,7 @@ import * as path from 'path';
 import { trackSlackDelivery, SLACK_DELIVERY_METADATA_KEY, type SlackOutboundDelivery } from './slack-outbound-delivery.js';
 import type { ChatMessageDTO } from '../chat-v2/types.js';
 import type { SlackIncomingMessage, SlackOutgoingMessage } from '../../types/slack.types.js';
+import type { SlackConfig } from '../../types/slack.types.js';
 import type { Team } from '../../types/index.js';
 import type { ChatV2Service } from '../chat-v2/chat-v2.service.js';
 import type { ChatV2DispatcherService, DispatchMessageResult } from '../chat-v2/chat-v2.dispatcher.service.js';
@@ -46,6 +47,8 @@ import type { Request } from '../../types/v2/request.types.js';
 
 /** The slice of SlackService this service uses. */
 export interface AgentDmSlackApi {
+  /** Slack config, for the owner check when no installer is known */
+  getConfig?(): SlackConfig | null;
   isConnected(): boolean;
   sendMessage(message: SlackOutgoingMessage): Promise<string>;
   uploadFile(options: {
@@ -420,7 +423,7 @@ export class SlackAgentDmService {
       senderType: 'user',
       senderId,
       content: message.text ?? '',
-      ownerVerified: !message.handoffTo && !message.authorAgentSession && isConfiguredDecisionOwner(message.userId ?? ''),
+      ownerVerified: !message.handoffTo && !message.authorAgentSession && isDecisionOwner(message.userId ?? ''),
       metadata: {
         source: 'slack',
         slackChannelId: message.channelId,
@@ -487,7 +490,7 @@ export class SlackAgentDmService {
     // The placeholder above may not be showing (its post failed, Slack
     // blipped): the agent starting on the owner's message posts it then.
     const autoWatch =
-      typing && this.deps.autoWorking && isOwnerAuthored(message, this.deps.getOwnerUserId?.())
+      typing && this.deps.autoWorking && isOwnerAuthored(message, this.deps.getOwnerUserId?.(), this.deps.slack.getConfig?.())
         ? this.deps.autoWorking.watch({
             slackChannelId: typingKey.slackChannelId,
             threadTs: typingKey.threadTs,

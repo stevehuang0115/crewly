@@ -1781,6 +1781,11 @@ export const GCHAT_THREAD_CONSTANTS = {
 export const SLACK_BRIDGE_CONSTANTS = {
 	/** Time to wait for the reply-slack skill to deliver before fallback (ms) */
 	SKILL_DELIVERY_WAIT_MS: 10_000,
+	/** Command intents the bridge acts on only for the owner */
+	OWNER_COMMAND_INTENTS: ['help', 'status', 'list_projects', 'list_teams', 'list_agents', 'pause', 'resume'] as readonly string[],
+	/** Reply to a command from anyone else */
+	OWNER_COMMAND_REFUSAL:
+		'Only the owner can use commands here. If you are the owner, sign Crewly into this Slack workspace with Crewly Cloud, or add your Slack user id to SLACK_ALLOWED_USERS.',
 } as const;
 
 /**
