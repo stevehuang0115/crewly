@@ -592,6 +592,8 @@ export class QueueProcessorService extends EventEmitter {
           ...batchedMessages.map((m) => wrap(m.content)),
         ];
         deliveryContent = `\n${wrappedContents.join('\n')}\n`;
+      } else if (message.source === MESSAGE_SOURCES.REMOTE) {
+        deliveryContent = `[${CHAT_ROUTING_CONSTANTS.REMOTE_PREFIX}:${message.conversationId}:${msgFingerprint}] ${message.content}`;
       } else if (message.source === MESSAGE_SOURCES.GOOGLE_CHAT) {
         const prefix = CHAT_ROUTING_CONSTANTS.GOOGLE_CHAT_PREFIX;
         const threadId = message.sourceMetadata?.threadId as string | undefined;
@@ -1028,6 +1030,7 @@ export class QueueProcessorService extends EventEmitter {
         || output.includes(`[GCHAT:${conversationId}:${fingerprint}]`)
         || output.includes(`[CHAT:${conversationId}:${fingerprint} `)
         || output.includes(`[GCHAT:${conversationId}:${fingerprint} `)
+        || output.includes(`[${CHAT_ROUTING_CONSTANTS.REMOTE_PREFIX}:${conversationId}:${fingerprint}]`)
       ) {
         return true;
       }

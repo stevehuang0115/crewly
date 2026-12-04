@@ -4884,7 +4884,7 @@ Loop until done, blocked, or explicitly reassigned:
 				}
 
 				// Extract conversationId from [CHAT:xxx] or [GCHAT:xxx ...] prefix for response routing
-				const chatPrefixMatch = message.match(/^\[(?:G?CHAT):([^\]\s]+)[^\]]*\]\s*/);
+				const chatPrefixMatch = message.match(/^\[(?:G?CHAT|REMOTE-IN):([^\]\s]+)[^\]]*\]\s*/);
 				const incomingConversationId = chatPrefixMatch?.[1];
 				// The Slack thread this delivery came from ([SLACK-THREAD:<key>]).
 				// The turn's text answers that thread, so the DM bridge posts it
