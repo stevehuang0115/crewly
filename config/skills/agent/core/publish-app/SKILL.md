@@ -302,6 +302,7 @@ The page runs in a **sandboxed iframe** on a phone. Inside it:
 | `crewly.db.subscribe(collection \| null, fn)` | calls `fn(change)` on every change (`change.doc` is the new doc or null); returns `unsubscribe` |
 | `crewly.files.upload(blobOrFile, { name?, type? })` | `{ fileId, … }` (≤ 5 MB) |
 | `crewly.files.url(fileId)` | a short-lived URL — store the `fileId`, call this when rendering |
+| `crewly.transcribe(blob, { language? })` | `{ text }`: speech to text for a recording (see below); owner only |
 | `crewly.me()` | the signed-in owner |
 | `crewly.notify(text)` | sends you a message (≤ 4000 chars) |
 | `crewly.ask(agentName, text)` | sends that agent a message |
@@ -316,6 +317,30 @@ you as `[APP DECISION] The owner APPROVED "<action>"` inside the `[APP CHANGES]`
 is the owner's approval for that action as worded, once. Name one concrete action per call.
 A field the page sets in app data is not approval in the same way: your page code writes as
 the owner too. Needs the Apps shell with crewly-services #110.
+
+**Voice input.** `const { text } = await crewly.transcribe(blob, { language: 'auto' })`
+(`'auto'`, `'zh'` or `'en'`). The owner's own computer does the transcription with its local
+whisper; the audio is not kept and not stored with the app. Record in the page with
+`MediaRecorder` (needs the `microphone` capability, above); pass
+`{ audioBitsPerSecond: 32000 }` and stop at 3 minutes (limit 3 MB, 30 clips per 10 minutes).
+It takes a few seconds: show "transcribing…" and let the owner edit the text before sending.
+Show `err.message` on failure; `err.code` is e.g. `no_computer` (no computer of theirs is
+running with transcription set up), `timeout`, `too_long`, `too_large`, `forbidden` (a
+visitor). Keep typing available as the fallback.
+Needs the Apps service with `transcribe` and a Crewly release that has it.
+
+```js
+const stream = await navigator.mediaDevices.getUserMedia({ audio: true }); // in a tap handler
+const rec = new MediaRecorder(stream, { audioBitsPerSecond: 32000 });
+const parts = [];
+rec.ondataavailable = (e) => parts.push(e.data);
+rec.onstop = async () => {
+  stream.getTracks().forEach((t) => t.stop());
+  const { text } = await crewly.transcribe(new Blob(parts, { type: rec.mimeType }));
+  box.value += text;
+};
+rec.start(); // stopButton.onclick = () => rec.stop();
+```
 
 **Links to other websites.** An app runs in a sandbox, so `<a href target=_blank>` and
 `window.open` do nothing. Call `crewly.shell.openExternal(url)` from the tap/click handler

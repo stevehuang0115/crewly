@@ -111,6 +111,13 @@ export interface TranscribeInput {
 	language?: unknown;
 }
 
+/** Limits of one call, when a caller needs other than the service's (app voice input). */
+export interface TranscribeLimits {
+	maxAudioBytes: number;
+	maxDurationSec: number;
+	requestTimeoutMs: number;
+}
+
 /** A finished transcription. */
 export interface TranscribeResult {
 	text: string;
@@ -536,9 +543,10 @@ export class TalkTranscribeService {
 	 * // { text: '帮我看一下 CE 的网站', language: 'zh', durationSec: 3.2, ... }
 	 * ```
 	 */
-	async transcribe(input: TranscribeInput): Promise<TranscribeResult> {
+	async transcribe(input: TranscribeInput, limits: Partial<TranscribeLimits> = {}): Promise<TranscribeResult> {
 		const started = this.now();
-		const deadline = started + this.requestTimeoutMs;
+		const deadline = started + (limits.requestTimeoutMs ?? this.requestTimeoutMs);
+		const maxDurationSec = limits.maxDurationSec ?? this.maxDurationSec;
 		const mimeType = typeof input.mimeType === 'string' ? input.mimeType : '';
 		const ext = extensionForMime(mimeType);
 		if (!ext) throw new TalkTranscribeError(C.CODES.INVALID_AUDIO, `Unsupported audio type: ${mimeType.slice(0, 60) || '(none)'}`);
@@ -546,7 +554,7 @@ export class TalkTranscribeService {
 		if (typeof language !== 'string' || !(C.LANGUAGES as readonly string[]).includes(language)) {
 			throw new TalkTranscribeError(C.CODES.INVALID_AUDIO, `language must be one of ${C.LANGUAGES.join(', ')}`);
 		}
-		const bytes = decodeAudio(input.audio, this.maxAudioBytes);
+		const bytes = decodeAudio(input.audio, limits.maxAudioBytes ?? this.maxAudioBytes);
 		const engine = this.resolveEngine();
 		const missing = this.missingParts(engine);
 		if (missing.length > 0) {
@@ -558,7 +566,7 @@ export class TalkTranscribeService {
 		try {
 			workDir = fs.mkdtempSync(path.join(this.tmpDir(), C.TEMP_PREFIX));
 			const paths = { whisperBin: engine.whisperBin as string, model: engine.model as string, ffmpeg: engine.ffmpeg as string };
-			const result = await this.runEngine(paths, workDir, bytes, ext, language, deadline);
+			const result = await this.runEngine(paths, workDir, bytes, ext, language, deadline, maxDurationSec);
 			const elapsedMs = this.now() - started;
 			this.logger.info('Talk clip transcribed', {
 				bytes: bytes.length,
@@ -594,6 +602,7 @@ export class TalkTranscribeService {
 	 * @param ext - Input extension
 	 * @param language - `auto` / `zh` / `en`
 	 * @param deadline - Absolute ms
+	 * @param maxDurationSec - Longest clip accepted
 	 * @returns Text, language, duration
 	 */
 	private async runEngine(
@@ -603,8 +612,10 @@ export class TalkTranscribeService {
 		ext: string,
 		language: string,
 		deadline: number,
+		maxDurationSec: number,
 	): Promise<{ text: string; language: string; durationSec: number }> {
-		const inFile = path.join(workDir, `clip.${ext}`);
+		// Not `clip.<ext>`: for a WAV upload that is the output path, and ffmpeg refuses to overwrite its input.
+		const inFile = path.join(workDir, `source.${ext}`);
 		const wav = path.join(workDir, 'clip.wav');
 		fs.writeFileSync(inFile, bytes, { mode: 0o600 });
 		const env = { ...this.env, PATH: this.searchPath() };
@@ -618,7 +629,7 @@ export class TalkTranscribeService {
 		// One second past the cap is decoded so an over-long clip is detected, not silently cut.
 		const conv = await this.run(
 			engine.ffmpeg,
-			['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', inFile, '-t', String(this.maxDurationSec + 1), '-vn', '-ac', '1', '-ar', String(C.SAMPLE_RATE), '-c:a', 'pcm_s16le', wav],
+			['-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', inFile, '-t', String(maxDurationSec + 1), '-vn', '-ac', '1', '-ar', String(C.SAMPLE_RATE), '-c:a', 'pcm_s16le', wav],
 			{ env, timeoutMs: remaining() },
 		);
 		if (conv.code !== 0) {
@@ -632,8 +643,8 @@ export class TalkTranscribeService {
 			throw new TalkTranscribeError(C.CODES.INVALID_AUDIO, 'Could not decode the audio');
 		}
 		const durationSec = Math.max(0, (wavBytes - C.WAV_HEADER_BYTES) / C.WAV_BYTES_PER_SEC);
-		if (durationSec > this.maxDurationSec) {
-			throw new TalkTranscribeError(C.CODES.TOO_LONG, `The clip is longer than ${this.maxDurationSec} s`);
+		if (durationSec > maxDurationSec) {
+			throw new TalkTranscribeError(C.CODES.TOO_LONG, `The clip is longer than ${maxDurationSec} s`);
 		}
 		const rounded = Math.round(durationSec * 100) / 100;
 

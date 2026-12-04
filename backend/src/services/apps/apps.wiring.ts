@@ -9,6 +9,8 @@
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { getSlackInstanceRegistryService } from '../slack/slack-instance-registry.service.js';
 import { AppsCloudClient } from './apps-cloud.client.js';
+import { AppTranscribeWorker } from './app-transcribe.worker.js';
+import { getTalkTranscribeService } from '../talk/talk-transcribe.service.js';
 import { AppsRegistryService } from './apps-registry.service.js';
 import { AppsService, type AppCardPoster, type AppsDirectory } from './apps.service.js';
 import type { TeamMemberRole } from '../../types/index.js';
@@ -366,6 +368,7 @@ export async function attachAppCommentsSlackInterceptor(): Promise<() => void> {
 }
 let wake: AppWakeService | null = null;
 let fileRequestWatch: FileRequestWatchService | null = null;
+let transcribeWorker: AppTranscribeWorker | null = null;
 
 /** Default teams source: the storage service, loaded lazily. */
 const defaultTeams: AppsTeamsSource = async () => {
@@ -661,6 +664,14 @@ export function startAppWake(input: StartAppWakeInput): AppWakeService {
     receiveCommand: (id) => `bash ${input.skillsPath}/core/receive-file/execute.sh --id ${id}`,
   });
   fileRequestWatch.start();
+  // App voice input: take clips the owner's app pages send and answer with local whisper.
+  transcribeWorker = new AppTranscribeWorker({
+    client,
+    hasApps: async () => (await registry.list()).some((e) => !e.deleted),
+    talk: getTalkTranscribeService(),
+  });
+  // Under jest nothing may start a background loop against a real Cloud session.
+  if (process.env.NODE_ENV !== 'test') transcribeWorker.start();
   return wake;
 }
 
@@ -670,5 +681,7 @@ export function stopAppWake(): void {
   wake = null;
   fileRequestWatch?.stop();
   fileRequestWatch = null;
+  transcribeWorker?.stop();
+  transcribeWorker = null;
   agentNotifier = null;
 }

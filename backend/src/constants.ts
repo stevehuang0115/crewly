@@ -6186,6 +6186,30 @@ export const CREWLY_APPS_CONSTANTS = {
 	FILE_REQUEST_MAX_BACKOFF_MS: 5 * 60_000,
 	/** One inbox request may take at most this long */
 	FILE_REQUEST_TIMEOUT_MS: 20_000,
+	/**
+	 * App voice input, `crewly.transcribe` (crewly-services apps SPEC §22): this machine
+	 * long-polls Cloud for clips and answers with the local whisper's text.
+	 */
+	TRANSCRIBE: {
+		/** Long-poll seconds asked of Cloud (its cap is 25) */
+		WAIT_S: 20,
+		/** HTTP timeout of that long-poll */
+		POLL_TIMEOUT_MS: 30_000,
+		/** Pause between two polls, so a Cloud that answers at once cannot be hammered */
+		NEXT_MS: 1_000,
+		/** Wait before looking again when there is nothing to do (signed out, no apps, whisper not ready) */
+		IDLE_MS: 60_000,
+		/** First wait after a failed call; doubles up to MAX_BACKOFF_MS */
+		ERROR_BACKOFF_MS: 5_000,
+		MAX_BACKOFF_MS: 5 * 60_000,
+		/** Cloud without the route (not deployed yet): look again this often */
+		UNSUPPORTED_MS: 10 * 60_000,
+		/** Clip limits (Cloud caps the bytes at 3 MB too) */
+		MAX_AUDIO_BYTES: 3 * 1024 * 1024,
+		MAX_DURATION_SEC: 180,
+		/** One clip, including the wait for whisper's single slot (Cloud gives up at 120 s) */
+		DEADLINE_MS: 100_000,
+	},
 	/** Change poller cadence and per-app error backoff ceiling */
 	POLL_INTERVAL_MS: 30_000,
 	POLL_MAX_BACKOFF_MS: 5 * 60_000,
