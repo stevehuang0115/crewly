@@ -2589,6 +2589,25 @@ export const SLACK_TYPING_CONSTANTS = {
 } as const;
 
 /**
+ * A card answered by typing in its thread when the owner's message reaches
+ * another machine of the account (decision-remote-reply.service.ts).
+ */
+export const DECISION_REMOTE_REPLY_CONSTANTS = {
+	/** Relay message: "read this thread message yourself" */
+	MESSAGE_TYPE: 'decision_thread_reply',
+	/** A (channel, ts) is looked at once within this window (ms) */
+	DEDUPE_MS: 10 * 60 * 1000,
+	DEDUPE_MAX: 500,
+	/** Slack reads allowed per minute, for each side */
+	READS_PER_MINUTE: 20,
+	/** Pages of 100 replies read when looking for cards in a thread */
+	MAX_PAGES: 3,
+	/** Machines one reply is passed to */
+	MAX_TARGETS: 3,
+	FETCH_TIMEOUT_MS: 10_000,
+} as const;
+
+/**
  * Slack thread context read at delivery time.
  *
  * Cloud drops Slack events written by the account's own bots (loop guard),
