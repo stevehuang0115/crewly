@@ -480,6 +480,8 @@ export class ChatV2RelayAdapter {
         const message = this.service.sendMessage({
           channelId: this.requireString(p, 'channelId'),
           principal,
+          // The signed-in owner's portal.
+          ownerVerified: true,
           content: this.requireString(p, 'content'),
           contentType: p['contentType'] as 'text' | 'markdown' | undefined,
           clientMessageId: this.optionalString(p, 'clientMessageId'),

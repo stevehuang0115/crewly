@@ -304,6 +304,20 @@ describe('GoogleChatInitializer', () => {
       });
     });
 
+    it.each([
+      ['users/111', true],
+      ['users/999', false],
+    ])('marks the turn only for the configured owner account (%s)', async (senderResourceName, marked) => {
+      process.env.CREWLY_GCHAT_OWNER_IDS = 'users/111';
+      mockRecordTurn.mockClear();
+      await initializeGoogleChatIfConfigured({ messageQueueService: mockQueueService });
+      const calls = mockAdapterInitialize.mock.calls;
+      const callback = (calls[calls.length - 1][0] as any).onIncomingMessage;
+      callback({ text: 'go ahead', channelId: 'spaces/A', conversationId: 'spaces/A', userId: 'Steve', senderResourceName });
+      delete process.env.CREWLY_GCHAT_OWNER_IDS;
+      expect(mockRecordTurn).toHaveBeenCalledWith(expect.objectContaining({ ownerVerified: marked }));
+    });
+
     it('callback still enqueues when recording fails', async () => {
       mockEnqueue.mockClear();
       mockRecordTurn.mockImplementationOnce(() => {

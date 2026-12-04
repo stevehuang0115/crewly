@@ -14,6 +14,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
+import { isGoogleChatOwner } from './google-chat-owner.util.js';
 import { CREWLY_CONSTANTS, MESSAGE_SOURCES, CHAT_ROUTING_CONSTANTS } from '../../constants.js';
 import { MessengerRegistryService } from './messenger-registry.service.js';
 import { GoogleChatMessengerAdapter } from './adapters/google-chat-messenger.adapter.js';
@@ -120,6 +121,7 @@ export function createIncomingCallback(
         content: msg.text,
         senderId: msg.userId || '',
         source: 'google-chat',
+        ownerVerified: isGoogleChatOwner(msg.senderResourceName),
         metadata: { gchatSpace: msg.channelId, gchatThread: msg.threadId, gchatMessage: msg.messageName },
       });
       if (!recorded) {

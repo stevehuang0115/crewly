@@ -15,6 +15,8 @@ export interface IncomingMessage {
   channelId: string;
   /** Sender identifier (optional) */
   userId?: string;
+  /** Platform account id of the sender, when it differs from `userId` (Google Chat `users/<id>`) */
+  senderResourceName?: string;
   /** The message text */
   text: string;
   /** Platform-specific thread/reply identifier (e.g. Slack threadTs, Telegram replyToId) */

@@ -174,6 +174,8 @@ export interface ListChannelsArgs {
 
 /** Arguments for `sendMessage`. */
 export interface SendMessageArgs {
+  /** True only for a request authenticated as the owner. Ignored for agent writes. */
+  ownerVerified?: boolean;
   channelId: string;
   principal: ChatPrincipal;
   content: string;
@@ -266,6 +268,8 @@ export type RecordTurnSource = (typeof RECORD_TURN_SOURCES)[number];
 
 /** Server-internal write input for {@link ChatV2Service.recordTurn}. */
 export interface RecordTurnInput {
+  /** True only when the channel proved this `user` row was sent by the owner. */
+  ownerVerified?: boolean;
   channelId: string;
   /** Server resolved — runtime/controller already knows who's sending. */
   senderType: ChatSenderType;
@@ -1949,9 +1953,16 @@ export class ChatV2Service extends EventEmitter {
    *
    * @param sinceMs - Unix epoch ms; only messages created at/after this are returned.
    * @param limit - Max messages to return (default 100, capped at 500).
+   * @param options.includeUnverified - Also return rows without the verified-owner
+   *   mark. For things like picking a reply language, never for approvals.
    * @returns Owner message contents, newest first.
    */
-  getRecentOwnerMessageContents(sinceMs: number, limit = 100): string[] {
+  getRecentOwnerMessageContents(sinceMs: number, limit = 100, options: { includeUnverified?: boolean } = {}): string[] {
+    // Approval checks take only rows whose channel proved the sender. Reading
+    // unverified rows has to be asked for, and is never for an approval.
+    const verified = options.includeUnverified
+      ? ''
+      : `AND json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, '$.${OWNER_EVIDENCE_METADATA.OWNER_VERIFIED}') = 1`;
     const capped = Math.min(Math.max(1, Math.floor(limit)), 500);
     const replySources = OWNER_EVIDENCE_METADATA.AGENT_REPLY_SOURCES;
     const replySourcePlaceholders = replySources.map(() => '?').join(', ');
@@ -1968,6 +1979,7 @@ export class ChatV2Service extends EventEmitter {
                AND COALESCE(json_extract(metadata, '$.source'), '') NOT IN (${replySourcePlaceholders})
              )
            )
+           ${verified}
          ORDER BY created_at DESC
          LIMIT ?`,
       )
@@ -2164,6 +2176,7 @@ export class ChatV2Service extends EventEmitter {
       mentions,
       threadId,
       nowMs: this.now(),
+      ownerVerified: args.ownerVerified === true && !args.principal.agentSession,
       ...(agentAuthoredAsUser
         ? { metadata: { [OWNER_EVIDENCE_METADATA.AUTHOR_AGENT_SESSION]: args.principal.agentSession } }
         : senderType === 'agent' && (args.interim || slackKey || args.triggeredBy)
@@ -2306,6 +2319,7 @@ export class ChatV2Service extends EventEmitter {
       mentions,
       threadId,
       metadata,
+      ownerVerified: input.ownerVerified === true,
       nowMs: this.now(),
     });
 

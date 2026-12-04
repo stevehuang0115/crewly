@@ -19,7 +19,7 @@ export interface OwnerLanguageChatReads {
   /** Every message of a chat thread (root + replies) */
   listThreadForBridge(conversationId: string, rootId: string): Pick<ChatMessageDTO, 'senderType' | 'content' | 'createdAt'>[];
   /** The owner's recent messages anywhere, newest first */
-  getRecentOwnerMessageContents(sinceMs: number, limit: number): string[];
+  getRecentOwnerMessageContents(sinceMs: number, limit: number, options?: { includeUnverified?: boolean }): string[];
 }
 
 /**
@@ -56,7 +56,7 @@ export function ownerLanguageOf(
         if (ownerText.length) return detectOwnerLanguage(ownerText);
       }
     }
-    const recent = chat.getRecentOwnerMessageContents(now - C.OWNER_LANGUAGE_LOOKBACK_MS, C.OWNER_LANGUAGE_SAMPLE).filter((t) => t.trim());
+    const recent = chat.getRecentOwnerMessageContents(now - C.OWNER_LANGUAGE_LOOKBACK_MS, C.OWNER_LANGUAGE_SAMPLE, { includeUnverified: true }).filter((t) => t.trim());
     return recent.length ? detectOwnerLanguage(recent) : null;
   } catch {
     return null;

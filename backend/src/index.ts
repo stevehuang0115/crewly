@@ -3393,13 +3393,14 @@ void (async () => {
 							roster: async () => buildAgentRoster(await this.storageService.getTeams()),
 							// Items the owner already answered in their conversation are left out.
 							ownerTurns: async () => chatService.getOwnerTurnMarks(),
-							postOwnerMessage: async (target, text) => {
+							postOwnerMessage: async (target, text, ownerWords) => {
 								const channelId = target.channelId ?? chatService.ensureDmChannel({ agentSession: target.agentSession, principal: owner }).channel.id;
 								const { message } = chatService.recordTurn({
 									channelId,
 									senderType: 'user',
 									senderId: owner.userId,
 									content: text,
+									ownerVerified: ownerWords === true,
 									...(target.threadId ? { threadId: target.threadId } : {}),
 									clientMessageId: `voice-${randomUUID()}`,
 									// Talk's source keeps the reply on the owner's Talk surface; `inputMode` says it was spoken.
@@ -3699,6 +3700,7 @@ void (async () => {
 										senderType: 'user',
 										senderId: owner.userId,
 										content: ownerText,
+										ownerVerified: true,
 										...(threadId ? { threadId } : {}),
 										clientMessageId: `drive-${randomUUID()}`,
 										metadata: { source: 'cloud-talk', inputMode: 'voice', via: DRIVE_CONSTANTS.VIA },

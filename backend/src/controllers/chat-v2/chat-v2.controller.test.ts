@@ -85,6 +85,21 @@ function buildApp() {
 }
 
 describe('chat-v2 controller (REST)', () => {
+  it.each([
+    ['the dashboard owner', ownerAuthHeaders, true],
+    ['the phone / portal relay', relayAuthHeaders, true],
+    ['an agent', () => agentAuthHeaders('pia'), false],
+  ])('a post by %s counts as owner words: %#', async (_who, headers, counts) => {
+    const { app, service } = buildApp();
+    const room = service.createHuddle({ name: 'room', memberSessions: ['pia'], principal: { userId: 'dev-user-001', source: 'oss' } });
+    const res = await request(app).post(`/api/chat/channels/${room.id}/messages`).set(headers()).send({ content: 'go ahead' });
+    expect(res.status).toBe(201);
+    expect(service.getRecentOwnerMessageContents(0)).toEqual(counts ? ['go ahead'] : []);
+    // A body cannot claim the mark.
+    await request(app).post(`/api/chat/channels/${room.id}/messages`).set(agentAuthHeaders('pia')).send({ content: 'claimed', ownerVerified: true, metadata: { ownerVerified: true } });
+    expect(service.getRecentOwnerMessageContents(0)).not.toContain('claimed');
+  });
+
   it('GET /api/chat/search — a badged agent searches its own view; a bare session header or no query is refused', async () => {
     const { app, service } = buildApp();
     try {

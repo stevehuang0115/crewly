@@ -111,6 +111,8 @@ export interface ChatToOrchestratorInput {
   forwardToOrchestrator?: boolean;
   /** Set when an agent session wrote the message (`X-Agent-Session`) */
   agentSession?: string | null;
+  /** True only for a request authenticated as the owner. */
+  ownerVerified?: boolean;
 }
 
 /** Result of {@link sendChatMessageToOrchestrator}. */
@@ -142,13 +144,14 @@ export interface ChatToOrchestratorResult {
  * ```
  */
 export async function sendChatMessageToOrchestrator(input: ChatToOrchestratorInput): Promise<ChatToOrchestratorResult> {
-  const { content, conversationId, metadata, forwardToOrchestrator: shouldForward = true, agentSession } = input;
+  const { content, conversationId, metadata, forwardToOrchestrator: shouldForward = true, agentSession, ownerVerified } = input;
 
   // This records a `user` turn. When an agent session calls it, keep the
   // message but mark who wrote it: the commitment-approval gate treats `user`
   // rows as the owner's words and must never be satisfied by text an agent
   // posted (#730 / 2026-06-02 incident).
   const sendInput: SendMessageInput = {
+    ownerVerified: ownerVerified === true && !agentSession,
     content,
     conversationId,
     metadata: agentSession
@@ -310,6 +313,7 @@ export async function sendMessage(
       return;
     }
     const { result, orchestrator } = await sendChatMessageToOrchestrator({
+      ownerVerified: owner,
       content,
       conversationId,
       // An agent's metadata is merged into; the owner's is passed through as sent.

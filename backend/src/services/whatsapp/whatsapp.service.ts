@@ -506,6 +506,20 @@ export class WhatsAppService extends EventEmitter {
   }
 
   /**
+   * Whether a chat is one of the owner's own numbers: a direct chat on a
+   * non-empty allow list. Without a list nobody counts as the owner (people can
+   * still chat), and neither does a group.
+   *
+   * @param chatId - Chat JID the message came from
+   * @returns True only for a listed direct chat
+   */
+  isOwnerChat(chatId: string | undefined): boolean {
+    if (!chatId || chatId.endsWith(WHATSAPP_CONSTANTS.GROUP_JID_SUFFIX)) return false;
+    if (!this.config?.allowedContacts?.length) return false;
+    return isContactAllowed(chatId, this.config);
+  }
+
+  /**
    * Get current connection status.
    *
    * @returns WhatsApp service status object

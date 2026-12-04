@@ -14,6 +14,7 @@
  * @module services/chat-v2/sqlite/message.store
  */
 
+import { OWNER_EVIDENCE_METADATA } from '../../../constants.js';
 import { randomUUID } from 'crypto';
 import {
   CHAT_ERROR_CODES,
@@ -93,6 +94,8 @@ export function decodeCursor(cursor: string | null | undefined): ChatMessageCurs
 
 /** Options for inserting a message. */
 export interface MessageInsertInput {
+  /** The channel proved the sender is the owner (see `OWNER_EVIDENCE_METADATA.OWNER_VERIFIED`). */
+  ownerVerified?: boolean;
   channelId: string;
   senderType: ChatSenderType;
   senderId: string;
@@ -239,10 +242,16 @@ export class MessageStore {
     const id = input.id ?? randomUUID();
     const createdAt = input.nowMs ?? Date.now();
     const contentType: ChatContentType = input.contentType ?? 'markdown';
-    const metadataObj = {
+    const metadataObj: Record<string, unknown> = {
       ...(input.metadata ?? {}),
       ...(input.clientMessageId ? { clientMessageId: input.clientMessageId } : {}),
     };
+    // The verified-owner mark comes from the argument only, never from metadata
+    // a caller passed through.
+    delete metadataObj[OWNER_EVIDENCE_METADATA.OWNER_VERIFIED];
+    if (input.ownerVerified === true && input.senderType === 'user') {
+      metadataObj[OWNER_EVIDENCE_METADATA.OWNER_VERIFIED] = true;
+    }
     const metadataHasKeys = Object.keys(metadataObj).length > 0;
     const metadataJson = metadataHasKeys ? JSON.stringify(metadataObj) : null;
 
@@ -804,7 +813,8 @@ export class MessageStore {
    * @returns The post-update row, or null if the message doesn't exist
    */
   updateMetadata(id: string, patch: Record<string, unknown>): ChatMessageRow | null {
-    const patchJson = JSON.stringify(patch);
+    const { [OWNER_EVIDENCE_METADATA.OWNER_VERIFIED]: _dropped, ...safePatch } = patch;
+    const patchJson = JSON.stringify(safePatch);
     const existing = this.db
       .prepare('SELECT metadata FROM chat_messages WHERE id = ?')
       .get(id) as { metadata: string | null } | undefined;
