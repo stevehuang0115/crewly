@@ -495,6 +495,38 @@ describe('button clicks', () => {
   });
 });
 
+describe('an install with no known Slack owner', () => {
+  const hints = (h: Harness) => h.slack.sent.filter((m) => m.text === DECISION_CONSTANTS.NO_OWNER_HINT);
+  const nobody = { isOwner: () => false, ownerConfigured: () => false };
+
+  it('says why in the card thread, once, however often the card is used', async () => {
+    const h = await harness(nobody);
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    const first = await h.service.handleInteraction(click(d, 'a'));
+    await h.service.handleInteraction(click(d, 'b'));
+    await h.service.handleReaction({ user: 'U_ANY', reaction: 'white_check_mark', item: { channel: d.card!.slackChannelId, ts: d.card!.messageTs } });
+    await h.service.handleThreadReply({ channelId: d.card!.slackChannelId, threadTs: d.card!.messageTs, ts: '300.1', userId: 'U_ANY', text: 'a' });
+
+    expect(first).toMatchObject({ handled: false, reason: 'not the owner' });
+    expect(hints(h)).toEqual([expect.objectContaining({ channelId: d.card!.slackChannelId, threadTs: d.card!.threadTs ?? d.card!.messageTs })]);
+    expect(h.delivered).toHaveLength(0);
+  });
+
+  it('also says it for a first use that is a thread reply', async () => {
+    const h = await harness(nobody);
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    await h.service.handleThreadReply({ channelId: d.card!.slackChannelId, threadTs: d.card!.messageTs, ts: '300.1', userId: 'U_ANY', text: 'a' });
+    expect(hints(h)).toHaveLength(1);
+  });
+
+  it('says nothing when an owner is configured and someone else clicks', async () => {
+    const h = await harness({ ownerConfigured: () => true });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    await h.service.handleInteraction(click(d, 'a', { user: { id: 'U_OTHER', name: 'iris' } }));
+    expect(hints(h)).toHaveLength(0);
+  });
+});
+
 describe('reactions', () => {
   it('✅ = default, ❌ = the no option, ⏰ = remind; others and non-owners ignored', async () => {
     const h = await harness();

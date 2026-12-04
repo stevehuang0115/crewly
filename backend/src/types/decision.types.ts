@@ -426,6 +426,8 @@ export interface OwnerDecision {
   waitReminderAt?: string;
   /** Last time the owner posted in the card's thread after the card went up */
   ownerRepliedAt?: string;
+  /** When the one "no Slack owner is set up" line was posted in the card's thread */
+  ownerHintAt?: string;
   /** Why the card was withdrawn (status `cancelled`): shown on the card */
   closedReason?: string;
   /** Files the owner answered with in the thread (`answeredVia: 'thread'`) */
