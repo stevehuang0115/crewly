@@ -2690,7 +2690,7 @@ Just type naturally to chat with the orchestrator!`;
   ): void {
     try {
       if (!context?.channelId || !context.messageTs) return;
-      if (!isOwnerAuthored({ userId: context.messageUserId, authorAgentSession }, this.slackService.getOwnerUserId?.() ?? null)) return;
+      if (!isOwnerAuthored({ userId: context.messageUserId, authorAgentSession }, this.slackService.getOwnerUserId?.() ?? null, this.slackService.getConfig?.())) return;
       getOwnerMessageWatchdog()?.track({
         surface: 'slack',
         slackChannelId: context.channelId,

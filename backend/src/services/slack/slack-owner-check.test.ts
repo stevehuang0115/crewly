@@ -9,12 +9,16 @@ describe('isSlackOwner', () => {
 		expect([isSlackOwner('U_ANY', null, null), isSlackOwner('U_ANY', open, undefined)]).toEqual([false, false]);
 	});
 
-	it('is the installer when there is no allow-list', () => {
+	it('is the installer when one is known', () => {
 		expect([isSlackOwner('U_OWNER', open, 'U_OWNER'), isSlackOwner('U_ANY', open, 'U_OWNER')]).toEqual([true, false]);
 	});
 
-	it('is the allow-list when there is one, over the installer', () => {
-		expect([isSlackOwner('U_LISTED', listed, 'U_OWNER'), isSlackOwner('U_OWNER', listed, 'U_OWNER')]).toEqual([true, false]);
+	it('refuses an allow-listed user who is not the installer', () => {
+		expect([isSlackOwner('U_LISTED', listed, 'U_OWNER'), isSlackOwner('U_OWNER', listed, 'U_OWNER')]).toEqual([false, true]);
+	});
+
+	it('is the allow-list only when no installer is known', () => {
+		expect([isSlackOwner('U_LISTED', listed, null), isSlackOwner('U_ANY', listed, null)]).toEqual([true, false]);
 	});
 
 	it('is never an empty user id', () => {

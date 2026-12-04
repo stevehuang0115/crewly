@@ -6,8 +6,8 @@
 import { isUserAllowed, type SlackConfig } from '../../types/slack.types.js';
 
 /**
- * The configured allow-list when there is one, else the workspace installer
- * when known, else nobody.
+ * The workspace installer when known (an allow-list may hold teammates),
+ * else the configured allow-list, else nobody.
  *
  * @param userId - Slack user id of the sender
  * @param config - Slack config, if any
@@ -16,6 +16,7 @@ import { isUserAllowed, type SlackConfig } from '../../types/slack.types.js';
  */
 export function isSlackOwner(userId: string | undefined, config: SlackConfig | null | undefined, installerUserId: string | null | undefined): boolean {
 	if (!userId) return false;
+	if (installerUserId) return installerUserId === userId;
 	if (config?.allowedUserIds && config.allowedUserIds.length > 0) return isUserAllowed(userId, config);
-	return !!installerUserId && installerUserId === userId;
+	return false;
 }

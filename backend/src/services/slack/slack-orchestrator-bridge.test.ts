@@ -2121,6 +2121,7 @@ describe('SlackOrchestratorBridge', () => {
         bridge.setMessageQueueService(mockQueueService);
         await bridge.initialize();
         const slackService = (bridge as any).slackService;
+        slackService.getOwnerUserId = () => 'U123';
         jest.spyOn(slackService, 'sendMessage').mockResolvedValue(undefined);
         jest.spyOn(slackService, 'addReaction').mockResolvedValue(undefined);
         jest.spyOn(slackService, 'getConversationContext').mockReturnValue({
@@ -2144,6 +2145,17 @@ describe('SlackOrchestratorBridge', () => {
             required: true,
           }),
         );
+
+        // Another person is not the owner.
+        track.mockClear();
+        (bridge as any).watchOwnerMessage(
+          { channelId: 'D0MASTER', threadTs: '1.1', messageTs: '1.1', messageUserId: 'U999' },
+          undefined,
+          'hello from a teammate',
+          'conv-123',
+          'crewly-orc',
+        );
+        expect(track).not.toHaveBeenCalled();
 
         // A colleague agent's post (any machine) is not the owner's message.
         track.mockClear();
@@ -3483,9 +3495,10 @@ describe('commands are the owner\'s', () => {
     expect(r.answers).toEqual([SLACK_BRIDGE_CONSTANTS.OWNER_COMMAND_REFUSAL]);
   });
 
-  it('runs a command for the installer and for a listed user', async () => {
+  it('runs a command for the installer, or a listed user when no installer is known', async () => {
     expect((await run({ userId: 'U_OWNER' }, { installer: 'U_OWNER' })).control).toHaveBeenCalledTimes(1);
     expect((await run({ userId: 'U_LISTED' }, { allowed: ['U_LISTED'] })).control).toHaveBeenCalledTimes(1);
+    expect((await run({ userId: 'U_LISTED' }, { installer: 'U_OWNER', allowed: ['U_LISTED'] })).control).not.toHaveBeenCalled();
   });
 
   it('never takes an agent\'s own post as a command', async () => {

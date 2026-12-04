@@ -412,9 +412,12 @@ describe('SlackAutoWorkingService', () => {
 });
 
 describe('isOwnerAuthored', () => {
-  it('the owner (or any human when the owner is unknown) — yes', () => {
+  it('the installer, or a listed user when no installer is known — yes', () => {
     expect(isOwnerAuthored({ userId: 'UOWNER' }, 'UOWNER')).toBe(true);
-    expect(isOwnerAuthored({ userId: 'U1' }, null)).toBe(true);
+    expect(isOwnerAuthored({ userId: 'U1' }, null, { allowedUserIds: ['U1'] } as never)).toBe(true);
+  });
+  it('anyone, when neither installer nor allow-list is known — no', () => {
+    expect(isOwnerAuthored({ userId: 'U1' }, null)).toBe(false);
   });
   it('another person, an agent (any machine), or no author — no', () => {
     expect(isOwnerAuthored({ userId: 'U-OTHER' }, 'UOWNER')).toBe(false);

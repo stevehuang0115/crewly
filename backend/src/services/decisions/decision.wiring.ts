@@ -54,8 +54,7 @@ export interface DecisionWiringInput {
 const logger = LoggerService.getInstance().createComponentLogger('DecisionCards');
 
 /**
- * Whether a Slack user may answer decisions: the configured allow-list when
- * there is one, else the workspace installer when known, else nobody.
+ * Whether a Slack user may answer decisions ({@link isSlackOwner}).
  *
  * @param userId - Slack user id
  * @returns True only for a configured owner
