@@ -19,15 +19,15 @@
 import { randomUUID } from 'crypto';
 import { RELOGIN_RELAY_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../core/logger.service.js';
-import { isHarnessId, type HarnessId } from './harness.types.js';
+import { type HarnessId } from './harness.types.js';
+import { createOwnerPointerReader, parseOwnerPointer, pointerOf, type OwnerMessagePointer, type OwnerMessagePointerReader } from '../slack/slack-owner-pointer.js';
 import type { HarnessReloginService, ReloginReplyTarget } from './harness-relogin.service.js';
 
 /** What travels on the relay. */
 export type ReloginWireMessage =
-	| { v: number; kind: 'ask'; id: string; harnessId: HarnessId | null; target: ReloginReplyTarget | null; fromInstanceId: string }
+	| { v: number; kind: 'ask'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string }
 	| { v: number; kind: 'ack'; id: string; fromInstanceId: string }
-	/** A login code the owner wrote in the thread a machine is signing in from. Never logged. */
-	| { v: number; kind: 'code'; id: string; text: string; target: ReloginReplyTarget; fromInstanceId: string };
+	| { v: number; kind: 'code'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string };
 
 /** What the relogin service forwards through. */
 export interface ReloginSiblingRelay {
@@ -88,30 +88,9 @@ export function parseReloginWire(payload: unknown): ReloginWireMessage | null {
 	const fromInstanceId = p['fromInstanceId'];
 	if (typeof id !== 'string' || !id || typeof fromInstanceId !== 'string' || !fromInstanceId) return null;
 	if (p['kind'] === 'ack') return { v, kind: 'ack', id, fromInstanceId };
-	if (p['kind'] === 'code') {
-		const text = p['text'];
-		const target = parseTarget(p['target']);
-		if (typeof text !== 'string' || !text || text.length > RELOGIN_RELAY_CONSTANTS.CODE_MAX_LENGTH || !target) return null;
-		return { v, kind: 'code', id, text, target, fromInstanceId };
-	}
-	if (p['kind'] !== 'ask') return null;
-	const harness = p['harnessId'];
-	if (harness !== null && harness !== undefined && !(typeof harness === 'string' && isHarnessId(harness))) return null;
-	return { v, kind: 'ask', id, harnessId: typeof harness === 'string' && isHarnessId(harness) ? harness : null, target: parseTarget(p['target']), fromInstanceId };
-}
-
-/**
- * Read the conversation the owner wrote in. An agent's own-bot DM is
- * dropped: only the machine that runs that agent can post there.
- *
- * @param value - Wire value
- * @returns The target, or null
- */
-function parseTarget(value: unknown): ReloginReplyTarget | null {
-	if (!value || typeof value !== 'object') return null;
-	const t = value as Record<string, unknown>;
-	if (typeof t['channelId'] !== 'string' || !t['channelId'] || typeof t['agentSession'] === 'string') return null;
-	return { channelId: t['channelId'], ...(typeof t['threadTs'] === 'string' && t['threadTs'] ? { threadTs: t['threadTs'] } : {}) };
+	if (p['kind'] !== 'ask' && p['kind'] !== 'code') return null;
+	const pointer = parseOwnerPointer(p['pointer']);
+	return pointer ? { v, kind: p['kind'], id, pointer, fromInstanceId } : null;
 }
 
 /** A relay plus the hook its listener feeds confirmations into. */
@@ -154,13 +133,18 @@ export function createReloginSiblingRelay(deps: ReloginRelayDeps): ReloginRelayH
 	};
 	const relay: ReloginSiblingRelay = {
 		hasSiblings: () => deps.hasOtherMachines(),
-		passCode: (text, target) =>
-			broadcast((selfId) => ({ v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION, kind: 'code', id: randomUUID(), text, target: { channelId: target.channelId, ...(target.threadTs ? { threadTs: target.threadTs } : {}) }, fromInstanceId: selfId })),
-		ask: async (harnessId, target) => {
+		passCode: async (_text, target) => {
+			// The text stays here: the other machine reads it from Slack.
+			const pointer = pointerOf(target);
+			if (!pointer) return 0;
+			return broadcast((selfId) => ({ v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION, kind: 'code', id: randomUUID(), pointer, fromInstanceId: selfId }));
+		},
+		ask: async (_harnessId, target) => {
+			const pointer = pointerOf(target);
+			if (!pointer) return false;
 			const id = randomUUID();
-			const forwardable = target && !target.agentSession ? target : null;
 			const answered = new Promise<boolean>((resolve) => waiting.set(id, resolve));
-			const sent = await broadcast((selfId) => ({ v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION, kind: 'ask', id, harnessId, target: forwardable, fromInstanceId: selfId }));
+			const sent = await broadcast((selfId) => ({ v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION, kind: 'ask', id, pointer, fromInstanceId: selfId }));
 			if (sent === 0) {
 				waiting.delete(id);
 				return false;
@@ -193,10 +177,11 @@ export function createReloginSiblingRelay(deps: ReloginRelayDeps): ReloginRelayH
  */
 export async function receiveReloginWire(
 	payload: unknown,
-	relogin: Pick<HarnessReloginService, 'handleSiblingLogin' | 'handleSiblingCode'>,
+	relogin: Pick<HarnessReloginService, 'handleSiblingLogin' | 'handleSiblingCode' | 'hasOpenSignIn' | 'noteUncheckedReply'>,
 	handle: Pick<ReloginRelayHandle, 'acked'>,
 	deps: ReloginRelayDeps,
-): Promise<'ignored' | 'nothing_signed_out' | 'taken' | 'ack' | 'code_typed' | 'code_not_mine'> {
+	reader: Pick<OwnerMessagePointerReader, 'read' | 'shouldNote'>,
+): Promise<'ignored' | 'nothing_signed_out' | 'taken' | 'ack' | 'code_typed' | 'code_not_mine' | 'refused' | 'unreadable'> {
 	const message = parseReloginWire(payload);
 	if (!message) return 'ignored';
 	const selfId = await deps.selfId();
@@ -210,8 +195,16 @@ export async function receiveReloginWire(
 		handle.acked(message.id);
 		return 'ack';
 	}
-	if (message.kind === 'code') return relogin.handleSiblingCode(message.text, message.target) ? 'code_typed' : 'code_not_mine';
-	if (!relogin.handleSiblingLogin(message.harnessId, message.target)) return 'nothing_signed_out';
+	// Nothing waits here: no reason to read Slack at all.
+	if (!relogin.hasOpenSignIn()) return message.kind === 'code' ? 'code_not_mine' : 'nothing_signed_out';
+	const found = await reader.read(message.pointer);
+	if (found.status !== 'ok') {
+		if (found.status === 'unreadable' && reader.shouldNote()) relogin.noteUncheckedReply();
+		return found.status;
+	}
+	if (!found.target) return 'refused';
+	if (message.kind === 'code') return relogin.handleSiblingCode(found.text, found.target) ? 'code_typed' : 'code_not_mine';
+	if (!relogin.handleSiblingLogin(found.text, found.target)) return 'nothing_signed_out';
 	try {
 		await deps.send(senderQueue, { v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION, kind: 'ack', id: message.id, fromInstanceId: selfId });
 	} catch (error) {
@@ -250,12 +243,13 @@ export async function startReloginReplyRelay(relogin: HarnessReloginService): Pr
 		// confirmations into the same relay every later call hands out.
 		current ??= createReloginSiblingRelay(deps);
 		const handle = current;
+		const reader = await createOwnerPointerReader();
 		relogin.setSiblings(handle.relay);
 		if (listening) return;
 		listening = true;
 		sync.on('message', (msg: { type: string; payload: unknown }) => {
 			if (msg.type !== RELOGIN_RELAY_CONSTANTS.RELAY_MESSAGE_TYPE) return;
-			void receiveReloginWire(msg.payload, relogin, handle, deps)
+			void receiveReloginWire(msg.payload, relogin, handle, deps, reader)
 				.then((outcome) => logger.info('Sign-in message from another machine', { outcome }))
 				.catch((error: unknown) => logger.warn('Sign-in message failed', { error: error instanceof Error ? error.message : String(error) }));
 		});

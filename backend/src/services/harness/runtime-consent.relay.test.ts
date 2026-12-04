@@ -34,91 +34,117 @@ function make(overrides: Partial<ConsentRelayDeps> = {}) {
 	return { deps, sent };
 }
 
-describe('parseConsentWire', () => {
-	it('reads a reply and an ack', () => {
-		expect(parseConsentWire({ v: 1, kind: 'reply', id: 'a', reply: 'accept', target: { channelId: 'D1', threadTs: '5' }, fromInstanceId: 'mbp' })).toEqual({
-			v: 1,
-			kind: 'reply',
-			id: 'a',
-			reply: 'accept',
-			target: { channelId: 'D1', threadTs: '5' },
-			inThread: false,
-			fromInstanceId: 'mbp',
-		});
-		expect(parseConsentWire({ v: 1, kind: 'reply', id: 'a', reply: 'accept', target: null, inThread: true, fromInstanceId: 'mbp' })).toMatchObject({ inThread: true });
-		expect(parseConsentWire({ v: 1, kind: 'ack', id: 'a', fromInstanceId: 'win' })).toEqual({ v: 1, kind: 'ack', id: 'a', fromInstanceId: 'win' });
-	});
+const POINTER = { channel: 'D12', ts: '5000.2', threadTs: '5000.1' };
+const HERE = { channelId: 'D12', threadTs: '5000.1', messageTs: '5000.2' };
 
-	it("drops a target in an agent's own-bot DM (only that agent's machine can post there)", () => {
-		const parsed = parseConsentWire({ v: 1, kind: 'reply', id: 'a', reply: 'decline', target: { channelId: 'DORC', agentSession: 'crewly-orc' }, fromInstanceId: 'mbp' });
-		expect(parsed).toMatchObject({ reply: 'decline', target: null });
+/**
+ * A consent service stand-in with a question asked at 5000s.
+ *
+ * @param overrides - Field overrides
+ * @returns The stand-in
+ */
+function service(overrides: Record<string, unknown> = {}) {
+	return { handleSiblingReply: jest.fn(() => true), handleSiblingAck: jest.fn(), askedAt: () => 5_000_000 as number | null, noteUncheckedReply: jest.fn(), ...overrides };
+}
+
+/**
+ * A reader that finds the owner's words in Slack.
+ *
+ * @param text - What Slack holds
+ * @param ts - Its timestamp
+ * @returns The stand-in
+ */
+function slack(text = 'accept bypass', ts = '5000.2') {
+	return { read: jest.fn(async () => ({ status: 'ok' as const, text, ts, inThread: true, target: HERE })), shouldNote: () => true };
+}
+
+describe('parseConsentWire', () => {
+	it('reads a pointer and nothing the sender says about the answer', () => {
+		const wire = { v: 2, kind: 'reply', id: 'a', pointer: POINTER, reply: 'accept', target: { channelId: 'DXX' }, fromInstanceId: 'mbp' };
+		expect(parseConsentWire(wire)).toEqual({ v: 2, kind: 'reply', id: 'a', pointer: POINTER, fromInstanceId: 'mbp' });
+		expect(parseConsentWire({ v: 2, kind: 'ack', id: 'a', fromInstanceId: 'win' })).toEqual({ v: 2, kind: 'ack', id: 'a', fromInstanceId: 'win' });
 	});
 
 	it.each([
 		null,
 		'text',
-		{ v: 2, kind: 'ack', id: 'a', fromInstanceId: 'win' },
-		{ v: 1, kind: 'ack', fromInstanceId: 'win' },
-		{ v: 1, kind: 'ack', id: 'a' },
-		{ v: 1, kind: 'reply', id: 'a', reply: 'maybe', fromInstanceId: 'win' },
-		{ v: 1, kind: 'other', id: 'a', fromInstanceId: 'win' },
+		{ v: 1, kind: 'reply', id: 'a', reply: 'accept', target: null, fromInstanceId: 'win' },
+		{ v: 2, kind: 'ack', fromInstanceId: 'win' },
+		{ v: 2, kind: 'ack', id: 'a' },
+		{ v: 2, kind: 'reply', id: 'a', reply: 'accept', fromInstanceId: 'win' },
+		{ v: 2, kind: 'other', id: 'a', pointer: POINTER, fromInstanceId: 'win' },
 	])('rejects %j', (payload) => {
 		expect(parseConsentWire(payload)).toBeNull();
 	});
 });
 
 describe('createConsentSiblingRelay', () => {
-	it('sends the answer to every other machine of the account', async () => {
+	it('sends only the pointer to every other machine of the account', async () => {
 		const { deps, sent } = make();
 		const relay = createConsentSiblingRelay(deps);
 		expect(relay.hasSiblings()).toBe(true);
-		const count = await relay.forward({ id: 'f1', reply: 'accept', target: { channelId: 'D1', threadTs: '5' }, inThread: true });
-		expect(count).toBe(2);
+		expect(await relay.forward({ id: 'f1', reply: 'accept', target: HERE, inThread: true })).toBe(2);
 		expect(sent.map((s) => s.queueId)).toEqual(['q-air', 'q-win']);
-		expect(sent[0].message).toEqual({ v: 1, kind: 'reply', id: 'f1', reply: 'accept', target: { channelId: 'D1', threadTs: '5' }, inThread: true, fromInstanceId: 'mbp' });
+		expect(sent[0].message).toEqual({ v: 2, kind: 'reply', id: 'f1', pointer: POINTER, fromInstanceId: 'mbp' });
 	});
 
-	it('counts only the machines it reached', async () => {
+	it('counts only the machines it reached, and sends nothing without a message to point at', async () => {
 		const { deps } = make({
 			send: jest.fn(async (queueId: string) => {
 				if (queueId === 'q-air') throw new Error('offline');
 			}),
 		});
-		expect(await createConsentSiblingRelay(deps).forward({ id: 'f1', reply: 'accept', target: null, inThread: false })).toBe(1);
+		expect(await createConsentSiblingRelay(deps).forward({ id: 'f1', reply: 'accept', target: HERE, inThread: false })).toBe(1);
+		expect(await createConsentSiblingRelay(deps).forward({ id: 'f1', reply: 'accept', target: null, inThread: false })).toBe(0);
 	});
 });
 
 describe('receiveConsentWire', () => {
-	const reply = { v: 1, kind: 'reply', id: 'f1', reply: 'accept', target: { channelId: 'D1', threadTs: '5' }, inThread: true, fromInstanceId: 'win' };
+	const wire = { v: 2, kind: 'reply', id: 'f1', pointer: POINTER, fromInstanceId: 'win' };
 
-	it('applies a reply while waiting and confirms to the sender', async () => {
+	it('applies the answer Slack holds and confirms to the sender', async () => {
 		const { deps, sent } = make();
-		const consent = { handleSiblingReply: jest.fn(() => true), handleSiblingAck: jest.fn() };
-		expect(await receiveConsentWire(reply, consent, deps)).toBe('taken');
-		expect(consent.handleSiblingReply).toHaveBeenCalledWith('accept', { channelId: 'D1', threadTs: '5' }, true);
-		expect(sent).toEqual([{ queueId: 'q-win', message: { v: 1, kind: 'ack', id: 'f1', fromInstanceId: 'mbp' } }]);
+		const consent = service();
+		expect(await receiveConsentWire(wire, consent, deps, slack('decline bypass'))).toBe('taken');
+		expect(consent.handleSiblingReply).toHaveBeenCalledWith('decline', HERE, true);
+		expect(sent).toEqual([{ queueId: 'q-win', message: { v: 2, kind: 'ack', id: 'f1', fromInstanceId: 'mbp' } }]);
 	});
 
-	it('stays silent when it is not waiting', async () => {
+	it('does not read Slack when it asked nothing, and stays silent when the answer is not for it', async () => {
 		const { deps, sent } = make();
-		const consent = { handleSiblingReply: jest.fn(() => false), handleSiblingAck: jest.fn() };
-		expect(await receiveConsentWire(reply, consent, deps)).toBe('not_waiting');
+		const reader = slack();
+		expect(await receiveConsentWire(wire, service({ askedAt: () => null }), deps, reader)).toBe('not_waiting');
+		expect(reader.read).not.toHaveBeenCalled();
+		expect(await receiveConsentWire(wire, service({ handleSiblingReply: jest.fn(() => false) }), deps, slack())).toBe('not_waiting');
+		expect(sent).toHaveLength(0);
+	});
+
+	it('refuses words that are not an answer, an answer older than the question, and an unconfirmed message', async () => {
+		const { deps, sent } = make();
+		const consent = service();
+		expect(await receiveConsentWire(wire, consent, deps, slack('hello'))).toBe('refused');
+		expect(await receiveConsentWire(wire, consent, deps, slack('accept bypass', '4000.1'))).toBe('refused');
+		expect(await receiveConsentWire(wire, consent, deps, { read: async () => ({ status: 'refused' as const }), shouldNote: () => true })).toBe('refused');
+		expect(consent.noteUncheckedReply).not.toHaveBeenCalled();
+		expect(await receiveConsentWire(wire, consent, deps, { read: async () => ({ status: 'unreadable' as const }), shouldNote: () => true })).toBe('unreadable');
+		expect(consent.noteUncheckedReply).toHaveBeenCalledTimes(1);
+		expect(consent.handleSiblingReply).not.toHaveBeenCalled();
 		expect(sent).toHaveLength(0);
 	});
 
 	it('passes a confirmation to the consent service', async () => {
 		const { deps } = make();
-		const consent = { handleSiblingReply: jest.fn(() => false), handleSiblingAck: jest.fn() };
-		expect(await receiveConsentWire({ v: 1, kind: 'ack', id: 'f1', fromInstanceId: 'win' }, consent, deps)).toBe('ack');
+		const consent = service();
+		expect(await receiveConsentWire({ v: 2, kind: 'ack', id: 'f1', fromInstanceId: 'win' }, consent, deps, slack())).toBe('ack');
 		expect(consent.handleSiblingAck).toHaveBeenCalledWith('f1');
 	});
 
 	it('ignores a machine outside the account, its own echo and junk', async () => {
 		const { deps, sent } = make();
-		const consent = { handleSiblingReply: jest.fn(() => true), handleSiblingAck: jest.fn() };
-		expect(await receiveConsentWire({ ...reply, fromInstanceId: 'stranger' }, consent, deps)).toBe('ignored');
-		expect(await receiveConsentWire({ ...reply, fromInstanceId: 'mbp' }, consent, deps)).toBe('ignored');
-		expect(await receiveConsentWire({ nope: true }, consent, deps)).toBe('ignored');
+		const consent = service();
+		expect(await receiveConsentWire({ ...wire, fromInstanceId: 'stranger' }, consent, deps, slack())).toBe('ignored');
+		expect(await receiveConsentWire({ ...wire, fromInstanceId: 'mbp' }, consent, deps, slack())).toBe('ignored');
+		expect(await receiveConsentWire({ nope: true }, consent, deps, slack())).toBe('ignored');
 		expect(consent.handleSiblingReply).not.toHaveBeenCalled();
 		expect(sent).toHaveLength(0);
 	});
@@ -129,7 +155,6 @@ describe('receiveConsentWire', () => {
 				throw new Error('cloud down');
 			},
 		});
-		const consent = { handleSiblingReply: jest.fn(() => true), handleSiblingAck: jest.fn() };
-		expect(await receiveConsentWire(reply, consent, deps)).toBe('taken');
+		expect(await receiveConsentWire(wire, service(), deps, slack())).toBe('taken');
 	});
 });
