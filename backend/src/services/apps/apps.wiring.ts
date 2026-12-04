@@ -9,7 +9,9 @@
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { getSlackInstanceRegistryService } from '../slack/slack-instance-registry.service.js';
 import { AppsCloudClient } from './apps-cloud.client.js';
-import { AppTranscribeWorker } from './app-transcribe.worker.js';
+import { CREWLY_APPS_CONSTANTS } from '../../constants.js';
+import { AppTranscribeService } from './app-transcribe.service.js';
+import { CloudSyncService } from '../cloud/cloud-sync.service.js';
 import { getTalkTranscribeService } from '../talk/talk-transcribe.service.js';
 import { AppsRegistryService } from './apps-registry.service.js';
 import { AppsService, type AppCardPoster, type AppsDirectory } from './apps.service.js';
@@ -368,7 +370,7 @@ export async function attachAppCommentsSlackInterceptor(): Promise<() => void> {
 }
 let wake: AppWakeService | null = null;
 let fileRequestWatch: FileRequestWatchService | null = null;
-let transcribeWorker: AppTranscribeWorker | null = null;
+let stopTranscribe: (() => void) | null = null;
 
 /** Default teams source: the storage service, loaded lazily. */
 const defaultTeams: AppsTeamsSource = async () => {
@@ -664,14 +666,14 @@ export function startAppWake(input: StartAppWakeInput): AppWakeService {
     receiveCommand: (id) => `bash ${input.skillsPath}/core/receive-file/execute.sh --id ${id}`,
   });
   fileRequestWatch.start();
-  // App voice input: take clips the owner's app pages send and answer with local whisper.
-  transcribeWorker = new AppTranscribeWorker({
-    client,
-    hasApps: async () => (await registry.list()).some((e) => !e.deleted),
-    talk: getTalkTranscribeService(),
-  });
-  // Under jest nothing may start a background loop against a real Cloud session.
-  if (process.env.NODE_ENV !== 'test') transcribeWorker.start();
+  // App voice input: Cloud nudges over the relay when one of the owner's app pages sends a clip.
+  const transcribe = new AppTranscribeService({ client, talk: getTalkTranscribeService() });
+  const sync = CloudSyncService.getInstance();
+  const onRelayMessage = (msg: { type: string }): void => {
+    if (msg.type === CREWLY_APPS_CONSTANTS.TRANSCRIBE.MESSAGE_TYPE) void transcribe.onNudge();
+  };
+  sync.on('message', onRelayMessage);
+  stopTranscribe = () => void sync.off('message', onRelayMessage);
   return wake;
 }
 
@@ -681,7 +683,7 @@ export function stopAppWake(): void {
   wake = null;
   fileRequestWatch?.stop();
   fileRequestWatch = null;
-  transcribeWorker?.stop();
-  transcribeWorker = null;
+  stopTranscribe?.();
+  stopTranscribe = null;
   agentNotifier = null;
 }

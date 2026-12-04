@@ -206,6 +206,10 @@ export type MessageType =
   // `{actionId, instanceId, session, kind}` - no text; CanvasInboundService
   // fetches the action from Cloud with this machine's token.
   | 'canvas_action'
+  // App voice input (`crewly.transcribe`): a clip from one of the owner's app
+  // pages is waiting in Cloud. `data` is `{v, jobId}`, no audio;
+  // AppTranscribeService fetches it from the Apps API.
+  | 'app_transcribe'
   // Colleague message (message-colleague skill): one agent writes to another
   // agent of the same account on this machine. `data` is a
   // ColleagueWireMessage (services/colleague/colleague-message.types.ts).
