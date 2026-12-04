@@ -4,6 +4,10 @@ User-visible changes. Newest first.
 
 ## Unreleased
 
+### Changed
+
+- **Raw cross-machine send is owner only.** `POST /api/cloud/send` now refuses agents, so the deprecated `send-to-remote` and `reply-remote` skills no longer send. Agents reach colleagues on other machines through a shared Slack channel or `message-colleague`.
+
 ### Added
 
 - **Key sync core, part 1 (CREW-1393, no behaviour change yet).** The pure building blocks of end-to-end encrypted Settings API key sync: sealed-box crypto on Node `crypto`, the local key store (0700/0600), the trust chain with root pinning and the revocation rules, envelopes with replay protection, and per-slot counters with tombstones. Nothing is wired in and sync stays off.

@@ -3,6 +3,8 @@ name: send-to-remote
 description: "DEPRECATED (2026-09-18) — Send a message to another Crewly machine via Cloud API. Agents on other machines are reached through a shared Slack team channel now; this legacy Cloud-queue channel is kept only so old [REMOTE:...] messages can still be answered."
 category: communication
 ---
+> **Refused for agents.** `POST /api/cloud/send` is owner only. Use a shared Slack channel or `message-colleague` instead.
+
 > **Deprecated (2026-09-18).** Cross-machine collaboration moved to Slack: put the teams of both machines in one Slack channel and @ colleagues by name (`list-colleagues` lists them). Do not start new conversations with this skill.
 
 
