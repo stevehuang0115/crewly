@@ -70,6 +70,8 @@ export interface InboundSlackMessage {
   userId?: string;
   text?: string;
   authorAgentSession?: string;
+  /** Set on a copy another of the account's machines passed on: its content is that machine's, not Slack's */
+  handoffTo?: string;
 }
 
 /** Collaborators (all injectable). */
@@ -334,7 +336,7 @@ export class AppCommentsSlackService {
    */
   interceptInbound(message: InboundSlackMessage): boolean {
     if (this.off() || !message.threadTs || message.threadTs === message.ts) return false;
-    if (message.authorAgentSession || !message.userId) return false;
+    if (message.authorAgentSession || message.handoffTo || !message.userId) return false;
     const link = this.byThread.get(`${message.channelId}:${message.threadTs}`);
     if (!link) return false;
     if (!this.deps.isOwner(message.userId)) return false;
