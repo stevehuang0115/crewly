@@ -457,6 +457,24 @@ describe('StandingAnswersService (on disk)', () => {
 		});
 	});
 
+	describe('an existing heading longer than the cap', () => {
+		const LONG = `State as of 2026-11-30 ${'x'.repeat(97)}`;
+
+		it('can be replaced and removed by its full heading; the same length cannot be added', async () => {
+			const base = { pageId: 'decisions-in-force', projectPath, body: 'b', cites: ['dec:d1'] };
+			const { filePath } = await service.writeSection({ ...base, heading: 'Short' });
+			// As found on real pages: a long heading that did not come through this write path.
+			await fs.writeFile(filePath, (await fs.readFile(filePath, 'utf8')).replace('## Short', `## ${LONG}`));
+			expect(LONG).toHaveLength(120);
+
+			await expect(service.writeSection({ ...base, heading: `${LONG.slice(0, -1)}y` })).rejects.toMatchObject({ code: 'invalid_input' });
+			await expect(service.writeSection({ ...base, heading: LONG, body: 'newer' })).resolves.toMatchObject({ op: 'modified' });
+			await expect(service.writeSection({ ...base, heading: LONG.toUpperCase(), body: '', cites: [] })).resolves.toMatchObject({ removed: true });
+			expect(await fs.readFile(filePath, 'utf8')).not.toContain('State as of');
+			await expect(service.writeSection({ ...base, heading: LONG })).rejects.toMatchObject({ code: 'invalid_input' });
+		});
+	});
+
 	describe('owner rules page (#914 P2)', () => {
 		it('lives in the frozen owner/ folder, is never stale, and is listed with the project pages', async () => {
 			const status = await service.getPageStatus(OWNER_RULES_PAGE, { projectPath });
