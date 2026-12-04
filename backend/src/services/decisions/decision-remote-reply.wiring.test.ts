@@ -14,20 +14,22 @@ jest.mock('../cloud/cloud-sync.service.js', () => ({ CloudSyncService: { getInst
 jest.mock('../colleague/colleague.wiring.js', () => ({ accountInstances: async () => machines }));
 
 import { DECISION_REMOTE_REPLY_CONSTANTS as C } from '../../constants.js';
-import { attachRemoteDecisionReplies, isConfiguredDecisionOwner } from './decision.wiring.js';
+import { attachRemoteDecisionReplies, isDecisionOwner } from './decision.wiring.js';
 import { DecisionRemoteReplyService } from './decision-remote-reply.service.js';
 import type { DecisionService } from './decision.service.js';
 
-describe('isConfiguredDecisionOwner', () => {
+describe('isDecisionOwner', () => {
   it('is nobody when nothing is configured', () => {
-    expect(isConfiguredDecisionOwner('U0ANY')).toBe(false);
+    expect(isDecisionOwner('U0ANY')).toBe(false);
   });
 
-  it('is the installer, or the allow-list when there is one', () => {
+  it('is the installer, or the allow-list only when no installer is known', () => {
     slack.getOwnerUserId.mockReturnValue('U0OWNER');
-    expect([isConfiguredDecisionOwner('U0OWNER'), isConfiguredDecisionOwner('U0ANY'), isConfiguredDecisionOwner('')]).toEqual([true, false, false]);
+    expect([isDecisionOwner('U0OWNER'), isDecisionOwner('U0ANY'), isDecisionOwner('')]).toEqual([true, false, false]);
     slack.getConfig.mockReturnValue({ allowedUserIds: ['U0LISTED'] });
-    expect([isConfiguredDecisionOwner('U0LISTED'), isConfiguredDecisionOwner('U0OWNER')]).toEqual([true, false]);
+    expect([isDecisionOwner('U0LISTED'), isDecisionOwner('U0OWNER')]).toEqual([false, true]);
+    slack.getOwnerUserId.mockReturnValue(null);
+    expect(isDecisionOwner('U0LISTED')).toBe(true);
   });
 });
 

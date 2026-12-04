@@ -10,7 +10,7 @@
 import { DECISION_REMOTE_REPLY_CONSTANTS, ORCHESTRATOR_SESSION_NAME, RECURRING_CHANGE_HANDOFF_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS } from '../../constants.js';
 import type { Team } from '../../types/index.js';
 import type { SlackIncomingMessage, SlackInteractionEvent, SlackReactionEvent } from '../../types/slack.types.js';
-import { isUserAllowed } from '../../types/slack.types.js';
+import { isSlackOwner } from '../slack/slack-owner-check.js';
 import { LoggerService } from '../core/logger.service.js';
 import { getSlackService } from '../slack/slack.service.js';
 import { getSlackAgentIdentityService } from '../slack/slack-agent-identity.service.js';
@@ -54,33 +54,14 @@ export interface DecisionWiringInput {
 const logger = LoggerService.getInstance().createComponentLogger('DecisionCards');
 
 /**
- * Whether a Slack user may answer decisions: the configured allow-list
- * when there is one, else the workspace installer when known, else anyone
- * who is not a bot (single-person workspaces before Cloud config).
- *
- * @param userId - Slack user id
- * @returns True for the owner
- */
-export function isDecisionOwner(userId: string): boolean {
-  const slack = getSlackService();
-  const config = slack.getConfig();
-  if (config?.allowedUserIds && config.allowedUserIds.length > 0) return isUserAllowed(userId, config);
-  const owner = slack.getOwnerUserId?.() ?? null;
-  return owner ? owner === userId : true;
-}
-
-/**
- * {@link isDecisionOwner} without its "anyone, when nothing is configured"
- * fallback: for a reply this machine did not receive itself.
+ * Whether a Slack user may answer decisions ({@link isSlackOwner}).
  *
  * @param userId - Slack user id
  * @returns True only for a configured owner
  */
-export function isConfiguredDecisionOwner(userId: string): boolean {
+export function isDecisionOwner(userId: string): boolean {
   const slack = getSlackService();
-  const config = slack.getConfig();
-  if (config?.allowedUserIds && config.allowedUserIds.length > 0) return isUserAllowed(userId, config);
-  return !!userId && slack.getOwnerUserId?.() === userId;
+  return isSlackOwner(userId, slack.getConfig(), slack.getOwnerUserId?.() ?? null);
 }
 
 /** The ticket side of decisions (resolve / mark / log). */
@@ -328,7 +309,7 @@ export async function attachRemoteDecisionReplies(service: DecisionService): Pro
   const remote = new DecisionRemoteReplyService({
     service,
     instanceId,
-    isConfiguredOwner: isConfiguredDecisionOwner,
+    isConfiguredOwner: isDecisionOwner,
     tokens: async (session) => {
       // A single-machine account has no one to pass a reply to.
       if ((await accountInstances()).size < 2) return [];
