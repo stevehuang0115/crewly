@@ -198,6 +198,7 @@ export class DecisionRemoteReplyService {
         // try the next token
       }
     }
+    if (tokens.length > 0) this.logger.warn('No token could read the thread; reply not looked up', { channel: where.channel, tokens: tokens.length });
     return null;
   }
 }
