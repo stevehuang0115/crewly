@@ -4,6 +4,7 @@
  * the agent's bot token.
  */
 
+import { getSlackService } from './slack.service.js';
 import * as os from 'os';
 import * as path from 'path';
 import { promises as fs } from 'fs';
@@ -1067,6 +1068,25 @@ describe('team pause (specs/2026-10-04-team-pause.md)', () => {
     await svc.routeInbound(dm({ ts: '800.2', threadTs: '800.1' }));
     expect(dispatched).toEqual([]);
     expect(sent).toHaveLength(1);
+    await fs.rm(deps.storePath as string, { force: true });
+  });
+});
+
+describe('verified-owner mark on DM rows', () => {
+  beforeEach(() => { getSlackService().getOwnerUserId = () => 'U-steve'; });
+  afterEach(() => { getSlackService().getOwnerUserId = null; });
+
+  it.each([
+    ['the owner', {}, true],
+    ['someone else', { userId: 'U-mate' }, false],
+    ['a copy another machine handed over', { handoffTo: 'crewly-marketing-ella-e6a6b8ea' }, false],
+    ['an agent posting as the owner', { authorAgentSession: 'crewly-orc' }, false],
+  ] as Array<[string, Partial<SlackIncomingMessage>, boolean]>)('%s: marked %#', async (_who, over, marked) => {
+    const { deps } = makeDeps();
+    const svc = new SlackAgentDmService(deps);
+    await svc.routeInbound(dm(over));
+    expect(deps.chat.recordTurn).toHaveBeenCalledWith(expect.objectContaining({ ownerVerified: marked }));
+    svc.stop();
     await fs.rm(deps.storePath as string, { force: true });
   });
 });

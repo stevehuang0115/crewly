@@ -225,6 +225,7 @@ export class WhatsAppOrchestratorBridge extends EventEmitter {
         senderType: 'user',
         senderId: context?.chatId ?? 'whatsapp-user',
         content: message,
+        ownerVerified: this.whatsappService.isOwnerChat(context?.chatId),
         metadata: {
           source: 'whatsapp',
           chatId: context?.chatId,
@@ -298,6 +299,7 @@ export class WhatsAppOrchestratorBridge extends EventEmitter {
           senderType: 'user',
           senderId: context?.chatId ?? 'whatsapp-user',
           content: enrichedMessage,
+          ownerVerified: this.whatsappService.isOwnerChat(context?.chatId),
           metadata: {
             source: 'whatsapp',
             chatId: context?.chatId,

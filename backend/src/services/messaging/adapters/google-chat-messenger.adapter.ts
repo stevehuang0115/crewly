@@ -602,6 +602,7 @@ export class GoogleChatMessengerAdapter implements MessengerAdapter {
       conversationId: spaceName,
       channelId: spaceName,
       userId: senderName,
+      ...(msg.sender?.name ? { senderResourceName: msg.sender.name } : {}),
       text: msg.text,
       threadId: threadName,
       timestamp: msg.createTime || event.eventTime || new Date().toISOString(),

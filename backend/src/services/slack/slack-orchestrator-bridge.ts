@@ -7,6 +7,7 @@
  * @module services/slack/bridge
  */
 
+import { isSlackOwnerUser } from './slack-owner.util.js';
 import { pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
 import { EventEmitter } from 'events';
@@ -486,6 +487,7 @@ export class SlackOrchestratorBridge extends EventEmitter {
         messageTs: message.ts,
         messageUserId: message.userId,
         ...(message.teamId ? { slackTeamId: message.teamId } : {}),
+        ...(message.handoffTo ? { handoff: true } : {}),
       };
 
       // Build enriched text with file references for the agent
@@ -2725,6 +2727,8 @@ Just type naturally to chat with the orchestrator!`;
     slackUserId?: string;
     /** Slack workspace id (G5). */
     slackTeamId?: string;
+    /** A copy another machine handed over: its sender is not proven here. */
+    handoff?: boolean;
   }): { conversationId: string; messageId: string } {
     const cid =
       args.conversationId ??
@@ -2746,6 +2750,7 @@ Just type naturally to chat with the orchestrator!`;
       senderType: 'user',
       senderId: args.userId ?? 'slack-user',
       content: args.content,
+      ownerVerified: !args.handoff && !args.authorAgentSession && isSlackOwnerUser(args.slackUserId),
       metadata: {
         source: 'slack',
         slackChannelId: args.channelId,
@@ -2792,12 +2797,13 @@ export function resetSlackOrchestratorBridge(): void {
  */
 export function persistIdsOf(
   context: SlackConversationContext | undefined,
-): { messageTs?: string; slackUserId?: string; slackTeamId?: string } {
+): { messageTs?: string; slackUserId?: string; slackTeamId?: string; handoff?: boolean } {
   if (!context) return {};
   const slackUserId = context.messageUserId ?? context.userId;
   return {
     ...(context.messageTs ? { messageTs: context.messageTs } : {}),
     ...(slackUserId ? { slackUserId } : {}),
     ...(context.slackTeamId ? { slackTeamId: context.slackTeamId } : {}),
+    ...(context.handoff ? { handoff: true } : {}),
   };
 }

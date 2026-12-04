@@ -103,7 +103,8 @@ export interface BriefingDeps {
    * Talk (recorded in chat-v2, ticket intake, dispatched; tagged voice).
    * Returns where it went.
    */
-  postOwnerMessage: (target: BriefingPostTarget, text: string) => Promise<{ channelId: string; threadId?: string }>;
+  /** `ownerWords`: the text is what the owner said, not composed from an item. */
+  postOwnerMessage: (target: BriefingPostTarget, text: string, ownerWords?: boolean) => Promise<{ channelId: string; threadId?: string }>;
   /** The agent's first reply in that conversation after `sinceMs`, if any */
   findAgentReply: (agentSession: string, channelId: string, threadId: string | undefined, sinceMs: number) => Promise<{ text: string; at: string } | null>;
   /**
@@ -377,7 +378,7 @@ export class BriefingService {
     if (item.kind === 'question') {
       const target = item.answerTarget as { channelId: string; threadId?: string; agentSession: string };
       const words = text ?? matchOptionKey(item, optionKey ?? '')?.label ?? (optionKey as string);
-      await this.deps.postOwnerMessage({ agentSession: target.agentSession, channelId: target.channelId, ...(target.threadId ? { threadId: target.threadId } : {}) }, words);
+      await this.deps.postOwnerMessage({ agentSession: target.agentSession, channelId: target.channelId, ...(target.threadId ? { threadId: target.threadId } : {}) }, words, Boolean(text));
       await this.deps.store.update(item.id, () => ({ answeredAt: this.now().toISOString() }));
       this.logger.info('Briefing: question answered by voice', { itemId: item.id });
       return { status: 'done', itemId: item.id, spoken: `Sent to ${item.agentName}.` };

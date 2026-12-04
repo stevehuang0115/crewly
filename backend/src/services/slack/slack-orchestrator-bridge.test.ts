@@ -6,6 +6,7 @@
  */
 
 // Jest globals are available automatically
+import { getSlackService as realSlackService } from './slack.service.js';
 import {
   SlackOrchestratorBridge,
   getSlackOrchestratorBridge,
@@ -3430,5 +3431,26 @@ describe('wiki records on a message delivered to the orchestrator', () => {
 
     blockFor.mockRejectedValueOnce(new Error('vault unreadable'));
     expect(await recordsNote({ text: 'RoboHub?', channelId: 'D123', userId: 'U_OWNER' }, '')).toBe('');
+  });
+});
+
+describe('verified-owner mark on orchestrator rows', () => {
+  beforeEach(() => {
+    realSlackService().getOwnerUserId = () => 'U_OWNER';
+    mockChatV2EnsureChannel.mockReset().mockReturnValue({ id: 'conv-1' });
+    mockChatV2RecordTurn.mockReset().mockReturnValue({ message: { id: 'msg-1' } });
+  });
+  afterEach(() => { realSlackService().getOwnerUserId = null; });
+
+  it.each([
+    ['the owner', { slackUserId: 'U_OWNER' }, true],
+    ['someone else', { slackUserId: 'U_MATE' }, false],
+    ['no Slack user', {}, false],
+    ['a handed-over copy', persistIdsOf({ channelId: 'C1', threadTs: '1.2', messageUserId: 'U_OWNER', handoff: true } as never), false],
+    ['an agent', { slackUserId: 'U_OWNER', authorAgentSession: 'crewly-orc' }, false],
+  ])('%s: marked %#', (_who, ids, marked) => {
+    const bridge = new SlackOrchestratorBridge() as unknown as { persistSlackInbound: (a: Record<string, unknown>) => unknown };
+    bridge.persistSlackInbound({ content: 'go ahead', agentSession: 'crewly-orc', channelId: 'C1', threadTs: '1.2', ...ids });
+    expect(mockChatV2RecordTurn).toHaveBeenCalledWith(expect.objectContaining({ ownerVerified: marked }));
   });
 });

@@ -83,6 +83,33 @@ describe('WhatsAppService', () => {
     jest.useRealTimers();
   });
 
+  // --- Owner ---
+
+  describe('isOwnerChat', () => {
+    const withContacts = (allowedContacts?: string[]) => {
+      const service = new WhatsAppService();
+      (service as unknown as { config: unknown }).config = { ...(allowedContacts ? { allowedContacts } : {}) };
+      return service;
+    };
+
+    it('is a listed direct chat', () => {
+      expect(withContacts(['+1555']).isOwnerChat('1555@s.whatsapp.net')).toBe(true);
+    });
+
+    it('is not an unlisted chat, a group, or a missing id', () => {
+      const service = withContacts(['+1555']);
+      expect(service.isOwnerChat('1666@s.whatsapp.net')).toBe(false);
+      expect(service.isOwnerChat('1555@g.us')).toBe(false);
+      expect(service.isOwnerChat(undefined)).toBe(false);
+    });
+
+    it('is nobody without an allow list', () => {
+      expect(withContacts().isOwnerChat('1555@s.whatsapp.net')).toBe(false);
+      expect(withContacts([]).isOwnerChat('1555@s.whatsapp.net')).toBe(false);
+      expect(new WhatsAppService().isOwnerChat('1555@s.whatsapp.net')).toBe(false);
+    });
+  });
+
   // --- Singleton ---
 
   describe('getWhatsAppService / resetWhatsAppService', () => {

@@ -25,6 +25,7 @@
  * @module services/slack/slack-team-channel.service
  */
 
+import { isRecentSlackTs, isSlackOwnerUser } from './slack-owner.util.js';
 import { isSessionPaused, pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
 import { notePerson } from '../people/people-directory.service.js';
@@ -2130,6 +2131,7 @@ export class SlackTeamChannelService {
       content: message.text ?? '',
       threadId,
       mentions: resolved.mentions,
+      ownerVerified: !message.handoffTo && !remoteAgent && !message.authorAgentSession && isSlackOwnerUser(message.userId),
       metadata: {
         source: 'slack' as const,
         slackChannelId: message.channelId,
@@ -3181,6 +3183,9 @@ export class SlackTeamChannelService {
           senderId,
           content: m.text,
           threadId,
+          // A backfilled row is dated now, so only a post that is still recent
+          // can count as the owner saying it now.
+          ownerVerified: !m.isBot && isRecentSlackTs(m.ts, SLACK_THREAD_CONTEXT_CONSTANTS.BACKFILL_OWNER_MAX_AGE_MS) && isSlackOwnerUser(m.userId),
           metadata: {
             source: 'slack',
             slackChannelId: message.channelId,

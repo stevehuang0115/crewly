@@ -8,6 +8,7 @@
  * @module services/slack/slack-team-channel.service.test
  */
 
+import { getSlackService } from './slack.service.js';
 import { setTicketIntakeService, type IntakeMessage, type TicketIntakeService } from '../v3/ticket-intake.service.js';
 import { EventEmitter } from 'events';
 import * as os from 'os';
@@ -5899,5 +5900,41 @@ describe('agent-to-agent coordination (crewly#1340)', () => {
       expect(r.delivery).toEqual(expect.objectContaining({ delivered: false }));
       expect(dispatcher!.dispatchMessage).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('verified-owner mark on team channel rows', () => {
+  beforeEach(async () => {
+    getSlackService().getOwnerUserId = () => 'UOWNER';
+    await service.ensureTeamChannel(team());
+  });
+  afterEach(() => { getSlackService().getOwnerUserId = null; });
+
+  it.each([
+    ['the owner', { userId: 'UOWNER' }, true],
+    ['another person', { userId: 'UIRIS' }, false],
+    ['a handed-over copy', { userId: 'UOWNER', handoffTo: 'crewly-alpha-sam' }, false],
+  ] as Array<[string, Partial<SlackIncomingMessage>, boolean]>)('%s: marked %#', async (_who, over, marked) => {
+    const record = jest.spyOn(chat, 'recordTurn');
+    await service.routeInbound(inbound({ ts: '500.1', ...over }));
+    expect(record).toHaveBeenCalled();
+    expect(record.mock.calls[0][0]).toMatchObject({ ownerVerified: marked });
+  });
+
+  it.each([
+    ['a fresh owner post', 'UOWNER', 60, true],
+    ['an old owner post', 'UOWNER', 3600, false],
+    ['a fresh post by someone else', 'UIRIS', 60, false],
+  ])('backfill of %s: marked %#', (_what, userId, ageSeconds, marked) => {
+    (chat as unknown as { hasSlackMessageForBridge: () => boolean }).hasSlackMessageForBridge = () => false;
+    const record = jest.spyOn(chat, 'recordTurn');
+    const ts = `${Math.floor(Date.now() / 1000) - ageSeconds}.000100`;
+    service.backfillFromSlack(
+      { kind: 'thread', channelId: 'C1', threadTs: '100.1', totalBefore: 1, messages: [{ ts, isBot: false, authorName: 'P', userId, text: 'go ahead' }] },
+      'huddle-x',
+      'root-x',
+      inbound({ ts: '999.9', threadTs: '100.1' }),
+    );
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ownerVerified: marked }));
   });
 });

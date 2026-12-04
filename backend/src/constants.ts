@@ -2617,6 +2617,8 @@ export const DECISION_REMOTE_REPLY_CONSTANTS = {
  * locally (2026-09-28, #daily-info: "@Atlas 看看上面的这些").
  */
 export const SLACK_THREAD_CONTEXT_CONSTANTS = {
+	/** Oldest owner post a backfill still records as verified owner words. */
+	BACKFILL_OWNER_MAX_AGE_MS: 10 * 60 * 1000,
 	/** Whether the Slack context block is fetched at all */
 	ENABLED: true,
 	/** Most messages shown (newest kept) */
@@ -5660,6 +5662,12 @@ export const OWNER_EVIDENCE_METADATA = {
 	REMOTE_AGENT_SESSION: 'remoteAgentSession',
 	/** `metadata.source` values that only agent replies carry — never an owner turn. */
 	AGENT_REPLY_SOURCES: ['pty-runtime', 'in-process-runtime', 'reply-tool'],
+	/**
+	 * Set on a `user` row only when its channel proved the sender is the owner.
+	 * The store writes it from the `ownerVerified` argument and removes it from
+	 * any metadata a caller passes in.
+	 */
+	OWNER_VERIFIED: 'ownerVerified',
 } as const;
 
 export const MESSAGE_SOURCES = {
@@ -5679,6 +5687,8 @@ export const MESSAGE_SOURCES = {
  * and replying via the Chat API.
  */
 export const GOOGLE_CHAT_PUBSUB_CONSTANTS = {
+	/** Env var: comma-separated Google Chat account ids (`users/<id>`) that are the owner */
+	OWNER_IDS_ENV: 'CREWLY_GCHAT_OWNER_IDS',
 	/** Interval between Pub/Sub pull requests (ms) */
 	PULL_INTERVAL_MS: 5_000,
 	/** Maximum messages to pull per request */

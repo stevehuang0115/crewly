@@ -13,6 +13,7 @@
  * @module services/slack/slack-agent-dm.service
  */
 
+import { isSlackOwnerUser } from './slack-owner.util.js';
 import { pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
 import { notePerson } from '../people/people-directory.service.js';
@@ -419,6 +420,7 @@ export class SlackAgentDmService {
       senderType: 'user',
       senderId,
       content: message.text ?? '',
+      ownerVerified: !message.handoffTo && !message.authorAgentSession && isSlackOwnerUser(message.userId),
       metadata: {
         source: 'slack',
         slackChannelId: message.channelId,

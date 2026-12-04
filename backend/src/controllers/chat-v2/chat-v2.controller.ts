@@ -45,7 +45,7 @@ import {
 } from '../../services/chat-v2/types.js';
 import { stripTraceMarkers } from '../../services/trace/trace-markers.js';
 import type { MessageRoute } from '../../services/orc/message-route.js';
-import { getCallerIdentity, rejectUnverifiedCaller, sendOwnerAuthRequired } from '../../middleware/caller-identity.middleware.js';
+import { getCallerIdentity, isOwnerCaller, rejectUnverifiedCaller, sendOwnerAuthRequired } from '../../middleware/caller-identity.middleware.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -986,6 +986,7 @@ export function createChatV2Controller(
         const message = service.sendMessage({
           channelId: req.params.id,
           principal,
+          ownerVerified: isOwnerCaller(req),
           // Trace ids are harness plumbing: never shown in a conversation.
           content: typeof body.content === 'string' ? stripTraceMarkers(provenance?.content ?? body.content) : body.content,
           contentType: body.contentType,
