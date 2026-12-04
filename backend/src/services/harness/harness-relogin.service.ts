@@ -106,6 +106,8 @@ export interface ReloginReplyTarget {
 	channelId: string;
 	threadTs?: string;
 	agentSession?: string;
+	/** The owner's message this target came from (what another machine reads) */
+	messageTs?: string;
 }
 
 /**
@@ -1059,15 +1061,36 @@ export class HarnessReloginService {
 	}
 
 	/**
-	 * A `login` the owner wrote reached another machine of this account and
-	 * was passed here. Start a sign-in for what is signed out on this
-	 * machine (or signing in), answered in the conversation the owner wrote in.
+	 * Whether a sign-in is open here (so a reply from another machine matters).
 	 *
-	 * @param harnessId - Harness the owner named, or null for whatever is signed out
-	 * @param target - Conversation the owner wrote in (this machine's own DM when null)
-	 * @returns True when a sign-in was started here; false when nothing here needs one
+	 * @returns True while any sign-in flow exists
 	 */
-	handleSiblingLogin(harnessId: HarnessId | null, target: ReloginReplyTarget | null): boolean {
+	hasOpenSignIn(): boolean {
+		return this.flows.size > 0;
+	}
+
+	/** Tell the owner a reply passed from another machine could not be checked. */
+	noteUncheckedReply(): void {
+		void this.notifier?.sendToOwner('I could not check your sign-in reply on another computer, so nothing changed there. Reply again in a moment.', null);
+	}
+
+	/**
+	 * The owner asked for a login where another machine heard it: start the
+	 * matching sign-in here over.
+	 *
+	 * @param text - The owner's words, as read from Slack
+	 * @param target - Where the owner wrote them
+	 * @returns True when a sign-in was started
+	 */
+	handleSiblingLogin(text: string, target: ReloginReplyTarget): boolean {
+		// Same rule the hearing machine used to decide to pass it on.
+		const request = isLoginKeyword(text) ? null : parseOwnerLoginRequest(text, { knownClaudeAccounts: this.knownClaudeAccounts() });
+		if (!isLoginKeyword(text)) {
+			const bare = request?.kind === 'unknown' && !request.name && !request.switchAccount;
+			const named = request?.kind === 'harness' && !request.switchAccount && !request.account;
+			if (!bare && !named) return false;
+		}
+		const harnessId = request?.kind === 'harness' ? request.harnessId : null;
 		const started = new Set<HarnessId>();
 		for (const flow of [...this.flows.values()]) {
 			if (harnessId && flow.harnessId !== harnessId) continue;

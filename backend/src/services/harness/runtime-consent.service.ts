@@ -326,6 +326,20 @@ export class RuntimeConsentService {
 	}
 
 	/**
+	 * When the open question was asked, if one is open.
+	 *
+	 * @returns Epoch ms, or null when nothing is waiting
+	 */
+	askedAt(): number | null {
+		return this.currentPending()?.askedAt ?? null;
+	}
+
+	/** Tell the owner a reply passed from another machine could not be checked. */
+	noteUncheckedReply(): void {
+		void this.send(`I could not check your reply on ${this.machineName()}, so nothing changed there. Reply again in a moment.`);
+	}
+
+	/**
 	 * Another machine confirmed it took a forwarded answer.
 	 *
 	 * @param id - Id of the forward

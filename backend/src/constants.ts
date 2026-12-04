@@ -11188,12 +11188,25 @@ export const OPS_SIDECAR_CONSTANTS = {
  * consent, and answering the screen after they agreed
  * (services/harness/runtime-consent.service.ts).
  */
+/** Reading the owner's DM reply that another machine of the account points at. */
+export const OWNER_POINTER_CONSTANTS = {
+	/** A reply older than this is not taken (ms) */
+	MAX_AGE_MS: 10 * 60 * 1000,
+	/** A (channel, ts) is acted on once; remembered entries */
+	DEDUPE_MAX: 500,
+	/** Slack reads allowed per minute */
+	READS_PER_MINUTE: 20,
+	FETCH_TIMEOUT_MS: 10_000,
+	/** At most one "could not check that reply" note per this window (ms) */
+	NOTE_COOLDOWN_MS: 10 * 60 * 1000,
+} as const;
+
 /** Passing the owner's `login` reply to the machine that is signed out. */
 export const RELOGIN_RELAY_CONSTANTS = {
 	/** Cloud relay message type (see cloud-sync.types.ts) */
 	RELAY_MESSAGE_TYPE: 'owner_relogin_reply',
 	/** Wire format version */
-	RELAY_WIRE_VERSION: 1,
+	RELAY_WIRE_VERSION: 2,
 	/** How long the machine that heard the reply waits for another to take it (ms) */
 	ACK_WAIT_MS: 8_000,
 	/** How long a login code written in that thread is still passed to the machine that took the request (ms) */
@@ -11240,7 +11253,9 @@ export const RUNTIME_CONSENT_CONSTANTS = {
 	/** Relay message type that carries an owner's answer between machines of one account */
 	RELAY_MESSAGE_TYPE: 'owner_consent_reply',
 	/** Wire format version of that message */
-	RELAY_WIRE_VERSION: 1,
+	RELAY_WIRE_VERSION: 2,
+	/** Slack and local clocks may differ by this much when ordering an answer after its question (ms) */
+	ASK_CLOCK_SKEW_MS: 60_000,
 	/** How long the machine that passed an answer on waits for another machine to confirm it (ms) */
 	SIBLING_ACK_WAIT_MS: 90_000,
 	/** What the owner is told when no machine was waiting for the answer */

@@ -999,9 +999,19 @@ describe('owner-requested login (relogin <harness>)', () => {
 
 		it('does nothing on a machine with nothing signed out', () => {
 			const ctx = setup();
-			expect(ctx.service.handleSiblingLogin(null, SHARED_THREAD)).toBe(false);
-			expect(ctx.service.handleSiblingLogin('codex-cli', SHARED_THREAD)).toBe(false);
+			expect(ctx.service.handleSiblingLogin('login', SHARED_THREAD)).toBe(false);
+			expect(ctx.service.handleSiblingLogin('login codex', SHARED_THREAD)).toBe(false);
 			expect(ctx.broker.startCalls).toHaveLength(0);
+		});
+
+		it('starts nothing for words that are not a login request', async () => {
+			const ctx = setup({ agents: [], sessionsByHarness: {} });
+			ctx.login.codexStatus = 'logged_out';
+			ctx.service.reportExpiry({ harnessId: 'codex-cli', sessionName: 'qa-1', source: 'output' });
+			await flush();
+			const before = ctx.broker.startCalls.length;
+			expect(ctx.service.handleSiblingLogin('thanks, looks good', SHARED_THREAD)).toBe(false);
+			expect(ctx.broker.startCalls.length).toBe(before);
 		});
 
 		it('starts the sign-in for what is signed out here and answers in the owner\'s thread', async () => {
@@ -1011,8 +1021,8 @@ describe('owner-requested login (relogin <harness>)', () => {
 			await flush();
 			const before = ctx.broker.startCalls.length;
 
-			expect(ctx.service.handleSiblingLogin('claude-code', SHARED_THREAD)).toBe(false);
-			expect(ctx.service.handleSiblingLogin(null, SHARED_THREAD)).toBe(true);
+			expect(ctx.service.handleSiblingLogin('login claude', SHARED_THREAD)).toBe(false);
+			expect(ctx.service.handleSiblingLogin('login', SHARED_THREAD)).toBe(true);
 			await flush();
 			expect(ctx.broker.startCalls.length).toBe(before + 1);
 

@@ -107,6 +107,7 @@ export class SlackReloginDmService implements ReloginOwnerNotifier {
 			channelId: message.channelId,
 			...(threadTs ? { threadTs } : {}),
 			...(message.agentSession ? { agentSession: message.agentSession } : {}),
+			...(message.ts ? { messageTs: message.ts } : {}),
 		};
 	}
 

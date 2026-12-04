@@ -172,11 +172,11 @@ describe('createReloginReplyInterceptor', () => {
 		const dm = new SlackReloginDmService(() => fakeSlack());
 		const intercept = createReloginReplyInterceptor(dm, coordinator);
 		expect(intercept(inbound({ text: 'the-code-1234567890' }))).toBe(true);
-		expect(coordinator.handleOwnerReply).toHaveBeenCalledWith('the-code-1234567890', { channelId: 'DOWNER', threadTs: '1' }, 'orc');
+		expect(coordinator.handleOwnerReply).toHaveBeenCalledWith('the-code-1234567890', { channelId: 'DOWNER', threadTs: '1', messageTs: '1' }, 'orc');
 		intercept(inbound({ text: '重新登录 claude', channelId: 'DORC', agentSession: 'crewly-orc', ts: '9', threadTs: '5' }));
-		expect(coordinator.handleOwnerReply).toHaveBeenLastCalledWith('重新登录 claude', { channelId: 'DORC', threadTs: '5', agentSession: 'crewly-orc' }, 'orc');
+		expect(coordinator.handleOwnerReply).toHaveBeenLastCalledWith('重新登录 claude', { channelId: 'DORC', threadTs: '5', agentSession: 'crewly-orc', messageTs: '9' }, 'orc');
 		intercept(inbound({ text: 'login', channelId: 'DELLA', agentSession: 'ella-1', ts: '7' }));
-		expect(coordinator.handleOwnerReply).toHaveBeenLastCalledWith('login', { channelId: 'DELLA', threadTs: '7', agentSession: 'ella-1' }, 'agent');
+		expect(coordinator.handleOwnerReply).toHaveBeenLastCalledWith('login', { channelId: 'DELLA', threadTs: '7', agentSession: 'ella-1', messageTs: '7' }, 'agent');
 		coordinator.handleOwnerReply.mockReturnValue(false);
 		expect(intercept(inbound({ text: 'hello orc' }))).toBe(false);
 	});
@@ -275,9 +275,9 @@ describe('createConsentReplyInterceptor', () => {
 		const dm = new SlackReloginDmService(() => fakeSlack());
 		const intercept = createConsentReplyInterceptor(dm, consent);
 		expect(intercept(inbound({ text: 'accept bypass' }))).toBe(true);
-		expect(consent.handleOwnerReply).toHaveBeenCalledWith('accept bypass', { channelId: 'DOWNER', threadTs: '1' }, false);
+		expect(consent.handleOwnerReply).toHaveBeenCalledWith('accept bypass', { channelId: 'DOWNER', threadTs: '1', messageTs: '1' }, false);
 		intercept(inbound({ text: 'accept bypass', ts: '9', threadTs: '5' }));
-		expect(consent.handleOwnerReply).toHaveBeenLastCalledWith('accept bypass', { channelId: 'DOWNER', threadTs: '5' }, true);
+		expect(consent.handleOwnerReply).toHaveBeenLastCalledWith('accept bypass', { channelId: 'DOWNER', threadTs: '5', messageTs: '9' }, true);
 		consent.handleOwnerReply.mockReturnValue(false);
 		expect(intercept(inbound({ text: 'hello orc' }))).toBe(false);
 	});
