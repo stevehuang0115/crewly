@@ -562,12 +562,22 @@ export async function getCloudTemplates(req: Request, res: Response, next: NextF
  *
  * Send a message to another device via the Cloud Sync message queue.
  * Requires an active CloudSyncService (i.e. connected to Cloud).
+ * Owner only: the message type is free-form, so agents are refused.
  *
  * @param req - Request with body: { toDeviceId, type, payload }
  * @param res - Response returning { success, message }
  * @param next - Next function for error propagation
  */
 export async function sendCloudMessage(req: Request, res: Response, next: NextFunction): Promise<void> {
+  if (
+    rejectNonOwner(req, res, {
+      success: false,
+      error: 'owner_only',
+      message: 'Only the owner can send a raw message to another machine. To reach a colleague there, use a shared Slack channel or message-colleague.',
+    })
+  ) {
+    return;
+  }
   try {
     const { toDeviceId, type, payload } = req.body as {
       toDeviceId?: string;
