@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from 'crypto';
+import { createPublicKey, generateKeyPairSync, sign } from 'crypto';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -86,6 +86,14 @@ describe('RelaySignatureGate', () => {
 		expect(off.check('slack_event', undefined)).toEqual({ action: 'pass' });
 		expect(off.check('slack_event', { ...signed(), kid: 'r2' })).toEqual({ action: 'pass' });
 		expect(off.check('slack_event', signed())).toEqual({ action: 'pass' });
+	});
+
+	it('pins Ed25519 public keys', () => {
+		const pinned = Object.entries(RELAY_SIGNATURE_CONSTANTS.PUBLIC_KEYS);
+		expect(pinned.map(([kid]) => kid)).toContain('r1');
+		for (const [, spki] of pinned) {
+			expect(createPublicKey({ key: Buffer.from(spki, 'base64'), format: 'der', type: 'spki' }).asymmetricKeyType).toBe('ed25519');
+		}
 	});
 
 	it('is not switched on without a pinned key', () => {

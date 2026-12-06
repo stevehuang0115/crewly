@@ -2893,7 +2893,7 @@ export const RELAY_SIGNATURE_CONSTANTS = {
 	/** Drop what Cloud did not sign. Turn on only with a pinned key and the signing service live. */
 	ENFORCE: false as boolean,
 	/** Cloud public keys by key id (base64 SPKI DER, Ed25519). Add a new one a release before Cloud uses it. */
-	PUBLIC_KEYS: {} as Readonly<Record<string, string>>,
+	PUBLIC_KEYS: { r1: 'MCowBQYDK2VwAyEAhoFJMlR+C5NuX/1X+Hbrny+0lbSBsJZqdsk1UnEbi4E=' } as Readonly<Record<string, string>>,
 	VERSION: 1,
 	/** The relay holds events while a machine sleeps (ms) */
 	EVENT_MAX_AGE_MS: 24 * 60 * 60 * 1000,
