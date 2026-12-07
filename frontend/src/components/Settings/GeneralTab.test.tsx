@@ -258,6 +258,22 @@ describe('GeneralTab', () => {
       });
     });
 
+    it('shows the usage audit reminders on by default and saves usageAuditReminders: false when switched off', async () => {
+      render(<GeneralTab />);
+
+      const checkbox = screen.getByLabelText('Weekly usage audit for team leads');
+      expect(checkbox).toBeChecked();
+
+      fireEvent.click(checkbox);
+      fireEvent.click(screen.getByText('Save changes'));
+
+      await waitFor(() => {
+        expect(mockUpdateSettings).toHaveBeenCalledWith(
+          expect.objectContaining({ general: expect.objectContaining({ usageAuditReminders: false }) }),
+        );
+      });
+    });
+
     it('should update local state on select change', () => {
       render(<GeneralTab />);
 

@@ -7703,6 +7703,18 @@ void (async () => {
 					}),
 				)
 				.catch((err) => this.logger.warn('Model tier reviews not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
+			// Usage-audit reminders: a weekly [USAGE AUDIT] for every team lead
+			// whose team used tokens, and one when the team's daily tokens jump.
+			// A stopped lead gets it queued for its next start (never started).
+			await import('./services/usage-audit/usage-audit-reminder.wiring.js')
+				.then((m) =>
+					m.startUsageAuditReminders({
+						crewlyHome: this.config.crewlyHome,
+						registration: () => this.apiController.agentRegistrationService,
+						packageRoot: findPackageRoot(__dirname),
+					}),
+				)
+				.catch((err) => this.logger.warn('Usage audit reminders not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
 			// Temporary members + permanent seat requests: a lead adds a temporary
 			// member within the team's headcount, or asks the owner for a seat
 			// (specs/2026-11-26-temp-members-seat-requests.md).

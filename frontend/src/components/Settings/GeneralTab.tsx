@@ -254,6 +254,14 @@ export const GeneralTab: React.FC = () => {
           checked={g.keepAwakeOnPower !== false}
           onChange={(v) => handleChange('general', 'keepAwakeOnPower', v)}
         />
+        <ToggleRow
+          id="usageAuditReminders"
+          label="Weekly usage audit for team leads"
+          meta="Reminds each team lead to check where its team's tokens went"
+          help="Once a week, and when a team's daily usage jumps, its lead is asked to run the usage audit and fix how the team coordinates. A lead that is not running gets it when it next starts."
+          checked={g.usageAuditReminders !== false}
+          onChange={(v) => handleChange('general', 'usageAuditReminders', v)}
+        />
         <SettingRow label="Max concurrent agents" htmlFor="maxAgents" meta="Most agents that can run at once">
           <FormInput
             id="maxAgents"

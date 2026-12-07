@@ -8,7 +8,7 @@ import { setCallerIdentity, type CallerIdentity } from '../../middleware/caller-
 import { markOwner } from '../../middleware/caller-identity.testing.js';
 import type { Team, TeamMember } from '../../types/index.js';
 import type { UsageAuditQuery, UsageAuditReport } from '../../services/usage-audit/usage-audit.service.js';
-import { clearUsageAuditCache, createUsageAuditHandler, findTeam, resolveAuditAccess, toAuditTeam } from './usage-audit.controller.js';
+import { clearUsageAuditCache, createUsageAuditHandler, createUsageAuditHandlers, findTeam, resolveAuditAccess, toAuditTeam } from './usage-audit.controller.js';
 
 const m = (over: Partial<TeamMember>) => ({ id: 'x', name: 'X', sessionName: 'x', role: 'developer', agentStatus: 'active', workingStatus: 'idle', ...over }) as TeamMember;
 const CE = {
@@ -40,8 +40,8 @@ function res(): TestRes {
 	return r;
 }
 
-function req(caller: string | 'owner' | 'anonymous', query: Record<string, string> = {}): Request {
-	const r = { headers: {}, query } as unknown as Request;
+function req(caller: string | 'owner' | 'anonymous', query: Record<string, string> = {}, body?: Record<string, unknown>): Request {
+	const r = { headers: {}, query, body } as unknown as Request;
 	if (caller === 'owner') markOwner(r);
 	else if (caller === 'anonymous') setCallerIdentity(r, { kind: 'anonymous', via: 'none' } as CallerIdentity);
 	else setCallerIdentity(r, { kind: 'agent', via: 'agent-badge', session: caller } as CallerIdentity);
@@ -147,6 +147,95 @@ describe('usage-audit controller', () => {
 			const r2 = res();
 			await handler(req('owner', { team: 'CE' }), r2);
 			expect(r2.body.success).toBe(true);
+		});
+	});
+
+	describe('adopt / unadopt', () => {
+		const NOW = Date.parse('2026-12-08T12:00:00Z');
+		const proposal = (id: string, normId?: string) => ({
+			id,
+			findingId: 'status-relay',
+			measureKey: `relay:${id}`,
+			measureLabel: `label ${id}`,
+			route: normId ? 'team-norm' : 'ask-owner',
+			via: normId ? 'update-team-norm' : 'ask-owner',
+			action: 'x',
+			estimatedSavingTokens: 1,
+			savingBasis: 'b',
+			...(normId ? { normId } : {}),
+		});
+		const AUDIT = {
+			...REPORT,
+			window: { since: '2026-12-01T12:00:00.000Z', until: '2026-12-08T12:00:00.000Z', days: 7 },
+			measures: { 'relay:status-relay:otto-wren:publish-queue': 7_000_000 },
+			proposals: { teamLead: [proposal('status-relay:otto-wren:publish-queue', 'handoff-publish-queue')], askOwner: [proposal('handoff-chains:stages')] },
+		} as unknown as UsageAuditReport;
+		const setup = () => {
+			const audit = jest.fn(async (_q: UsageAuditQuery) => AUDIT);
+			const add = jest.fn(async (_team: string, entries: unknown[]) => ({ added: entries, existing: [] }));
+			const remove = jest.fn(async () => []);
+			const h = createUsageAuditHandlers({ teams: async () => TEAMS, audit: { audit }, adoptions: { add, remove } as never, now: () => NOW });
+			return { audit, add, remove, h };
+		};
+
+		it('lets the lead record an adoption for its own team, with the baseline per day', async () => {
+			const { add, h } = setup();
+			const r = res();
+			await h.adopt(req('ce-owen', {}, { proposal: 'handoff-publish-queue' }), r);
+			expect(r.body.success).toBe(true);
+			expect(add).toHaveBeenCalledTimes(1);
+			const [teamId, entries] = add.mock.calls[0];
+			expect(teamId).toBe('t-ce');
+			expect(entries).toEqual([
+				expect.objectContaining({
+					proposalId: 'status-relay:otto-wren:publish-queue',
+					normId: 'handoff-publish-queue',
+					baselineDailyTokens: 1_000_000,
+					adoptedBy: 'ce-owen',
+					adoptedAt: new Date(NOW).toISOString(),
+				}),
+			]);
+		});
+
+		it('lets the owner and the orchestrator record for a team they name', async () => {
+			const { add, h } = setup();
+			await h.adopt(req('owner', {}, { team: 'CE', proposal: 'handoff-chains:stages' }), res());
+			await h.adopt(req('crewly-orc', {}, { team: 'CE', proposal: 'handoff-chains:stages' }), res());
+			expect(add.mock.calls.map((c) => (c[1][0] as { adoptedBy: string }).adoptedBy)).toEqual(['owner', 'orchestrator']);
+		});
+
+		it('refuses a member, another team\'s lead, no identity, and an unknown proposal', async () => {
+			const { add, remove, h } = setup();
+			const member = res();
+			await h.adopt(req('ce-vera', {}, { proposal: 'handoff-publish-queue' }), member);
+			expect(member.statusCode).toBe(403);
+			const other = res();
+			await h.adopt(req('tt-atlas', {}, { team: 'CE', proposal: 'handoff-publish-queue' }), other);
+			expect(other.statusCode).toBe(403);
+			const anon = res();
+			await h.unadopt(req('anonymous', {}, { team: 'CE', proposal: 'x' }), anon);
+			expect(anon.statusCode).toBe(401);
+			const unknown = res();
+			await h.adopt(req('ce-owen', {}, { proposal: 'nope' }), unknown);
+			expect(unknown.statusCode).toBe(404);
+			expect(unknown.body.error).toContain('status-relay:otto-wren:publish-queue (norm handoff-publish-queue)');
+			const missing = res();
+			await h.adopt(req('ce-owen', {}, {}), missing);
+			expect(missing.statusCode).toBe(400);
+			const otherUnadopt = res();
+			await h.unadopt(req('ce-vera', {}, { proposal: 'x' }), otherUnadopt);
+			expect(otherUnadopt.statusCode).toBe(403);
+			expect(add).not.toHaveBeenCalled();
+			expect(remove).not.toHaveBeenCalled();
+		});
+
+		it('forgets the cached report after a change, so follow-ups show at once', async () => {
+			const { audit, remove, h } = setup();
+			await h.get(req('ce-owen'), res());
+			await h.unadopt(req('ce-owen', {}, { proposal: 'handoff-publish-queue' }), res());
+			expect(remove).toHaveBeenCalledWith('t-ce', 'handoff-publish-queue');
+			await h.get(req('ce-owen'), res());
+			expect(audit).toHaveBeenCalledTimes(2);
 		});
 	});
 });

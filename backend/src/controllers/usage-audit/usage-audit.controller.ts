@@ -3,8 +3,14 @@
  *
  * - `GET /api/usage-audit?team=<id|name>&since=7d&until=` — where a team's
  *   tokens were wasted and what to change (see usage-audit.service). Read-only.
+ * - `POST /api/usage-audit/adopt` `{ proposal, team?, since?, until? }` — record
+ *   that the lead adopted a proposal (by id, or every proposal under a norm
+ *   id), with its baseline from the audit of that window; later audits report
+ *   `followUps`. The only write: the team's private adoption store.
+ * - `POST /api/usage-audit/unadopt` `{ proposal, team? }` — forget adoptions
+ *   (the norm was reverted), by proposal id or norm id.
  *
- * Who may see which team:
+ * Who may see (and record adoptions for) which team:
  * - the owner, and the orchestrator acting for the owner: any team (`team` required);
  * - a team lead: its own team only (`team` defaults to it); another team is 403;
  * - any other agent: 403 (the audit names every member's waste, which is the lead's to act on);
@@ -22,8 +28,10 @@ import { StorageService } from '../../services/core/storage.service.js';
 import { getClaudeDataDir } from '../../services/harness/claude-config.utils.js';
 import { getClaudeTranscriptSync } from '../../services/monitoring/claude-transcript-sync.service.js';
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
-import { UsageAuditService, type AuditTeam, type AuditUnit, type UsageAuditDeps, type UsageAuditReport } from '../../services/usage-audit/usage-audit.service.js';
+import { adoptionsFor, UsageAuditService, type AuditTeam, type AuditUnit, type UsageAuditDeps, type UsageAuditReport } from '../../services/usage-audit/usage-audit.service.js';
 import { getUsageLedger } from '../../services/usage-ledger/usage-ledger.runtime.js';
+import { UsageAuditAdoptionStore } from '../../services/usage-audit/usage-audit-adoptions.store.js';
+import { getCrewlyHomePath } from '../../services/core/crewly-home.utils.js';
 import { parseSince } from '../../services/usage-ledger/usage-report.service.js';
 import type { Team } from '../../types/index.js';
 import { canMemberDelegate } from '../../utils/team.utils.js';
@@ -33,7 +41,21 @@ import { readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
 export interface UsageAuditControllerDeps {
 	teams: () => Promise<Team[]>;
 	audit: Pick<UsageAuditService, 'audit'>;
+	/** The per-team adoption store */
+	adoptions: Pick<UsageAuditAdoptionStore, 'add' | 'remove'>;
 	now?: () => number;
+}
+
+let defaultStore: UsageAuditAdoptionStore | null = null;
+
+/**
+ * The backend's adoption store (under CREWLY_HOME).
+ *
+ * @returns Store
+ */
+export function defaultAdoptionStore(): UsageAuditAdoptionStore {
+	defaultStore ??= new UsageAuditAdoptionStore(getCrewlyHomePath());
+	return defaultStore;
 }
 
 /** The team a caller may audit, or why not. */
@@ -120,6 +142,7 @@ async function skillNames(dir: string): Promise<string[]> {
  */
 export function defaultUsageAuditService(): UsageAuditService {
 	const deps: UsageAuditDeps = {
+		adoptions: (teamId) => defaultAdoptionStore().list(teamId),
 		transcripts: () => getClaudeTranscriptSync().attributedTranscripts(),
 		units: async () => {
 			const ledger = getUsageLedger();
@@ -171,54 +194,169 @@ export function clearUsageAuditCache(): void {
 }
 
 /**
- * Build the handler.
+ * Forget one team's cached reports (its adoptions changed).
+ *
+ * @param teamId - Team id
+ */
+function forgetTeam(teamId: string): void {
+	for (const key of [...cache.keys()]) if (key.startsWith(`${teamId}|`)) cache.delete(key);
+}
+
+/** A parsed window, or why not. */
+type WindowArgs = { sinceArg: string; untilArg?: string; sinceMs: number; untilMs: number } | { error: string };
+
+/**
+ * Parse `since` / `until`.
+ *
+ * @param sinceRaw - since (default {@link C.DEFAULT_SINCE})
+ * @param untilRaw - until (default now)
+ * @param at - Now (ms)
+ * @returns Window, or an error
+ */
+function parseWindow(sinceRaw: unknown, untilRaw: unknown, at: number): WindowArgs {
+	const sinceArg = first(sinceRaw) ?? C.DEFAULT_SINCE;
+	const untilArg = first(untilRaw);
+	const sinceMs = parseSince(sinceArg, at);
+	const untilMs = untilArg ? parseSince(untilArg, at) : at;
+	if (sinceMs === null || untilMs === null || sinceMs >= untilMs) {
+		return { error: 'since / until must look like 3d, 24h, 1w or an ISO date, with since before until' };
+	}
+	if (untilMs - sinceMs > C.MAX_DAYS * 24 * 3_600_000) return { error: `At most ${C.MAX_DAYS} days per audit` };
+	return { sinceArg, ...(untilArg ? { untilArg } : {}), sinceMs, untilMs };
+}
+
+/**
+ * Who is recording an adoption, in words for the store.
+ *
+ * @param req - Request
+ * @returns `owner`, `orchestrator` or the agent's session
+ */
+function actorOf(req: Request): string {
+	if (isOwnerCaller(req)) return 'owner';
+	if (isOrchestratorCaller(req)) return 'orchestrator';
+	return readAgentSessionHeader(req) ?? 'unknown';
+}
+
+/**
+ * Build the handlers.
  *
  * @param deps - Dependencies (default: the backend's)
- * @returns Express handler for `GET /api/usage-audit`
+ * @returns Express handlers: `get` (`GET /api/usage-audit`), `adopt` and `unadopt` (POST)
  */
-export function createUsageAuditHandler(deps?: Partial<UsageAuditControllerDeps>) {
+export function createUsageAuditHandlers(deps?: Partial<UsageAuditControllerDeps>) {
 	let audit = deps?.audit;
 	const teams = deps?.teams ?? (() => StorageService.getInstance().getTeams());
 	const now = deps?.now ?? Date.now;
-	return async (req: Request, res: Response): Promise<void> => {
-		try {
-			const identity = getCallerIdentity(req);
-			if (identity.kind === 'anonymous') {
-				sendOwnerAuthRequired(res, req);
-				return;
-			}
-			const access = resolveAuditAccess(req, await teams(), first(req.query.team));
-			if ('error' in access) {
-				res.status(access.status).json({ success: false, error: access.error });
-				return;
-			}
-			const at = now();
-			const sinceArg = first(req.query.since) ?? C.DEFAULT_SINCE;
-			const untilArg = first(req.query.until);
-			const sinceMs = parseSince(sinceArg, at);
-			const untilMs = untilArg ? parseSince(untilArg, at) : at;
-			if (sinceMs === null || untilMs === null || sinceMs >= untilMs) {
-				res.status(400).json({ success: false, error: 'since / until must look like 3d, 24h, 1w or an ISO date, with since before until' });
-				return;
-			}
-			if (untilMs - sinceMs > C.MAX_DAYS * 24 * 3_600_000) {
-				res.status(400).json({ success: false, error: `At most ${C.MAX_DAYS} days per audit` });
-				return;
-			}
-			audit ??= defaultUsageAuditService();
-			const key = `${access.team.id}|${sinceArg}|${untilArg ?? ''}`;
-			const hit = cache.get(key);
-			let report: Promise<UsageAuditReport>;
-			if (hit && at - hit.at < C.CACHE_TTL_MS) {
-				report = hit.report;
-			} else {
-				report = audit.audit({ team: toAuditTeam(access.team), sinceMs, untilMs });
-				cache.set(key, { at, report });
-				report.catch(() => cache.delete(key));
-			}
-			res.json({ success: true, data: await report });
-		} catch (err) {
-			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
-		}
+	const store = (): Pick<UsageAuditAdoptionStore, 'add' | 'remove'> => deps?.adoptions ?? defaultAdoptionStore();
+
+	/** The audit of a team and window, from the cache when fresh. */
+	const report = (team: Team, w: Exclude<WindowArgs, { error: string }>, at: number): Promise<UsageAuditReport> => {
+		audit ??= defaultUsageAuditService();
+		const key = `${team.id}|${w.sinceArg}|${w.untilArg ?? ''}`;
+		const hit = cache.get(key);
+		if (hit && at - hit.at < C.CACHE_TTL_MS) return hit.report;
+		const r = audit.audit({ team: toAuditTeam(team), sinceMs: w.sinceMs, untilMs: w.untilMs });
+		cache.set(key, { at, report: r });
+		r.catch(() => cache.delete(key));
+		return r;
 	};
+
+	/** Identity and team checks shared by every route; null when a response was sent. */
+	const access = async (req: Request, res: Response, ref: unknown): Promise<Team | null> => {
+		const identity = getCallerIdentity(req);
+		if (identity.kind === 'anonymous') {
+			sendOwnerAuthRequired(res, req);
+			return null;
+		}
+		const a = resolveAuditAccess(req, await teams(), first(ref));
+		if ('error' in a) {
+			res.status(a.status).json({ success: false, error: a.error });
+			return null;
+		}
+		return a.team;
+	};
+
+	const fail = (res: Response, err: unknown): void => {
+		res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+	};
+
+	return {
+		get: async (req: Request, res: Response): Promise<void> => {
+			try {
+				const team = await access(req, res, req.query.team);
+				if (!team) return;
+				const at = now();
+				const w = parseWindow(req.query.since, req.query.until, at);
+				if ('error' in w) {
+					res.status(400).json({ success: false, error: w.error });
+					return;
+				}
+				res.json({ success: true, data: await report(team, w, at) });
+			} catch (err) {
+				fail(res, err);
+			}
+		},
+
+		adopt: async (req: Request, res: Response): Promise<void> => {
+			try {
+				const body = (req.body ?? {}) as Record<string, unknown>;
+				const team = await access(req, res, body.team);
+				if (!team) return;
+				const ref = first(body.proposal);
+				if (!ref) {
+					res.status(400).json({ success: false, error: 'proposal is required (a proposal id or a norm id from the audit)' });
+					return;
+				}
+				const at = now();
+				const w = parseWindow(body.since, body.until, at);
+				if ('error' in w) {
+					res.status(400).json({ success: false, error: w.error });
+					return;
+				}
+				const r = await report(team, w, at);
+				const entries = adoptionsFor(r, ref, actorOf(req), new Date(at).toISOString());
+				if (entries.length === 0) {
+					const ids = [...r.proposals.teamLead, ...r.proposals.askOwner].map((p) => (p.normId ? `${p.id} (norm ${p.normId})` : p.id));
+					res.status(404).json({
+						success: false,
+						error: `No proposal "${ref}" in the audit of the last ${w.sinceArg}. Proposals: ${ids.join(', ') || 'none'}`,
+					});
+					return;
+				}
+				const saved = await store().add(team.id, entries);
+				forgetTeam(team.id);
+				res.json({ success: true, data: { team: { id: team.id, name: team.name }, ...saved } });
+			} catch (err) {
+				fail(res, err);
+			}
+		},
+
+		unadopt: async (req: Request, res: Response): Promise<void> => {
+			try {
+				const body = (req.body ?? {}) as Record<string, unknown>;
+				const team = await access(req, res, body.team);
+				if (!team) return;
+				const ref = first(body.proposal);
+				if (!ref) {
+					res.status(400).json({ success: false, error: 'proposal is required (a proposal id or a norm id)' });
+					return;
+				}
+				const removed = await store().remove(team.id, ref);
+				forgetTeam(team.id);
+				res.json({ success: true, data: { team: { id: team.id, name: team.name }, removed } });
+			} catch (err) {
+				fail(res, err);
+			}
+		},
+	};
+}
+
+/**
+ * Build the read handler (`GET /api/usage-audit`).
+ *
+ * @param deps - Dependencies (default: the backend's)
+ * @returns Express handler
+ */
+export function createUsageAuditHandler(deps?: Partial<UsageAuditControllerDeps>) {
+	return createUsageAuditHandlers(deps).get;
 }

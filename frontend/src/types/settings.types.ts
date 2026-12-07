@@ -38,6 +38,11 @@ export interface GeneralSettings {
    * means on.
    */
   keepAwakeOnPower?: boolean;
+  /**
+   * Weekly (and on a usage jump) remind each team lead to run its usage
+   * audit. Undefined means on.
+   */
+  usageAuditReminders?: boolean;
   /** Per-runtime CLI init commands. Key = runtime type, value = CLI command string */
   runtimeCommands: Record<AIRuntime, string>;
   /** Minutes of inactivity before an agent is automatically suspended (0 = disabled) */
