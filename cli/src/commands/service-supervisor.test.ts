@@ -109,6 +109,22 @@ maybe('crewly-start.command shutdown marker', () => {
 		expect(log).toContain('exited with code 120, restarting in 5s');
 	}, 40_000);
 
+	it('re-reads service.env before every relaunch, so an edit takes effect on the next restart', () => {
+		const envFile = path.join(home, '.crewly', 'service.env');
+		fs.writeFileSync(envFile, 'CREWLY_TEST_VALUE=first\n');
+		// Each run records the value it got; the first run edits the file and asks for a restart.
+		writeFakeNode(
+			`echo "value=$CREWLY_TEST_VALUE" >> "${calls}"\n` +
+				`n=$(grep -c '^run' "${calls}")\n` +
+				`if [ "$n" -ge 2 ]; then touch "${marker}"; exit 0; fi\n` +
+				`echo CREWLY_TEST_VALUE=second > "${envFile}"\nexit 120`,
+		);
+		const { status } = runScript({ CREWLY_SUPERVISOR_RESTART_MIN_S: '1', CREWLY_SUPERVISOR_RESTART_MAX_S: '1' });
+		expect(status).toBe(0);
+		const seen = fs.readFileSync(calls, 'utf-8').split('\n').filter((l) => l.startsWith('value='));
+		expect(seen).toEqual(['value=first', 'value=second']);
+	}, 40_000);
+
 	describe('nothing inside the restart loop ends the supervisor (incident 2026-11-13: down for 5 hours)', () => {
 		/** Fast backoff so a test covers several relaunches in a few seconds. */
 		const FAST = { CREWLY_SUPERVISOR_RESTART_MIN_S: '1', CREWLY_SUPERVISOR_RESTART_MAX_S: '2' };
