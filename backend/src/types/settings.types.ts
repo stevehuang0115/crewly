@@ -85,6 +85,14 @@ export interface GeneralSettings {
    */
   freshConversationPerTask?: boolean;
 
+  /**
+   * Send each team lead a weekly `[USAGE AUDIT]` reminder, and one when its
+   * team's daily tokens jump, to run the usage-audit skill.
+   * `CREWLY_USAGE_AUDIT_REMINDERS=0` forces it off regardless of this value.
+   * Optional so older settings files merge to the default (on).
+   */
+  usageAuditReminders?: boolean;
+
   /** Per-runtime CLI init commands. Key = runtime type, value = CLI command string */
   runtimeCommands: Record<AIRuntime, string>;
 
@@ -399,6 +407,7 @@ export function getDefaultSettings(): CrewlySettings {
       autoUpdate: true,
       keepAwakeOnPower: true,
       freshConversationPerTask: true,
+      usageAuditReminders: true,
       runtimeCommands: {
         'claude-code': 'claude --dangerously-skip-permissions',
         'gemini-cli': 'gemini --yolo',
@@ -493,6 +502,10 @@ export function validateSettings(settings: CrewlySettings): SettingsValidationRe
 
   if (settings.general.freshConversationPerTask !== undefined && typeof settings.general.freshConversationPerTask !== 'boolean') {
     errors.push('freshConversationPerTask must be a boolean');
+  }
+
+  if (settings.general.usageAuditReminders !== undefined && typeof settings.general.usageAuditReminders !== 'boolean') {
+    errors.push('usageAuditReminders must be a boolean');
   }
 
   if (settings.general.checkInIntervalMinutes < SETTINGS_CONSTRAINTS.MIN_CHECK_IN_INTERVAL) {

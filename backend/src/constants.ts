@@ -8997,6 +8997,69 @@ export const USAGE_AUDIT_CONSTANTS = {
 	DONE_TICKET_STATUSES: ['done'],
 	/** Marker Claude Code writes at the top of a compaction summary */
 	COMPACTION_MARKER: 'This session is being continued from a previous conversation',
+	/** Sender → recipient edges listed under `coordination.edges` */
+	MAX_EDGES: 10,
+	/** A member that sends or receives more than this share of the team's colleague messages is a hub */
+	HUB_SHARE: 0.5,
+	/** Fewest colleague messages in the window before a hub is named (a quiet week proves nothing) */
+	HUB_MIN_MESSAGES: 20,
+	/** Fewest distinct members exchanging messages before a hub is named (with two, both are in every message) */
+	HUB_MIN_AGENTS: 3,
+	/** Longest status-relay body (characters, routing tags removed): longer messages carry real content */
+	STATUS_RELAY_MAX_CHARS: 400,
+	/** Fewest relay messages between two members about one file before a proposal is made */
+	STATUS_RELAY_MIN_MESSAGES: 5,
+	/** Proposed interval of the recipient's scheduled check of the shared file (minutes) */
+	STATUS_RELAY_CHECK_MINUTES: 30,
+	/** Status-relay groups listed (by edge and by file) */
+	MAX_RELAY_GROUPS: 8,
+	/** Per-team adoption store, under `<CREWLY_HOME>/teams/<teamId>/` (private, mode 0600) */
+	ADOPTIONS_FILE: 'usage-audit-adoptions.json',
+	/** Directory of per-team data under CREWLY_HOME */
+	TEAMS_DIR: 'teams',
+	/** File mode of the adoption store */
+	ADOPTIONS_FILE_MODE: 0o600,
+	/** Most adoptions kept per team (oldest dropped) */
+	MAX_ADOPTIONS: 100,
+	/** A follow-up is "worse" when its daily value rose more than this fraction over the baseline */
+	FOLLOW_UP_WORSE_MARGIN: 0.1,
+	/** A follow-up is "better" when its daily value fell more than this fraction under the baseline */
+	FOLLOW_UP_BETTER_MARGIN: 0.1,
+} as const;
+
+/**
+ * Automatic usage-audit reminders for team leads (team-leader skill
+ * `usage-audit`): once a week, and when a team's last-24h tokens jump, the
+ * lead of every team on this machine that used tokens gets a
+ * `[USAGE AUDIT]` message. Persisted so a restart neither repeats nor skips
+ * a reminder. Off with `general.usageAuditReminders: false` or
+ * `CREWLY_USAGE_AUDIT_REMINDERS=0`.
+ */
+export const USAGE_AUDIT_TRIGGER_CONSTANTS = {
+	/** State file under CREWLY_HOME: per team, when it was first seen and last reminded */
+	STATE_FILE: 'usage-audit-reminders.json',
+	/** How often the service looks (ms) */
+	TICK_MS: 60 * 60 * 1000,
+	/** Delay before the first look after boot (ms) */
+	BOOT_DELAY_MS: 10 * 60 * 1000,
+	/** Weekly reminder interval (ms); each team gets its own slot in the week (hash of its id) */
+	WEEKLY_INTERVAL_MS: 7 * 24 * 60 * 60 * 1000,
+	/** How often the jump check runs (ms) */
+	JUMP_CHECK_INTERVAL_MS: 3 * 60 * 60 * 1000,
+	/** At most one jump reminder per team in this long (ms) */
+	JUMP_COOLDOWN_MS: 24 * 60 * 60 * 1000,
+	/** Last 24h above this multiple of the 7-day daily average is a jump (the audit's own `trend.jump` rule) */
+	JUMP_RATIO: USAGE_AUDIT_CONSTANTS.JUMP_RATIO,
+	/** Teams whose last-24h tokens are under this are never told about a jump */
+	JUMP_MIN_TOKENS: 20_000_000,
+	/** Days before the last 24h that make the daily average */
+	JUMP_BASELINE_DAYS: 7,
+	/** Prefix of every reminder (the skill and the audit's prompt classifier key on it) */
+	MESSAGE_PREFIX: '[USAGE AUDIT]',
+	/** Queue supersede key prefix: a newer queued reminder for a team replaces an older one */
+	SUPERSEDE_KEY_PREFIX: 'usage-audit:',
+	/** `=0` / `=false` switches the reminders off regardless of the setting */
+	ENV_SWITCH: 'CREWLY_USAGE_AUDIT_REMINDERS',
 } as const;
 
 /**

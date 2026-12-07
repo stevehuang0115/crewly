@@ -5,7 +5,7 @@
  */
 
 import { Router } from 'express';
-import { createUsageAuditHandler, type UsageAuditControllerDeps } from './usage-audit.controller.js';
+import { createUsageAuditHandlers, type UsageAuditControllerDeps } from './usage-audit.controller.js';
 
 /**
  * Create the usage audit router.
@@ -15,6 +15,10 @@ import { createUsageAuditHandler, type UsageAuditControllerDeps } from './usage-
  */
 export function createUsageAuditRouter(deps?: Partial<UsageAuditControllerDeps>): Router {
 	const router = Router();
-	router.get('/', createUsageAuditHandler(deps));
+	const h = createUsageAuditHandlers(deps);
+	router.get('/', h.get);
+	// The only writes: the team's adoption store (same access rule as the read)
+	router.post('/adopt', h.adopt);
+	router.post('/unadopt', h.unadopt);
 	return router;
 }

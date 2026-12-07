@@ -447,6 +447,15 @@ describe('Settings Types', () => {
       expect(result.errors).toContain('keepAwakeOnPower must be a boolean');
     });
 
+    it('defaults usageAuditReminders to on and rejects a non-boolean value', () => {
+      const settings = getDefaultSettings();
+      expect(settings.general.usageAuditReminders).toBe(true);
+      delete settings.general.usageAuditReminders;
+      expect(validateSettings(settings).valid).toBe(true);
+      (settings.general as unknown as Record<string, unknown>).usageAuditReminders = 'yes';
+      expect(validateSettings(settings).errors).toContain('usageAuditReminders must be a boolean');
+    });
+
     it('should detect negative checkInIntervalMinutes', () => {
       const settings = getDefaultSettings();
       settings.general.checkInIntervalMinutes = -1;

@@ -1,5 +1,6 @@
 import type { PromptTurn } from './audit-transcript.reader.js';
-import { formatTokens, renderAuditText, safeExcerpt, UsageAuditService, type AuditTeam, type AuditUnit, type AuditWorkItem, type UsageAuditDeps } from './usage-audit.service.js';
+import type { UsageAuditAdoption } from './usage-audit-adoptions.store.js';
+import { adoptionsFor, followUpsFor, formatTokens, renderAuditText, safeExcerpt, UsageAuditService, type AuditTeam, type AuditUnit, type AuditWorkItem, type UsageAuditDeps, type UsageAuditReport } from './usage-audit.service.js';
 
 const T0 = Date.parse('2026-11-30T00:00:00Z');
 const MIN = 60_000;
@@ -10,6 +11,7 @@ const TEAM: AuditTeam = {
 		{ session: 'lead', name: 'Owen' },
 		{ session: 'wren', name: 'Wren' },
 		{ session: 'otto', name: 'Otto' },
+		{ session: 'vera', name: 'Vera' },
 	],
 };
 
@@ -104,7 +106,13 @@ describe('UsageAuditService', () => {
 			['ask-owner', 'ask-owner'],
 		]);
 		expect(chain.proposals[0]).toMatchObject({ normId: 'handoffs', estimatedSavingTokens: 800 });
-		expect(chain.proposals[1]).toMatchObject({ estimatedSavingTokens: 3500, ownerSkills: ['ce-posts-write'] });
+		expect(chain.proposals[1]).toMatchObject({ id: 'handoff-chains:stages', estimatedSavingTokens: 3500, ownerSkills: ['ce-posts-write'] });
+		// How the stages hand off is the lead's even inside the owner's pipeline; only stage reduction is the owner's.
+		expect(chain.proposals[0].action).toContain('Keep every stage of the work behind "Daily posts batch"');
+		expect(chain.proposals[0].action).toContain('stages set by ce-posts-write');
+		expect(chain.proposals[0].action).toContain('No stage, review or gate is removed or skipped');
+		expect(chain.proposals[1].action).toMatch(/^Fewer stages/);
+		expect(chain.proposals[1].action).not.toContain('scheduled check');
 		expect(r.proposals.askOwner).toHaveLength(1);
 		expect(r.proposals.teamLead.every((p) => p.route === 'team-norm' && p.normId)).toBe(true);
 	});
@@ -165,8 +173,168 @@ describe('UsageAuditService', () => {
 		const text = renderAuditText(r);
 		expect(text).toMatch(/^Usage audit, CE, last 3 days: /);
 		expect(text).toContain('Acknowledgements');
-		expect(text).toContain('You can change (update-team-norm):');
+		expect(text).toContain('You can change (update-team-norm, then usage-audit --adopt <id>):');
+		expect(text).toContain('[ack-replies → norm colleague-messages]');
 		expect(text).toContain('Ask the owner (ask-owner, owner-set rule):');
+	});
+});
+
+describe('coordination and status relay', () => {
+	const DAY = { sinceMs: T0, untilMs: T0 + 24 * 60 * MIN };
+	const big = { tokens: 800_000, firstCallTokens: 200_000 };
+	/** The CE pattern: Wren queues rows for Otto, Otto reports back, writers ask Vera via Wren. */
+	function ceDay(requests: number): PromptTurn[] {
+		const turns: PromptTurn[] = [];
+		for (let i = 0; i < requests; i++) {
+			turns.push(msg('otto', 'wren', i * 40, `Otto：队列行已在 2026-12-05/publish-queue.md（第 ${i + 1} 行），请发。`, big));
+			turns.push(msg('wren', 'otto', i * 40 + 20, `Wren：已发：0fa159f${i % 10}…队列行已改，live.md 已记`, big));
+		}
+		for (let i = 0; i < 10; i++) turns.push(msg('wren', 'vera', i * 50 + 5, `second review please: posts-daily/2026-12-05/draft-${i}.md, sha 3f9e2a${i}`, big));
+		turns.push(msg('otto', 'wren', 1300, 'Can you look at the image on row 3? It renders blank on mobile and I do not know why.', big));
+		return turns;
+	}
+
+	it('lists edges, the hub and the relay groups, and makes concrete proposals', async () => {
+		const workItems: AuditWorkItem[] = [{ id: 'w1', title: 'Posts 12/05', status: 'done', target: 'otto', completedAt: new Date(T0 + 60 * MIN).toISOString() }];
+		const r = await new UsageAuditService(deps(ceDay(30), { workItems: async () => workItems })).audit({ team: TEAM, ...DAY });
+
+		const relay = finding(r, 'status-relay');
+		expect(relay.count).toBe(70); // not the question about row 3
+		expect(relay.groups?.byFile.map((f) => [f.file, f.messages])).toEqual([
+			['publish-queue.md', 30],
+			['live.md', 30],
+			['posts-daily/<date>/', 10],
+		]);
+		expect(relay.groups?.byEdge[0]).toMatchObject({ from: 'Wren', to: 'Otto', file: 'publish-queue.md', messages: 30, requests: 30, topic: 'queue' });
+
+		expect(r.coordination.edges.map((e) => [e.from, e.to, e.messages])).toEqual([
+			['Wren', 'Otto', 31],
+			['Otto', 'Wren', 30],
+			['Vera', 'Wren', 10],
+		]);
+		expect(r.coordination.hub).toMatchObject({ name: 'Wren', session: 'wren', messages: 71, share: 1 });
+		expect(r.coordination.perDeliverable).toMatchObject({ completedWorkItems: 1, messages: 71 });
+		expect(r.coordination.statusRelay.messages).toBe(70);
+
+		const queue = r.proposals.teamLead.find((p) => p.normId === 'handoff-publish-queue');
+		expect(queue).toBeDefined();
+		expect(queue!.id).toBe('status-relay:otto-wren:publish-queue');
+		expect(queue!.action).toContain("Otto gets 30 'queued / please publish' messages from Wren about publish-queue.md (24M)");
+		expect(queue!.action).toContain('Have Otto check publish-queue.md on a schedule (schedule-check every 30 min) and publish what is listed there');
+		expect(queue!.action).toContain('Wren records each item in publish-queue.md and stops messaging per item');
+		expect(queue!.action).toContain("and sends back 30 'published / live' reports (24M, about live.md)");
+		expect(queue!.action).toContain('Otto records results in publish-queue.md / live.md instead of reporting back');
+		// 30 request wakes (6M) + 30 reports back (24M) − 48 half-hour checks at Otto's 200k wake (9.6M)
+		expect(queue!.estimatedSavingTokens).toBe(20_400_000);
+		expect(r.measures[queue!.measureKey]).toBe(48_000_000);
+		// The reports were counted with the requests, not again as their own proposal.
+		expect(r.proposals.teamLead.some((p) => p.normId === 'handoff-live')).toBe(false);
+		const hub = r.proposals.teamLead.find((p) => p.normId === 'handoff-routing');
+		expect(hub).toMatchObject({ id: 'hub:wren', measureKey: 'hub:wren', findingId: 'status-relay' });
+		expect(hub!.action).toContain('Wren is in 100% of the team');
+		for (const p of [queue!, hub!]) {
+			expect(p.route).toBe('team-norm');
+			expect(p.action).toContain('No stage, review or gate changes');
+			expect(r.measures[p.measureKey]).toBeGreaterThan(0);
+		}
+		expect(r.summary).toContain('Status relayed around a shared file');
+		expect(r.summary).toContain('Hub: Wren is in 100% of colleague messages');
+		expect(r.summary).toContain('Relay by file: publish-queue.md 30 (24M)');
+		expect(r.summary).toContain('Per completed work item: 71 colleague messages');
+	});
+
+	it('makes a schedule-check proposal only when it saves more than the checks cost', async () => {
+		// 5 requests, no reports back, one day: 1M of wakes against 9.6M of checks.
+		const turns = Array.from({ length: 5 }, (_, i) => msg('otto', 'wren', i * 60, `请入队（sha 1a2b3c${i}），我再 dry、发`, big));
+		const r = await new UsageAuditService(deps(turns)).audit({ team: TEAM, ...DAY });
+		expect(finding(r, 'status-relay').count).toBe(5);
+		expect(r.proposals.teamLead.some((p) => p.findingId === 'status-relay')).toBe(false);
+		expect(r.coordination.hub).toBeNull();
+	});
+
+	it('nets the checks against wakes and reports sent back', async () => {
+		const turns: PromptTurn[] = [];
+		for (let i = 0; i < 60; i++) {
+			turns.push(msg('otto', 'wren', i * 20, `Queued row ${i} in publish-queue.md, please publish.`, big));
+			turns.push(msg('wren', 'otto', i * 20 + 10, `Published 0fa159f${i % 10}, publish-queue.md updated.`, big));
+		}
+		const r = await new UsageAuditService(deps(turns)).audit({ team: TEAM, ...DAY });
+		const p = r.proposals.teamLead.find((x) => x.findingId === 'status-relay')!;
+		// 60 wakes × 200k + 60 reports × 800k − 48 checks × 200k
+		expect(p.estimatedSavingTokens).toBe(12_000_000 + 48_000_000 - 9_600_000);
+		expect(p.action).toContain("and sends back 60 'published / live' reports (48M)");
+		expect(p.measureKey).toBe('relay:otto~wren|publish-queue.md');
+		expect(r.measures[p.measureKey]).toBe(96_000_000);
+	});
+});
+
+describe('follow-ups', () => {
+	const report = (measures: Record<string, number>, turns = 10): Pick<UsageAuditReport, 'window' | 'measures' | 'totals'> => ({
+		window: { since: '2026-12-08T00:00:00.000Z', until: '2026-12-10T00:00:00.000Z', days: 2 },
+		measures,
+		totals: { tokens: 1, turns, calls: 1, avgContext: 0 },
+	});
+	const adoption = (measureKey: string, baselineDailyTokens: number, adoptedAt = '2026-12-07T00:00:00.000Z'): UsageAuditAdoption => ({
+		proposalId: measureKey,
+		normId: 'n',
+		findingId: 'f',
+		measureKey,
+		metric: measureKey,
+		baselineDailyTokens,
+		baselineWindow: { since: '2026-11-30T00:00:00.000Z', until: '2026-12-07T00:00:00.000Z', days: 7 },
+		adoptedAt,
+		adoptedBy: 'lead',
+	});
+
+	it('compares daily values with the baseline and puts the worse ones first', () => {
+		const out = followUpsFor(report({ a: 1000, b: 4000, c: 2100, e: 50 }), [adoption('a', 1000), adoption('b', 1000), adoption('c', 1000), adoption('d', 1000), adoption('e', 0)]);
+		expect(out.map((u) => [u.measureKey, u.currentDailyTokens, u.change, u.verdict])).toEqual([
+			['b', 2000, 1, 'worse'],
+			['e', 25, null, 'worse'],
+			['c', 1050, 0.05, 'unchanged'],
+			['a', 500, -0.5, 'better'],
+			['d', 0, -1, 'better'],
+		]);
+		expect(out.every((u) => !u.windowStartsBeforeAdoption)).toBe(true);
+	});
+
+	it('marks a window that starts before the adoption, and says nothing without data', () => {
+		const [mixed] = followUpsFor(report({ a: 1000 }), [adoption('a', 1000, '2026-12-09T00:00:00.000Z')]);
+		expect(mixed.windowStartsBeforeAdoption).toBe(true);
+		expect(followUpsFor(report({}, 0), [adoption('a', 1000)])[0].verdict).toBe('no-data');
+	});
+
+	it('records adoptions by proposal id or by norm id, with the baseline per day', async () => {
+		const turns = [msg('otto', 'wren', 0, '收到', { ack: true, calls: 1, toolUses: 0, tokens: 3000 })];
+		const r = await new UsageAuditService(deps(turns)).audit({ team: TEAM, ...WINDOW });
+		const one = adoptionsFor(r, 'ack-replies', 'ce-owen', '2026-12-03T00:00:00.000Z');
+		expect(one).toEqual([
+			{
+				proposalId: 'ack-replies',
+				normId: 'colleague-messages',
+				findingId: 'ack-replies',
+				measureKey: 'finding:ack-replies',
+				metric: 'Acknowledgements',
+				baselineDailyTokens: 1000,
+				baselineWindow: { since: r.window.since, until: r.window.until, days: 3 },
+				adoptedAt: '2026-12-03T00:00:00.000Z',
+				adoptedBy: 'ce-owen',
+			},
+		]);
+		expect(adoptionsFor(r, 'colleague-messages', 'x', 'now').map((a) => a.proposalId).sort()).toEqual(['ack-replies', 'noop-wakes']);
+		expect(adoptionsFor(r, 'nothing', 'x', 'now')).toEqual([]);
+	});
+
+	it('reports adopted changes in the audit and its text, flagging a worse one', async () => {
+		const turns = [msg('otto', 'wren', 0, '收到', { ack: true, tokens: 9000 })];
+		const adopted = [adoption('finding:ack-replies', 1000), adoption('finding:noop-wakes', 1000)];
+		const r = await new UsageAuditService(deps(turns, { adoptions: async () => adopted })).audit({ team: TEAM, ...WINDOW });
+		expect(r.followUps.map((u) => [u.measureKey, u.verdict])).toEqual([
+			['finding:ack-replies', 'worse'],
+			['finding:noop-wakes', 'better'],
+		]);
+		expect(r.summary).toContain('Adopted changes (tokens per day, baseline → now):');
+		expect(r.summary).toContain('- WORSE: [finding:ack-replies] finding:ack-replies: 1k → 3k (+200%) [window includes days before adoption]. Revert or revise norm n.');
 	});
 });
 

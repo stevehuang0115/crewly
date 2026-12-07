@@ -14,13 +14,18 @@
  * - the identical message delivered twice to the same agent;
  * - several messages from one sender to one recipient within half an hour;
  * - work items whose hand-offs took far more messages than hops;
- * - context per model call far above what the work needs.
+ * - context per model call far above what the work needs;
+ * - status relayed around a shared file (see audit-coordination), and a hub
+ *   member most messages pass through.
  *
  * Each finding carries a proposal and its estimated saving, routed by who may
- * change it: how the team communicates is the lead's (`update-team-norm`);
- * a pipeline or rule the owner set (an owner skill such as a writing and
- * review pipeline) is the owner's (`ask-owner`). The audit never changes
- * anything itself.
+ * change it. WHICH stages exist (who writes, who reviews, who must approve or
+ * publish, quality gates) is the owner's rule (`ask-owner`). HOW stages hand
+ * off (a message or a shared queue file plus a scheduled check, batching, who
+ * is notified, a direct hand-off instead of one through a hub) is the lead's
+ * (`update-team-norm`), even when the pipeline itself is an owner skill — as
+ * long as no stage, review or gate is removed or skipped. The audit never
+ * changes anything itself; adopted proposals are followed up (`followUps`).
  *
  * @module services/usage-audit/usage-audit.service
  */
@@ -29,8 +34,10 @@ import { USAGE_AUDIT_CONSTANTS as C } from '../../constants.js';
 import { redactSecrets } from '../../utils/secret-redactor.js';
 import { cleanText, cut } from '../usage-ledger/excerpt.js';
 import type { AttributedTranscript } from '../usage/usage-backfill.service.js';
+import { classifyStatusRelay, edgeTotals, findHub, hubRoute, relayLabel, slug, type RelayKind, type RelayTopic, type StatusRelay } from './audit-coordination.js';
 import { PROMPT_KINDS, type PromptKind } from './audit-prompt.js';
 import { readPromptTurns, type PromptTurn } from './audit-transcript.reader.js';
+import type { UsageAuditAdoption } from './usage-audit-adoptions.store.js';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -83,6 +90,8 @@ export interface UsageAuditDeps {
 	workItems: () => Promise<AuditWorkItem[]>;
 	/** Names of skills the owner wrote (their rules are the owner's to change) */
 	ownerSkills: (team: AuditTeam) => Promise<string[]>;
+	/** The team's adopted proposals (default: none) */
+	adoptions?: (teamId: string) => Promise<UsageAuditAdoption[]>;
 	/** Transcript reader (default: {@link readPromptTurns}) */
 	readTurns?: (file: string, session: string, sinceMs: number, untilMs: number) => Promise<PromptTurn[]>;
 	now?: () => number;
@@ -100,6 +109,14 @@ export type ProposalRoute = 'team-norm' | 'ask-owner';
 
 /** A concrete change and what it would save. */
 export interface AuditProposal {
+	/** Stable id within a report (`usage-audit --adopt <id>`) */
+	id: string;
+	/** The finding it answers */
+	findingId: string;
+	/** Key in `report.measures` that a follow-up compares (the waste this proposal targets) */
+	measureKey: string;
+	/** What that measure counts, in words */
+	measureLabel: string;
 	route: ProposalRoute;
 	/** The skill to use: `update-team-norm` or `ask-owner` */
 	via: 'update-team-norm' | 'ask-owner';
@@ -137,6 +154,61 @@ export interface AuditFinding {
 	share: number;
 	examples: AuditExample[];
 	proposals: AuditProposal[];
+	/** status-relay: the relay messages grouped by edge and by file */
+	groups?: { byEdge: RelayGroup[]; byFile: RelayFileTotals[] };
+}
+
+/** Status-relay messages on one sender → recipient edge about one file. */
+export interface RelayGroup {
+	from: string;
+	to: string;
+	fromSession: string;
+	toSession: string;
+	/** The shared file (grouping key); absent when no message of the pair named one */
+	file?: string;
+	messages: number;
+	tokens: number;
+	/** Of `messages`: asking the recipient to act (queue, review) / reporting it was done */
+	requests: number;
+	reports: number;
+	/** The most frequent topic */
+	topic: RelayTopic;
+}
+
+/** Status-relay messages about one file. */
+export interface RelayFileTotals {
+	file: string;
+	messages: number;
+	tokens: number;
+}
+
+/** Who messages whom. */
+export interface CoordinationReport {
+	/** Sender → recipient, busiest (tokens) first */
+	edges: Array<{ from: string; to: string; fromSession: string; toSession: string; messages: number; tokens: number }>;
+	/** The member in more than HUB_SHARE of the colleague messages, if any */
+	hub: { name: string; session: string; messages: number; share: number; tokens: number } | null;
+	/** Colleague messages and their tokens per completed work item in the window (null: none completed) */
+	perDeliverable: { completedWorkItems: number; messages: number; tokens: number } | null;
+	/** Status relay totals (the finding has the groups) */
+	statusRelay: { messages: number; tokens: number };
+}
+
+/** How an adopted proposal is doing. */
+export interface AuditFollowUp {
+	proposalId: string;
+	normId?: string;
+	findingId: string;
+	measureKey: string;
+	metric: string;
+	adoptedAt: string;
+	baselineDailyTokens: number;
+	currentDailyTokens: number;
+	/** (current − baseline) / baseline; null when the baseline was 0 */
+	change: number | null;
+	verdict: 'better' | 'unchanged' | 'worse' | 'no-data';
+	/** The window starts before the adoption, so part of it is the old behaviour */
+	windowStartsBeforeAdoption: boolean;
 }
 
 /** Totals of one prompt kind. */
@@ -212,6 +284,11 @@ export interface UsageAuditReport {
 	deliverables: DeliverableAudit;
 	trend: UsageTrend;
 	proposals: { teamLead: AuditProposal[]; askOwner: AuditProposal[] };
+	coordination: CoordinationReport;
+	/** Tokens in the window of every measure a proposal targets (`finding:<id>`, `relay:<…>`, `hub:<session>`, `context-over`) */
+	measures: Record<string, number>;
+	/** Adopted proposals: baseline vs now */
+	followUps: AuditFollowUp[];
 	/** Tokens of the turns any message finding flagged, each counted once */
 	flaggedMessageTokens: number;
 	summary: string;
@@ -357,13 +434,35 @@ export class UsageAuditService {
 			const tokens = sum(list);
 			return { id, title, metric, count: list.length, tokens, share: share(tokens, total), examples: examples(list), proposals: list.length > 0 ? proposals(tokens) : [] };
 		};
-		const norm = (normId: string, action: string, saving: number, savingBasis: string): AuditProposal => ({
+		const titles: Record<string, string> = {};
+		/** A team-norm proposal answering a finding; its follow-up measure is the finding's tokens unless named. */
+		const norm = (
+			findingId: string,
+			normId: string,
+			action: string,
+			saving: number,
+			savingBasis: string,
+			measure?: { id?: string; key: string; label: string },
+		): AuditProposal => ({
+			id: measure?.id ?? findingId,
+			findingId,
+			measureKey: measure?.key ?? `finding:${findingId}`,
+			measureLabel: measure?.label ?? titles[findingId] ?? findingId,
 			route: 'team-norm',
 			via: 'update-team-norm',
 			normId,
 			action,
-			estimatedSavingTokens: Math.round(saving),
+			estimatedSavingTokens: Math.max(0, Math.round(saving)),
 			savingBasis,
+		});
+		Object.assign(titles, {
+			'noop-wakes': 'Wakes that changed nothing',
+			'ack-replies': 'Acknowledgements',
+			'no-reply-wakes': 'Marked FYI / no reply needed, still woke the recipient',
+			'duplicate-deliveries': 'Same message delivered twice',
+			'batchable-messages': 'Messages that could have been one',
+			'handoff-chains': 'Long hand-off chains on one work item',
+			'status-relay': 'Status relayed around a shared file',
 		});
 
 		const noop = colleague.filter((t) => flags.get(t)?.noop);
@@ -385,32 +484,32 @@ export class UsageAuditService {
 			),
 		);
 		findings.push(
-			finding('noop-wakes', 'Wakes that changed nothing', 'colleague messages the recipient handled in one model call without using a tool', noop, (tokens) => [
-				norm('colleague-messages', 'Information that needs no action goes out as FYI (send-message --fyi where available) or waits for the next real hand-off; do not message a colleague who has nothing to do with it.', tokens, WHOLE),
+			finding('noop-wakes', titles['noop-wakes'], 'colleague messages the recipient handled in one model call without using a tool', noop, (tokens) => [
+				norm('noop-wakes', 'colleague-messages', 'Information that needs no action goes out as FYI (send-message --fyi where available) or waits for the next real hand-off; do not message a colleague who has nothing to do with it.', tokens, WHOLE),
 			]),
 		);
 		findings.push(
-			finding('ack-replies', 'Acknowledgements', `colleague messages that only acknowledge (收到 / 好的 / Got it / Thanks …, at most ${C.ACK_MAX_CHARS} characters)`, acks, (tokens) => [
-				norm('colleague-messages', 'No acknowledgement messages. Silence means received; reply only with a result, a question or a refusal.', tokens, WHOLE),
+			finding('ack-replies', titles['ack-replies'], `colleague messages that only acknowledge (收到 / 好的 / Got it / Thanks …, at most ${C.ACK_MAX_CHARS} characters)`, acks, (tokens) => [
+				norm('ack-replies', 'colleague-messages', 'No acknowledgement messages. Silence means received; reply only with a result, a question or a refusal.', tokens, WHOLE),
 			]),
 		);
 		findings.push(
-			finding('no-reply-wakes', 'Marked FYI / no reply needed, still woke the recipient', 'colleague messages that say FYI, 不用回, 无需再做 or "no reply needed"', noReply, (tokens) => [
-				norm('colleague-messages', 'A message that needs no answer is sent with send-message --fyi (delivered without a wake, where available) or folded into the next message that does need one.', tokens, WHOLE),
+			finding('no-reply-wakes', titles['no-reply-wakes'], 'colleague messages that say FYI, 不用回, 无需再做 or "no reply needed"', noReply, (tokens) => [
+				norm('no-reply-wakes', 'colleague-messages', 'A message that needs no answer is sent with send-message --fyi (delivered without a wake, where available) or folded into the next message that does need one.', tokens, WHOLE),
 			]),
 		);
 		findings.push(
-			finding('duplicate-deliveries', 'Same message delivered twice', 'identical colleague messages delivered again to the same agent', dups, (tokens) => [
-				norm('colleague-messages', 'Before re-sending, check whether the first message was delivered (it was, unless send-message failed). If nobody re-sent it, report the double delivery as a Crewly bug.', tokens, WHOLE),
+			finding('duplicate-deliveries', titles['duplicate-deliveries'], 'identical colleague messages delivered again to the same agent', dups, (tokens) => [
+				norm('duplicate-deliveries', 'colleague-messages', 'Before re-sending, check whether the first message was delivered (it was, unless send-message failed). If nobody re-sent it, report the double delivery as a Crewly bug.', tokens, WHOLE),
 			]),
 		);
 		findings.push(
 			finding(
 				'batchable-messages',
-				'Messages that could have been one',
+				titles['batchable-messages'],
 				`a second message from the same sender to the same recipient within ${Math.round(C.BATCH_WINDOW_MS / 60_000)} minutes, with no reply in between`,
 				batchable,
-				() => [norm('colleague-messages', 'Collect before sending: one message per hand-off, and reviewers send all comments on a draft in one message.', wakeCost(batchable), WAKE)],
+				() => [norm('batchable-messages', 'colleague-messages', 'Collect before sending: one message per hand-off, and reviewers send all comments on a draft in one message.', wakeCost(batchable), WAKE)],
 			),
 		);
 
@@ -446,25 +545,42 @@ export class UsageAuditService {
 		const topItems = itemAudits.slice(0, C.MAX_WORK_ITEMS);
 		const chain = finding(
 			'handoff-chains',
-			'Long hand-off chains on one work item',
+			titles['handoff-chains'],
 			`colleague messages on a work item beyond ${C.MESSAGES_PER_HOP} per sender → recipient hop (hand-off and result)`,
 			excessTurns,
 			() => {
-				const out: AuditProposal[] = [
-					norm('handoffs', 'One status message per stage of a work item: hand it off once, report the result once. Questions and review comments are collected, not sent one by one.', wakeCost(excessTurns), WAKE),
-				];
 				const top = topItems[0];
+				const skills = [...new Set(topItems.flatMap((w) => w.ownerSkills))];
+				const label = top ? `"${top.title ?? top.firstMessage ?? top.workItemId.slice(0, 8)}"` : '';
+				// HOW the stages hand off is the lead's, even inside an owner skill's pipeline.
+				const out: AuditProposal[] = [
+					norm(
+						'handoff-chains',
+						'handoffs',
+						top && top.hops > 0
+							? `Keep every stage of the work behind ${label} (${top.messages} messages over ${top.hops} hops${skills.length > 0 ? `; stages set by ${skills.join(', ')}` : ''}) but change how they hand off: ` +
+									'each stage records its result in the work\'s shared file (queue or review list) and the next stage picks it up there, on a scheduled check or with ONE hand-off message; ' +
+									'nobody reports status back per item, and questions and review comments go out collected in one message. No stage, review or gate is removed or skipped.'
+							: 'One status message per stage of a work item: hand it off once, report the result once. Questions and review comments are collected, not sent one by one.',
+						wakeCost(excessTurns),
+						WAKE,
+					),
+				];
+				// WHICH stages exist is the owner's.
 				if (top && top.hops > 0) {
-					const skills = [...new Set(topItems.flatMap((w) => w.ownerSkills))];
 					const perHop = Math.round(top.tokens / top.hops);
 					out.push({
+						id: 'handoff-chains:stages',
+						findingId: 'handoff-chains',
+						measureKey: 'finding:handoff-chains',
+						measureLabel: titles['handoff-chains'],
 						route: 'ask-owner',
 						via: 'ask-owner',
 						action:
-							`Fewer stages in the pipeline behind work item ${top.workItemId.slice(0, 8)} "${top.title ?? top.firstMessage ?? ''}" (${top.messages} messages over ${top.hops} hops): merge review or release steps, ` +
-							'and let a small change pass without restarting the whole chain. The stages are an owner-set rule, so the owner decides.',
+							`Fewer stages in the pipeline behind work item ${top.workItemId.slice(0, 8)} ${label} (${top.messages} messages over ${top.hops} hops): merge review or release steps, ` +
+							'or let a small change go live without the whole chain again. Which stages exist is an owner-set rule, so the owner decides; how they hand off is already the team-norm proposal.',
 						estimatedSavingTokens: perHop,
-						savingBasis: 'per hop removed, in this window: the work item\'s message tokens divided by its hops',
+						savingBasis: "per hop removed, in this window: the work item's message tokens divided by its hops",
 						...(skills.length > 0 ? { ownerSkills: skills } : {}),
 					});
 				}
@@ -472,6 +588,42 @@ export class UsageAuditService {
 			},
 		);
 		findings.push(chain);
+
+		// Coordination: who messages whom, a hub, and status relayed around a shared file.
+		const coordMessages = colleague.map((t) => ({ from: t.sender ?? '?', to: t.session, tokens: t.tokens }));
+		const edges = edgeTotals(coordMessages);
+		const hub = findHub(coordMessages);
+		const relay = this.statusRelay(colleague, nameOf, (untilMs - sinceMs) / DAY_MS);
+		const relayFinding = finding(
+			'status-relay',
+			titles['status-relay'],
+			'short colleague messages that point at or report state a shared file already holds (they name a repo file such as *.md / *.json, or use queue / publish / review wording with a commit hash or row number), and report no problem',
+			relay.turns,
+			() => relay.proposals.map((p) => norm('status-relay', p.normId, p.action, p.saving, p.basis, { id: p.id, key: p.measureKey, label: p.measureLabel })),
+		);
+		relayFinding.groups = { byEdge: relay.byEdge.slice(0, C.MAX_RELAY_GROUPS), byFile: relay.byFile.slice(0, C.MAX_RELAY_GROUPS) };
+		findings.push(relayFinding);
+		const hubProposals: AuditProposal[] = [];
+		if (hub) {
+			const route = hubRoute(hub.session, edges);
+			const hubWakes = colleague.filter((t) => t.session === hub.session);
+			const avgWake = hubWakes.length > 0 ? wakeCost(hubWakes) / hubWakes.length : 0;
+			if (route && route.passThrough >= C.STATUS_RELAY_MIN_MESSAGES && avgWake > 0) {
+				const [h, x, y] = [nameOf(hub.session), nameOf(route.into.from), nameOf(route.out.to)];
+				hubProposals.push(
+					norm(
+						'status-relay',
+						'handoff-routing',
+						`${h} is in ${Math.round(hub.share * 100)}% of the team's colleague messages (${hub.messages} of ${colleague.length}, ${formatTokens(hub.tokens)}). ` +
+							`Routine hand-offs run ${x} → ${h} (${route.into.messages}) and ${h} → ${y} (${route.out.messages}). Route them directly between the two stages: ` +
+							`${x} hands off to ${y} (or records it in the shared file ${y} checks), and ${h} is told only about exceptions and follows the shared file instead of relaying. No stage, review or gate changes.`,
+						route.passThrough * avgWake,
+						`${h}'s average wake (first model call) times the messages that only pass through (the smaller of the two edges)`,
+						{ id: `hub:${slug(h)}`, key: `hub:${hub.session}`, label: `colleague messages ${h} sends or receives` },
+					),
+				);
+			}
+		}
 
 		// Context size and compactions.
 		const ctx: AuditFinding = {
@@ -487,9 +639,11 @@ export class UsageAuditService {
 					? [
 							norm(
 								'context-size',
+								'context-size',
 								`Keep each member's context under ${formatTokens(C.CONTEXT_TARGET_TOKENS)}: start a fresh session (hand-over note) between unrelated work items instead of letting it compact, and keep long logs and diffs out of messages.`,
 								contextOver,
 								`the context above ${formatTokens(C.CONTEXT_TARGET_TOKENS)} in every model call`,
+								{ key: 'context-over', label: `context above ${formatTokens(C.CONTEXT_TARGET_TOKENS)} per model call` },
 							),
 						]
 					: [],
@@ -528,8 +682,25 @@ export class UsageAuditService {
 		const deliverables = this.deliverables(team, sessions, units, workItems, sinceMs, untilMs, total);
 		const trend = this.trend(team, units, now);
 
-		const all = findings.flatMap((f) => f.proposals);
-		const flagged = new Set<PromptTurn>([...noop, ...acks, ...noReply, ...dups, ...batchable, ...excessTurns]);
+		const all = [...findings.flatMap((f) => f.proposals), ...hubProposals];
+		const flagged = new Set<PromptTurn>([...noop, ...acks, ...noReply, ...dups, ...batchable, ...excessTurns, ...relay.turns]);
+		const measures: Record<string, number> = { 'context-over': Math.round(contextOver), ...relay.measures };
+		for (const f of findings) measures[`finding:${f.id}`] = f.tokens;
+		if (hub) measures[`hub:${hub.session}`] = hub.tokens;
+		const coordination: CoordinationReport = {
+			edges: edges.slice(0, C.MAX_EDGES).map((e) => ({ from: nameOf(e.from === '?' ? undefined : e.from), to: nameOf(e.to), fromSession: e.from, toSession: e.to, messages: e.messages, tokens: e.tokens })),
+			hub: hub ? { name: nameOf(hub.session), ...hub } : null,
+			perDeliverable:
+				deliverables.completedWorkItems > 0
+					? {
+							completedWorkItems: deliverables.completedWorkItems,
+							messages: Math.round((colleague.length / deliverables.completedWorkItems) * 10) / 10,
+							tokens: Math.round(sum(colleague) / deliverables.completedWorkItems),
+						}
+					: null,
+			statusRelay: { messages: relay.turns.length, tokens: sum(relay.turns) },
+		};
+		const adopted = this.deps.adoptions ? await this.deps.adoptions(team.id).catch(() => [] as UsageAuditAdoption[]) : [];
 		const report: UsageAuditReport = {
 			team: { id: team.id, name: team.name },
 			window: { since: new Date(sinceMs).toISOString(), until: new Date(untilMs).toISOString(), days: Math.round(((untilMs - sinceMs) / DAY_MS) * 10) / 10 },
@@ -545,15 +716,20 @@ export class UsageAuditService {
 				teamLead: all.filter((p) => p.route === 'team-norm'),
 				askOwner: all.filter((p) => p.route === 'ask-owner'),
 			},
+			coordination,
+			measures,
+			followUps: [],
 			flaggedMessageTokens: sum([...flagged]),
 			summary: '',
 			notes: [
 				'Tokens are raw: input + cache read + cache write + output, each model call counted once, charged to the prompt that started the turn.',
 				'Findings overlap (an acknowledgement is often also a wake that changed nothing); flaggedMessageTokens counts each turn once.',
 				'Savings are estimates for this window (each proposal says how it was estimated). Merging messages saves the wake, not the work, so batching and hand-off savings count only the first model call of each flagged message.',
-				'Proposals routed to ask-owner touch a pipeline or rule the owner set; the team lead does not change those itself.',
+				'Which stages exist (who writes, reviews, approves or publishes; quality gates) is the owner\'s rule: those proposals are ask-owner. How stages hand off (message vs shared file plus a scheduled check, batching, who is notified, direct hand-off instead of through a hub) is the team lead\'s (update-team-norm), even inside an owner skill, as long as no stage, review or gate is removed or skipped.',
+				'Status relay is a conservative heuristic: short messages that name a shared repo file or use queue / publish / review wording with a commit hash or row number, and report no problem. Its schedule-check savings subtract the cost of the checks.',
 			],
 		};
+		report.followUps = followUpsFor(report, adopted);
 		if (files.length === 0) report.notes.push('No Claude Code transcript is attributed to this team in the window (members on other runtimes are not covered).');
 		if (ambiguous > 0) report.notes.push(`${ambiguous} transcript(s) were attributed to more than one session and were skipped.`);
 		report.summary = renderAuditText(report);
@@ -631,6 +807,270 @@ export class UsageAuditService {
 		const ratio = avg > 0 ? Math.round((last / avg) * 10) / 10 : null;
 		return { last24h: Math.round(last), avgPrev7d: Math.round(avg), ratio, jump: ratio !== null && ratio > C.JUMP_RATIO };
 	}
+
+	/**
+	 * Status relay (see audit-coordination for the heuristic): the relay
+	 * messages, grouped by edge and by file, and the proposals.
+	 *
+	 * Per pair of members, each member asked to act on one file (queue,
+	 * review) gets "check the file on a schedule"; the reports it sends back
+	 * to the requester (whatever file they name) belong to that proposal. It
+	 * saves the wake of every request plus the whole turn of every report
+	 * sent back, minus the scheduled checks (window days x checks per day x
+	 * the actor's average wake). Reports left over (nobody asked) get "stop
+	 * reporting; the file is the record", saving the whole turn of each.
+	 * Fewer than {@link C.STATUS_RELAY_MIN_MESSAGES} messages, or a net
+	 * saving that is not positive, makes no proposal (groups stay listed).
+	 *
+	 * @param colleague - Colleague turns
+	 * @param nameOf - Session → display name
+	 * @param days - Window length in days
+	 * @returns Turns, groups, proposals and measures
+	 */
+	private statusRelay(
+		colleague: PromptTurn[],
+		nameOf: (s: string | undefined) => string,
+		days: number,
+	): {
+		turns: PromptTurn[];
+		byEdge: RelayGroup[];
+		byFile: RelayFileTotals[];
+		proposals: Array<{ id: string; normId: string; action: string; saving: number; basis: string; measureKey: string; measureLabel: string }>;
+		measures: Record<string, number>;
+	} {
+		const relays = new Map<PromptTurn, StatusRelay>();
+		for (const t of colleague) {
+			if (!t.sender) continue;
+			const r = classifyStatusRelay(t.body ?? '');
+			if (r) relays.set(t, r);
+		}
+		const turns = [...relays.keys()];
+		const pairKey = (t: PromptTurn): string => [t.sender ?? '?', t.session].sort().join('~');
+		// A relay that names no file belongs to the file its pair names most.
+		const pairFiles = new Map<string, Map<string, number>>();
+		for (const [t, r] of relays) {
+			if (!r.file) continue;
+			const m = pairFiles.get(pairKey(t)) ?? new Map<string, number>();
+			m.set(r.file, (m.get(r.file) ?? 0) + 1);
+			pairFiles.set(pairKey(t), m);
+		}
+		const dominant = (pair: string): string | undefined => [...(pairFiles.get(pair) ?? new Map<string, number>()).entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+		const fileOf = (t: PromptTurn): string | undefined => relays.get(t)?.file ?? dominant(pairKey(t));
+		const sum = (list: PromptTurn[]): number => list.reduce((x, t) => x + t.tokens, 0);
+		const wake = (list: PromptTurn[]): number => list.reduce((x, t) => x + t.firstCallTokens, 0);
+		const topTopic = (list: PromptTurn[], kind?: RelayKind): RelayTopic => {
+			const counts = new Map<RelayTopic, number>();
+			for (const t of list) {
+				const r = relays.get(t);
+				if (r && (!kind || r.kind === kind)) counts.set(r.topic, (counts.get(r.topic) ?? 0) + 1);
+			}
+			return [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'status';
+		};
+
+		// By edge (directed) and file.
+		const edgeGroups = new Map<string, PromptTurn[]>();
+		for (const t of turns) {
+			const key = `${t.sender}>${t.session}|${fileOf(t) ?? ''}`;
+			edgeGroups.set(key, [...(edgeGroups.get(key) ?? []), t]);
+		}
+		const byEdge: RelayGroup[] = [...edgeGroups.values()]
+			.map((list) => {
+				const t0 = list[0];
+				const file = fileOf(t0);
+				return {
+					from: nameOf(t0.sender),
+					to: nameOf(t0.session),
+					fromSession: t0.sender ?? '?',
+					toSession: t0.session,
+					...(file ? { file } : {}),
+					messages: list.length,
+					tokens: sum(list),
+					requests: list.filter((t) => relays.get(t)?.kind === 'request').length,
+					reports: list.filter((t) => relays.get(t)?.kind === 'report').length,
+					topic: topTopic(list),
+				};
+			})
+			.sort((a, b) => b.tokens - a.tokens);
+		const fileTotals = new Map<string, RelayFileTotals>();
+		for (const t of turns) {
+			const file = fileOf(t) ?? '(no file named)';
+			const f = fileTotals.get(file) ?? { file, messages: 0, tokens: 0 };
+			f.messages += 1;
+			f.tokens += t.tokens;
+			fileTotals.set(file, f);
+		}
+		const byFile = [...fileTotals.values()].sort((a, b) => b.tokens - a.tokens);
+
+		// Proposals, per pair of members: one per member asked to act on one file
+		// (with the reports it sends back, whatever file they name), then one per
+		// member that only reports.
+		const pairs = new Map<string, PromptTurn[]>();
+		for (const t of turns) pairs.set(pairKey(t), [...(pairs.get(pairKey(t)) ?? []), t]);
+		const proposals: Array<{ id: string; normId: string; action: string; saving: number; basis: string; measureKey: string; measureLabel: string }> = [];
+		const measures: Record<string, number> = {};
+		const checksPerDay = (24 * 60) / C.STATUS_RELAY_CHECK_MINUTES;
+		const kindOf = (t: PromptTurn): RelayKind | undefined => relays.get(t)?.kind;
+		const byCount = <T,>(list: T[], key: (x: T) => string): Array<[string, T[]]> => {
+			const m = new Map<string, T[]>();
+			for (const x of list) m.set(key(x), [...(m.get(key(x)) ?? []), x]);
+			return [...m.entries()].sort((x, y) => y[1].length - x[1].length);
+		};
+		for (const [pair, list] of pairs) {
+			const pairNames = [...new Set(list.flatMap((t) => [nameOf(t.sender), nameOf(t.session)]))].sort();
+			const used = new Set<PromptTurn>();
+			const emit = (file: string | undefined, suffix: string, members: PromptTurn[], fields: { topic: RelayTopic; action: string; saving: number; basis: string }): void => {
+				const measureKey = `relay:${pair}|${file ?? ''}${suffix}`;
+				measures[measureKey] = sum(members);
+				if (members.length < C.STATUS_RELAY_MIN_MESSAGES || fields.saving <= 0) return;
+				proposals.push({
+					id: `status-relay:${pairNames.map(slug).join('-')}:${slug(file ?? 'shared')}${suffix}`,
+					normId: `handoff-${slug(file ?? fields.topic)}`,
+					measureKey,
+					measureLabel: `status relay between ${pairNames.join(' and ')} about ${file ?? 'a shared file'}`,
+					action: fields.action,
+					saving: fields.saving,
+					basis: fields.basis,
+				});
+			};
+			for (const [key, asked] of byCount(list.filter((t) => kindOf(t) === 'request'), (t) => `${t.session}|${fileOf(t) ?? ''}`)) {
+				const actor = asked[0].session;
+				const file = key.slice(actor.length + 1) || undefined;
+				const requester = byCount(asked, (t) => t.sender ?? '?')[0][0];
+				const reportsBack = list.filter((t) => !used.has(t) && kindOf(t) === 'report' && t.sender === actor && t.session === requester);
+				for (const t of reportsBack) used.add(t);
+				const fileText = file ?? 'the shared queue file';
+				const [a, r] = [nameOf(actor), nameOf(requester)];
+				const topic = topTopic(asked, 'request');
+				const verb = topic === 'review' ? 'review' : topic === 'queue' ? 'publish' : 'act on';
+				const backFiles = [...new Set(reportsBack.map(fileOf).filter((f): f is string => !!f && f !== file))];
+				const back =
+					reportsBack.length > 0
+						? `, and sends back ${reportsBack.length} '${relayLabel(topTopic(reportsBack, 'report'))}' reports (${formatTokens(sum(reportsBack))}${backFiles.length > 0 ? `, about ${backFiles.join(', ')}` : ''})`
+						: '';
+				const checkCost = days * checksPerDay * (wake(asked) / asked.length);
+				emit(file, '', [...asked, ...reportsBack], {
+					topic,
+					action:
+						`${a} gets ${asked.length} '${relayLabel(topic)}' messages from ${r} about ${fileText} (${formatTokens(sum(asked))})${back}. ` +
+						`Have ${a} check ${fileText} on a schedule (schedule-check every ${C.STATUS_RELAY_CHECK_MINUTES} min) and ${verb} what is listed there; ` +
+						`${r} records each item in ${fileText} and stops messaging per item${reportsBack.length > 0 ? `; ${a} records results in ${[file, ...backFiles].filter(Boolean).join(' / ') || 'the file'} instead of reporting back` : ''}. No stage, review or gate changes.`,
+					saving: wake(asked) + sum(reportsBack) - checkCost,
+					basis: `the wake (first model call) of every request plus the whole turn of every report sent back, minus ${C.STATUS_RELAY_CHECK_MINUTES}-minute checks over the window at ${a}'s average wake`,
+				});
+			}
+			const leftover = list.filter((t) => !used.has(t) && kindOf(t) === 'report');
+			for (const [key, reports] of byCount(leftover, (t) => `${t.sender ?? '?'}|${fileOf(t) ?? ''}`)) {
+				const reporter = reports[0].sender ?? '?';
+				const file = key.slice(reporter.length + 1) || undefined;
+				const fileText = file ?? 'the shared file';
+				const [rp, ls] = [nameOf(reporter), nameOf(reports[0].session)];
+				emit(file, ':reports', reports, {
+					topic: topTopic(reports),
+					action:
+						`${ls} gets ${reports.length} '${relayLabel(topTopic(reports))}' messages from ${rp} about ${fileText} (${formatTokens(sum(reports))}). ` +
+						`${fileText} already records it: ${rp} updates ${fileText} and stops reporting each item; ${ls} reads ${fileText} when it needs the state. No stage, review or gate changes.`,
+					saving: sum(reports),
+					basis: 'the whole turn of every report (the file already holds what it says)',
+				});
+			}
+		}
+		proposals.sort((a, b) => b.saving - a.saving);
+		return { turns, byEdge, byFile, proposals, measures };
+	}
+}
+
+/**
+ * Exact length of a report's window in days.
+ *
+ * @param r - Report
+ * @returns Days (at least a tiny positive number)
+ */
+function windowDays(r: Pick<UsageAuditReport, 'window'>): number {
+	const ms = Date.parse(r.window.until) - Date.parse(r.window.since);
+	return Number.isFinite(ms) && ms > 0 ? ms / DAY_MS : 1;
+}
+
+/**
+ * Compare every adopted proposal's measure with its baseline: daily tokens
+ * now (this report's window) against daily tokens over the window it was
+ * adopted from. Worse is a rise of more than
+ * {@link C.FOLLOW_UP_WORSE_MARGIN}; better a fall of more than
+ * {@link C.FOLLOW_UP_BETTER_MARGIN}. A report with no turns says nothing
+ * (`no-data`).
+ *
+ * @param report - The current audit
+ * @param adoptions - The team's adoptions
+ * @returns Follow-ups, worst first
+ *
+ * @example
+ * ```typescript
+ * followUpsFor(report, [{ measureKey: 'finding:ack-replies', baselineDailyTokens: 1000, ... }]);
+ * // [{ currentDailyTokens: 400, change: -0.6, verdict: 'better', ... }]
+ * ```
+ */
+export function followUpsFor(report: Pick<UsageAuditReport, 'window' | 'measures' | 'totals'>, adoptions: readonly UsageAuditAdoption[]): AuditFollowUp[] {
+	const days = windowDays(report);
+	const since = Date.parse(report.window.since);
+	const order = { worse: 0, 'no-data': 1, unchanged: 2, better: 3 } as const;
+	return adoptions
+		.map((a): AuditFollowUp => {
+			const base = a.baselineDailyTokens;
+			const current = Math.round((report.measures[a.measureKey] ?? 0) / days);
+			const change = base > 0 ? Math.round(((current - base) / base) * 1000) / 1000 : null;
+			let verdict: AuditFollowUp['verdict'];
+			if (report.totals.turns === 0) verdict = 'no-data';
+			else if (change === null) verdict = current > 0 ? 'worse' : 'unchanged';
+			else if (change > C.FOLLOW_UP_WORSE_MARGIN) verdict = 'worse';
+			else if (change < -C.FOLLOW_UP_BETTER_MARGIN) verdict = 'better';
+			else verdict = 'unchanged';
+			return {
+				proposalId: a.proposalId,
+				...(a.normId ? { normId: a.normId } : {}),
+				findingId: a.findingId,
+				measureKey: a.measureKey,
+				metric: a.metric,
+				adoptedAt: a.adoptedAt,
+				baselineDailyTokens: base,
+				currentDailyTokens: current,
+				change,
+				verdict,
+				windowStartsBeforeAdoption: since < Date.parse(a.adoptedAt),
+			};
+		})
+		.sort((x, y) => order[x.verdict] - order[y.verdict]);
+}
+
+/**
+ * The adoption records for a proposal id, or for every proposal written
+ * under a norm id, with their baselines taken from this report.
+ *
+ * @param report - The audit the lead acted on
+ * @param ref - Proposal id or norm id
+ * @param adoptedBy - Who records it
+ * @param adoptedAt - When (ISO)
+ * @returns Records (empty when nothing matches)
+ */
+export function adoptionsFor(
+	report: Pick<UsageAuditReport, 'window' | 'measures' | 'proposals'>,
+	ref: string,
+	adoptedBy: string,
+	adoptedAt: string,
+): UsageAuditAdoption[] {
+	const all = [...report.proposals.teamLead, ...report.proposals.askOwner];
+	const byId = all.filter((p) => p.id === ref);
+	const matches = byId.length > 0 ? byId : all.filter((p) => p.normId === ref);
+	const days = windowDays(report);
+	return matches.map((p) => ({
+		proposalId: p.id,
+		...(p.normId ? { normId: p.normId } : {}),
+		findingId: p.findingId,
+		measureKey: p.measureKey,
+		metric: p.measureLabel,
+		baselineDailyTokens: Math.round((report.measures[p.measureKey] ?? 0) / days),
+		baselineWindow: { since: report.window.since, until: report.window.until, days: Math.round(days * 10) / 10 },
+		adoptedAt,
+		adoptedBy,
+	}));
 }
 
 /**
@@ -663,8 +1103,19 @@ export function renderAuditText(r: UsageAuditReport): string {
 		line('duplicate-deliveries', 'Same message delivered twice'),
 		line('batchable-messages', 'Second message to the same colleague within 30 min, no reply in between'),
 		line('handoff-chains', `Hand-off messages beyond ${C.MESSAGES_PER_HOP} per hop`),
+		line('status-relay', 'Status relayed around a shared file (queue / review / live)'),
 	]) {
 		if (l) out.push(l);
+	}
+	const co = r.coordination;
+	if (co && co.edges.length > 0) {
+		out.push(`Who messages whom: ${co.edges.slice(0, 3).map((e) => `${e.from} → ${e.to} ${e.messages} (${formatTokens(e.tokens)})`).join('; ')}.`);
+	}
+	if (co?.hub) out.push(`Hub: ${co.hub.name} is in ${pct(co.hub.share)} of colleague messages (${co.hub.messages}, ${formatTokens(co.hub.tokens)}).`);
+	const relayFiles = f('status-relay')?.groups?.byFile ?? [];
+	if (relayFiles.length > 0) out.push(`Relay by file: ${relayFiles.slice(0, 3).map((x) => `${x.file} ${x.messages} (${formatTokens(x.tokens)})`).join('; ')}.`);
+	if (co?.perDeliverable) {
+		out.push(`Per completed work item: ${co.perDeliverable.messages} colleague messages, ${formatTokens(co.perDeliverable.tokens)} of their tokens (${co.perDeliverable.completedWorkItems} completed).`);
 	}
 	out.push(`Flagged message turns, each counted once: ${formatTokens(r.flaggedMessageTokens)} (${pct(share(r.flaggedMessageTokens, r.totals.tokens))}).`);
 	const top = r.workItems[0];
@@ -680,13 +1131,23 @@ export function renderAuditText(r: UsageAuditReport): string {
 	if (d.tokensPerClosedTicket !== null) per.push(`${d.closedTickets} closed tickets, ${formatTokens(d.tokensPerClosedTicket)} each`);
 	if (per.length > 0) out.push(`Per deliverable: ${per.join('; ')}.`);
 	if (r.trend.jump) out.push(`Usage jump: last 24h ${formatTokens(r.trend.last24h)} is ${r.trend.ratio}x the 7-day daily average.`);
+	if (r.followUps && r.followUps.length > 0) {
+		out.push('Adopted changes (tokens per day, baseline → now):');
+		for (const u of r.followUps) {
+			const ch = u.change === null ? '' : ` (${u.change > 0 ? '+' : ''}${Math.round(u.change * 100)}%)`;
+			const tag = u.verdict === 'worse' ? 'WORSE: ' : u.verdict === 'no-data' ? 'no data: ' : '';
+			const mixed = u.windowStartsBeforeAdoption ? ' [window includes days before adoption]' : '';
+			const advice = u.verdict === 'worse' ? ` Revert or revise norm ${u.normId ?? u.proposalId}.` : '';
+			out.push(`- ${tag}[${u.proposalId}] ${u.metric}: ${formatTokens(u.baselineDailyTokens)} → ${formatTokens(u.currentDailyTokens)}${ch}${mixed}.${advice}`);
+		}
+	}
 	if (r.proposals.teamLead.length > 0) {
-		out.push('You can change (update-team-norm):');
-		for (const p of r.proposals.teamLead) out.push(`- [${p.normId}] ${p.action} Saves ~${formatTokens(p.estimatedSavingTokens)}.`);
+		out.push('You can change (update-team-norm, then usage-audit --adopt <id>):');
+		for (const p of r.proposals.teamLead) out.push(`- [${p.id} → norm ${p.normId}] ${p.action} Saves ~${formatTokens(p.estimatedSavingTokens)}.`);
 	}
 	if (r.proposals.askOwner.length > 0) {
 		out.push('Ask the owner (ask-owner, owner-set rule):');
-		for (const p of r.proposals.askOwner) out.push(`- ${p.action} ~${formatTokens(p.estimatedSavingTokens)} per hop.${p.ownerSkills ? ` Owner skills: ${p.ownerSkills.join(', ')}.` : ''}`);
+		for (const p of r.proposals.askOwner) out.push(`- [${p.id}] ${p.action} ~${formatTokens(p.estimatedSavingTokens)} per hop.${p.ownerSkills ? ` Owner skills: ${p.ownerSkills.join(', ')}.` : ''}`);
 	}
 	return out.join('\n');
 }

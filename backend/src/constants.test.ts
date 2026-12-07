@@ -8,6 +8,8 @@
  */
 import {
 	MEETING_CONSTANTS,
+	USAGE_AUDIT_CONSTANTS,
+	USAGE_AUDIT_TRIGGER_CONSTANTS,
   HANDOVER_CONSTANTS,
   OPEN_ITEMS_CONSTANTS,
   ORC_WAKE_CONSTANTS,
@@ -715,5 +717,22 @@ describe('MEETING_CONSTANTS', () => {
 		expect(MEETING_CONSTANTS.SOURCE).toBe('cloud-talk');
 		expect(MEETING_CONSTANTS.PACK_MAX_TOKENS).toBeLessThanOrEqual(15_000);
 		expect(MEETING_CONSTANTS.AGENDA_MAX).toBeLessThanOrEqual(15);
+	});
+});
+
+describe('USAGE_AUDIT_TRIGGER_CONSTANTS', () => {
+	it('reminds weekly, checks jumps every few hours with a daily cooldown, and uses the audit\'s jump rule', () => {
+		const C = USAGE_AUDIT_TRIGGER_CONSTANTS;
+		expect(C.WEEKLY_INTERVAL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+		expect(C.JUMP_CHECK_INTERVAL_MS).toBeLessThan(C.JUMP_COOLDOWN_MS);
+		expect(C.JUMP_COOLDOWN_MS).toBe(24 * 60 * 60 * 1000);
+		expect(C.JUMP_RATIO).toBe(USAGE_AUDIT_CONSTANTS.JUMP_RATIO);
+		expect(C.JUMP_MIN_TOKENS).toBeGreaterThan(0);
+		expect(C.MESSAGE_PREFIX).toBe('[USAGE AUDIT]');
+	});
+
+	it('keeps the adoption store private and the hub rule above half', () => {
+		expect(USAGE_AUDIT_CONSTANTS.ADOPTIONS_FILE_MODE).toBe(0o600);
+		expect(USAGE_AUDIT_CONSTANTS.HUB_SHARE).toBe(0.5);
 	});
 });
