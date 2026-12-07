@@ -838,3 +838,25 @@ describe('isFailedPlaceholderText', () => {
     expect(isFailedPlaceholderText('On it')).toBe(false);
   });
 });
+
+describe('isHoldingPlaceholderText', () => {
+  it('matches every phase that still promises a reply, emoji or shortcode', () => {
+    const { isHoldingPlaceholderText } = jest.requireActual('./slack-typing-placeholder.service.js') as typeof import('./slack-typing-placeholder.service.js');
+    const C = jest.requireActual('../../constants.js').SLACK_TYPING_CONSTANTS;
+    expect(isHoldingPlaceholderText(':gear: Ella is working on it…')).toBe(true);
+    expect(isHoldingPlaceholderText('⚙️ Ella is working on it…')).toBe(true);
+    expect(isHoldingPlaceholderText(':crescent_moon: Ella is waking up…')).toBe(true);
+    expect(isHoldingPlaceholderText(C.WAKING_SLOW_TEXT.replace('{name}', 'Ella'))).toBe(true);
+    expect(isHoldingPlaceholderText(C.QUEUED_TEXT.replace('{name}', 'Ella'))).toBe(true);
+    expect(isHoldingPlaceholderText(C.TIMEOUT_TEXT.replace('{name}', 'Ella'))).toBe(true);
+  });
+
+  it('does not match a real reply, the failed notice or the settled note', () => {
+    const { isHoldingPlaceholderText } = jest.requireActual('./slack-typing-placeholder.service.js') as typeof import('./slack-typing-placeholder.service.js');
+    const C = jest.requireActual('../../constants.js').SLACK_TYPING_CONSTANTS;
+    expect(isHoldingPlaceholderText('Here is the link: https://example.com')).toBe(false);
+    expect(isHoldingPlaceholderText('Ella is working on it… and here is what I found so far: nothing')).toBe(false);
+    expect(isHoldingPlaceholderText(C.FAILED_TEXT.replace('{name}', 'Ella'))).toBe(false);
+    expect(isHoldingPlaceholderText(C.SETTLED_TEXT.replace('{name}', 'Ella'))).toBe(false);
+  });
+});
