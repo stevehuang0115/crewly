@@ -2676,7 +2676,7 @@ describe('who in the room is awake', () => {
         }
       });
 
-      it('a remote agent\'s reply or "working on it" placeholder counts as held: no takeover', async () => {
+      it('a remote agent\'s "working on it" placeholder counts as held at the first look: no takeover yet', async () => {
         jest.useFakeTimers();
         try {
           const dispatchMessage = silentDispatcher();
@@ -2687,6 +2687,49 @@ describe('who in the room is awake', () => {
           const calls = dispatchMessage.mock.calls.length;
           await jest.advanceTimersByTimeAsync(SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_TAKEOVER_WATCH_MS + 1000);
           expect(dispatchMessage.mock.calls.length).toBe(calls);
+          mac.stop();
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('a placeholder that never becomes a reply: the backup machine keeps looking, then takes over', async () => {
+        jest.useFakeTimers();
+        try {
+          const dispatchMessage = silentDispatcher();
+          const mac = takeoverService('mac', 'crewly-marketing-ella', [{ ts: '911.4', text: ':gear: Lead is working on it…', isBot: true, authorName: 'Lead' }]);
+          await joinAdhoc(mac, 'crewly-marketing-ella');
+          deferred(dispatchMessage);
+          await mac.routeInbound(inbound({ channelId: 'C-mkt', ts: '911.3', userId: 'UOWNER', room: shared() }));
+          const calls = dispatchMessage.mock.calls.length;
+          const looks = SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_TAKEOVER_PLACEHOLDER_RECHECKS;
+          await jest.advanceTimersByTimeAsync(SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_TAKEOVER_WATCH_MS * looks + 1000);
+          expect(dispatchMessage.mock.calls.length).toBe(calls);
+          expect(pendingOf(mac)).toEqual([expect.objectContaining({ takeover: true, placeholderRechecks: looks })]);
+          await jest.advanceTimersByTimeAsync(SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_TAKEOVER_WATCH_MS);
+          expect(dispatchMessage.mock.calls.length).toBe(calls + 1);
+          mac.stop();
+        } finally {
+          jest.useRealTimers();
+        }
+      });
+
+      it('a placeholder that became a reply before the next look: no takeover', async () => {
+        jest.useFakeTimers();
+        try {
+          const dispatchMessage = silentDispatcher();
+          const thread = [{ ts: '912.4', text: '⏱ Lead is still working on this — the reply will follow.', isBot: true, authorName: 'Lead' }];
+          const mac = takeoverService('mac', 'crewly-marketing-ella', thread);
+          await joinAdhoc(mac, 'crewly-marketing-ella');
+          deferred(dispatchMessage);
+          await mac.routeInbound(inbound({ channelId: 'C-mkt', ts: '912.3', userId: 'UOWNER', room: shared() }));
+          const calls = dispatchMessage.mock.calls.length;
+          await jest.advanceTimersByTimeAsync(SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_TAKEOVER_WATCH_MS + 1000);
+          expect(pendingOf(mac)).toHaveLength(1);
+          thread[0] = { ts: '912.4', text: 'Here is the link.', isBot: true, authorName: 'Lead' };
+          await jest.advanceTimersByTimeAsync(SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_TAKEOVER_WATCH_MS * 8);
+          expect(dispatchMessage.mock.calls.length).toBe(calls);
+          expect(pendingOf(mac)).toHaveLength(0);
           mac.stop();
         } finally {
           jest.useRealTimers();

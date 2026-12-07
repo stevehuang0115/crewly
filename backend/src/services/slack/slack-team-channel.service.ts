@@ -35,7 +35,7 @@ import { getTicketIntakeService } from '../v3/ticket-intake.service.js';
 import { intakeWithin, slackIntakeMessage, ticketOfOutcome, markAndLinkTicket, linkLateTicket, isOwnerChatMessage } from '../v3/ticket-channel-hooks.js';
 import type { Request } from '../../types/v2/request.types.js';
 import { CREWLY_CONSTANTS, RUNTIME_FALLBACK_CONSTANTS } from '../../constants.js';
-import { isInterim, isFailedPlaceholderText } from './slack-typing-placeholder.service.js';
+import { isInterim, isFailedPlaceholderText, isHoldingPlaceholderText } from './slack-typing-placeholder.service.js';
 import { isOwnerAuthored, deliveredSessions, type SlackAutoWorkingService } from './slack-auto-working.service.js';
 import { resolveMemberSessionName } from '../../utils/member-session-name.utils.js';
 import { isTeamLead } from '../../utils/team.utils.js';
@@ -305,6 +305,8 @@ interface UnansweredRoomMessage {
    * "nobody was awake" note (the owner machine may still hold it).
    */
   takeover?: boolean;
+  /** Times a takeover watch found only a "working on it" placeholder and looked again */
+  placeholderRechecks?: number;
   /** The 90 s fallback timer (absent for a rescue that runs at once) */
   timer?: ReturnType<typeof setTimeout>;
   /** The in-thread note when nobody can take it (default: ROOM_UNANSWERED_NOTE) */
@@ -2964,6 +2966,25 @@ export class SlackTeamChannelService {
     this.persistUnanswered();
   }
 
+  /**
+   * Keep a takeover watch going for another ROOM_TAKEOVER_WATCH_MS: the
+   * thread holds only a "working on it" placeholder so far.
+   *
+   * @param key - `slackChannel:threadTs` of the waiting message
+   * @param pending - The watch that just fired
+   * @param rechecks - Looks taken so far, this one included
+   */
+  private rearmTakeover(key: string, pending: UnansweredRoomMessage, rechecks: number): void {
+    const waitMs = SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_TAKEOVER_WATCH_MS;
+    const timer = setTimeout(() => {
+      void this.runUnansweredFallback(key);
+    }, waitMs);
+    timer.unref?.();
+    const armedAt = Date.now();
+    this.unanswered.set(key, { ...pending, placeholderRechecks: rechecks, armedAt, dueAt: armedAt + waitMs, timer });
+    this.persistUnanswered();
+  }
+
   /** Stop waiting on a message: someone has it. */
   private settleUnanswered(key: string): void {
     const pending = this.unanswered.get(key);
@@ -3360,12 +3381,36 @@ export class SlackTeamChannelService {
           : Promise.resolve(null);
       const after = (await readAfter()) ?? (this.deps.slackRepliesAfter ? await readAfter() : null);
       const harnessNotes = [SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_UNANSWERED_NOTE, SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_ROUTE_STALLED_NOTE] as string[];
-      if (after?.some((m) => m.isBot && !harnessNotes.includes(m.text.trim()) && !isFailedPlaceholderText(m.text))) {
+      const agentMessages = (after ?? []).filter((m) => m.isBot && !harnessNotes.includes(m.text.trim()) && !isFailedPlaceholderText(m.text));
+      // A placeholder is a promise, not an answer: a remote agent that put
+      // one up and never replied left the owner waiting for good
+      // (2026-12-05, #normandy). The backup machine keeps looking, and takes
+      // the message over when the placeholder is still all there is.
+      const onlyPlaceholders = agentMessages.length > 0 && agentMessages.every((m) => isHoldingPlaceholderText(m.text));
+      const rechecks = pending.placeholderRechecks ?? 0;
+      if (pending.takeover && onlyPlaceholders && rechecks < SLACK_TEAM_CHANNEL_CONSTANTS.ROOM_TAKEOVER_PLACEHOLDER_RECHECKS) {
+        this.logger.info('Unanswered room message: only a "working on it" placeholder so far — looking again later', {
+          slackChannel: pending.slackChannelId,
+          ts: pending.message.ts,
+          rechecks: rechecks + 1,
+        });
+        this.rearmTakeover(key, pending, rechecks + 1);
+        return;
+      }
+      if (agentMessages.length > 0 && !(pending.takeover && onlyPlaceholders)) {
         this.logger.info('Unanswered room message: an agent has replied or is working on it in Slack — no hand-off', {
           slackChannel: pending.slackChannelId,
           ts: pending.message.ts,
+          seen: agentMessages[agentMessages.length - 1].text.slice(0, 40),
         });
         return;
+      }
+      if (pending.takeover && onlyPlaceholders) {
+        this.logger.warn('Unanswered room message: the placeholder never became a reply — this machine takes over', {
+          slackChannel: pending.slackChannelId,
+          ts: pending.message.ts,
+          rechecks,
+        });
       }
       if (pending.decisionAsker) {
         this.followUpCardAnswer(pending);

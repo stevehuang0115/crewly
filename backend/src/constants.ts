@@ -2818,6 +2818,16 @@ export const SLACK_TEAM_CHANNEL_CONSTANTS = {
 	 */
 	ROOM_TAKEOVER_WATCH_MS: 10 * 60 * 1000,
 	/**
+	 * A takeover watch that finds only a "working on it" placeholder (no
+	 * real reply) looks again this many times, ROOM_TAKEOVER_WATCH_MS apart,
+	 * before this machine takes the message over. The placeholder used to
+	 * count as held for good, so a remote agent that put one up and then
+	 * never answered left the owner without a reply (2026-12-05, #normandy).
+	 * Seven looks in all (70 min): a busy remote agent has answered after
+	 * more than an hour, and a second answer is worse than a late one.
+	 */
+	ROOM_TAKEOVER_PLACEHOLDER_RECHECKS: 6,
+	/**
 	 * Pending unanswered-message watches survive a restart in this file
 	 * (under CREWLY_HOME): a watch armed seconds before a restart would
 	 * otherwise vanish with its timer.

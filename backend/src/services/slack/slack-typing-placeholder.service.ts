@@ -170,6 +170,32 @@ export function isFailedPlaceholderText(text: string): boolean {
   return FAILED_TEXT_PATTERN.test(text.trim());
 }
 
+const HOLDING_TEXT_PATTERNS = [
+  SLACK_TYPING_CONSTANTS.TYPING_TEXT,
+  SLACK_TYPING_CONSTANTS.WAKING_TEXT,
+  SLACK_TYPING_CONSTANTS.WAKING_SLOW_TEXT,
+  SLACK_TYPING_CONSTANTS.QUEUED_TEXT,
+  SLACK_TYPING_CONSTANTS.TIMEOUT_TEXT,
+].map((text) => {
+  // Slack returns the leading emoji as a shortcode (":gear:"), so only the
+  // words after the name are matched.
+  const tail = text.slice(text.indexOf('{name}') + '{name}'.length);
+  return new RegExp('.+' + tail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$');
+});
+
+/**
+ * Whether a Slack message is a typing placeholder that still stands for a
+ * reply to come (waking, queued, working, timed out): the agent holds the
+ * message but has not answered it.
+ *
+ * @param text - Slack message text
+ * @returns True when the text is such a placeholder
+ */
+export function isHoldingPlaceholderText(text: string): boolean {
+  const trimmed = text.trim();
+  return HOLDING_TEXT_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
 export class SlackTypingPlaceholderService {
   private readonly logger: ComponentLogger;
   private readonly pending = new Map<string, { placeholder: TypingPlaceholder; timer: ReturnType<typeof setTimeout>; slowTimer?: ReturnType<typeof setTimeout>; startedAt: number }>();
