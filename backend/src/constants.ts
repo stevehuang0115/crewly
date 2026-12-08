@@ -5181,6 +5181,13 @@ export const INPUT_BLOCKED_RETRY_CONSTANTS = {
 	 */
 	NOTIFY_COOLDOWN_MS: 30 * 60 * 1000,
 	/**
+	 * The same stuck input (same agent, same number of characters in the
+	 * box) is reported again only after this long. It used to come back
+	 * every NOTIFY_COOLDOWN_MS for as long as the box stayed that way
+	 * (2026-12-08: one box, alerts all night).
+	 */
+	STUCK_SAME_RENOTIFY_MS: 24 * 60 * 60 * 1000,
+	/**
 	 * Last step of the unreadable ladder (2026-10-08 Ella): an input box that
 	 * stays unreadable this long while messages are queued for the agent, and
 	 * the agent is not mid-turn, gets the session restarted (stop/start with
