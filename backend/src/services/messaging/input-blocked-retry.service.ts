@@ -113,6 +113,8 @@ export class InputBlockedRetryService {
 	private readonly busyHoldNotified = new Set<string>();
 	/** Agents whose blocked input was already reported via the circuit breaker (until a delivery) */
 	private readonly circuitNotified = new Set<string>();
+	/** Stuck input already reported per agent: how many characters, and when (until a delivery) */
+	private readonly stuckReported = new Map<string, { inputLength: number; at: number }>();
 	/** Last alert sent per agent, for the per-agent cooldown (survives deliveries) */
 	private readonly lastAlert = new Map<string, { at: number; actionable: boolean }>();
 	/** Last unreadable-input restart per agent (survives deliveries, for the cooldown) */
@@ -215,7 +217,16 @@ export class InputBlockedRetryService {
 	 */
 	noteStuckInput(sessionName: string, inputLength: number, forMs: number): void {
 		if (!this.deps) return;
+		// One box, one alert: the watcher reports the same text again each
+		// time a read of the box fails in between.
+		const now = this.now();
+		const prev = this.stuckReported.get(sessionName);
+		if (prev && prev.inputLength === inputLength && now - prev.at < INPUT_BLOCKED_RETRY_CONSTANTS.STUCK_SAME_RENOTIFY_MS) {
+			this.logger.info('Stuck-input alert not sent: the same box was already reported', { sessionName, inputLength, sinceLastMs: now - prev.at });
+			return;
+		}
 		if (!this.claimAlert(sessionName, true)) return;
+		this.stuckReported.set(sessionName, { inputLength, at: now });
 		void this.deps
 			.notify({ sessionName, state: 'stuck', inputLength, refusals: 0, blockedForMs: forMs, message: '' })
 			.catch(() => undefined);
@@ -263,6 +274,7 @@ export class InputBlockedRetryService {
 	noteDelivered(sessionName: string): void {
 		this.busyHoldNotified.delete(sessionName);
 		this.circuitNotified.delete(sessionName);
+		this.stuckReported.delete(sessionName);
 		const ep = this.episodes.get(sessionName);
 		if (!ep) return;
 		if (ep.timer) clearTimeout(ep.timer);
