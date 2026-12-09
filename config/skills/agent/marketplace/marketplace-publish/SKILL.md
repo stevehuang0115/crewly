@@ -75,10 +75,13 @@ bash {{AGENT_SKILLS_PATH}}/marketplace/marketplace-publish/execute.sh '{"action"
 
 ## Skill Directory Requirements
 
-A valid skill directory must contain:
-- `skill.json` — Metadata with id (kebab-case), name, description, version (semver), category, assignableRoles, tags
-- `execute.sh` — Executable bash script (the skill's entry point)
-- `instructions.md` — Usage documentation for the agent
+A skill directory to publish contains:
+- `SKILL.md` — YAML frontmatter with `name`, `description` and `version` (semver), then the instructions. The id is `id:` in the frontmatter, else the folder name (kebab-case). `category`, `assignableRoles` and `tags` are optional.
+- `execute.sh` — the skill's script (the marketplace only takes skills with a script for now).
+
+A skill made with `create-skill` is already in this layout: run `create-skill --check <id>` until it passes, then `validate` here. The legacy layout (`skill.json` + `instructions.md` + `execute.sh`) is still accepted.
+
+Publishing beyond this machine is the owner's decision: ask before `publish-remote`.
 
 ## When to Use
 

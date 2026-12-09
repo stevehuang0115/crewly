@@ -10,6 +10,40 @@ INPUT=$(read_json_input "${1:-}")
 ACTION=$(printf '%s' "$INPUT" | jq -r '.action // "publish"')
 SKILL_PATH=$(printf '%s' "$INPUT" | jq -r '.skillPath // empty')
 
+# One top-level field of a skill's descriptor: SKILL.md frontmatter (current
+# layout) wins over skill.json (legacy). Prints nothing when absent.
+skill_field() {
+  local dir="$1" field="$2" value=""
+  if [ -f "${dir}/SKILL.md" ]; then
+    value=$(awk -v key="$field" '
+      NR == 1 && $0 != "---" { exit }
+      NR > 1 && $0 == "---" { exit }
+      NR > 1 && index($0, key ":") == 1 {
+        v = substr($0, length(key) + 2); gsub(/^[ \t]+|[ \t]+$/, "", v); gsub(/^["\x27]|["\x27]$/, "", v); print v; exit
+      }' "${dir}/SKILL.md")
+  fi
+  if [ -z "$value" ] && [ -f "${dir}/skill.json" ]; then
+    value=$(jq -r --arg f "$field" '.[$f] // empty | if type == "string" then . else empty end' "${dir}/skill.json" 2>/dev/null || true)
+  fi
+  printf '%s' "$value"
+}
+
+# The id of a skill: its descriptor's, else the folder name.
+skill_id() {
+  local id; id=$(skill_field "$1" id)
+  [ -n "$id" ] || id=$(basename "$1")
+  printf '%s' "$id"
+}
+
+# Refuse to package a folder that is not a skill, or has no version.
+require_publishable() {
+  local dir="$1"
+  [ -d "$dir" ] || error_exit "Skill directory not found: ${dir}"
+  [ -f "${dir}/SKILL.md" ] || [ -f "${dir}/skill.json" ] || error_exit "No SKILL.md (or legacy skill.json) found in ${dir}"
+  [ -n "$(skill_field "$dir" name)" ] || error_exit "The skill has no name in its SKILL.md frontmatter (or skill.json)"
+  [ -n "$(skill_field "$dir" version)" ] || error_exit "The skill has no version (x.y.z) in its SKILL.md frontmatter (or skill.json)"
+}
+
 case "$ACTION" in
   validate)
     # Validate a skill directory without packaging
@@ -22,15 +56,33 @@ case "$ACTION" in
     ERRORS=()
     WARNINGS=()
 
-    # Check required files
-    for FILE in skill.json execute.sh instructions.md; do
+    # Check required files, by layout: SKILL.md (current) or skill.json (legacy)
+    if [ -f "${SKILL_PATH}/SKILL.md" ]; then
+      REQUIRED_FILES="execute.sh"
+      for FIELD in name description version; do
+        [ -n "$(skill_field "$SKILL_PATH" "$FIELD")" ] || ERRORS+=("SKILL.md frontmatter missing required field: ${FIELD}")
+      done
+      MD_ID=$(skill_id "$SKILL_PATH")
+      echo "$MD_ID" | grep -qE '^[a-z][a-z0-9]*(-[a-z0-9]+)*$' || ERRORS+=("skill id must be kebab-case: ${MD_ID} (set id: in SKILL.md or rename the folder)")
+      MD_VERSION=$(skill_field "$SKILL_PATH" version)
+      if [ -n "$MD_VERSION" ] && ! echo "$MD_VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+        ERRORS+=("SKILL.md version must be semver (x.y.z): ${MD_VERSION}")
+      fi
+      grep -q 'TODO' "${SKILL_PATH}/SKILL.md" && ERRORS+=("SKILL.md still has TODO placeholders")
+    elif [ -f "${SKILL_PATH}/skill.json" ]; then
+      REQUIRED_FILES="execute.sh instructions.md"
+    else
+      REQUIRED_FILES=""
+      ERRORS+=("No skill descriptor: expected SKILL.md (YAML frontmatter + instructions), or the legacy skill.json")
+    fi
+    for FILE in $REQUIRED_FILES; do
       if [ ! -f "${SKILL_PATH}/${FILE}" ]; then
-        ERRORS+=("Missing required file: ${FILE}")
+        ERRORS+=("Missing required file: ${FILE} (the marketplace only takes skills with a script for now)")
       fi
     done
 
-    # Validate skill.json if it exists
-    if [ -f "${SKILL_PATH}/skill.json" ]; then
+    # Validate skill.json when it is the descriptor (legacy layout)
+    if [ ! -f "${SKILL_PATH}/SKILL.md" ] && [ -f "${SKILL_PATH}/skill.json" ]; then
       MANIFEST=$(cat "${SKILL_PATH}/skill.json")
 
       for FIELD in id name description version category; do
@@ -71,8 +123,8 @@ case "$ACTION" in
     fi
 
     # Build JSON response
-    ERROR_JSON=$(printf '%s\n' "${ERRORS[@]:-}" | jq -R . | jq -s .)
-    WARN_JSON=$(printf '%s\n' "${WARNINGS[@]:-}" | jq -R . | jq -s .)
+    ERROR_JSON=$(printf '%s\n' "${ERRORS[@]:-}" | jq -R . | jq -sc 'map(select(length > 0))')
+    WARN_JSON=$(printf '%s\n' "${WARNINGS[@]:-}" | jq -R . | jq -sc 'map(select(length > 0))')
     VALID="true"
     [ ${#ERRORS[@]} -gt 0 ] && VALID="false"
 
@@ -83,18 +135,10 @@ case "$ACTION" in
     # Package skill and submit to local marketplace
     require_param "skillPath" "$SKILL_PATH"
 
-    if [ ! -d "$SKILL_PATH" ]; then
-      error_exit "Skill directory not found: ${SKILL_PATH}"
-    fi
-
-    if [ ! -f "${SKILL_PATH}/skill.json" ]; then
-      error_exit "No skill.json found in ${SKILL_PATH}"
-    fi
-
-    MANIFEST=$(cat "${SKILL_PATH}/skill.json")
-    SKILL_ID=$(echo "$MANIFEST" | jq -r '.id')
-    SKILL_VERSION=$(echo "$MANIFEST" | jq -r '.version')
-    SKILL_NAME=$(echo "$MANIFEST" | jq -r '.name')
+    require_publishable "$SKILL_PATH"
+    SKILL_ID=$(skill_id "$SKILL_PATH")
+    SKILL_VERSION=$(skill_field "$SKILL_PATH" version)
+    SKILL_NAME=$(skill_field "$SKILL_PATH" name)
 
     # Create temp directory for archive
     TMP_DIR=$(mktemp -d)
@@ -124,18 +168,10 @@ case "$ACTION" in
     # an admin token from a user skill would leak it to every machine.
     require_param "skillPath" "$SKILL_PATH"
 
-    if [ ! -d "$SKILL_PATH" ]; then
-      error_exit "Skill directory not found: ${SKILL_PATH}"
-    fi
-
-    if [ ! -f "${SKILL_PATH}/skill.json" ]; then
-      error_exit "No skill.json found in ${SKILL_PATH}"
-    fi
-
-    MANIFEST=$(cat "${SKILL_PATH}/skill.json")
-    SKILL_ID=$(echo "$MANIFEST" | jq -r '.id')
-    SKILL_VERSION=$(echo "$MANIFEST" | jq -r '.version')
-    SKILL_NAME=$(echo "$MANIFEST" | jq -r '.name')
+    require_publishable "$SKILL_PATH"
+    SKILL_ID=$(skill_id "$SKILL_PATH")
+    SKILL_VERSION=$(skill_field "$SKILL_PATH" version)
+    SKILL_NAME=$(skill_field "$SKILL_PATH" name)
 
     # 1. Local review queue (unchanged) — package + submit to the local backend.
     TMP_DIR=$(mktemp -d)
