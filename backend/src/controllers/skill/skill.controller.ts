@@ -12,6 +12,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { getSkillService } from '../../services/skill/skill.service.js';
 import { getSkillExecutorService } from '../../services/skill/skill-executor.service.js';
+import { SkillCatalogService } from '../../services/skill/skill-catalog.service.js';
 import type {
   CreateSkillInput,
   UpdateSkillInput,
@@ -25,6 +26,19 @@ import { getCallerIdentity, isVerifiedAgent } from '../../middleware/caller-iden
 import { LoggerService } from '../../services/core/logger.service.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('SkillController');
+
+/**
+ * Rewrite the agents' skill catalog after a skill was created, changed,
+ * removed or switched on / off, so agents see the change without a restart.
+ * Best effort: the skill change itself already succeeded.
+ */
+async function refreshAgentCatalog(): Promise<void> {
+  try {
+    await SkillCatalogService.getInstance().generateAgentCatalog();
+  } catch {
+    // The next start regenerates it.
+  }
+}
 
 /**
  * The caller of a skill run, from the request's credentials (#1024): a
@@ -381,6 +395,7 @@ router.post('/', async (req: Request, res: Response, next: NextFunction) => {
 
     const skillService = getSkillService();
     const skill = await skillService.createSkill(input);
+    await refreshAgentCatalog();
 
     res.status(201).json({
       success: true,
@@ -420,6 +435,7 @@ router.put('/:id', async (req: Request, res: Response, next: NextFunction) => {
 
     const skillService = getSkillService();
     const skill = await skillService.updateSkill(req.params.id, input);
+    await refreshAgentCatalog();
 
     res.json({
       success: true,
@@ -450,6 +466,7 @@ router.delete('/:id', async (req: Request, res: Response, next: NextFunction) =>
   try {
     const skillService = getSkillService();
     await skillService.deleteSkill(req.params.id);
+    await refreshAgentCatalog();
 
     res.json({
       success: true,
@@ -512,6 +529,7 @@ router.put('/:id/enable', async (req: Request, res: Response, next: NextFunction
   try {
     const skillService = getSkillService();
     const skill = await skillService.setSkillEnabled(req.params.id, true);
+    await refreshAgentCatalog();
 
     res.json({
       success: true,
@@ -530,6 +548,7 @@ router.put('/:id/disable', async (req: Request, res: Response, next: NextFunctio
   try {
     const skillService = getSkillService();
     const skill = await skillService.setSkillEnabled(req.params.id, false);
+    await refreshAgentCatalog();
 
     res.json({
       success: true,
