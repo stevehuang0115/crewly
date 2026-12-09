@@ -7,6 +7,7 @@
  * @module controllers/marketplace/marketplace.controller.test
  */
 
+import { setCallerIdentity, type CallerIdentity } from '../../middleware/caller-identity.middleware.js';
 import {
   handleListItems,
   handleListInstalled,
@@ -75,6 +76,18 @@ jest.mock('../../services/skill/skill-tier.service.js', () => ({
     }),
   },
 }));
+
+/** A request from the owner (dashboard session / owner token). */
+function owner(req: Record<string, unknown>): any {
+  setCallerIdentity(req, { kind: 'owner', via: 'api-token' } as CallerIdentity);
+  return req;
+}
+
+/** A request from an agent proven by its badge. */
+function agent(req: Record<string, unknown>): any {
+  setCallerIdentity(req, { kind: 'agent', via: 'agent-badge', session: 'dev-1' } as CallerIdentity);
+  return req;
+}
 
 describe('MarketplaceController', () => {
   let mockRes: { json: jest.Mock; status: jest.Mock };
@@ -402,7 +415,7 @@ describe('MarketplaceController', () => {
       mockInstallItem.mockResolvedValue(result);
 
       await handleInstall(
-        { params: { id: 'skill-deploy' } } as any,
+        owner({ params: { id: 'skill-deploy' } }),
         mockRes as any,
         next,
       );
@@ -416,7 +429,7 @@ describe('MarketplaceController', () => {
       mockGetItem.mockResolvedValue(null);
 
       await handleInstall(
-        { params: { id: 'nonexistent' } } as any,
+        owner({ params: { id: 'nonexistent' } }),
         mockRes as any,
         next,
       );
@@ -435,7 +448,7 @@ describe('MarketplaceController', () => {
       mockInstallItem.mockRejectedValue(new Error('Disk full'));
 
       await handleInstall(
-        { params: { id: 'skill-deploy' } } as any,
+        owner({ params: { id: 'skill-deploy' } }),
         mockRes as any,
         next,
       );
@@ -451,7 +464,7 @@ describe('MarketplaceController', () => {
       mockGetItem.mockRejectedValue(new Error('Registry offline'));
 
       await handleInstall(
-        { params: { id: 'skill-deploy' } } as any,
+        owner({ params: { id: 'skill-deploy' } }),
         mockRes as any,
         next,
       );
@@ -466,7 +479,7 @@ describe('MarketplaceController', () => {
       mockGetTier.mockReturnValue('free');
 
       await handleInstall(
-        { params: { id: 'pro-skill' } } as any,
+        owner({ params: { id: 'pro-skill' } }),
         mockRes as any,
         next,
       );
@@ -488,7 +501,7 @@ describe('MarketplaceController', () => {
       mockInstallItem.mockResolvedValue(result);
 
       await handleInstall(
-        { params: { id: 'pro-skill' } } as any,
+        owner({ params: { id: 'pro-skill' } }),
         mockRes as any,
         next,
       );
@@ -505,7 +518,7 @@ describe('MarketplaceController', () => {
       mockInstallItem.mockResolvedValue(result);
 
       await handleInstall(
-        { params: { id: 'free-skill' } } as any,
+        owner({ params: { id: 'free-skill' } }),
         mockRes as any,
         next,
       );
@@ -522,7 +535,7 @@ describe('MarketplaceController', () => {
       mockUninstallItem.mockResolvedValue(result);
 
       await handleUninstall(
-        { params: { id: 'skill-deploy' } } as any,
+        owner({ params: { id: 'skill-deploy' } }),
         mockRes as any,
         next,
       );
@@ -535,7 +548,7 @@ describe('MarketplaceController', () => {
       mockUninstallItem.mockRejectedValue(new Error('Permission denied'));
 
       await handleUninstall(
-        { params: { id: 'skill-deploy' } } as any,
+        owner({ params: { id: 'skill-deploy' } }),
         mockRes as any,
         next,
       );
@@ -558,7 +571,7 @@ describe('MarketplaceController', () => {
       mockUpdateItem.mockResolvedValue(result);
 
       await handleUpdate(
-        { params: { id: 'skill-deploy' } } as any,
+        owner({ params: { id: 'skill-deploy' } }),
         mockRes as any,
         next,
       );
@@ -572,7 +585,7 @@ describe('MarketplaceController', () => {
       mockGetItem.mockResolvedValue(null);
 
       await handleUpdate(
-        { params: { id: 'nonexistent' } } as any,
+        owner({ params: { id: 'nonexistent' } }),
         mockRes as any,
         next,
       );
@@ -591,7 +604,7 @@ describe('MarketplaceController', () => {
       mockUpdateItem.mockRejectedValue(new Error('Download failed'));
 
       await handleUpdate(
-        { params: { id: 'skill-deploy' } } as any,
+        owner({ params: { id: 'skill-deploy' } }),
         mockRes as any,
         next,
       );
@@ -607,7 +620,7 @@ describe('MarketplaceController', () => {
       mockGetItem.mockRejectedValue(new Error('Registry offline'));
 
       await handleUpdate(
-        { params: { id: 'skill-deploy' } } as any,
+        owner({ params: { id: 'skill-deploy' } }),
         mockRes as any,
         next,
       );
@@ -622,7 +635,7 @@ describe('MarketplaceController', () => {
       mockGetTier.mockReturnValue('free');
 
       await handleUpdate(
-        { params: { id: 'pro-skill' } } as any,
+        owner({ params: { id: 'pro-skill' } }),
         mockRes as any,
         next,
       );
@@ -640,7 +653,7 @@ describe('MarketplaceController', () => {
       mockUpdateItem.mockResolvedValue(result);
 
       await handleUpdate(
-        { params: { id: 'pro-skill' } } as any,
+        owner({ params: { id: 'pro-skill' } }),
         mockRes as any,
         next,
       );
@@ -801,7 +814,7 @@ describe('MarketplaceController', () => {
       mockReviewSubmission.mockResolvedValue(result);
 
       await handleReviewSubmission(
-        { params: { id: 'sub-1' }, body: { action: 'approve' } } as any,
+        owner({ params: { id: 'sub-1' }, body: { action: 'approve' } }),
         mockRes as any,
         next,
       );
@@ -815,7 +828,7 @@ describe('MarketplaceController', () => {
       mockReviewSubmission.mockResolvedValue(result);
 
       await handleReviewSubmission(
-        { params: { id: 'sub-1' }, body: { action: 'reject', notes: 'Needs work' } } as any,
+        owner({ params: { id: 'sub-1' }, body: { action: 'reject', notes: 'Needs work' } }),
         mockRes as any,
         next,
       );
@@ -825,7 +838,7 @@ describe('MarketplaceController', () => {
 
     it('should return 400 for invalid action', async () => {
       await handleReviewSubmission(
-        { params: { id: 'sub-1' }, body: { action: 'invalid' } } as any,
+        owner({ params: { id: 'sub-1' }, body: { action: 'invalid' } }),
         mockRes as any,
         next,
       );
@@ -841,7 +854,7 @@ describe('MarketplaceController', () => {
       mockReviewSubmission.mockResolvedValue({ success: false, message: 'Submission not found: x' });
 
       await handleReviewSubmission(
-        { params: { id: 'x' }, body: { action: 'approve' } } as any,
+        owner({ params: { id: 'x' }, body: { action: 'approve' } }),
         mockRes as any,
         next,
       );
@@ -890,6 +903,45 @@ describe('MarketplaceController', () => {
       );
 
       expect(mockRes.status).toHaveBeenCalledWith(400);
+    });
+  });
+  // ========================= trust gate =========================
+
+  describe('trust gate', () => {
+    const official = { id: 'skill-official', name: 'Official', author: 'Crewly Team', registrySource: 'public' };
+    const thirdParty = { id: 'skill-other', name: 'Other', author: 'someone', registrySource: 'public' };
+    const local = { id: 'skill-local', name: 'Local', author: 'Crewly Team', registrySource: 'local' };
+
+    it('lets an agent install or update an official item', async () => {
+      mockGetItem.mockResolvedValue(official);
+      mockInstallItem.mockResolvedValue({ success: true, message: 'ok' });
+      await handleInstall(agent({ params: { id: official.id } }), mockRes as any, next);
+      expect(mockInstallItem).toHaveBeenCalledWith(official);
+    });
+
+    it.each([['a third-party author', thirdParty], ['a locally published item', local]])('refuses an agent installing %s and points it at install-skill', async (_n, item) => {
+      mockGetItem.mockResolvedValue(item);
+      await handleInstall(agent({ params: { id: item.id } }), mockRes as any, next);
+      expect(mockInstallItem).not.toHaveBeenCalled();
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, code: 'owner_approval_required', error: expect.stringContaining(`install-skill --id ${item.id} --approved-by-owner`) }));
+    });
+
+    it('refuses an agent updating a third-party item, and lets the owner install it', async () => {
+      mockGetItem.mockResolvedValue(thirdParty);
+      await handleUpdate(agent({ params: { id: thirdParty.id } }), mockRes as any, next);
+      expect(mockRes.status).toHaveBeenCalledWith(403);
+      mockInstallItem.mockResolvedValue({ success: true, message: 'ok' });
+      await handleInstall(owner({ params: { id: thirdParty.id } }), mockRes as any, next);
+      expect(mockInstallItem).toHaveBeenCalledWith(thirdParty);
+    });
+
+    it('refuses an agent uninstalling an item or reviewing a submission', async () => {
+      await handleUninstall(agent({ params: { id: 'skill-x' } }), mockRes as any, next);
+      await handleReviewSubmission(agent({ params: { id: 'sub-1' }, body: { action: 'approve' } }), mockRes as any, next);
+      expect(mockRes.status).toHaveBeenCalledTimes(2);
+      expect(mockRes.status).toHaveBeenLastCalledWith(403);
+      expect(mockRes.json).toHaveBeenLastCalledWith({ success: false, error: 'Only the owner can review a marketplace submission.' });
     });
   });
 });
