@@ -13,6 +13,7 @@ import { createSkillSetupController, type SkillSetupControllerDeps } from './ski
  * Routes:
  * - GET  /find?query=…&limit=…  — find skills for a need (find-skill)
  * - POST /install               — install + set up in the background (install-skill)
+ * - POST /install-github        — install a skill folder from any GitHub repo (install-skill --repo)
  * - GET  /jobs/:jobId           — install job progress
  * - GET  /status/:id            — installed / set-up state of one skill (checks only)
  * - GET  /catalog               — every marketplace skill with this machine's state
@@ -26,6 +27,7 @@ export function createSkillSetupRouter(deps: SkillSetupControllerDeps = {}): Rou
 	const controller = createSkillSetupController(deps);
 	router.get('/find', controller.find);
 	router.post('/install', controller.install);
+	router.post('/install-github', controller.installGithub);
 	router.get('/jobs/:jobId', controller.getJob);
 	router.get('/status/:id', controller.status);
 	router.get('/catalog', controller.catalog);
