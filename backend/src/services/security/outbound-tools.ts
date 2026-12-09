@@ -262,6 +262,7 @@ export const NOT_OUTBOUND: Readonly<Record<string, string>> = {
   'send-file': 'a file to another agent of the same account, through a temporary relay',
   'share-file': 'a private download link for the owner',
   'create-task': 'a Crewly work item',
+  'create-skill': 'a skill folder on this machine (~/.crewly/skills); sharing it is marketplace-publish',
   'create-mission': 'a Crewly mission',
   'create-request': 'a Crewly request',
   'update-sop': 'the team\'s own SOP pages',

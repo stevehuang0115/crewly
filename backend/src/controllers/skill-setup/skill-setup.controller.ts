@@ -21,6 +21,7 @@ import {
 import { uninstallItem } from '../../services/marketplace/marketplace-installer.service.js';
 import { getGithubSkillInstallerService, type GithubSkillInstallerService } from '../../services/skill-setup/github-skill-installer.service.js';
 import type { MarketplaceOperationResult } from '../../types/marketplace.types.js';
+import { getSkillAuthoringService, SkillAuthoringError, type SkillAuthoringService } from '../../services/skill-setup/skill-authoring.service.js';
 
 /** HTTP status for each install error code. */
 const ERROR_STATUS: Record<SkillInstallError['code'], number> = {
@@ -37,6 +38,8 @@ export interface SkillSetupController {
 	find(req: Request, res: Response): Promise<void>;
 	install(req: Request, res: Response): Promise<void>;
 	installGithub(req: Request, res: Response): Promise<void>;
+	create(req: Request, res: Response): Promise<void>;
+	check(req: Request, res: Response): Promise<void>;
 	getJob(req: Request, res: Response): Promise<void>;
 	status(req: Request, res: Response): Promise<void>;
 	catalog(req: Request, res: Response): Promise<void>;
@@ -50,6 +53,7 @@ export interface SkillSetupControllerDeps {
 	/** Remove a marketplace-installed skill (default: the marketplace installer) */
 	uninstall?: (id: string) => Promise<MarketplaceOperationResult>;
 	github?: () => Pick<GithubSkillInstallerService, 'install'>;
+	authoring?: () => Pick<SkillAuthoringService, 'create' | 'check'>;
 }
 
 /**
@@ -114,6 +118,23 @@ function sendError(res: Response, error: unknown): void {
 	res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Internal error' });
 }
 
+/** HTTP status for each authoring error code. */
+const AUTHORING_STATUS: Record<SkillAuthoringError['code'], number> = { invalid: 400, exists: 409, overlap: 409, not_found: 404 };
+
+/**
+ * Send an authoring error.
+ *
+ * @param res - Response
+ * @param error - Thrown value
+ */
+function sendAuthoringError(res: Response, error: unknown): void {
+	if (error instanceof SkillAuthoringError) {
+		res.status(AUTHORING_STATUS[error.code]).json({ success: false, error: error.message, code: error.code, ...error.details });
+		return;
+	}
+	res.status(500).json({ success: false, error: error instanceof Error ? error.message : 'Internal error' });
+}
+
 /**
  * Build the controller.
  *
@@ -125,6 +146,7 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 	const jobs = deps.jobs ?? getSkillInstallJobService;
 	const removeSkill = deps.uninstall ?? uninstallItem;
 	const github = deps.github ?? getGithubSkillInstallerService;
+	const authoring = deps.authoring ?? getSkillAuthoringService;
 	return {
 		/** GET /find?query=…&limit=… — ranked candidates for a need */
 		async find(req, res) {
@@ -140,6 +162,61 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 				res.json({ success: true, data: { query, candidates, registryAvailable, next: findGuidance(candidates) } });
 			} catch (error) {
 				sendError(res, error);
+			}
+		},
+
+		/**
+		 * POST /create { name, description, id?, category?, tags?, triggers?,
+		 * withScript?, newBecause? } — scaffold a skill on this machine, unless
+		 * an existing skill already covers it (409 `overlap` lists them).
+		 */
+		async create(req, res) {
+			const b = (req.body ?? {}) as Record<string, unknown>;
+			const strings = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : undefined);
+			try {
+				const r = await authoring().create({
+					name: typeof b.name === 'string' ? b.name : '',
+					description: typeof b.description === 'string' ? b.description : '',
+					id: typeof b.id === 'string' ? b.id : undefined,
+					category: typeof b.category === 'string' ? b.category : undefined,
+					tags: strings(b.tags),
+					triggers: strings(b.triggers),
+					withScript: b.withScript === true,
+					newBecause: typeof b.newBecause === 'string' ? b.newBecause : undefined,
+					author: readAgentSessionHeader(req) ?? (isOwnerDashboardRequest(req) ? 'owner' : undefined),
+				});
+				res.status(201).json({
+					success: true,
+					data: {
+						...r,
+						next: `Scaffolded ${r.skillDir}. Replace every TODO in ${r.files.join(', ')} with the real steps${r.files.includes('execute.sh') ? ' and tests' : ''}, then run create-skill --check ${r.skillId}. It is already listed for agents on this machine.`,
+					},
+				});
+			} catch (error) {
+				sendAuthoringError(res, error);
+			}
+		},
+
+		/** POST /check { id } — lint, test and scan a skill made on this machine */
+		async check(req, res) {
+			const id = typeof (req.body as { id?: unknown } | undefined)?.id === 'string' ? ((req.body as { id: string }).id).trim() : '';
+			if (!id) {
+				res.status(400).json({ success: false, error: 'id is required' });
+				return;
+			}
+			try {
+				const r = await authoring().check(id);
+				res.json({
+					success: true,
+					data: {
+						...r,
+						next: r.ok
+							? `${r.skillId} passes${r.warnings.length ? ' with warnings (read them)' : ''}. To share it beyond this machine, ask the owner, then publish it with marketplace-publish.`
+							: `Fix the errors in ${r.skillDir}, then run create-skill --check ${r.skillId} again. Do not publish it until it passes.`,
+					},
+				});
+			} catch (error) {
+				sendAuthoringError(res, error);
 			}
 		},
 
@@ -162,9 +239,11 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 					data: {
 						state: 'installed',
 						...r,
-						next: r.hasScript
-							? `${r.skillId} is installed at ${r.installPath} (commit ${r.commit.slice(0, 12)}). Read its SKILL.md before the first run: bash ${r.installPath}/execute.sh`
-							: `${r.skillId} is installed at ${r.installPath} (commit ${r.commit.slice(0, 12)}). It has no execute.sh: read ${r.installPath}/SKILL.md and follow it. Read any script it ships before you run it.`,
+						next:
+							(r.hasScript
+								? `${r.skillId} is installed at ${r.installPath} (commit ${r.commit.slice(0, 12)}). Read its SKILL.md before the first run: bash ${r.installPath}/execute.sh`
+								: `${r.skillId} is installed at ${r.installPath} (commit ${r.commit.slice(0, 12)}). It has no execute.sh: read ${r.installPath}/SKILL.md and follow it. Read any script it ships before you run it.`) +
+							(r.warnings?.length ? ` The scan flagged ${r.warnings.length} line(s) (see "warnings"): read them and tell the owner before using the skill.` : ''),
 					},
 				});
 			} catch (error) {
