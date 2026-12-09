@@ -14,6 +14,8 @@ import { createSkillSetupController, type SkillSetupControllerDeps } from './ski
  * - GET  /find?query=…&limit=…  — find skills for a need (find-skill)
  * - POST /install               — install + set up in the background (install-skill)
  * - POST /install-github        — install a skill folder from any GitHub repo (install-skill --repo)
+ * - POST /create                — scaffold a skill on this machine, refused when one already covers it (create-skill)
+ * - POST /check                 — lint, test and scan a skill made on this machine (create-skill --check)
  * - GET  /jobs/:jobId           — install job progress
  * - GET  /status/:id            — installed / set-up state of one skill (checks only)
  * - GET  /catalog               — every marketplace skill with this machine's state
@@ -28,6 +30,8 @@ export function createSkillSetupRouter(deps: SkillSetupControllerDeps = {}): Rou
 	router.get('/find', controller.find);
 	router.post('/install', controller.install);
 	router.post('/install-github', controller.installGithub);
+	router.post('/create', controller.create);
+	router.post('/check', controller.check);
 	router.get('/jobs/:jobId', controller.getJob);
 	router.get('/status/:id', controller.status);
 	router.get('/catalog', controller.catalog);

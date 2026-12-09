@@ -14,6 +14,8 @@ describe('createSkillSetupRouter', () => {
 			{ path: '/find', methods: ['get'] },
 			{ path: '/install', methods: ['post'] },
 			{ path: '/install-github', methods: ['post'] },
+			{ path: '/create', methods: ['post'] },
+			{ path: '/check', methods: ['post'] },
 			{ path: '/jobs/:jobId', methods: ['get'] },
 			{ path: '/status/:id', methods: ['get'] },
 			{ path: '/catalog', methods: ['get'] },

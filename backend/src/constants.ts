@@ -7902,6 +7902,26 @@ export const SKILL_SETUP_CONSTANTS = {
 	OFFICIAL_AUTHORS: ['Crewly Team', 'crewly', 'Crewly'],
 	/** How far back an owner "yes" counts for `--approved-by-owner` (ms) */
 	OWNER_APPROVAL_LOOKBACK_MS: 2 * 60 * 60 * 1000,
+	/** Agents writing their own skills (`create-skill`) */
+	AUTHORING: {
+		/** Longest skill id */
+		MAX_ID_LENGTH: 64,
+		/** An existing skill covering at least this share (0–1, see `overlapScore`) of a new skill is an overlap */
+		OVERLAP_MIN_SCORE: 0.6,
+		/** Most overlapping skills listed */
+		OVERLAP_MAX_LISTED: 4,
+		/** Version a new skill starts at */
+		INITIAL_VERSION: '0.1.0',
+		/** Category when none is given */
+		DEFAULT_CATEGORY: 'custom',
+		/** File recording who created the skill and why it is not part of an existing one */
+		RECORD_FILE: '.crewly-authoring.json',
+		/** Time limit of `bash -n` and of the skill's own execute.test.sh (ms) */
+		SYNTAX_TIMEOUT_MS: 10_000,
+		TEST_TIMEOUT_MS: 60_000,
+		/** Tail of the test output kept in the check result (chars) */
+		TEST_OUTPUT_TAIL: 1500,
+	},
 	/** Installing a skill from any GitHub repo (`install-skill --repo owner/name/path@ref`) */
 	GITHUB: {
 		API_BASE: 'https://api.github.com',

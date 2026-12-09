@@ -8,6 +8,7 @@ import type { SkillCandidate, SkillDiscoveryService } from '../../services/skill
 import { SkillInstallError, type SkillInstallJobService, type StartInstallInput } from '../../services/skill-setup/skill-install-job.service.js';
 import { findGuidance } from './skill-setup.controller.js';
 import { createSkillSetupRouter } from './skill-setup.routes.js';
+import { SkillAuthoringError } from '../../services/skill-setup/skill-authoring.service.js';
 import { ownerUnlessAgentForTests } from '../../middleware/caller-identity.testing.js';
 
 jest.mock('../../services/core/logger.service.js', () => ({
@@ -36,7 +37,7 @@ const candidate: SkillCandidate = {
  * @param startInstall - Fake job start
  * @returns Express app
  */
-function app(startInstall: (input: StartInstallInput) => Promise<unknown>, githubInstall: jest.Mock = jest.fn()) {
+function app(startInstall: (input: StartInstallInput) => Promise<unknown>, githubInstall: jest.Mock = jest.fn(), authoring: { create?: jest.Mock; check?: jest.Mock } = {}) {
 	const discovery = {
 		find: jest.fn(async () => ({ candidates: [candidate], registryAvailable: true })),
 		resolve: jest.fn(async (id: string) => (id === 'transcribe-audio' ? { ...candidate } : null)),
@@ -53,7 +54,7 @@ function app(startInstall: (input: StartInstallInput) => Promise<unknown>, githu
 	const a = express();
 	a.use(ownerUnlessAgentForTests);
 	a.use(express.json());
-	a.use('/api/skill-setup', createSkillSetupRouter({ discovery: () => discovery, jobs: () => jobs, github: () => ({ install: githubInstall }) }));
+	a.use('/api/skill-setup', createSkillSetupRouter({ discovery: () => discovery, jobs: () => jobs, github: () => ({ install: githubInstall }), authoring: () => ({ create: authoring.create ?? jest.fn(), check: authoring.check ?? jest.fn() }) }));
 	return { app: a, jobs };
 }
 
@@ -240,5 +241,36 @@ describe('POST /api/skill-setup/install-github', () => {
 		const res = await request(app(jest.fn(), install).app).post('/api/skill-setup/install-github').set('X-Agent-Session', 'dev-1').send({ source: 'acme/skills/skills/pdf' });
 		expect(res.status).toBe(403);
 		expect(res.body).toEqual(expect.objectContaining({ success: false, code: 'owner_approval_required' }));
+	});
+});
+
+describe('POST /api/skill-setup/create and /check', () => {
+	it('passes the fields and the calling agent as the author, and answers 201', async () => {
+		const create = jest.fn(async () => ({ skillId: 'weekly-report', skillDir: '/h/weekly-report', files: ['SKILL.md'], overlapped: [] }));
+		const res = await request(app(jest.fn(), jest.fn(), { create }).app)
+			.post('/api/skill-setup/create')
+			.set('X-Agent-Session', 'ce-lead')
+			.send({ name: 'Weekly Report', description: 'd', tags: ['a', 1], withScript: 'yes', newBecause: 'why' });
+		expect(res.status).toBe(201);
+		expect(create).toHaveBeenCalledWith({ name: 'Weekly Report', description: 'd', id: undefined, category: undefined, tags: ['a'], triggers: undefined, withScript: false, newBecause: 'why', author: 'ce-lead' });
+		expect(res.body.data.next).toContain('create-skill --check weekly-report');
+	});
+
+	it('answers 409 with the overlapping skills when one already covers it', async () => {
+		const create = jest.fn(async () => {
+			throw new SkillAuthoringError('overlap', 'Existing skills already cover this', { overlaps: [{ id: 'pdf-tools' }] });
+		});
+		const res = await request(app(jest.fn(), jest.fn(), { create }).app).post('/api/skill-setup/create').send({ name: 'PDF', description: 'd' });
+		expect(res.status).toBe(409);
+		expect(res.body).toEqual({ success: false, error: 'Existing skills already cover this', code: 'overlap', overlaps: [{ id: 'pdf-tools' }] });
+	});
+
+	it('checks a skill and says what to do next', async () => {
+		const check = jest.fn(async () => ({ skillId: 'x', skillDir: '/h/x', ok: false, errors: ['e'], warnings: [], tests: 'none', findings: [] }));
+		const a = app(jest.fn(), jest.fn(), { check }).app;
+		expect((await request(a).post('/api/skill-setup/check').send({})).status).toBe(400);
+		const res = await request(a).post('/api/skill-setup/check').send({ id: 'x' });
+		expect(res.status).toBe(200);
+		expect(res.body.data).toEqual(expect.objectContaining({ ok: false, next: expect.stringContaining('Fix the errors') }));
 	});
 });

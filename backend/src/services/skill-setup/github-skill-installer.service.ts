@@ -37,6 +37,7 @@ import { LoggerService } from '../core/logger.service.js';
 import { registerExternalSkill, resolveInstallFile } from '../marketplace/marketplace-installer.service.js';
 import { getInstallPath } from '../marketplace/marketplace.service.js';
 import { isOwnerSourceApproval, SkillInstallError } from './skill-install-job.service.js';
+import { formatFindings, scanSkillDir } from './skill-scan.js';
 
 const G = SKILL_SETUP_CONSTANTS.GITHUB;
 
@@ -74,6 +75,8 @@ export interface GithubInstallResult {
 	skipped: string[];
 	/** False when the skill has no execute.sh: its SKILL.md is the instructions */
 	hasScript: boolean;
+	/** Lines of the static scan (credentials, risky commands) to read before the first use; not a safety verdict */
+	warnings: string[];
 }
 
 /** Request of an install. */
@@ -246,6 +249,7 @@ export class GithubSkillInstallerService {
 				files: files.map((f) => f.rel),
 				skipped,
 				hasScript: files.some((f) => f.rel === 'execute.sh'),
+				warnings: formatFindings(await scanSkillDir(installPath).catch(() => [])),
 			};
 		} catch (error) {
 			await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
