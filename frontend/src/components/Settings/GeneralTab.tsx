@@ -262,6 +262,14 @@ export const GeneralTab: React.FC = () => {
           checked={g.usageAuditReminders !== false}
           onChange={(v) => handleChange('general', 'usageAuditReminders', v)}
         />
+        <ToggleRow
+          id="teamRetro"
+          label="Nightly team retro for team leads"
+          meta="Each night, a team that worked gets its lead to review the day"
+          help="The lead looks at wiki upkeep, lessons from work that was sent back or failed, whether members are on the right model tier, and repeated work that should become an SOP. A cheap helper drafts; the lead decides. Teams that did not work get nothing, and you hear about it only when something changed."
+          checked={g.teamRetro !== false}
+          onChange={(v) => handleChange('general', 'teamRetro', v)}
+        />
         <SettingRow label="Max concurrent agents" htmlFor="maxAgents" meta="Most agents that can run at once">
           <FormInput
             id="maxAgents"

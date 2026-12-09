@@ -43,6 +43,8 @@ export interface GeneralSettings {
    * audit. Undefined means on.
    */
   usageAuditReminders?: boolean;
+  /** Nightly team retro for team leads. Undefined means on. */
+  teamRetro?: boolean;
   /** Per-runtime CLI init commands. Key = runtime type, value = CLI command string */
   runtimeCommands: Record<AIRuntime, string>;
   /** Minutes of inactivity before an agent is automatically suspended (0 = disabled) */

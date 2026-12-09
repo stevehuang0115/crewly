@@ -9080,6 +9080,53 @@ export const USAGE_AUDIT_TRIGGER_CONSTANTS = {
 } as const;
 
 /**
+ * Nightly team retro for team leads: once a night, the lead of every team on
+ * this machine that worked in the last 24 hours gets a `[TEAM RETRO]` message
+ * with a digest file (built without a model). A cheap helper drafts from the
+ * digest; the lead decides four things: wiki upkeep, lessons from what
+ * failed, member model tiers, and SOPs to write or revise. Off with
+ * `general.teamRetro: false` or `CREWLY_TEAM_RETRO=0`.
+ */
+export const TEAM_RETRO_CONSTANTS = {
+	/** State file under CREWLY_HOME: per team, when it was first seen and the last night handled */
+	STATE_FILE: 'team-retros.json',
+	/** How often the service looks (ms) */
+	TICK_MS: 30 * 60 * 1000,
+	/** Delay before the first look after boot (ms) */
+	BOOT_DELAY_MS: 12 * 60 * 1000,
+	/** Local hour the nightly slots start at */
+	NIGHT_START_HOUR: 1,
+	/** Teams are spread over this long after NIGHT_START_HOUR (hash of the team id) (ms) */
+	NIGHT_SPREAD_MS: 3 * 60 * 60 * 1000,
+	/** A slot missed by more than this (machine asleep or off) is skipped, not sent late (ms) */
+	MAX_LATE_MS: 10 * 60 * 60 * 1000,
+	/** A team under this many tokens in the last 24h did not work enough to review */
+	MIN_TOKENS_24H: 500_000,
+	/** Window of the member usage table (days): a tier decision needs more than one day */
+	USAGE_WINDOW_DAYS: 7,
+	/** Window scanned for repeated work (days) */
+	RECURRING_WINDOW_DAYS: 14,
+	/** The same kind of work this many times in the window is an SOP candidate */
+	RECURRING_MIN_COUNT: 3,
+	/** Most rows per digest list */
+	MAX_LIST_ROWS: 20,
+	/** Folder under the team's home that holds one folder per night */
+	RETRO_DIR: 'retros',
+	/** Files of one night */
+	DIGEST_FILE: 'digest.md',
+	DRAFT_FILE: 'draft.md',
+	DECISIONS_FILE: 'decisions.md',
+	/** Nights kept on disk */
+	KEEP_NIGHTS: 30,
+	/** Prefix of every retro message */
+	MESSAGE_PREFIX: '[TEAM RETRO]',
+	/** Queue supersede key prefix: a newer queued retro for a team replaces an older one */
+	SUPERSEDE_KEY_PREFIX: 'team-retro:',
+	/** `=0` / `=false` switches the retro off regardless of the setting */
+	ENV_SWITCH: 'CREWLY_TEAM_RETRO',
+} as const;
+
+/**
  * Daily token caps with a hard stop, team caps and temporary boosts
  * (specs/2026-10-02-spend-cap.md). The unit is TOKENS, not dollars (owner,
  * 2026-10-02): caps compare cost-weighted budget tokens (cache reads x0.1,
