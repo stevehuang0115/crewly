@@ -16,6 +16,7 @@ import { mkdir, readFile, writeFile, copyFile, rm } from 'fs/promises';
 import { existsSync } from 'fs';
 import { createHash, randomUUID } from 'crypto';
 import * as tar from 'tar';
+import { parseSkillMd } from '../../utils/skill-md-parser.js';
 import type {
   MarketplaceSubmission,
   SubmissionsManifest,
@@ -73,27 +74,27 @@ function validateSkillManifest(manifest: Record<string, unknown>): string[] {
   const errors: string[] = [];
 
   if (!manifest.id || typeof manifest.id !== 'string') {
-    errors.push('skill.json missing required field: id');
+    errors.push('skill manifest (SKILL.md frontmatter or skill.json) missing required field: id');
   } else if (!KEBAB_CASE_RE.test(manifest.id as string)) {
     errors.push(`skill.json id must be kebab-case: "${manifest.id}"`);
   }
 
   if (!manifest.name || typeof manifest.name !== 'string') {
-    errors.push('skill.json missing required field: name');
+    errors.push('skill manifest (SKILL.md frontmatter or skill.json) missing required field: name');
   }
 
   if (!manifest.description || typeof manifest.description !== 'string') {
-    errors.push('skill.json missing required field: description');
+    errors.push('skill manifest (SKILL.md frontmatter or skill.json) missing required field: description');
   }
 
   if (!manifest.version || typeof manifest.version !== 'string') {
-    errors.push('skill.json missing required field: version');
+    errors.push('skill manifest (SKILL.md frontmatter or skill.json) missing required field: version');
   } else if (!SEMVER_RE.test(manifest.version as string)) {
     errors.push(`skill.json version must be semver (x.y.z): "${manifest.version}"`);
   }
 
   if (!manifest.category || typeof manifest.category !== 'string') {
-    errors.push('skill.json missing required field: category');
+    errors.push('skill manifest (SKILL.md frontmatter or skill.json) missing required field: category');
   }
 
   if (!Array.isArray(manifest.assignableRoles) || (manifest.assignableRoles as unknown[]).length === 0) {
@@ -344,48 +345,65 @@ async function addToLocalRegistry(
 }
 
 /**
- * Extracts and parses skill.json from a tar.gz archive.
- *
- * Handles archives with various prefix structures (skill-id/skill.json,
- * skill-name/skill.json, or flat skill.json).
+ * Read the shallowest entry with a given file name from a tar.gz archive.
  *
  * @param archivePath - Path to the tar.gz archive
- * @returns Parsed skill.json content
- * @throws Error if skill.json is not found or invalid
+ * @param fileName - Base name to look for (`skill.json`, `SKILL.md`)
+ * @returns The entry's path and text, or null when the archive has none
+ */
+async function readArchiveFile(archivePath: string, fileName: string): Promise<{ entryPath: string; content: string } | null> {
+  const found: Array<{ entryPath: string; chunks: Buffer[] }> = [];
+  await tar.t({
+    file: archivePath,
+    onReadEntry: (entry) => {
+      const entryPath = entry.path.replace(/^\.\//, '');
+      if (path.posix.basename(entryPath) !== fileName || entryPath.split('/').length > 2) return;
+      const rec = { entryPath, chunks: [] as Buffer[] };
+      found.push(rec);
+      entry.on('data', (chunk: Buffer) => rec.chunks.push(chunk));
+    },
+  });
+  if (found.length === 0) return null;
+  found.sort((a, b) => a.entryPath.split('/').length - b.entryPath.split('/').length);
+  return { entryPath: found[0].entryPath, content: Buffer.concat(found[0].chunks).toString('utf-8') };
+}
+
+/**
+ * The manifest of a skill archive, from either layout.
+ *
+ * - Legacy: `skill.json` (validated as before).
+ * - Current: `SKILL.md` frontmatter. The id defaults to the archive's top
+ *   folder, the category to `utility`, `assignableRoles` to every role and
+ *   `tags` to the category, since a SKILL.md needs none of them to work.
+ *
+ * @param archivePath - Path to the tar.gz archive
+ * @returns Parsed manifest
+ * @throws Error when the archive has neither file, or it does not parse
  */
 async function extractSkillJson(archivePath: string): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const chunks: Buffer[] = [];
-
-    const extract = tar.t({
-      file: archivePath,
-      onReadEntry: (entry) => {
-        const entryPath = entry.path;
-        // Match skill.json at any level
-        if (entryPath.endsWith('skill.json') && !settled) {
-          settled = true;
-          entry.on('data', (chunk: Buffer) => chunks.push(chunk));
-          entry.on('end', () => {
-            try {
-              const content = Buffer.concat(chunks).toString('utf-8');
-              resolve(JSON.parse(content) as Record<string, unknown>);
-            } catch (err) {
-              reject(new Error(`Invalid JSON in skill.json: ${err instanceof Error ? err.message : String(err)}`));
-            }
-          });
-        }
-      },
-    });
-
-    extract.then(() => {
-      if (!settled) {
-        reject(new Error('skill.json not found in archive'));
-      }
-    }).catch((err) => {
-      if (!settled) {
-        reject(err);
-      }
-    });
-  });
+  const json = await readArchiveFile(archivePath, 'skill.json');
+  if (json) {
+    try {
+      return JSON.parse(json.content) as Record<string, unknown>;
+    } catch (err) {
+      throw new Error(`Invalid JSON in skill.json: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const md = await readArchiveFile(archivePath, 'SKILL.md');
+  if (!md) throw new Error('neither SKILL.md nor skill.json found in archive');
+  let fm: Record<string, unknown>;
+  try {
+    fm = parseSkillMd(md.content).frontmatter as Record<string, unknown>;
+  } catch (err) {
+    throw new Error(`SKILL.md frontmatter does not parse: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const folder = md.entryPath.includes('/') ? md.entryPath.split('/')[0] : '';
+  const category = typeof fm.category === 'string' && fm.category ? fm.category : 'utility';
+  return {
+    ...fm,
+    id: typeof fm.id === 'string' && fm.id ? fm.id : folder,
+    category,
+    assignableRoles: Array.isArray(fm.assignableRoles) && fm.assignableRoles.length > 0 ? fm.assignableRoles : ['*'],
+    tags: Array.isArray(fm.tags) && fm.tags.length > 0 ? fm.tags : [category],
+  };
 }

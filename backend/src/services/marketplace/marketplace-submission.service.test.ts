@@ -157,6 +157,39 @@ describe('submitSkill', () => {
     expect(result.submission?.author).toBe('Test Author');
   });
 
+  it('accepts a SKILL.md-only skill: id from the folder, default category, roles and tags', async () => {
+    const srcDir = path.join(TEMP_ROOT, 'md-src');
+    await mkdir(path.join(srcDir, 'weekly-report'), { recursive: true });
+    await writeFile(
+      path.join(srcDir, 'weekly-report', 'SKILL.md'),
+      '---\nname: Weekly Report\ndescription: How the team writes its weekly report\nversion: 0.1.0\n---\n\nSteps.\n',
+    );
+    await writeFile(path.join(srcDir, 'weekly-report', 'execute.sh'), '#!/bin/bash\n');
+    const archivePath = path.join(TEMP_ROOT, 'weekly-report-0.1.0.tar.gz');
+    await tar.c({ gzip: true, file: archivePath, cwd: srcDir }, ['weekly-report']);
+
+    const result = await submitSkill(archivePath);
+
+    expect(result.success).toBe(true);
+    expect(result.submission).toEqual(
+      expect.objectContaining({ skillId: 'weekly-report', name: 'Weekly Report', version: '0.1.0', category: 'utility', tags: ['utility'] }),
+    );
+    expect(result.submission?.metadata?.assignableRoles).toEqual(['*']);
+  });
+
+  it('says which field a SKILL.md lacks', async () => {
+    const srcDir = path.join(TEMP_ROOT, 'md-bad-src');
+    await mkdir(path.join(srcDir, 'no-version'), { recursive: true });
+    await writeFile(path.join(srcDir, 'no-version', 'SKILL.md'), '---\nname: X\ndescription: Y\n---\n');
+    const archivePath = path.join(TEMP_ROOT, 'no-version.tar.gz');
+    await tar.c({ gzip: true, file: archivePath, cwd: srcDir }, ['no-version']);
+
+    const result = await submitSkill(archivePath);
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('missing required field: version');
+  });
+
   it('rejects non-existent archive', async () => {
     const result = await submitSkill('/nonexistent/path.tar.gz');
     expect(result.success).toBe(false);
