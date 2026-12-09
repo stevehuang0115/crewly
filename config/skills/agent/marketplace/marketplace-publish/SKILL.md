@@ -1,7 +1,7 @@
 ---
 name: Marketplace Publish
 description: Package and submit skills to the Crewly marketplace. Validates, archives, and submits for review to both local and remote registries.
-version: 1.0.0
+version: 1.1.0
 category: automation
 skillType: claude-skill
 assignableRoles:
