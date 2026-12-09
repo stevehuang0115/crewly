@@ -403,6 +403,18 @@ api_call() {
   else
     args+=(-H "Content-Type: application/json")
   fi
+  # Which skill is calling: the folder of the script that was run. The
+  # backend counts skill use from it (SkillUsageService), so a team lead can
+  # see which skills are used and which never are.
+  local _skill_src="${BASH_SOURCE[${#BASH_SOURCE[@]}-1]:-}"
+  if [ -n "$_skill_src" ]; then
+    local _skill_name
+    _skill_name="$(basename "$(dirname "$_skill_src")" 2>/dev/null || true)"
+    case "$_skill_name" in
+      ''|.|/|_common|*[!A-Za-z0-9._-]*) ;;
+      *) args+=(-H "X-Crewly-Skill: $_skill_name") ;;
+    esac
+  fi
   # Include agent session identity header for heartbeat tracking
   # Use ${VAR:-} pattern to avoid 'unbound variable' error under set -u (nounset)
   # The agent badge (#999): the credential that makes the backend treat this

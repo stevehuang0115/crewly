@@ -127,7 +127,7 @@ import { getOwnerMessageWatchdog } from './services/messaging/owner-message-watc
 import { getOwnerThreadSentinel, reportOwnerThreadBlocking } from './services/messaging/owner-thread-sentinel.service.js';
 import { parseInboundOrigin } from './services/orc/orc-reply-route.service.js';
 import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
-import { LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
+import { SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
 import { canvasCapabilities } from './services/board/canvas/canvas-inbound.service.js';
@@ -192,7 +192,8 @@ import { agentHeartbeatMiddleware } from './middleware/agent-heartbeat.middlewar
 import { recordTerminalWrites } from './services/board/board-interaction-hooks.js';
 import { resolveMemberSessionName } from './utils/member-session-name.utils.js';
 import { agentOriginMiddleware, liveSessionPids } from './middleware/agent-origin.middleware.js';
-import { createCallerIdentityMiddleware } from './middleware/caller-identity.middleware.js';
+import { callerAgentSession, createCallerIdentityMiddleware } from './middleware/caller-identity.middleware.js';
+import { initSkillUsageService } from './services/skill/skill-usage.service.js';
 import { bodyParserExcept } from './middleware/body-parser-except.js';
 import { PeerProcessService } from './services/core/peer-process.service.js';
 import { createOwnerSessionPageMiddleware, createOwnerSessionRouter } from './controllers/auth/owner-session.controller.js';
@@ -2158,6 +2159,16 @@ void (async () => {
 
 		// Agent heartbeat middleware - any API call with X-Agent-Session header updates heartbeat
 		this.app.use('/api', agentHeartbeatMiddleware);
+		// Skill usage: a skill script names itself on every API call; count
+		// its runs so team leads can see which skills are used (never blocks).
+		{
+			const skillUsage = initSkillUsageService(this.config.crewlyHome);
+			this.app.use('/api', (req, _res, next) => {
+				const skill = req.headers[SKILL_USAGE_CONSTANTS.HEADER];
+				if (typeof skill === 'string' && skill) void skillUsage.record(skill, callerAgentSession(req)).catch(() => undefined);
+				next();
+			});
+		}
 
 		// Canvas: an agent writing to another agent's terminal is a message (sender and receiver only)
 		this.app.use('/api', recordTerminalWrites());

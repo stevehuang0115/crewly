@@ -243,6 +243,56 @@ describe('digest', () => {
 	});
 });
 
+describe('digest: skills', () => {
+	const t = team('a');
+	const base = { team: t, night: '2026-12-08', nowMs: NOON, report: report(t), workItems: [], sops: [], sopsDir: '/s', learningFiles: [] };
+
+	it('has no skills sections when usage is not recorded', () => {
+		expect(buildRetroDigest(base)).not.toContain('## Skills');
+	});
+
+	it('lists what the team ran, idle skills as merge or retire candidates, and untracked skills as unknown', () => {
+		const md = buildRetroDigest({
+			...base,
+			skills: {
+				recordingSince: NOON - 90 * DAY,
+				used: [{ skill: 'reply', runs: 12, members: ['Lead', 'Dev'] }],
+				added: [
+					{ id: 'old-flow', origin: 'made here', lastUsedAt: null, tracked: true },
+					{ id: 'gh-acme-x', origin: 'installed', lastUsedAt: NOON - (C.SKILL_IDLE_DAYS + 5) * DAY, tracked: true },
+					{ id: 'fresh', origin: 'installed', lastUsedAt: NOON - DAY, tracked: true },
+					{ id: 'weekly-report', origin: 'made here', lastUsedAt: null, tracked: false },
+				],
+			},
+		});
+		expect(md).toContain('- reply: 12 run(s) (Lead, Dev)');
+		expect(md).toContain('- old-flow (made here; never run)');
+		expect(md).toMatch(/- gh-acme-x \(installed; last run \d{4}-\d{2}-\d{2}\)/);
+		expect(md).not.toContain('- fresh');
+		expect(md).toMatch(/Use is unknown for these[^\n]*\n\n- weekly-report \(made here\)/);
+	});
+});
+
+describe('digest: skills, while recording is younger than the idle window', () => {
+	it('says the idle list is not known yet instead of listing every skill as never run', () => {
+		const t = team('a');
+		const md = buildRetroDigest({
+			team: t,
+			night: '2026-12-08',
+			nowMs: NOON,
+			report: report(t),
+			workItems: [],
+			sops: [],
+			sopsDir: '/s',
+			learningFiles: [],
+			skills: { recordingSince: NOON - 3 * DAY, used: [], added: [{ id: 'old-flow', origin: 'made here', lastUsedAt: null, tracked: true }] },
+		});
+		expect(md).toContain('Not known yet: skill use has only been recorded since 2026-12-05');
+		expect(md).toContain('do not retire a skill for lack of use before then');
+		expect(md).not.toContain('- old-flow');
+	});
+});
+
 describe('retro message', () => {
 	it('names the files, asks for a cheap drafter, and covers wiki, lessons, tiers and SOPs', () => {
 		const text = retroMessage(team('a', { optimizeUsage: true } as Partial<Team>), '2026-12-08', paths, '/tl', '/core');
@@ -252,6 +302,8 @@ describe('retro message', () => {
 		expect(text).toContain('/tl/wiki-review-proposals/execute.sh');
 		expect(text).toContain('/core/update-team-norm/execute.sh');
 		expect(text).toContain('/core/update-sop/execute.sh');
+		expect(text).toContain('/core/create-skill/execute.sh');
+		expect(text).toContain('switching off and uninstalling are the owner');
 		expect(text).toContain('/tl/propose-tier-change/execute.sh --submit');
 		expect(text).toContain('If nothing changed, send nothing.');
 	});
