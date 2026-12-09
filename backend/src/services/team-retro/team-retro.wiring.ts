@@ -203,7 +203,7 @@ export function startTeamRetro(input: TeamRetroWiringInput): TeamRetroService {
 					members: u.sessions.map((s) => nameOf.get(s) ?? s),
 				}));
 				const installed = (await loadManifest().catch(() => ({ items: [] as Array<{ id: string; type: string; installPath: string }> }))).items.filter((i) => i.type === 'skill');
-				skills = { used, added: await addedSkills(input.crewlyHome, installed, (folder) => skillUsage.lastUsedAt(folder)) };
+				skills = { used, added: await addedSkills(input.crewlyHome, installed, (folder) => skillUsage.lastUsedAt(folder)), recordingSince: await skillUsage.recordingSince() };
 			}
 			return {
 				team,

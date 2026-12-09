@@ -83,6 +83,16 @@ describe('SkillUsageService', () => {
 		expect(Object.keys(h.stored()?.skills ?? {})).toEqual(['generate-pdf']);
 	});
 
+	it('remembers when recording started, across restarts', async () => {
+		const h = harness();
+		const a = h.make();
+		const since = await a.recordingSince();
+		expect(since).toBe(h.now());
+		await a.flush();
+		h.advance(5 * DAY);
+		expect(await h.make().recordingSince()).toBe(since);
+	});
+
 	it('starts empty from a missing or broken file', async () => {
 		const svc = harness(Date.now(), { skills: null } as unknown as SkillUsageFile).make();
 		expect(await svc.summary(0)).toEqual([]);

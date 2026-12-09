@@ -37,6 +37,8 @@ export interface SkillUsageEntry {
 /** Persisted file. */
 export interface SkillUsageFile {
 	skills: Record<string, SkillUsageEntry>;
+	/** When recording started on this machine (ms). "No run" before this means nothing. */
+	since?: number;
 }
 
 /** Use of one skill over a window. */
@@ -154,6 +156,16 @@ export class SkillUsageService {
 		return (await this.load()).skills[skill]?.lastAt || null;
 	}
 
+	/**
+	 * When recording started on this machine. A skill with no recorded run is
+	 * only known to be idle for as long as recording has been on.
+	 *
+	 * @returns Time (ms)
+	 */
+	async recordingSince(): Promise<number> {
+		return (await this.load()).since ?? this.now();
+	}
+
 	/** Write pending counts now (shutdown, tests). */
 	async flush(): Promise<void> {
 		if (this.timer) clearTimeout(this.timer);
@@ -183,6 +195,11 @@ export class SkillUsageService {
 			.catch(() => null)
 			.then((d) => {
 				this.data = d && typeof d === 'object' && d.skills && typeof d.skills === 'object' ? d : { skills: {} };
+				if (typeof this.data.since !== 'number') {
+					this.data.since = this.now();
+					this.dirty = true;
+					this.scheduleFlush();
+				}
 				return this.data;
 			});
 		return this.loading;

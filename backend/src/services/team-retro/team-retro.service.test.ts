@@ -255,6 +255,7 @@ describe('digest: skills', () => {
 		const md = buildRetroDigest({
 			...base,
 			skills: {
+				recordingSince: NOON - 90 * DAY,
 				used: [{ skill: 'reply', runs: 12, members: ['Lead', 'Dev'] }],
 				added: [
 					{ id: 'old-flow', origin: 'made here', lastUsedAt: null, tracked: true },
@@ -269,6 +270,26 @@ describe('digest: skills', () => {
 		expect(md).toMatch(/- gh-acme-x \(installed; last run \d{4}-\d{2}-\d{2}\)/);
 		expect(md).not.toContain('- fresh');
 		expect(md).toMatch(/Use is unknown for these[^\n]*\n\n- weekly-report \(made here\)/);
+	});
+});
+
+describe('digest: skills, while recording is younger than the idle window', () => {
+	it('says the idle list is not known yet instead of listing every skill as never run', () => {
+		const t = team('a');
+		const md = buildRetroDigest({
+			team: t,
+			night: '2026-12-08',
+			nowMs: NOON,
+			report: report(t),
+			workItems: [],
+			sops: [],
+			sopsDir: '/s',
+			learningFiles: [],
+			skills: { recordingSince: NOON - 3 * DAY, used: [], added: [{ id: 'old-flow', origin: 'made here', lastUsedAt: null, tracked: true }] },
+		});
+		expect(md).toContain('Not known yet: skill use has only been recorded since 2026-12-05');
+		expect(md).toContain('do not retire a skill for lack of use before then');
+		expect(md).not.toContain('- old-flow');
 	});
 });
 

@@ -84,6 +84,8 @@ export interface RetroSkillsInput {
 	used: Array<{ skill: string; runs: number; members: string[] }>;
 	/** Skills added on this machine */
 	added: RetroSkillRow[];
+	/** When skill use started being recorded on this machine (ms) */
+	recordingSince: number;
 }
 
 /** Everything the digest is built from. */
@@ -295,7 +297,13 @@ export function buildRetroDigest(input: RetroDigestInput): string {
 		const idle = added.filter((a) => a.tracked && (a.lastUsedAt === null || nowMs - a.lastUsedAt > C.SKILL_IDLE_DAYS * DAY_MS));
 		const untracked = added.filter((a) => !a.tracked);
 		lines.push(`## Skills added on this machine with no recorded run in ${C.SKILL_IDLE_DAYS} days (merge or retire candidates)`, '');
-		lines.push(...(idle.length ? idle.slice(0, C.MAX_LIST_ROWS).map((a) => `- ${a.id} (${a.origin}; ${a.lastUsedAt === null ? 'never run' : `last run ${nightLabel(a.lastUsedAt)}`})`) : ['None.']), '');
+		const knownFrom = input.skills.recordingSince + C.SKILL_IDLE_DAYS * DAY_MS;
+		if (knownFrom > nowMs) {
+			// Recording is younger than the idle window: "no run" would list every skill.
+			lines.push(`Not known yet: skill use has only been recorded since ${nightLabel(input.skills.recordingSince)}. This list starts on ${nightLabel(knownFrom)}; do not retire a skill for lack of use before then.`, '');
+		} else {
+			lines.push(...(idle.length ? idle.slice(0, C.MAX_LIST_ROWS).map((a) => `- ${a.id} (${a.origin}; ${a.lastUsedAt === null ? 'never run' : `last run ${nightLabel(a.lastUsedAt)}`})`) : ['None.']), '');
+		}
 		if (untracked.length) {
 			lines.push('Use is unknown for these (instructions only, or a script that does not call Crewly), so do not judge them by this list:', '');
 			lines.push(...untracked.slice(0, C.MAX_LIST_ROWS).map((a) => `- ${a.id} (${a.origin})`), '');
