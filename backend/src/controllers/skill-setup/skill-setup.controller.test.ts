@@ -36,7 +36,7 @@ const candidate: SkillCandidate = {
  * @param startInstall - Fake job start
  * @returns Express app
  */
-function app(startInstall: (input: StartInstallInput) => Promise<unknown>) {
+function app(startInstall: (input: StartInstallInput) => Promise<unknown>, githubInstall: jest.Mock = jest.fn()) {
 	const discovery = {
 		find: jest.fn(async () => ({ candidates: [candidate], registryAvailable: true })),
 		resolve: jest.fn(async (id: string) => (id === 'transcribe-audio' ? { ...candidate } : null)),
@@ -53,7 +53,7 @@ function app(startInstall: (input: StartInstallInput) => Promise<unknown>) {
 	const a = express();
 	a.use(ownerUnlessAgentForTests);
 	a.use(express.json());
-	a.use('/api/skill-setup', createSkillSetupRouter({ discovery: () => discovery, jobs: () => jobs }));
+	a.use('/api/skill-setup', createSkillSetupRouter({ discovery: () => discovery, jobs: () => jobs, github: () => ({ install: githubInstall }) }));
 	return { app: a, jobs };
 }
 
@@ -211,5 +211,34 @@ describe('skill-setup controller — Marketplace catalog and remove', () => {
 		const res = await request(catalogApp(false).app).post('/api/skill-setup/uninstall').send({ id: 'ocr-images' });
 		expect(res.status).toBe(500);
 		expect(res.body).toMatchObject({ success: false, error: 'Uninstall failed: EACCES', code: 'uninstall_failed' });
+	});
+});
+
+describe('POST /api/skill-setup/install-github', () => {
+	const installed = { skillId: 'gh-acme-skills-pdf', name: 'pdf', description: 'PDF', installPath: '/h/gh-acme-skills-pdf', commit: 'a'.repeat(40), checksum: 'sha256:x', files: ['SKILL.md'], skipped: [], hasScript: false };
+
+	it('requires a source', async () => {
+		const res = await request(app(jest.fn()).app).post('/api/skill-setup/install-github').send({});
+		expect(res.status).toBe(400);
+	});
+
+	it('passes the source, whether the caller is the owner, and the approval flag; answers 201 with what to do next', async () => {
+		const install = jest.fn(async () => installed);
+		const owner = await request(app(jest.fn(), install).app).post('/api/skill-setup/install-github').send({ source: 'acme/skills/skills/pdf' });
+		expect(owner.status).toBe(201);
+		expect(install).toHaveBeenLastCalledWith({ source: 'acme/skills/skills/pdf', ownerDashboard: true, approvedByOwner: false });
+		expect(owner.body.data).toEqual(expect.objectContaining({ state: 'installed', skillId: 'gh-acme-skills-pdf', next: expect.stringContaining('read /h/gh-acme-skills-pdf/SKILL.md') }));
+
+		await request(app(jest.fn(), install).app).post('/api/skill-setup/install-github').set('X-Agent-Session', 'dev-1').send({ source: 'acme/skills/skills/pdf', approvedByOwner: true });
+		expect(install).toHaveBeenLastCalledWith({ source: 'acme/skills/skills/pdf', ownerDashboard: false, approvedByOwner: true });
+	});
+
+	it('answers 403 with the code when the owner has not approved', async () => {
+		const install = jest.fn(async () => {
+			throw new SkillInstallError('owner_approval_required', 'ask the owner', { official: false });
+		});
+		const res = await request(app(jest.fn(), install).app).post('/api/skill-setup/install-github').set('X-Agent-Session', 'dev-1').send({ source: 'acme/skills/skills/pdf' });
+		expect(res.status).toBe(403);
+		expect(res.body).toEqual(expect.objectContaining({ success: false, code: 'owner_approval_required' }));
 	});
 });

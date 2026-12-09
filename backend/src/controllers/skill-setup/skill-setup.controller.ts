@@ -19,6 +19,7 @@ import {
 	type SkillInstallJobService,
 } from '../../services/skill-setup/skill-install-job.service.js';
 import { uninstallItem } from '../../services/marketplace/marketplace-installer.service.js';
+import { getGithubSkillInstallerService, type GithubSkillInstallerService } from '../../services/skill-setup/github-skill-installer.service.js';
 import type { MarketplaceOperationResult } from '../../types/marketplace.types.js';
 
 /** HTTP status for each install error code. */
@@ -35,6 +36,7 @@ const ERROR_STATUS: Record<SkillInstallError['code'], number> = {
 export interface SkillSetupController {
 	find(req: Request, res: Response): Promise<void>;
 	install(req: Request, res: Response): Promise<void>;
+	installGithub(req: Request, res: Response): Promise<void>;
 	getJob(req: Request, res: Response): Promise<void>;
 	status(req: Request, res: Response): Promise<void>;
 	catalog(req: Request, res: Response): Promise<void>;
@@ -47,6 +49,7 @@ export interface SkillSetupControllerDeps {
 	jobs?: () => SkillInstallJobService;
 	/** Remove a marketplace-installed skill (default: the marketplace installer) */
 	uninstall?: (id: string) => Promise<MarketplaceOperationResult>;
+	github?: () => Pick<GithubSkillInstallerService, 'install'>;
 }
 
 /**
@@ -121,6 +124,7 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 	const discovery = deps.discovery ?? getSkillDiscoveryService;
 	const jobs = deps.jobs ?? getSkillInstallJobService;
 	const removeSkill = deps.uninstall ?? uninstallItem;
+	const github = deps.github ?? getGithubSkillInstallerService;
 	return {
 		/** GET /find?query=…&limit=… — ranked candidates for a need */
 		async find(req, res) {
@@ -134,6 +138,35 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 			try {
 				const { candidates, registryAvailable } = await discovery().find(query, { limit });
 				res.json({ success: true, data: { query, candidates, registryAvailable, next: findGuidance(candidates) } });
+			} catch (error) {
+				sendError(res, error);
+			}
+		},
+
+		/**
+		 * POST /install-github { source, approvedByOwner? } — install a skill
+		 * folder from any GitHub repo, pinned to a commit. Always third-party:
+		 * the owner's dashboard, or an agent with the owner's yes in chat.
+		 */
+		async installGithub(req, res) {
+			const body = (req.body ?? {}) as { source?: unknown; approvedByOwner?: unknown };
+			const source = typeof body.source === 'string' ? body.source.trim() : '';
+			if (!source) {
+				res.status(400).json({ success: false, error: 'source is required: owner/repo/path-to-skill-folder[@ref] or a github.com URL' });
+				return;
+			}
+			try {
+				const r = await github().install({ source, ownerDashboard: isOwnerDashboardRequest(req), approvedByOwner: body.approvedByOwner === true });
+				res.status(201).json({
+					success: true,
+					data: {
+						state: 'installed',
+						...r,
+						next: r.hasScript
+							? `${r.skillId} is installed at ${r.installPath} (commit ${r.commit.slice(0, 12)}). Read its SKILL.md before the first run: bash ${r.installPath}/execute.sh`
+							: `${r.skillId} is installed at ${r.installPath} (commit ${r.commit.slice(0, 12)}). It has no execute.sh: read ${r.installPath}/SKILL.md and follow it. Read any script it ships before you run it.`,
+					},
+				});
 			} catch (error) {
 				sendError(res, error);
 			}

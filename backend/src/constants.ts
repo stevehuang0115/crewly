@@ -7902,6 +7902,23 @@ export const SKILL_SETUP_CONSTANTS = {
 	OFFICIAL_AUTHORS: ['Crewly Team', 'crewly', 'Crewly'],
 	/** How far back an owner "yes" counts for `--approved-by-owner` (ms) */
 	OWNER_APPROVAL_LOOKBACK_MS: 2 * 60 * 60 * 1000,
+	/** Installing a skill from any GitHub repo (`install-skill --repo owner/name/path@ref`) */
+	GITHUB: {
+		API_BASE: 'https://api.github.com',
+		RAW_BASE: 'https://raw.githubusercontent.com',
+		/** Timeout of one request (ms) */
+		REQUEST_TIMEOUT_MS: 20_000,
+		/** Most files a skill folder may hold */
+		MAX_FILES: 200,
+		/** Largest total size of a skill folder (bytes) */
+		MAX_TOTAL_BYTES: 5 * 1024 * 1024,
+		/** Prefix of the local id of a skill installed from GitHub */
+		ID_PREFIX: 'gh-',
+		/** File written into the installed folder: where it came from, the pinned commit, the checksum */
+		SOURCE_FILE: '.crewly-source.json',
+		/** Env var with a GitHub token (optional: raises the API rate limit, reads private repos) */
+		TOKEN_ENV: 'GITHUB_TOKEN',
+	},
 	/** Chat conversation id used for install-completion system events */
 	COMPLETION_CONVERSATION_ID: 'system',
 	/** Header lines that open the completion message the requesting agent receives */

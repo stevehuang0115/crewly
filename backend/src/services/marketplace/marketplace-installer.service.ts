@@ -301,6 +301,26 @@ async function finalizeInstall(
 }
 
 /**
+ * Register a skill that was put in its install directory by something other
+ * than the registry installer (a GitHub repo install): the shared libs, the
+ * installed-items manifest (so it can be listed and uninstalled), and the
+ * agents' catalog. It is not a registry entry, so the auto-updater never
+ * touches it.
+ *
+ * @param record - The manifest record of the skill
+ * @returns Operation result
+ */
+export async function registerExternalSkill(record: InstalledItemRecord): Promise<MarketplaceOperationResult> {
+  await ensureCommonLibs();
+  const manifest = await loadManifest();
+  manifest.items = manifest.items.filter((r) => r.id !== record.id);
+  manifest.items.push(record);
+  await saveManifest(manifest);
+  await refreshSkillRegistrations();
+  return { success: true, message: `Installed ${record.name} ${record.version}`, item: record };
+}
+
+/**
  * Internal uninstall with options. Used by updateItem to skip redundant refreshes.
  *
  * @param id - The ID of the marketplace item to uninstall

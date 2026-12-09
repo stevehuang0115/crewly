@@ -27,6 +27,10 @@ class H(BaseHTTPRequestHandler):
         if auth and auth.startswith('b64:'):
             auth = base64.b64decode(auth[4:]).decode()
         open(LOG, 'w').write(json.dumps({'path': self.path, 'body': body, 'agent': self.headers.get('X-Agent-Session'), 'auth': auth}))
+        if self.path.endswith('/install-github'):
+            if not body.get('approvedByOwner'):
+                return self.reply(403, {'success': False, 'code': 'owner_approval_required', 'error': 'third-party code from GitHub'})
+            return self.reply(201, {'success': True, 'data': {'state': 'installed', 'skillId': 'gh-acme-skills-pdf', 'commit': 'abc', 'next': 'read SKILL.md'}})
         if body['id'] == 'shady-ocr' and not body.get('approvedByOwner'):
             return self.reply(403, {'success': False, 'code': 'owner_approval_required', 'error': '"shady-ocr" is a third-party skill. Ask the owner in chat…'})
         if body['id'] == 'ready-one':
@@ -67,7 +71,16 @@ check "json input" "$(jq -c .body "$STUB_LOG")" '{"id":"pdf-tools","force":true}
 OUT=$(run --id ready-one)
 check "already ready" "$(printf '%s' "$OUT" | jq -c '{state, executePath}')" '{"state":"already-ready","executePath":"/x/execute.sh"}'
 
-check "missing id" "$(run_err)" "Missing required parameter: id (--id)"
+OUT=$(run --repo acme/skills/skills/pdf@main); RC=$?
+check "repo: path" "$(jq -r .path "$STUB_LOG")" "/api/skill-setup/install-github"
+check "repo: body" "$(jq -c .body "$STUB_LOG")" '{"source":"acme/skills/skills/pdf@main"}'
+check "repo: refused without the owner" "$RC $(printf '%s' "$OUT" | jq -r .reason)" "1 owner_approval_required"
+
+OUT=$(run --repo acme/skills/skills/pdf@main --approved-by-owner)
+check "repo: approved flag sent" "$(jq -c .body "$STUB_LOG")" '{"source":"acme/skills/skills/pdf@main","approvedByOwner":true}'
+check "repo: installed" "$(printf '%s' "$OUT" | jq -c '{success, state, skillId}')" '{"success":true,"state":"installed","skillId":"gh-acme-skills-pdf"}'
+
+check "missing id" "$(run_err)" "Missing required parameter: id (--id) or --repo"
 check "unknown option" "$(run_err --yes)" "Unknown argument: --yes"
 
 echo "=== Results: $PASS passed, $FAIL failed ==="
