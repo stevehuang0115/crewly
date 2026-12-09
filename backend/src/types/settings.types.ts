@@ -93,6 +93,14 @@ export interface GeneralSettings {
    */
   usageAuditReminders?: boolean;
 
+  /**
+   * Send each team lead a nightly `[TEAM RETRO]` when its team worked that
+   * day: wiki upkeep, lessons from what failed, member model tiers, SOPs.
+   * `CREWLY_TEAM_RETRO=0` forces it off regardless of this value.
+   * Optional so older settings files merge to the default (on).
+   */
+  teamRetro?: boolean;
+
   /** Per-runtime CLI init commands. Key = runtime type, value = CLI command string */
   runtimeCommands: Record<AIRuntime, string>;
 
@@ -408,6 +416,7 @@ export function getDefaultSettings(): CrewlySettings {
       keepAwakeOnPower: true,
       freshConversationPerTask: true,
       usageAuditReminders: true,
+      teamRetro: true,
       runtimeCommands: {
         'claude-code': 'claude --dangerously-skip-permissions',
         'gemini-cli': 'gemini --yolo',
@@ -506,6 +515,9 @@ export function validateSettings(settings: CrewlySettings): SettingsValidationRe
 
   if (settings.general.usageAuditReminders !== undefined && typeof settings.general.usageAuditReminders !== 'boolean') {
     errors.push('usageAuditReminders must be a boolean');
+  }
+  if (settings.general.teamRetro !== undefined && typeof settings.general.teamRetro !== 'boolean') {
+    errors.push('teamRetro must be a boolean');
   }
 
   if (settings.general.checkInIntervalMinutes < SETTINGS_CONSTRAINTS.MIN_CHECK_IN_INTERVAL) {

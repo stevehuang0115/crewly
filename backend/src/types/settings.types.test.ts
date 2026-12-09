@@ -456,6 +456,15 @@ describe('Settings Types', () => {
       expect(validateSettings(settings).errors).toContain('usageAuditReminders must be a boolean');
     });
 
+    it('defaults teamRetro to on and rejects a non-boolean value', () => {
+      const settings = getDefaultSettings();
+      expect(settings.general.teamRetro).toBe(true);
+      delete settings.general.teamRetro;
+      expect(validateSettings(settings).valid).toBe(true);
+      (settings.general as unknown as Record<string, unknown>).teamRetro = 'yes';
+      expect(validateSettings(settings).errors).toContain('teamRetro must be a boolean');
+    });
+
     it('should detect negative checkInIntervalMinutes', () => {
       const settings = getDefaultSettings();
       settings.general.checkInIntervalMinutes = -1;

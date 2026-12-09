@@ -7715,6 +7715,17 @@ void (async () => {
 					}),
 				)
 				.catch((err) => this.logger.warn('Usage audit reminders not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
+			// Nightly team retro: the lead of every team that worked that day
+			// reviews wiki upkeep, lessons, member tiers and SOPs from a digest.
+			await import('./services/team-retro/team-retro.wiring.js')
+				.then((m) =>
+					m.startTeamRetro({
+						crewlyHome: this.config.crewlyHome,
+						registration: () => this.apiController.agentRegistrationService,
+						packageRoot: findPackageRoot(__dirname),
+					}),
+				)
+				.catch((err) => this.logger.warn('Team retro not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
 			// Temporary members + permanent seat requests: a lead adds a temporary
 			// member within the team's headcount, or asks the owner for a seat
 			// (specs/2026-11-26-temp-members-seat-requests.md).

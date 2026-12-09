@@ -274,6 +274,22 @@ describe('GeneralTab', () => {
       });
     });
 
+    it('shows the nightly team retro on by default and saves teamRetro: false when switched off', async () => {
+      render(<GeneralTab />);
+
+      const checkbox = screen.getByLabelText('Nightly team retro for team leads');
+      expect(checkbox).toBeChecked();
+
+      fireEvent.click(checkbox);
+      fireEvent.click(screen.getByText('Save changes'));
+
+      await waitFor(() => {
+        expect(mockUpdateSettings).toHaveBeenCalledWith(
+          expect.objectContaining({ general: expect.objectContaining({ teamRetro: false }) }),
+        );
+      });
+    });
+
     it('should update local state on select change', () => {
       render(<GeneralTab />);
 
