@@ -6,7 +6,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { TEAM_RETRO_CONSTANTS as C } from '../../constants.js';
-import { listSopFiles, teamRetroEnabled, writeNightDigest } from './team-retro.wiring.js';
+import { addedSkills, listSopFiles, skillIsTracked, teamRetroEnabled, writeNightDigest } from './team-retro.wiring.js';
 
 describe('teamRetroEnabled', () => {
 	it('is on by default, off by the setting, and the env switch wins', () => {
@@ -35,6 +35,23 @@ describe('retro files', () => {
 		await fs.writeFile(path.join(dir, 'pm', 'notes.txt'), 'x');
 		const names = (await listSopFiles(dir)).map((f) => f.name).sort();
 		expect(names).toEqual(['a.md', path.join('pm', 'b.md')]);
+	});
+
+	it('lists skills made here and installed, with their last run and whether use can be recorded', async () => {
+		const made = path.join(dir, 'skills', 'weekly-report');
+		const inst = path.join(dir, 'marketplace', 'skills', 'gh-acme-pdf');
+		await fs.mkdir(made, { recursive: true });
+		await fs.mkdir(inst, { recursive: true });
+		await fs.mkdir(path.join(dir, 'skills', 'agent'), { recursive: true }); // not a skill: no SKILL.md
+		await fs.writeFile(path.join(made, 'SKILL.md'), '---\nname: w\n---\n');
+		await fs.writeFile(path.join(inst, 'execute.sh'), 'source "${SCRIPT_DIR}/../../_common/lib.sh"\napi_call GET /x\n');
+		expect(await skillIsTracked(made)).toBe(false);
+		expect(await skillIsTracked(inst)).toBe(true);
+		const rows = await addedSkills(dir, [{ id: 'gh-acme-pdf', installPath: inst }], async (folder) => (folder === 'gh-acme-pdf' ? 123 : null));
+		expect(rows).toEqual([
+			{ id: 'weekly-report', origin: 'made here', lastUsedAt: null, tracked: false },
+			{ id: 'gh-acme-pdf', origin: 'installed', lastUsedAt: 123, tracked: true },
+		]);
 	});
 
 	it("writes the night's digest, returns its paths, and keeps only the newest nights", async () => {

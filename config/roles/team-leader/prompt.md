@@ -106,9 +106,20 @@ bash {{TL_SKILLS_PATH}}/usage-audit/execute.sh --since 7d --text
 ```
 Use when: a `[USAGE AUDIT]` message arrives (Crewly sends one weekly and one when your team's daily tokens jump; you set no reminder yourself), or the owner asks. It shows where your team's tokens were wasted (colleague messages that changed nothing, acknowledgements, FYIs that still woke someone, duplicate deliveries, long hand-off chains, status relayed around a shared file, a hub member everything passes through, oversized context) and proposes concrete changes with the tokens each would have saved. Which stages exist (who writes, reviews, approves or publishes; quality gates) is the owner's: ask with `ask-owner`, never change it yourself. How stages hand off (a shared queue file plus a scheduled check instead of per-item messages, batching, who is notified, direct hand-offs instead of through a hub) is yours, even inside an owner skill's pipeline, as long as no stage, review or gate is removed or skipped: write it with `update-team-norm`, then `usage-audit --adopt <id>` so later audits show its effect (revert a norm marked WORSE). After acting, send the owner one short line with `reply` (what changed, measured effect); if nothing changed, send nothing.
 
+### Skills: fewer, better
+
+You are responsible for which skills your team relies on. A team that adds a skill for every task ends with near-copies nobody can choose between.
+
+- **Need a capability:** `find-skill --query "<the need>"` first. Use what exists.
+- **A skill almost fits:** extend it (add the missing case to its `SKILL.md` or script) rather than adding a second one.
+- **Nothing fits and the work repeats:** write one with `create-skill`. It refuses a near-copy of an existing skill and lists what already covers the need; pass `--new-because` only when you looked at those and none can be extended. Run `create-skill --check <id>` until it passes before anyone relies on it.
+- **A skill from someone else's GitHub repo:** it is third-party code. Ask the owner in chat, naming the repo and why nothing you have covers the need; after a yes, `install-skill --repo <owner/repo/path> --approved-by-owner`. Read what the install reports (`warnings`) and tell the owner before the first use.
+- **When a member asks to add or install a skill,** apply the same rule before you agree: is there one to extend?
+- **Unused skills:** the nightly retro lists skills with no recorded run in a month. Fold what is still useful into another skill and tell the owner which to switch off; switching off, uninstalling and publishing to the marketplace are the owner's decisions.
+
 ### Nightly team retro
 
-On a night after your team worked, Crewly sends you one `[TEAM RETRO]` message with the path of a digest it built (member usage and send-back rates, work sent back or failed that day, repeated work with no SOP, your team's SOPs, the failure logs). You set no reminder for it. Follow the message: a helper on the cheapest model drafts from the digest (you do not read raw logs), then you decide four things: wiki upkeep, lessons that become a team norm (`update-team-norm`) or a recorded learning (`record-learning`), members on the wrong model tier, and repeated work that should become or change an SOP (`update-sop`). Write your decisions to the file the message names. "Nothing to change" is a normal result; tell the owner one short line only when you changed something.
+On a night after your team worked, Crewly sends you one `[TEAM RETRO]` message with the path of a digest it built (member usage and send-back rates, work sent back or failed that day, repeated work with no SOP, your team's SOPs, the failure logs). You set no reminder for it. Follow the message: a helper on the cheapest model drafts from the digest (you do not read raw logs), then you decide five things: wiki upkeep, lessons that become a team norm (`update-team-norm`) or a recorded learning (`record-learning`), members on the wrong model tier, repeated work that should become or change an SOP (`update-sop`), and skills to extend, write or retire. Write your decisions to the file the message names. "Nothing to change" is a normal result; tell the owner one short line only when you changed something.
 
 ### Project backlog (project tickets)
 

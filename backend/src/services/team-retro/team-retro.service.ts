@@ -16,8 +16,8 @@
  *    24 hours, repeated work with no SOP, the team's SOPs, and the paths of
  *    the failure logs.
  * 3. **Message.** The lead gets one `[TEAM RETRO]` message: have a helper on
- *    the cheapest model draft from the digest, then decide four things (wiki,
- *    lessons, tiers, SOPs), write the decisions down, and tell the owner one
+ *    the cheapest model draft from the digest, then decide five things (wiki,
+ *    lessons, tiers, SOPs, skills), write the decisions down, and tell the owner one
  *    line only when something changed.
  *
  * State is persisted, so a restart neither repeats nor skips a night. A
@@ -67,6 +67,25 @@ export interface RetroPaths {
 	decisions: string;
 }
 
+/** A skill added on this machine (made by the team, or installed) and its recorded use. */
+export interface RetroSkillRow {
+	id: string;
+	/** `made here` or `installed` */
+	origin: 'made here' | 'installed';
+	/** Last recorded run by anyone (ms), or null when none was ever recorded */
+	lastUsedAt: number | null;
+	/** False when the skill has no script that calls the Crewly API, so its use cannot be recorded */
+	tracked: boolean;
+}
+
+/** What the digest says about skills. */
+export interface RetroSkillsInput {
+	/** Skills this team's members ran in the last {@link C.SKILL_USE_WINDOW_DAYS} days */
+	used: Array<{ skill: string; runs: number; members: string[] }>;
+	/** Skills added on this machine */
+	added: RetroSkillRow[];
+}
+
 /** Everything the digest is built from. */
 export interface RetroDigestInput {
 	team: Team;
@@ -81,6 +100,8 @@ export interface RetroDigestInput {
 	sopsDir: string;
 	/** Failure / success logs of the team's projects that exist */
 	learningFiles: readonly string[];
+	/** Skill use (absent when usage is not recorded) */
+	skills?: RetroSkillsInput;
 }
 
 /** Collaborators (tests inject fakes). */
@@ -267,6 +288,20 @@ export function buildRetroDigest(input: RetroDigestInput): string {
 	lines.push(`## SOPs the team has (${input.sopsDir})`, '');
 	lines.push(...(input.sops.length ? [...input.sops].sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, C.MAX_LIST_ROWS * 2).map((s) => `- ${s.name} (changed ${nightLabel(s.modifiedAt)})`) : ['None yet.']), '');
 
+	if (input.skills) {
+		const { used, added } = input.skills;
+		lines.push(`## Skills your team ran in the last ${C.SKILL_USE_WINDOW_DAYS} days`, '');
+		lines.push(...(used.length ? used.slice(0, C.MAX_LIST_ROWS).map((u) => `- ${u.skill}: ${u.runs} run(s) (${u.members.join(', ')})`) : ['None recorded.']), '');
+		const idle = added.filter((a) => a.tracked && (a.lastUsedAt === null || nowMs - a.lastUsedAt > C.SKILL_IDLE_DAYS * DAY_MS));
+		const untracked = added.filter((a) => !a.tracked);
+		lines.push(`## Skills added on this machine with no recorded run in ${C.SKILL_IDLE_DAYS} days (merge or retire candidates)`, '');
+		lines.push(...(idle.length ? idle.slice(0, C.MAX_LIST_ROWS).map((a) => `- ${a.id} (${a.origin}; ${a.lastUsedAt === null ? 'never run' : `last run ${nightLabel(a.lastUsedAt)}`})`) : ['None.']), '');
+		if (untracked.length) {
+			lines.push('Use is unknown for these (instructions only, or a script that does not call Crewly), so do not judge them by this list:', '');
+			lines.push(...untracked.slice(0, C.MAX_LIST_ROWS).map((a) => `- ${a.id} (${a.origin})`), '');
+		}
+	}
+
 	lines.push('## Logs to read', '');
 	lines.push(...(input.learningFiles.length ? input.learningFiles.map((f) => `- ${f} (read the entries of the last day at the end)`) : ['No failure or success log exists for this team\'s projects.']), '');
 	return lines.join('\n');
@@ -297,6 +332,7 @@ export function retroMessage(team: Team, night: string, paths: RetroPaths, tlSki
 		`   - Lessons: a rule the whole team must follow from now on: bash ${agentSkillsPath}/update-team-norm/execute.sh. A one-off: bash ${agentSkillsPath}/record-learning/execute.sh. Skip a lesson that is already a norm or already recorded.`,
 		tiers,
 		`   - SOPs: work done ${C.RECURRING_MIN_COUNT} times or more the same way with no SOP: write one with bash ${agentSkillsPath}/update-sop/execute.sh (the steps as they were really done, the checks, who does what). An SOP whose steps were skipped or kept failing: revise it. Do not write an SOP for work that happened once.`,
+		`   - Skills: fewer, better. For repeated work, first extend a skill the team already has; write a new one (bash ${agentSkillsPath}/create-skill/execute.sh) only when none can absorb it. A skill listed with no run in ${C.SKILL_IDLE_DAYS} days: fold what is still useful into another skill, and name it in your line to the owner as one to switch off (switching off and uninstalling are the owner's).`,
 		`3. Write what you decided to ${paths.decisions}: one line per change, or "no change".`,
 		'4. If you changed anything, send the owner ONE short line with `reply` (what changed, in plain words). If nothing changed, send nothing.',
 	].join('\n');

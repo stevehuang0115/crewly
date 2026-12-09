@@ -30,7 +30,9 @@ import { TaskPoolService } from '../task-pool/task-pool.service.js';
 import { createReminderDelivery, type ReminderRegistration } from '../usage-audit/usage-audit-reminder.wiring.js';
 import { teamUsageFromEvents } from '../usage-audit/usage-audit-reminder.service.js';
 import { eventTokens } from '../monitoring/token-usage.service.js';
-import { TeamRetroService, type RetroPaths, type RetroSopFile, type RetroState } from './team-retro.service.js';
+import { getSkillUsageService } from '../skill/skill-usage.service.js';
+import { loadManifest } from '../marketplace/marketplace.service.js';
+import { TeamRetroService, type RetroPaths, type RetroSkillRow, type RetroSkillsInput, type RetroSopFile, type RetroState } from './team-retro.service.js';
 
 /**
  * Whether the retro is on: the env switch (`0` / `false` / `off`) wins, then
@@ -86,6 +88,46 @@ export async function writeNightDigest(retroDir: string, night: string, markdown
 		await fs.rm(path.join(retroDir, old), { recursive: true, force: true }).catch(() => undefined);
 	}
 	return { digest: path.join(dir, C.DIGEST_FILE), draft: path.join(dir, C.DRAFT_FILE), decisions: path.join(dir, C.DECISIONS_FILE) };
+}
+
+/**
+ * Whether a skill folder has a script whose runs the backend can count: an
+ * `execute.sh` that uses the shared library (its `api_call` names the skill).
+ *
+ * @param dir - Skill folder
+ * @returns True when use is recorded for it
+ */
+export async function skillIsTracked(dir: string): Promise<boolean> {
+	const script = await fs.readFile(path.join(dir, 'execute.sh'), 'utf-8').catch(() => null);
+	return script !== null && /_common\/lib\.sh/.test(script) && /\bapi_call\b/.test(script);
+}
+
+/**
+ * The skills added on this machine: made here (`<home>/skills/<id>`) and
+ * installed (the marketplace manifest), with when each was last run.
+ *
+ * @param crewlyHome - The Crewly home
+ * @param installed - Installed skills (id and folder)
+ * @param lastUsedAt - Last recorded run of a skill folder name
+ * @returns Rows
+ */
+export async function addedSkills(
+	crewlyHome: string,
+	installed: ReadonlyArray<{ id: string; installPath: string }>,
+	lastUsedAt: (folder: string) => Promise<number | null>,
+): Promise<RetroSkillRow[]> {
+	const rows: RetroSkillRow[] = [];
+	const madeRoot = path.join(crewlyHome, 'skills');
+	for (const e of await fs.readdir(madeRoot, { withFileTypes: true }).catch(() => [])) {
+		const dir = path.join(madeRoot, e.name);
+		if (!e.isDirectory() || !(await fs.stat(path.join(dir, 'SKILL.md')).then((s) => s.isFile()).catch(() => false))) continue;
+		rows.push({ id: e.name, origin: 'made here', lastUsedAt: await lastUsedAt(e.name), tracked: await skillIsTracked(dir) });
+	}
+	for (const item of installed) {
+		const folder = path.basename(item.installPath);
+		rows.push({ id: item.id, origin: 'installed', lastUsedAt: await lastUsedAt(folder), tracked: await skillIsTracked(item.installPath) });
+	}
+	return rows;
 }
 
 /** What the composition root provides. */
@@ -151,10 +193,23 @@ export function startTeamRetro(input: TeamRetroWiringInput): TeamRetroService {
 					if (await fs.stat(file).then((s) => s.isFile()).catch(() => false)) learningFiles.push(file);
 				}
 			}
+			let skills: RetroSkillsInput | undefined;
+			const skillUsage = getSkillUsageService();
+			if (skillUsage) {
+				const nameOf = new Map((team.members ?? []).filter((m) => m.sessionName).map((m) => [m.sessionName, m.name]));
+				const used = (await skillUsage.summary(nowMs - C.SKILL_USE_WINDOW_DAYS * 24 * 60 * 60 * 1000, new Set(nameOf.keys()))).map((u) => ({
+					skill: u.skill,
+					runs: u.runs,
+					members: u.sessions.map((s) => nameOf.get(s) ?? s),
+				}));
+				const installed = (await loadManifest().catch(() => ({ items: [] as Array<{ id: string; type: string; installPath: string }> }))).items.filter((i) => i.type === 'skill');
+				skills = { used, added: await addedSkills(input.crewlyHome, installed, (folder) => skillUsage.lastUsedAt(folder)) };
+			}
 			return {
 				team,
 				night,
 				nowMs,
+				...(skills ? { skills } : {}),
 				report: buildTierReport({ team, forEachEvent: (visit, since) => usage.forEachEvent(visit, since), workItems, now: new Date(nowMs), windowDays: C.USAGE_WINDOW_DAYS }),
 				workItems,
 				sops: await listSopFiles(sopsDir),

@@ -9117,6 +9117,30 @@ export const USAGE_AUDIT_TRIGGER_CONSTANTS = {
 } as const;
 
 /**
+ * Skill usage counts (`SkillUsageService`): every skill script that calls
+ * the Crewly API names itself in a header; the backend counts runs per day
+ * so a team lead can see which skills are used and which never are.
+ */
+export const SKILL_USAGE_CONSTANTS = {
+	/** File under CREWLY_HOME */
+	FILE: 'skill-usage.json',
+	/** Request header carrying the calling skill's folder name (set by `api_call` in config/skills/_common/lib.sh) */
+	HEADER: 'x-crewly-skill',
+	/** Calls by the same agent and skill within this long are one run (ms) */
+	RUN_WINDOW_MS: 60 * 1000,
+	/** Days of per-day counts kept */
+	KEEP_DAYS: 90,
+	/** Pending counts are written at most this often (ms) */
+	FLUSH_MS: 30 * 1000,
+	/** Longest skill name recorded */
+	MAX_NAME_LENGTH: 80,
+	/** In-memory (agent, skill) keys before old ones are dropped */
+	MAX_RECENT_KEYS: 5000,
+	/** Recorded when the caller is not an identified agent */
+	UNKNOWN_SESSION: 'unknown',
+} as const;
+
+/**
  * Nightly team retro for team leads: once a night, the lead of every team on
  * this machine that worked in the last 24 hours gets a `[TEAM RETRO]` message
  * with a digest file (built without a model). A cheap helper drafts from the
@@ -9143,6 +9167,10 @@ export const TEAM_RETRO_CONSTANTS = {
 	USAGE_WINDOW_DAYS: 7,
 	/** Window scanned for repeated work (days) */
 	RECURRING_WINDOW_DAYS: 14,
+	/** Window of the "skills your team ran" list (days) */
+	SKILL_USE_WINDOW_DAYS: 14,
+	/** A skill added on this machine with no recorded run in this long is listed as a merge / retire candidate (days) */
+	SKILL_IDLE_DAYS: 30,
 	/** The same kind of work this many times in the window is an SOP candidate */
 	RECURRING_MIN_COUNT: 3,
 	/** Most rows per digest list */
