@@ -856,6 +856,51 @@ describe('SkillCatalogService', () => {
       expect(content).toContain('### Code Review');
     });
 
+    /** Write a skill folder under the fake home. */
+    async function writeHomeSkill(rel: string, frontmatter: string, withScript = true): Promise<void> {
+      const dir = path.join(fakeHomeDir, '.crewly', rel);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'SKILL.md'), `---\n${frontmatter}\n---\n\nSteps.\n`);
+      if (withScript) await fs.writeFile(path.join(dir, 'execute.sh'), '#!/bin/bash\n');
+    }
+
+    it('lists a skill created on this machine (~/.crewly/skills/<id>), with its SKILL.md as the usage when it has no script', async () => {
+      await createStandardAgentSkill('core/accept-task', { category: 'core' });
+      await writeHomeSkill('skills/weekly-report-123', 'id: weekly-report-123\nname: Weekly Report\ndescription: How the team writes its weekly report\ncategory: custom', false);
+
+      const result = await service.generateAgentCatalog();
+
+      expect(result.skillCount).toBe(2);
+      const content = await fs.readFile(result.catalogPath, 'utf-8');
+      expect(content).toContain('### Weekly Report');
+      expect(content).toContain(`no script. Read \`${path.join(fakeHomeDir, '.crewly', 'skills')}/weekly-report-123/SKILL.md\``);
+      expect(content).not.toContain('weekly-report-123/execute.sh');
+    });
+
+    it('lists a skill whose SKILL.md has only name and description (no category)', async () => {
+      await writeHomeSkill('marketplace/skills/pdf-tools', 'name: PDF Tools\ndescription: Work with PDF files');
+
+      const result = await service.generateAgentCatalog();
+
+      const content = await fs.readFile(result.catalogPath, 'utf-8');
+      expect(content).toContain('### PDF Tools');
+      expect(content).toContain('pdf-tools/execute.sh');
+    });
+
+    it('leaves out a skill that is switched off, also when a marketplace skill has the same name', async () => {
+      await createStandardAgentSkill('core/accept-task', { category: 'core' });
+      await writeHomeSkill('marketplace/skills/pdf-tools', 'name: PDF Tools\ndescription: Work with PDF files\ncategory: content');
+      await writeHomeSkill('skills/pdf-tools', 'id: pdf-tools\nname: PDF Tools\ndescription: Work with PDF files\ncategory: content\nisEnabled: false');
+      await writeHomeSkill('skills/old-flow-9', 'id: old-flow-9\nname: Old Flow\ndescription: Retired\ncategory: custom\nisEnabled: false');
+
+      const result = await service.generateAgentCatalog();
+
+      expect(result.skillCount).toBe(1);
+      const content = await fs.readFile(result.catalogPath, 'utf-8');
+      expect(content).not.toContain('PDF Tools');
+      expect(content).not.toContain('Old Flow');
+    });
+
     it('should write to AGENT_SKILLS_CATALOG.md, not SKILLS_CATALOG.md', async () => {
       await createStandardAgentSkill('core/accept-task', { category: 'core' });
 
