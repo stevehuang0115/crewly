@@ -57,7 +57,13 @@ case "$ACTION" in
       MATCH_ID=$(echo "$MATCH" | jq -r '.id')
       MATCH_NAME=$(echo "$MATCH" | jq -r '.name')
       INSTALL_RESULT=$(api_call POST "/marketplace/${MATCH_ID}/install")
-      echo "{\"success\":true,\"message\":\"Installed ${MATCH_NAME}\",\"action\":\"installed\",\"item\":${MATCH},\"installResult\":${INSTALL_RESULT}}"
+      # A third-party skill is refused here without the owner (the answer says
+      # how to ask): report what the install really returned, not "Installed".
+      if [ "$(echo "$INSTALL_RESULT" | jq -r '.success // false' 2>/dev/null)" = "true" ]; then
+        echo "{\"success\":true,\"message\":\"Installed ${MATCH_NAME}\",\"action\":\"installed\",\"item\":${MATCH},\"installResult\":${INSTALL_RESULT}}"
+      else
+        echo "{\"success\":false,\"message\":\"Not installed: ${MATCH_NAME}\",\"action\":\"none\",\"item\":${MATCH},\"installResult\":${INSTALL_RESULT}}"
+      fi
     fi
     ;;
 
