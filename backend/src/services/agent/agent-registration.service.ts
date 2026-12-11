@@ -2206,6 +2206,8 @@ export class AgentRegistrationService {
 		const timeout = this.resolveRegistrationTimeout(role, runtimeType);
 		const checkInterval = this.testAwareInterval(REGISTRATION_DELIVERY_CONSTANTS.REGISTRATION_CHECK_INTERVAL_MS);
 
+		let busyDeferrals = 0;
+		const maxBusyDeferrals = 2;
 		for (let redelivery = 0; redelivery <= REGISTRATION_DELIVERY_CONSTANTS.MAX_REDELIVERIES; redelivery++) {
 			const startedAt = Date.now();
 			while (Date.now() - startedAt < timeout) {
@@ -2233,6 +2235,23 @@ export class AgentRegistrationService {
 			if (!sessionHelper.sessionExists(sessionName)) {
 				this.logger.warn('Registration re-delivery skipped — session no longer exists', { sessionName, role });
 				return;
+			}
+
+			// Do not paste a duplicate init prompt while the agent is still actively
+			// running its first turn (common on slow Antigravity API starts).
+			const busyCheck = (sessionHelper as { isAgentBusy?: (s: string) => Promise<boolean> }).isAgentBusy;
+			if (
+				runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI
+				&& busyDeferrals < maxBusyDeferrals
+				&& typeof busyCheck === 'function'
+				&& (await busyCheck.call(sessionHelper, sessionName))
+			) {
+				busyDeferrals++;
+				this.logger.info('Registration re-delivery deferred — Antigravity agent is still actively mid-turn', {
+					sessionName, role, runtimeType, busyDeferrals,
+				});
+				redelivery--;
+				continue;
 			}
 
 			this.logger.warn('No registration within timeout — re-delivering registration instruction', {
@@ -5528,14 +5547,15 @@ Loop until done, blocked, or explicitly reassigned:
 	}
 
 	/**
-	 * For a Claude Code agent that is mid-turn, queue the message instead of
-	 * pasting it into the running turn (see {@link holdForBusyAgent}). Other
-	 * runtimes, and an agent that is not busy, are left to the caller.
+	 * For a Claude Code or Antigravity CLI agent that is mid-turn, queue the
+	 * message instead of pasting it into the running turn (see
+	 * {@link holdForBusyAgent}). Other runtimes, and an agent that is not busy,
+	 * are left to the caller.
 	 *
-	 * Why not let Claude Code queue it natively: checked on 2.1.289
-	 * (2026-10-05), a message submitted mid-turn is injected into the running
-	 * turn at its next tool call, and the agent may finish that turn without
-	 * ever answering it.
+	 * Why not let Claude Code / Antigravity queue it natively: Claude Code
+	 * injects mid-turn prompts at its next tool call, and Antigravity's TUI
+	 * auto-flushes combined queued prompts together and risks scrolled
+	 * input-box collisions while a turn is running.
 	 *
 	 * @param sessionName - The recipient
 	 * @param message - The message
@@ -5544,7 +5564,7 @@ Loop until done, blocked, or explicitly reassigned:
 	async holdIfMidTurn(sessionName: string, message: string): Promise<{ position: number; queueSize: number } | null> {
 		try {
 			const runtimeType = await this.resolveSessionRuntimeType(sessionName);
-			if (runtimeType !== RUNTIME_TYPES.CLAUDE_CODE) return null;
+			if (runtimeType !== RUNTIME_TYPES.CLAUDE_CODE && runtimeType !== RUNTIME_TYPES.ANTIGRAVITY_CLI) return null;
 			const helper = await this.getSessionHelper();
 			if (!helper.sessionExists(sessionName)) return null;
 			if (!(await helper.isAgentBusy(sessionName))) return null;

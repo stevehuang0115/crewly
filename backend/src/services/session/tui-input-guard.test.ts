@@ -616,11 +616,129 @@ describe('Claude Code "[Image #N]" markers from a paste with image paths (2026-1
 		expect(attributeOwnPastes(BOX, [WITH_IMAGES])).toMatchObject({ messages: [WITH_IMAGES] });
 	});
 
-	it('is not ours when the message has fewer image paths than markers, or the text does not fit', () => {
+		it('is not ours when the message has fewer image paths than markers, or the text does not fit', () => {
 		expect(partsShowPaste(splitBoxParts(BOX), body)).toBe(false);
 		const twoImages = `${body}\n${shot(1)}\n${shot(2)}`;
 		expect(partsShowPaste(splitBoxParts(BOX), twoImages)).toBe(false);
 		const short = `just one line\n${[1, 2, 3, 4, 5].map(shot).join('\n')}`;
 		expect(partsShowPaste(splitBoxParts(BOX), short)).toBe(false);
+	});
+});
+
+describe('Antigravity CLI: scrolled input box (↑ N more lines) and busy turn signals', () => {
+	async function render(lines: string[]): Promise<TuiInputView> {
+		const buffer = new PtyTerminalBuffer(80, 24);
+		buffer.write(lines.join('\r\n'));
+		await buffer.flush();
+		const view = buffer.getInputView();
+		buffer.dispose();
+		return view;
+	}
+	const RULE = '─'.repeat(70);
+	const LONG_DISPATCH = [
+		'[CREWLY-DISPATCH] WorkItem 4f15cf1d-1771-4978-b55e-bc9f843668af:verify queued for you.',
+		'Agent status: [DONE] Agent crewly-product-team-sam-9487fefe:',
+		'[TL_REPORT] Verification complete, all checks passed.',
+		'Run poll-tasks to claim the next item.',
+	].join('\n');
+
+	it('strips leading `↑ N more lines` and trailing `↓ N more lines` so after-paste reads ours and counts hidden lines', async () => {
+		const view = await render([
+			RULE,
+			'> ↑ 2 more lines',
+			'  Agent status: [DONE] Agent crewly-product-team-sam-9487fefe:',
+			'  [TL_REPORT] Verification complete, all checks passed.',
+			'  ↓ 1 more line',
+			RULE,
+			'? for shortcuts',
+		]);
+		const reading = classifyTuiInput(view, LONG_DISPATCH, 'after-paste');
+		expect(reading).toMatchObject({
+			state: 'ours',
+			layout: 'antigravity',
+			scrolled: true,
+			lineCount: 5, // 2 visible + 2 above + 1 below
+		});
+		expect(reading.text).not.toContain('more lines');
+	});
+
+	it('recovers a scrolled own paste in before-write/recovery when recorded in the ledger, but still refuses owner text', async () => {
+		const view = await render([
+			RULE,
+			'> ↑ 2 more lines',
+			'  Agent status: [DONE] Agent crewly-product-team-sam-9487fefe:',
+			'  [TL_REPORT] Verification complete, all checks passed.',
+			RULE,
+			'? for shortcuts',
+		]);
+		// Without ledger history, before-write stays foreign (owner may have typed it).
+		expect(classifyWithOwnPastes(view, LONG_DISPATCH, 'before-write', []).state).toBe('foreign');
+		// With our paste on record and no outside input since, it is attributed as ours.
+		expect(classifyWithOwnPastes(view, LONG_DISPATCH, 'before-write', [LONG_DISPATCH])).toMatchObject({
+			state: 'ours',
+			ownPasteMarker: true,
+			ownPasteMessages: [LONG_DISPATCH],
+			ownPasteAmbiguous: false,
+		});
+		// If someone appended extra text, it is NOT ours.
+		const tampered = await render([
+			RULE,
+			'> ↑ 2 more lines',
+			'  Agent status: [DONE] Agent crewly-product-team-sam-9487fefe:',
+			'  owner added a note here',
+			RULE,
+			'? for shortcuts',
+		]);
+		expect(classifyWithOwnPastes(tampered, LONG_DISPATCH, 'before-write', [LONG_DISPATCH]).state).toBe('foreign');
+	});
+
+	it('never treats a box with only scroll indicators (no visible text) as empty', async () => {
+		const view = await render([RULE, '> ↑ 3 more lines', RULE, '? for shortcuts']);
+		expect(classifyTuiInput(view, LONG_DISPATCH, 'before-write').state).toBe('foreign');
+	});
+
+	it('detects Antigravity busy footer (`esc to cancel`) and braille spinner (including above `└ Tip:`)', () => {
+		const busyWithTip = [
+			'⣾  Running command...',
+			'└ Tip: Use /feedback to share your experience with the team.',
+			RULE,
+			'>',
+			RULE,
+			'esc to cancel          accept-edits · Gemini 4 Neon · medium',
+		].join('\n');
+		expect(readTurnSignals(busyWithTip)).toEqual({
+			box: true,
+			busyBar: true,
+			spinner: '⣾  Running command...',
+		});
+		expect(screenShowsTurnInProgress(busyWithTip)).toBe(true);
+
+		const busySpinnerOnly = [
+			'⣯  Generating...',
+			RULE,
+			'>',
+			RULE,
+			'accept-edits · Gemini 3.8 Flash · high',
+		].join('\n');
+		expect(readTurnSignals(busySpinnerOnly)).toEqual({
+			box: true,
+			busyBar: false,
+			spinner: '⣯  Generating...',
+		});
+		expect(screenShowsTurnInProgress(busySpinnerOnly)).toBe(true);
+
+		const idle = [
+			'Finished the task.',
+			RULE,
+			'>',
+			RULE,
+			'? for shortcuts        accept-edits · Gemini 3.8 Flash · high',
+		].join('\n');
+		expect(readTurnSignals(idle)).toEqual({
+			box: true,
+			busyBar: false,
+			spinner: null,
+		});
+		expect(screenShowsTurnInProgress(idle)).toBe(false);
 	});
 });

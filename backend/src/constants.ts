@@ -1289,6 +1289,11 @@ export const TUI_INPUT_GUARD = {
 	/** Most lines an input box may span */
 	MAX_BOX_LINES: 60,
 	/**
+	 * Fewest non-whitespace characters a scrolled Antigravity input box must
+	 * display before it can be attributed to one of the harness's own pastes.
+	 */
+	SCROLLED_OWN_PASTE_MIN_CHARS: 16,
+	/**
 	 * A runtime's collapsed marker for a paste, alone in the box:
 	 * Claude Code "[Pasted text #1 +4 lines]" / "[Pasted text #2]",
 	 * Codex "[Pasted Content 1234 chars]".
@@ -4269,6 +4274,14 @@ export const MEMBER_MODEL_DEFAULT_CONSTANTS = {
 	DEFAULT_REVIEWED_MEMBER_MODEL: 'sonnet',
 	/** Env override for that model; `''` or `off` disables the default entirely */
 	ENV_OVERRIDE: 'CREWLY_MEMBER_DEFAULT_MODEL',
+	/**
+	 * Model passed to reviewed Antigravity CLI members when no modelId or tier
+	 * is set: keeps concurrent workers on fast Flash instead of inheriting
+	 * whatever heavy model the user selected in `~/.gemini/antigravity-cli/settings.json`.
+	 */
+	DEFAULT_REVIEWED_ANTIGRAVITY_MODEL: 'gemini-3.8-flash-high',
+	/** Env override for the reviewed Antigravity default model; `''` or `off` disables it */
+	ANTIGRAVITY_ENV_OVERRIDE: 'CREWLY_ANTIGRAVITY_MEMBER_DEFAULT_MODEL',
 	/** Roles that lead a team and therefore keep the runtime default (same list as {@link TEAM_LEAD_CONSTANTS.LEAD_ROLES}) */
 	LEAD_ROLES: TEAM_LEAD_CONSTANTS.LEAD_ROLES,
 	/** Rejections of the same task after which the reviewer is told about the upgrade option */
@@ -4924,6 +4937,8 @@ export const RUNTIME_INPUT_READY_PATTERNS = {
 		NOT_READY_MARKERS: [
 			'esc to cancel',
 			'generating...',
+			'running command...',
+			'thinking...',
 			'press ctrl+c again to exit',
 			'press ctrl+d again to exit',
 			'run this command?',

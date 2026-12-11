@@ -1777,6 +1777,25 @@ describe('AgentRegistrationService', () => {
 				expect(await service.holdIfMidTurn('test-session', 'hi')).toBeNull();
 			});
 
+			it('queues for a busy Antigravity CLI agent as well', async () => {
+				mockSessionHelper.sessionExists.mockReturnValue(true);
+				(mockSessionHelper as any).isAgentBusy = jest.fn().mockResolvedValue(true as never);
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue({
+					team: { id: 't' },
+					member: { agentStatus: 'active', runtimeType: 'antigravity-cli' },
+				});
+				const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+				const queue = SubAgentMessageQueue.getInstance();
+				queue.clear('test-session');
+
+				const held = await service.holdIfMidTurn('test-session', 'dispatch while agy busy');
+
+				expect(held).toEqual({ position: 1, queueSize: 1 });
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+				queue.clear('test-session');
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue(null);
+			});
+
 			it('leaves other runtimes to the caller', async () => {
 				mockSessionHelper.sessionExists.mockReturnValue(true);
 				(mockSessionHelper as any).isAgentBusy = jest.fn().mockResolvedValue(true as never);

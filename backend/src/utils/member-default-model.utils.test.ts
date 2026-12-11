@@ -164,4 +164,29 @@ describe('model tiers (crewly#1173)', () => {
     // No tier, non-Claude fallback: the runtime's own default, as before.
     expect(fallbackRuntimeModelId(team([lead, worker]), worker, 'codex-cli', env)).toBeUndefined();
   });
+
+  it('reviewed members on antigravity-cli (native or fallback) default to fast Flash instead of global settings.json', () => {
+    const agyWorker = member({ id: 'w-agy', parentMemberId: 'tl', runtimeType: 'antigravity-cli' });
+    const agyLead = member({ id: 'tl', role: 'team-leader', canDelegate: true, runtimeType: 'antigravity-cli' });
+    expect(defaultModelForMember(team([agyLead, agyWorker]), agyWorker, env)).toBe('gemini-3.8-flash-high');
+    expect(effectiveMemberModelId(team([agyLead, agyWorker]), agyWorker, env)).toBe('gemini-3.8-flash-high');
+    expect(defaultModelForMember(team([agyLead, agyWorker]), agyLead, env)).toBeNull();
+    // Claude Code worker falling back to antigravity-cli drops Claude modelId and gets Flash.
+    const sonnetWorker = { ...worker, modelId: 'sonnet' };
+    expect(fallbackRuntimeModelId(team([lead, sonnetWorker]), sonnetWorker, 'antigravity-cli', env)).toBe('gemini-3.8-flash-high');
+    // Explicit gemini-* modelId is preserved on antigravity-cli fallback.
+    const pinnedAgy = { ...worker, modelId: 'gemini-4-neon-low' };
+    expect(fallbackRuntimeModelId(team([lead, pinnedAgy]), pinnedAgy, 'antigravity-cli', env)).toBe('gemini-4-neon-low');
+    // Env override replaces or disables the reviewed Antigravity default.
+    expect(
+      fallbackRuntimeModelId(team([lead, worker]), worker, 'antigravity-cli', {
+        CREWLY_ANTIGRAVITY_MEMBER_DEFAULT_MODEL: 'gemini-3.8-flash-medium',
+      } as NodeJS.ProcessEnv),
+    ).toBe('gemini-3.8-flash-medium');
+    expect(
+      fallbackRuntimeModelId(team([lead, worker]), worker, 'antigravity-cli', {
+        CREWLY_ANTIGRAVITY_MEMBER_DEFAULT_MODEL: 'off',
+      } as NodeJS.ProcessEnv),
+    ).toBeUndefined();
+  });
 });

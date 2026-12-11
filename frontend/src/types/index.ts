@@ -122,10 +122,14 @@ export const RUNTIME_MODEL_PRESETS: Record<string, readonly { id: string; label:
     { id: 'anthropic/claude-sonnet-4-20250514', label: 'anthropic/claude-sonnet-4-20250514' },
     { id: 'openai/gpt-4o', label: 'openai/gpt-4o' },
   ],
-  // Slugs from `agy models` (agy 1.2.11)
+  // Slugs from `agy models`
   'antigravity-cli': [
-    { id: 'gemini-3.8-flash-high', label: 'gemini-3.8-flash-high' },
+    { id: 'gemini-3.8-flash-high', label: 'gemini-3.8-flash-high (fast, default worker)' },
     { id: 'gemini-3.8-flash-medium', label: 'gemini-3.8-flash-medium' },
+    { id: 'gemini-3.8-flash-low', label: 'gemini-3.8-flash-low' },
+    { id: 'gemini-4-neon-low', label: 'gemini-4-neon-low' },
+    { id: 'gemini-4-neon-medium', label: 'gemini-4-neon-medium' },
+    { id: 'gemini-4-neon-high', label: 'gemini-4-neon-high' },
     { id: 'gemini-3.1-pro-high', label: 'gemini-3.1-pro-high' },
     { id: 'gemini-3.1-pro-low', label: 'gemini-3.1-pro-low' },
   ],
