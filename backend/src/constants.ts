@@ -2901,7 +2901,7 @@ export const SLACK_AGENT_IDENTITY_CONSTANTS = {
 /** Cloud's signature on relayed Slack events and portal requests. */
 export const RELAY_SIGNATURE_CONSTANTS = {
 	/** Drop what Cloud did not sign. Turn on only with a pinned key and the signing service live. */
-	ENFORCE: false as boolean,
+	ENFORCE: true as boolean,
 	/** Cloud public keys by key id (base64 SPKI DER, Ed25519). Add a new one a release before Cloud uses it. */
 	PUBLIC_KEYS: { r1: 'MCowBQYDK2VwAyEAhoFJMlR+C5NuX/1X+Hbrny+0lbSBsJZqdsk1UnEbi4E=' } as Readonly<Record<string, string>>,
 	VERSION: 1,
