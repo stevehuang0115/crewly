@@ -182,6 +182,10 @@ describe('Antigravity screen helpers', () => {
 		expect(isTextInAntigravityInputBox(AFTER_TURN_ERROR, 'say hello')).toBe(false);
 		const wrapped = [RULE, '> Read the file at /home/me/.crewly/prompts/team-dev-1-init.md and follow all', '  instructions in it.', RULE, ''].join('\n');
 		expect(isTextInAntigravityInputBox(wrapped, 'Read the file at /home/me/.crewly/prompts/team-dev-1-init.md and follow all instructions in it.')).toBe(true);
+		const scrolled = [RULE, '> ↑ 2 more lines', '  Agent status: [DONE] Agent crewly-product-team-sam-9487fefe:', '  [TL_REPORT] Done.', RULE, '? for shortcuts'].join('\n');
+		const longMsg = 'Line 1\nLine 2\nAgent status: [DONE] Agent crewly-product-team-sam-9487fefe:\n[TL_REPORT] Done.';
+		expect(getAntigravityInputBoxText(scrolled)).toBe('Agent status: [DONE] Agent crewly-product-team-sam-9487fefe: [TL_REPORT] Done.');
+		expect(isTextInAntigravityInputBox(scrolled, longMsg)).toBe(true);
 		expect(isTextInAntigravityInputBox(TYPED, '')).toBe(false);
 	});
 });

@@ -13,7 +13,7 @@ import {
 } from '../../constants.js';
 import { delay } from '../../utils/async.utils.js';
 import { stripAnsiCodes } from '../../utils/terminal-string-ops.js';
-import { isInputBoxRule } from '../session/tui-input-guard.js';
+import { isInputBoxRule, stripAntigravityScrollIndicators } from '../session/tui-input-guard.js';
 import {
 	ensureAntigravitySettings,
 	readAntigravityProviderIsGemini,
@@ -190,12 +190,12 @@ export function getAntigravityInputBoxText(screen: string): string | null {
 		}
 	}
 	if (top < 0) return null;
-	const text = lines
-		.slice(top + 1, bottom)
+	const rawLines = lines.slice(top + 1, bottom);
+	if (rawLines.length > 0) rawLines[0] = rawLines[0].replace(/^\s*>\s?/, '');
+	const { lines: visibleLines } = stripAntigravityScrollIndicators(rawLines);
+	const text = visibleLines
 		.join(' ')
 		.replace(/\s+/g, ' ')
-		.trim()
-		.replace(/^>\s?/, '')
 		.trim();
 	return text.startsWith(ANTIGRAVITY_CONSTANTS.SCREEN.ACCEPT_EDITS_PLACEHOLDER) ? '' : text;
 }
@@ -203,17 +203,23 @@ export function getAntigravityInputBoxText(screen: string): string | null {
 /**
  * Whether a message is still sitting in agy's prompt box (typed, not
  * submitted). Only the box counts: agy echoes every submitted message above
- * it as `> text`, which must not read as "stuck".
+ * it as `> text`, which must not read as "stuck". Handles both unscrolled
+ * boxes (message prefix visible) and scrolled boxes where `↑ N more lines`
+ * clipped the start of a long message.
  *
  * @param screen - Captured screen
  * @param message - Message that was sent
- * @returns True when its start is still in the prompt box
+ * @returns True when its start or scrolled slice is still in the prompt box
  */
 export function isTextInAntigravityInputBox(screen: string, message: string): boolean {
 	const box = getAntigravityInputBoxText(screen);
 	if (!box) return false;
-	const token = message.replace(/\s+/g, ' ').trim().slice(0, 30);
-	return token.length > 0 && box.includes(token);
+	const normalized = message.replace(/\s+/g, ' ').trim();
+	const token = normalized.slice(0, 30);
+	if (token.length > 0 && box.includes(token)) return true;
+	const boxSquashed = box.replace(/\s+/g, '');
+	const msgSquashed = normalized.replace(/\s+/g, '');
+	return boxSquashed.length >= 16 && msgSquashed.includes(boxSquashed);
 }
 
 /**
