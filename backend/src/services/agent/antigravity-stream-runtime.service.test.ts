@@ -562,4 +562,48 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     expect(svc.childPid).toBe(3002);
     svc.shutdown();
   });
+
+  it('uses per-step usage on resumed conversations instead of historical cumulative result.usage', async () => {
+    const fake = createFakeChild(4001);
+    const svc = makeService(jest.fn().mockReturnValue(fake.proc));
+
+    const initPromise = svc.initializeStream({
+      sessionName: 'agy-resumed',
+      role: 'developer',
+      projectPath: '/project/app',
+      resumeSessionId: 'conv-old-99',
+    });
+    await new Promise((r) => setImmediate(r));
+    fake.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-old-99' }) + '\n');
+    await initPromise;
+
+    const turnPromise = svc.handleMessage('Continue');
+    fake.emitStdout(
+      JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          step_index: 10,
+          state: 'DONE',
+          step_type: 'agent_response',
+          text_delta: 'Resumed OK',
+          usage: { input_tokens: 2300, output_tokens: 25, cache_read_tokens: 7600 },
+        },
+      }) + '\n' +
+      JSON.stringify({
+        event: 'result',
+        result: {
+          conversation_id: 'conv-old-99',
+          status: 'SUCCESS',
+          response: 'Resumed OK',
+          // Cumulative across prior sessions + this turn
+          usage: { input_tokens: 18500, output_tokens: 240, cache_read_tokens: 29800 },
+        },
+      }) + '\n',
+    );
+
+    const res = await turnPromise;
+    expect(res.text).toBe('Resumed OK');
+    expect(res.usage).toEqual({ input: 2300, output: 25, cachedInput: 7600 });
+    svc.shutdown();
+  });
 });

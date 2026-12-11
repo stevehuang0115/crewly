@@ -257,7 +257,7 @@ describe('SubagentRunService.run', () => {
   it('registers the child while it runs so its process is attributed, then unregisters', async () => {
     let seen: boolean | null = null;
     const { runtime } = fakeRuntime(async () => {
-      seen = getInProcessRuntime('dev-1/sub-1') === runtime;
+      seen = (getInProcessRuntime('dev-1/sub-1') as unknown) === runtime;
       return result();
     });
     const { svc } = service(runtime);

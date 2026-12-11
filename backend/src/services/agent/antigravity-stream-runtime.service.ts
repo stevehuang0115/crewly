@@ -1022,8 +1022,13 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
         return;
       }
 
-      // `result.usage` in `agy` is cumulative across all turns in the process;
-      // compute the per-turn delta (falling back to summed step usages).
+      // Prefer per-step usage accumulated during this turn: on a resumed
+      // `--conversation=<id>` session, `result.usage` starts at the full
+      // historical cumulative total while `step_update.usage` is strictly
+      // scoped to the current turn. Fall back to `result.usage` deltas only
+      // when no step usage was emitted.
+      const hasStepUsage =
+        turn.stepInputTokens > 0 || turn.stepOutputTokens > 0 || turn.stepCachedTokens > 0;
       let inputTokens = turn.stepInputTokens;
       let outputTokens = turn.stepOutputTokens;
       let cachedInput = turn.stepCachedTokens;
@@ -1036,7 +1041,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
         const deltaCached = Math.max(0, cumCached - this.lastCumulativeUsage.cached);
         if (cumIn >= this.lastCumulativeUsage.input && cumOut >= this.lastCumulativeUsage.output) {
           this.lastCumulativeUsage = { input: cumIn, output: cumOut, cached: cumCached };
-          if (deltaIn > 0 || deltaOut > 0 || deltaCached > 0) {
+          if (!hasStepUsage && (deltaIn > 0 || deltaOut > 0 || deltaCached > 0)) {
             inputTokens = deltaIn;
             outputTokens = deltaOut;
             cachedInput = deltaCached;
