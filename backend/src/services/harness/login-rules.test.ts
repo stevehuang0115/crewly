@@ -6,6 +6,7 @@
  */
 
 import {
+	ANTIGRAVITY_OAUTH_LOGIN_RULES,
 	CLAUDE_AUTH_LOGIN_RULES,
 	CODEX_DEVICE_AUTH_RULES,
 	evaluateLoginRules,
@@ -287,10 +288,44 @@ describe('redactSecrets', () => {
 	});
 });
 
+describe('Antigravity Google OAuth rules (captured `agy login --no-browser` output)', () => {
+	const AGY_URL =
+		'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com' +
+		'&code_challenge=Z5kpcrBlnbFCLDl0y0zpWP1M91UmTDDp8sBVkuB1Uzk&code_challenge_method=S256&prompt=consent' +
+		'&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=MPSsUS4dcGplJFl1D3lVtQ';
+	const AGY_CAPTURE = [
+		'Open this URL in a browser to sign in with Google:',
+		'',
+		`  ${AGY_URL}`,
+		'',
+		'Paste the authorization code (or full callback URL) and press Enter:',
+		'',
+	].join('\r\n');
+
+	it('extracts the Google OAuth URL and detects the paste-code prompt', () => {
+		const match = evaluateLoginRules(ANTIGRAVITY_OAUTH_LOGIN_RULES, normalizeTerminalOutput(AGY_CAPTURE));
+		expect(match.url).toBe(AGY_URL);
+		expect(match.userCode).toBeNull();
+		expect(match.needsInput).toBe(true);
+		expect(match.succeeded).toBe(false);
+		expect(match.failureMessage).toBeNull();
+	});
+
+	it('detects OAuth exchange failures', () => {
+		const after = 'Error: failed to exchange authorization code: invalid_grant\r\n';
+		const match = evaluateLoginRules(ANTIGRAVITY_OAUTH_LOGIN_RULES, normalizeTerminalOutput(`${AGY_CAPTURE}bad-code\r\n${after}`), {
+			promptScreen: normalizeTerminalOutput(after),
+		});
+		expect(match.failureMessage).toContain('failed to exchange');
+	});
+});
+
 describe('getLoginRules', () => {
 	it('finds the rule set per harness and method', () => {
 		expect(getLoginRules('claude-code', 'subscription')).toBe(CLAUDE_AUTH_LOGIN_RULES);
 		expect(getLoginRules('codex-cli', 'device')).toBe(CODEX_DEVICE_AUTH_RULES);
+		expect(getLoginRules('antigravity-cli', 'oauth')).toBe(ANTIGRAVITY_OAUTH_LOGIN_RULES);
+		expect(getLoginRules('antigravity-cli', 'api_key')).toBeUndefined();
 		expect(getLoginRules('claude-code', 'api_key')).toBeUndefined();
 		expect(getLoginRules('gemini-cli', 'device')).toBeUndefined();
 	});

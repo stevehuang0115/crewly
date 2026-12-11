@@ -865,21 +865,36 @@ describe('owner-requested login (relogin <harness>)', () => {
 	it('asks which harness for an unknown one, and explains harnesses without a link login', async () => {
 		const ctx = setup();
 		expect(ctx.service.handleOwnerReply('登录 cursor', ORC_THREAD)).toBe(true);
-		expect(ctx.service.handleOwnerReply('登录 agy', ORC_THREAD)).toBe(true);
 		expect(ctx.service.handleOwnerReply('relogin gemini', ORC_THREAD)).toBe(true);
 		expect(ctx.service.handleOwnerReply('login', ORC_THREAD)).toBe(true); // no flow: which one?
 		await flush();
 		expect(ctx.broker.startCalls).toHaveLength(0);
-		expect(ctx.sent.map((m) => m.target)).toEqual([ORC_THREAD, ORC_THREAD, ORC_THREAD, ORC_THREAD]);
+		expect(ctx.sent.map((m) => m.target)).toEqual([ORC_THREAD, ORC_THREAD, ORC_THREAD]);
 		expect(ctx.sent[0].text).toMatch(/doesn't run "cursor"/);
-		expect(ctx.sent[1].text).toMatch(/Gemini API key/);
-		expect(ctx.sent[2].text).toMatch(/enterprise-only/);
-		expect(ctx.sent[3].text).toMatch(/^Which one should I sign in\?/);
-		expect(ctx.service.startOwnerLogin('antigravity-cli', { requestedBy: 'orchestrator' })).toEqual({
+		expect(ctx.sent[1].text).toMatch(/enterprise-only/);
+		expect(ctx.sent[2].text).toMatch(/^Which one should I sign in\?/);
+		expect(ctx.service.startOwnerLogin('gemini-cli', { requestedBy: 'orchestrator' })).toEqual({
 			status: 'no_broker_login',
-			harnessId: 'antigravity-cli',
-			message: formatNoBrokerLoginDm('antigravity-cli'),
+			harnessId: 'gemini-cli',
+			message: formatNoBrokerLoginDm('gemini-cli'),
 		});
+	});
+
+	it('starts Google OAuth broker login for antigravity and relays the pasted auth code', async () => {
+		const ctx = setup();
+		expect(ctx.service.handleOwnerReply('登录 agy', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(ctx.broker.startCalls).toEqual([{ harnessId: 'antigravity-cli', method: 'oauth' }]);
+		const sessionId = [...ctx.broker.sessions.keys()][0];
+		ctx.broker.patch(sessionId, {
+			state: 'awaiting_user',
+			url: 'https://accounts.google.com/o/oauth2/auth?client_id=test&state=abc',
+			needsInput: true,
+		});
+		await flush();
+		expect(ctx.sent[ctx.sent.length - 1].text).toContain('https://accounts.google.com/o/oauth2/auth?client_id=test&state=abc');
+		expect(ctx.service.handleOwnerReply('4/0AQSTgQ-auth-code-123456', ORC_THREAD)).toBe(true);
+		expect(ctx.broker.inputs).toEqual([{ id: sessionId, text: '4/0AQSTgQ-auth-code-123456' }]);
 	});
 
 	describe('a `login` written in the DM every machine shares', () => {

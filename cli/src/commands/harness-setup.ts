@@ -385,7 +385,7 @@ export async function loginHarness(
 		if (!isYes(again, false)) return 'already_logged_in';
 	}
 
-	let method = options.method ?? getBrokerLoginMethod(status.id)?.id ?? status.loginMethods[0].id;
+	let method = options.method ?? status.loginMethods.find((m) => m.kind === 'broker')?.id ?? status.loginMethods[0].id;
 	if (options.interactive && !options.method && status.loginMethods.length > 1) {
 		io.log(`  How do you want to log in to ${status.displayName}?`);
 		status.loginMethods.forEach((m, index) => io.log(`    ${index + 1}. ${m.label}`));
@@ -406,7 +406,7 @@ export async function loginHarness(
 		}
 		const isAntigravity = status.id === HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI;
 		if (isAntigravity) {
-			io.log(chalk.gray(`  Crewly runs Antigravity only with a Gemini API key (never a Google account login). Create one at ${ANTIGRAVITY_CONSTANTS.API_KEY_CONSOLE_URL}`));
+			io.log(chalk.gray(`  Create a Gemini API key at ${ANTIGRAVITY_CONSTANTS.API_KEY_CONSOLE_URL} (or choose Google account OAuth instead).`));
 		}
 		const key = await (io.askSecret ?? io.ask)(`  Paste your ${methodDef.label} (not shown): `);
 		if (key.trim() === '') {

@@ -393,8 +393,31 @@ export const CODEX_DEVICE_AUTH_RULES: LoginRuleSet = {
 	verifyAfterSuccess: true,
 };
 
+/**
+ * Antigravity CLI `agy login --no-browser` (Google OAuth login).
+ *
+ * Captured 2026-12-11: prints `https://accounts.google.com/o/oauth2/auth?...`
+ * and `Paste the authorization code (or full callback URL) and press Enter:`.
+ * agy stores its own OAuth credentials and exits 0 on success.
+ */
+export const ANTIGRAVITY_OAUTH_LOGIN_RULES: LoginRuleSet = {
+	harnessId: HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI,
+	method: 'oauth',
+	urlPattern: /^https:\/\/accounts\.google\.com\/o\/oauth2\/(?:v2\/)?auth\?\S+/,
+	inputPromptPattern: /paste\s*the\s*authorization\s*code/i,
+	failurePatterns: [
+		/invalid\s*(?:grant|code)/i,
+		/OAuth\s*error/i,
+		/login\s*failed/i,
+		/authentication\s*failed/i,
+		/failed\s*to\s*(?:exchange|authenticate|sign\s*in)/i,
+	],
+	successOnExitZero: true,
+	verifyAfterSuccess: true,
+};
+
 /** Every rule set, by harness and method. */
-const RULE_SETS: readonly LoginRuleSet[] = [CLAUDE_AUTH_LOGIN_RULES, CODEX_DEVICE_AUTH_RULES];
+const RULE_SETS: readonly LoginRuleSet[] = [CLAUDE_AUTH_LOGIN_RULES, CODEX_DEVICE_AUTH_RULES, ANTIGRAVITY_OAUTH_LOGIN_RULES];
 
 /**
  * The rule set for a harness login method.

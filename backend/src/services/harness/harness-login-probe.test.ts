@@ -97,7 +97,16 @@ describe('createHarnessLoginProbe (fake CLIs, temp homes)', () => {
 		expect(await probe()('codex-cli')).toBe('logged_in');
 	});
 
-	it('harnesses without a probe → unknown', async () => {
+	it('Antigravity: `agy login --status` exit code decides', async () => {
+		fakeCli('agy', '[ "$1 $2" = "login --status" ] || exit 9; echo "Error: not signed in"; exit 1');
+		expect(await probe()('antigravity-cli')).toBe('logged_out');
+		fakeCli('agy', '[ "$1 $2" = "login --status" ] || exit 9; echo "Signed in as user@example.com"; exit 0');
+		expect(await probe()('antigravity-cli')).toBe('logged_in');
+		fs.rmSync(path.join(bin, 'agy'));
 		expect(await probe()('antigravity-cli')).toBe('unknown');
+	});
+
+	it('harnesses without a probe → unknown', async () => {
+		expect(await probe()('gemini-cli')).toBe('unknown');
 	});
 });

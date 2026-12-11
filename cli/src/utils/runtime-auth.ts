@@ -15,9 +15,7 @@
  *   API key (written by `codex login`).
  * - Antigravity CLI: a Gemini API key Crewly can hand it (saved in
  *   `<crewlyHome>/harness-credentials.json`, a Crewly settings Gemini key, or
- *   GEMINI_API_KEY). Crewly never runs agy on an account login (Google does
- *   not allow third-party tools to use Antigravity OAuth), so an account
- *   login alone does not count.
+ *   GEMINI_API_KEY) OR a Google OAuth login (`agy login --status` exit 0).
  * - Gemini CLI (retired for new users; kept for existing / enterprise ones):
  *   an auth method saved in `~/.gemini/settings.json` with its credential
  *   present, or a Gemini API key Crewly can hand it — Crewly then
@@ -26,6 +24,7 @@
  * @module cli/utils/runtime-auth
  */
 
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ANTIGRAVITY_CONSTANTS } from '../../../backend/src/constants.js';
@@ -63,6 +62,8 @@ export interface RuntimeAuthDeps {
 	homeDir: string;
 	/** Environment */
 	env: NodeJS.ProcessEnv;
+	/** Optional check for Antigravity Google OAuth login (`agy login --status`) */
+	checkAntigravityOAuth?: () => boolean;
 }
 
 /** Static facts about each runtime. */
@@ -98,7 +99,7 @@ export const RUNTIME_AUTH_INFO = {
 		displayName: 'Antigravity CLI',
 		bin: ANTIGRAVITY_CONSTANTS.BINARY,
 		install: `curl -fsSL ${ANTIGRAVITY_CONSTANTS.INSTALL_SCRIPT_URL} | bash`,
-		login: `crewly login antigravity   (paste a Gemini API key from ${ANTIGRAVITY_CONSTANTS.API_KEY_CONSOLE_URL})`,
+		login: `crewly login antigravity   (sign in with Google, or paste a Gemini API key from ${ANTIGRAVITY_CONSTANTS.API_KEY_CONSOLE_URL})`,
 		/** The only env var agy reads a key from */
 		keyEnv: [ANTIGRAVITY_CONSTANTS.API_KEY_ENV],
 		/** Crewly's harness credentials file under the Crewly home */
@@ -287,7 +288,27 @@ export function findAntigravityKey(deps: RuntimeAuthDeps): string | null {
 }
 
 /**
- * Antigravity CLI state: installed, and a Gemini API key Crewly can use.
+ * Probe whether Antigravity CLI has a saved Google OAuth login (`agy login --status`).
+ *
+ * @param deps - Inputs
+ * @returns True when `agy login --status` exits 0
+ */
+function probeAntigravityOAuth(deps: RuntimeAuthDeps): boolean {
+	if (deps.checkAntigravityOAuth) return deps.checkAntigravityOAuth();
+	try {
+		execFileSync(ANTIGRAVITY_CONSTANTS.BINARY, ['login', '--status'], {
+			env: { ...deps.env, HOME: deps.homeDir },
+			stdio: 'ignore',
+			timeout: 3000,
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Antigravity CLI state: installed, and either a Gemini API key or a Google OAuth login.
  *
  * @param deps - Inputs
  * @returns Status
@@ -299,10 +320,13 @@ export function checkAntigravityAuth(deps: RuntimeAuthDeps): RuntimeAuthStatus {
 	if (!installed) return { ...base, loggedIn: false, detail: 'not installed' };
 	const key = findAntigravityKey(deps);
 	if (key) return { ...base, loggedIn: true, detail: `Gemini API key (${key})` };
+	if (probeAntigravityOAuth(deps)) {
+		return { ...base, loggedIn: true, detail: 'logged in (Google account)' };
+	}
 	return {
 		...base,
 		loggedIn: false,
-		detail: 'installed but no Gemini API key — Crewly runs Antigravity only with an API key, never a Google account login',
+		detail: 'installed but not signed in (no Google account login or Gemini API key)',
 	};
 }
 

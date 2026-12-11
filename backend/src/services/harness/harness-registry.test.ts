@@ -39,9 +39,14 @@ describe('harness registry', () => {
 		expect(describeInstallCommand(getHarnessDefinition('codex-cli')!)).toBe('npm install -g @openai/codex');
 	});
 
-	it('Antigravity CLI takes a Gemini API key only — no broker (OAuth) login, by policy', () => {
-		expect(toPublicLoginMethods(getHarnessDefinition('antigravity-cli')!)).toEqual([{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' }]);
-		expect(getBrokerLoginMethod('antigravity-cli')).toBeUndefined();
+	it('Antigravity CLI offers Google OAuth (broker) and Gemini API key', () => {
+		expect(toPublicLoginMethods(getHarnessDefinition('antigravity-cli')!)).toEqual([
+			{ id: 'oauth', label: 'Google account (OAuth)', kind: 'broker' },
+			{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' },
+		]);
+		expect(getLoginMethod('antigravity-cli', 'oauth')?.broker).toEqual({ command: 'agy', args: ['login', '--no-browser'] });
+		expect(getBrokerLoginMethod('antigravity-cli')?.id).toBe('oauth');
+		expect(getLoginMethod('antigravity-cli', 'api_key')?.kind).toBe('api_key');
 		expect(getLoginMethod('antigravity-cli', 'subscription')).toBeUndefined();
 		expect(getLoginMethod('antigravity-cli', 'device')).toBeUndefined();
 	});

@@ -9,7 +9,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { HarnessLoginCard } from './HarnessLoginCard';
 import { harnessService } from '../../services/harness.service';
-import { makeHarness, CODEX, GEMINI } from '../../test/harness.fixtures';
+import { makeHarness, ANTIGRAVITY, CODEX, GEMINI } from '../../test/harness.fixtures';
 
 vi.mock('../../services/harness.service', () => ({
   harnessService: {
@@ -53,6 +53,30 @@ describe('HarnessLoginCard', () => {
       fireEvent.click(screen.getByTestId('login-start'));
     });
     expect(svc.startLogin).toHaveBeenCalledWith('codex-cli', 'device');
+  });
+
+  it('offers Google OAuth and Gemini API key for Antigravity and starts the oauth broker method', async () => {
+    svc.startLogin.mockResolvedValue({
+      id: 'agy-s',
+      harnessId: 'antigravity-cli',
+      method: 'oauth',
+      state: 'awaiting_user',
+      url: 'https://accounts.google.com/o/oauth2/auth?client_id=test',
+      userCode: null,
+      needsInput: true,
+      message: null,
+      screen: null,
+      startedAt: '',
+      updatedAt: '',
+    });
+    render(<HarnessLoginCard harness={{ ...ANTIGRAVITY, installed: true }} />);
+    expect(screen.getByTestId('login-start')).toHaveTextContent('Sign in with Google');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('login-start'));
+    });
+    expect(svc.startLogin).toHaveBeenCalledWith('antigravity-cli', 'oauth');
+    fireEvent.click(screen.getByRole('radio', { name: 'Use a Gemini API key' }));
+    expect(screen.getByLabelText('Use a Gemini API key')).toHaveAttribute('type', 'password');
   });
 
   it('logged in: shows status and a re-login button that reveals the methods', () => {

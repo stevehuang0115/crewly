@@ -15,7 +15,9 @@ import { delay } from '../../utils/async.utils.js';
 import { stripAnsiCodes } from '../../utils/terminal-string-ops.js';
 import { isInputBoxRule } from '../session/tui-input-guard.js';
 import {
-	ensureAntigravityApiKeyProvider,
+	ensureAntigravitySettings,
+	readAntigravityProviderIsGemini,
+	type AntigravityProviderMode,
 	type AntigravityProviderResult,
 } from '../../utils/antigravity-settings.utils.js';
 import { getHarnessCredentialsStore } from '../harness/harness-credentials.store.js';
@@ -40,7 +42,13 @@ const BANNER_VERSION_RE = /Antigravity CLI \d+\.\d+/;
 export interface AntigravityRuntimeDeps {
 	/** The Gemini API key the session will run with, or null when there is none */
 	resolveApiKey?: () => Promise<string | null>;
-	/** Switch agy to the Gemini API key provider and trust the given folders */
+	/** Whether an explicit Antigravity Gemini API key is stored in Crewly's harness credentials */
+	hasStoredApiKey?: () => boolean;
+	/** Whether `~/.gemini/antigravity-cli/settings.json` currently sets `modelProvider: "gemini"` */
+	isGeminiProviderConfigured?: () => Promise<boolean | null>;
+	/** Update agy settings (trusted workspaces, and optionally `modelProvider`) */
+	ensureSettings?: (trustedPaths: string[], providerMode: AntigravityProviderMode) => Promise<AntigravityProviderResult>;
+	/** @deprecated Alias for `ensureSettings` (kept for test compatibility) */
 	ensureProvider?: (trustedPaths: string[]) => Promise<AntigravityProviderResult>;
 	/** Crewly home dir (prompt files and skills live there) */
 	crewlyHome?: () => string;
@@ -88,8 +96,12 @@ export function antigravityScreenIncludes(screen: string, marker: string): boole
 }
 
 /**
- * Classify a screen that agy cannot get past without the user, or that
- * Crewly must refuse (an account sign-in).
+ * Classify a screen that agy cannot get past without the user.
+ *
+ * - Account sign-in prompts (`Select login method:`, `You are currently not
+ *   signed in.`, …) mean agy is not authenticated yet → `auth_required`.
+ * - Missing `GEMINI_API_KEY` when `modelProvider: "gemini"` → `api_key_required`.
+ * - First-run screens (theme, Terms of Service) → `first_run_setup`.
  *
  * @param screen - Captured screen
  * @returns The blocking error to throw, or null
@@ -98,7 +110,7 @@ export function detectAntigravityStartupBlocker(screen: string): RuntimeStartupB
 	const clean = stripAnsiCodes(screen);
 	const { SCREEN, MESSAGES } = ANTIGRAVITY_CONSTANTS;
 	if (SCREEN.ACCOUNT_LOGIN_MARKERS.some((m) => antigravityScreenIncludes(clean, m))) {
-		return new RuntimeStartupBlockedError('account_login_refused', MESSAGES.ACCOUNT_LOGIN);
+		return new RuntimeStartupBlockedError('auth_required', MESSAGES.AUTH_REQUIRED);
 	}
 	if (antigravityScreenIncludes(clean, SCREEN.MISSING_KEY_ERROR)) {
 		return new RuntimeStartupBlockedError('api_key_required', MESSAGES.KEY_NOT_IN_SESSION);
@@ -218,21 +230,18 @@ function shellQuote(value: string): string {
  * Google Antigravity CLI (`agy`) runtime service.
  *
  * Crewly drives agy's interactive TUI in a PTY, like the other harnesses.
- * The one hard rule: agy runs **only on a Gemini API key**. Google does not
- * allow third-party tools to use Antigravity (or Gemini CLI) product OAuth,
- * so before every launch Crewly
+ * Both Google OAuth account login (`agy login --no-browser`) and Gemini API
+ * key (`modelProvider: "gemini"` + `GEMINI_API_KEY`) are supported:
  *
- * 1. refuses to launch without a Gemini API key (RuntimeStartupBlockedError
- *    `api_key_required`), and
- * 2. writes `"modelProvider": "gemini"` into agy's settings file (with the
- *    agent's folder in `trustedWorkspaces`). The key reaches the session as
- *    `GEMINI_API_KEY` in its spawn environment (harnessEnvForAgents).
- *
- * With that provider agy "never establishes an account session", even when
- * the machine has an account login in its keyring. If agy nevertheless shows
- * an account sign-in screen, or starts without the `Gemini API key` header,
- * the launch is refused (`account_login_refused`) instead of letting the
- * owner sign in.
+ * - When an Antigravity Gemini API key is explicitly saved in Crewly's
+ *   credentials store (or `settings.json` already sets `modelProvider: "gemini"`),
+ *   Crewly runs agy in API-key mode (and fails fast with `api_key_required` if
+ *   `modelProvider: "gemini"` is set with no key available).
+ * - Otherwise Crewly preserves agy's Google OAuth mode (never forcing
+ *   `modelProvider: "gemini"`), allowing OAuth account sessions to start.
+ * - In both auth modes Crewly writes `trustedWorkspaces` into
+ *   `~/.gemini/antigravity-cli/settings.json` before launch so agents do not
+ *   block on folder-trust prompts.
  *
  * Launch: `agy --dangerously-skip-permissions --mode=accept-edits`, plus
  * `--add-dir` for the Crewly home (the init prompt file lives there) and the
@@ -240,29 +249,14 @@ function shellQuote(value: string): string {
  * `--conversation=<id>` to resume. `AGY_CLI_DISABLE_AUTO_UPDATE=true` keeps
  * the self-updater from replacing the binary mid-task.
  *
- * Screen anatomy (agy 1.2.11, captured in a PTY):
- *
- * ```
- *   Antigravity CLI 1.2.11
- *   Gemini API key                               ← provider header
- *   Gemini 3.1 Pro (Low)
- * ─────────────────────────────────────────────
- * > Accept-edits mode: file edits auto-approved (shift+tab to cycle)
- * ─────────────────────────────────────────────
- * ? for shortcuts            accept-edits · Gemini 3.1 Pro · low   ← idle footer
- *
- * > say hello                                   ← echo of a submitted message
- * ⣯  Generating...                              ← busy
- * ────────────────  >  ────────────────
- * esc to cancel              accept-edits · …   ← busy footer
- * ```
- *
  * Detection is a passive screen scrape: Ctrl+C at the prompt arms "press
  * ctrl+c again to exit" and `/` opens the command menu, so no key probes.
  */
 export class AntigravityRuntimeService extends RuntimeAgentService {
 	private readonly resolveApiKey: () => Promise<string | null>;
-	private readonly ensureProvider: (trustedPaths: string[]) => Promise<AntigravityProviderResult>;
+	private readonly hasStoredApiKey: () => boolean;
+	private readonly isGeminiProviderConfigured: () => Promise<boolean | null>;
+	private readonly ensureSettings: (trustedPaths: string[], providerMode: AntigravityProviderMode) => Promise<AntigravityProviderResult>;
 	private readonly crewlyHome: () => string;
 	private readonly tmpDir: () => string;
 
@@ -274,7 +268,19 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 	constructor(sessionHelper: SessionCommandHelper, projectRoot: string, deps: AntigravityRuntimeDeps = {}) {
 		super(sessionHelper, projectRoot);
 		this.resolveApiKey = deps.resolveApiKey ?? resolveAntigravityApiKey;
-		this.ensureProvider = deps.ensureProvider ?? ((trustedPaths) => ensureAntigravityApiKeyProvider({ trustedPaths, logger: this.logger }));
+		this.hasStoredApiKey = deps.hasStoredApiKey ?? (() => {
+			try {
+				return Boolean(getHarnessCredentialsStore().getAntigravityGeminiApiKey());
+			} catch {
+				return false;
+			}
+		});
+		this.isGeminiProviderConfigured = deps.isGeminiProviderConfigured ?? (() => readAntigravityProviderIsGemini());
+		this.ensureSettings =
+			deps.ensureSettings ??
+			(deps.ensureProvider
+				? (trustedPaths) => deps.ensureProvider!(trustedPaths)
+				: (trustedPaths, providerMode) => ensureAntigravitySettings({ trustedPaths, providerMode, logger: this.logger }));
 		this.crewlyHome = deps.crewlyHome ?? (() => path.join(os.homedir(), CREWLY_CONSTANTS.PATHS.CREWLY_HOME));
 		this.tmpDir = deps.tmpDir ?? os.tmpdir;
 	}
@@ -323,27 +329,34 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 	}
 
 	/**
-	 * Pre-launch guard: a Gemini API key must exist and agy's settings must
-	 * select the Gemini provider (trusting the agent's folders).
+	 * Pre-launch preparation:
+	 * - If `settings.json` has `modelProvider: "gemini"` and no Gemini API key is
+	 *   available, fail fast with `api_key_required`.
+	 * - If an Antigravity Gemini API key is stored in Crewly (or `modelProvider`
+	 *   is already `"gemini"`), ensure `providerMode: 'gemini'` + `trustedWorkspaces`.
+	 * - Otherwise (Google OAuth mode), preserve `modelProvider` and only merge
+	 *   `trustedWorkspaces` so agents do not block on folder-trust prompts.
 	 *
 	 * @param targetPath - The session's working directory
 	 * @throws RuntimeStartupBlockedError `api_key_required` | `settings_unreadable`
 	 */
 	async prepareLaunch(targetPath?: string): Promise<void> {
-		const key = await this.resolveApiKey();
-		if (!key) {
+		const [key, providerIsGemini] = await Promise.all([this.resolveApiKey(), this.isGeminiProviderConfigured()]);
+		if (providerIsGemini === true && !key) {
 			throw new RuntimeStartupBlockedError('api_key_required', ANTIGRAVITY_CONSTANTS.MESSAGES.NO_API_KEY);
 		}
+		const useGeminiProvider = Boolean(key && (providerIsGemini === true || this.hasStoredApiKey()));
+		const providerMode: AntigravityProviderMode = useGeminiProvider ? 'gemini' : 'preserve';
 		const workspace = targetPath || this.projectRoot;
 		const trusted = [workspace, ...this.getLaunchWorkspaceDirs()];
-		const result = await this.ensureProvider(trusted);
+		const result = await this.ensureSettings(trusted, providerMode);
 		if (result === 'unparseable') {
 			throw new RuntimeStartupBlockedError('settings_unreadable', ANTIGRAVITY_CONSTANTS.MESSAGES.SETTINGS_UNREADABLE);
 		}
 		if (result === 'error') {
 			throw new RuntimeStartupBlockedError('settings_unreadable', ANTIGRAVITY_CONSTANTS.MESSAGES.SETTINGS_WRITE_FAILED);
 		}
-		this.logger.info('Antigravity set to the Gemini API key provider for launch', { workspace, settings: result });
+		this.logger.info('Antigravity prepared for launch', { workspace, authMode: useGeminiProvider ? 'api_key' : 'oauth', settings: result });
 	}
 
 	/**
@@ -379,7 +392,9 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 			const blocked = detectAntigravityStartupBlocker(clean);
 			if (blocked) {
 				this.logger.error('Antigravity start-up blocked', { sessionName, reason: blocked.reason, totalElapsed: Date.now() - startTime });
-				if (blocked.reason === 'account_login_refused') await this.exitAntigravity(sessionName);
+				if (blocked.reason === 'auth_required' || blocked.reason === 'account_login_refused') {
+					await this.exitAntigravity(sessionName);
+				}
 				// Only the owner may accept the Terms: ask them with a Slack card
 				// (specs/2026-10-01-runtime-terms-consent.md).
 				if (blocked.reason === 'first_run_setup') reportRuntimeTermsScreen(RUNTIME_TYPES.ANTIGRAVITY_CLI, { source: 'launch' });
@@ -398,11 +413,6 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 			}
 
 			const readyPattern = this.getRuntimeReadyPatterns().find((p) => clean.includes(p));
-			if (readyPattern && isAntigravityAccountSession(clean)) {
-				this.logger.error('Antigravity started on an account session instead of the Gemini API key; exiting it', { sessionName });
-				await this.exitAntigravity(sessionName);
-				throw new RuntimeStartupBlockedError('account_login_refused', ANTIGRAVITY_CONSTANTS.MESSAGES.ACCOUNT_LOGIN);
-			}
 			if (readyPattern) {
 				this.logger.info('Antigravity ready', { sessionName, detectedPattern: readyPattern, totalElapsed: Date.now() - startTime });
 				return true;

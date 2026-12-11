@@ -68,8 +68,9 @@ describe('harness.constants', () => {
     expect(Object.keys(LOGIN_SESSION_STATE_LABELS)).toHaveLength(7);
   });
 
-  it('orders Antigravity CLI before the retired Gemini CLI and labels its key login', () => {
+  it('orders Antigravity CLI before the retired Gemini CLI and labels both OAuth and API key logins', () => {
     expect(HARNESS_ORDER).toEqual(['claude-code', 'codex-cli', 'antigravity-cli', 'gemini-cli']);
+    expect(loginMethodLabel('antigravity-cli', 'oauth', 'Google account (OAuth)')).toBe('Sign in with Google');
     expect(loginMethodLabel('antigravity-cli', 'api_key', 'Gemini API key')).toBe('Use a Gemini API key');
     expect(API_KEY_CONSOLE_URLS['antigravity-cli']?.url).toBe('https://aistudio.google.com/apikey');
     expect(API_KEY_PLACEHOLDERS['antigravity-cli']).toBe('AIza…');

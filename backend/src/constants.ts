@@ -4947,14 +4947,13 @@ export const ANTIGRAVITY_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'h
  * Sources: https://antigravity.google/docs/cli/install/ and
  * https://antigravity.google/docs/cli/headless/ (read 2026-09-25), plus the
  * screens of agy 1.2.11 captured in a PTY with a sandboxed HOME and a dummy
- * key. See specs/antigravity-runtime.md.
+ * key, and `agy login --no-browser` / `agy login --status` (2026-12-11).
+ * See specs/antigravity-runtime.md.
  *
- * Policy: Google prohibits third-party tools from using Antigravity (or
- * Gemini CLI) product OAuth, so Crewly only ever runs agy with a Gemini API
- * key: `modelProvider: "gemini"` in agy's settings file plus
- * `GEMINI_API_KEY` in the environment. With that provider agy "never
- * establishes an account session", even when the machine has an account
- * login in its keyring.
+ * Auth: Crewly supports both Google OAuth account login (`agy login
+ * --no-browser`, default backend without `modelProvider: "gemini"`) and
+ * Gemini API key (`modelProvider: "gemini"` in agy's settings file plus
+ * `GEMINI_API_KEY` in the environment).
  */
 export const ANTIGRAVITY_CONSTANTS = {
 	/** Binary name on PATH (the installer puts it in ~/.local/bin) */
@@ -5044,18 +5043,20 @@ export const ANTIGRAVITY_CONSTANTS = {
 		ADD_DIR_CONFIRMATION: 'to workspace',
 	},
 	MESSAGES: {
+		AUTH_REQUIRED:
+			'Antigravity CLI is not signed in. Sign in with Google or add a Gemini API key in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`), then start the agent again.',
 		NO_API_KEY:
-			'Antigravity CLI runs in Crewly only with a Gemini API key, and none is saved. Add one in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`), then start the agent again. Crewly never uses a Google account login for Antigravity.',
+			'Antigravity CLI is configured for Gemini API key mode (`modelProvider: "gemini"` in ~/.gemini/antigravity-cli/settings.json), but no Gemini API key is saved. Add a key or sign in with Google in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`), then start the agent again.',
 		KEY_NOT_IN_SESSION:
-			'Antigravity CLI started without GEMINI_API_KEY in its environment, so it refused to run (Crewly never lets it fall back to a Google account). Save the Gemini API key in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`) — a key saved there is given to every Antigravity session at start — then start the agent again.',
+			'Antigravity CLI is configured for Gemini API key mode (`modelProvider: "gemini"`), but GEMINI_API_KEY was not set in its environment. Save a Gemini API key or sign in with Google in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`), then start the agent again.',
 		ACCOUNT_LOGIN:
-			'Antigravity CLI asked for a Google account sign-in. Crewly does not use Antigravity account (OAuth) login — Google does not allow third-party tools to — so the agent was stopped. Check that a Gemini API key is saved in Settings → Runtimes, then start the agent again.',
+			'Antigravity CLI is not signed in. Sign in with Google or add a Gemini API key in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`), then start the agent again.',
 		FIRST_RUN:
 			'Antigravity CLI has not been set up on this machine yet: it shows its first-run screens (colour scheme, Google\'s Terms of Service and data use), which only you can accept. Crewly has sent you a card in Slack (a DM from this machine\'s Crewly Orc) to agree or not; you can also answer in Settings → Runtimes → Antigravity CLI → Accept terms…. Then start the agent again.',
 		SETTINGS_UNREADABLE:
-			'Crewly could not switch Antigravity CLI to your Gemini API key because ~/.gemini/antigravity-cli/settings.json is not valid JSON. Fix or remove that file, then start the agent again.',
+			'Crewly could not update ~/.gemini/antigravity-cli/settings.json because it is not valid JSON. Fix or remove that file, then start the agent again.',
 		SETTINGS_WRITE_FAILED:
-			'Crewly could not write ~/.gemini/antigravity-cli/settings.json to switch Antigravity CLI to your Gemini API key, so the agent was not started (it would otherwise fall back to a Google account login). Check that the file and its folder are writable, then start the agent again.',
+			'Crewly could not write ~/.gemini/antigravity-cli/settings.json (to configure Antigravity auth and trusted workspaces). Check that the file and its folder are writable, then start the agent again.',
 	},
 } as const;
 
