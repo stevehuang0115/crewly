@@ -123,14 +123,14 @@ export async function getOrchestratorStatus(): Promise<OrchestratorStatusResult>
       // Ignore session check errors - fall back to storage-based status
     }
 
-    // Runtime-aware fallback (B0 hot-fix):
-    // The PTY-based `sessionExists()` returns false for in-process Crewly
-    // Agent runtimes because they have no PTY session. Treat the session as
-    // alive when the runtime type is `crewly-agent` AND the in-process
-    // registry confirms a ready runtime is registered. The PTY path is
-    // untouched for `claude-code` / other runtimes.
+    // Runtime-aware fallback (B0 hot-fix + Antigravity stream-json):
+    // Non-PTY runtimes (`crewly-agent` and `antigravity-cli` stream-json) have
+    // no PTY session, so `sessionExists()` returns false. Treat the session as
+    // alive when the runtime type supports non-PTY execution AND the in-process
+    // registry confirms a ready runtime is registered.
+    const effectiveOrcRuntime = effectiveRuntimeType(sessionName, orchestratorStatus?.runtimeType ?? '');
     if (!sessionExists
-      && effectiveRuntimeType(sessionName, orchestratorStatus?.runtimeType ?? '') === RUNTIME_TYPES.CREWLY_AGENT
+      && (effectiveOrcRuntime === RUNTIME_TYPES.CREWLY_AGENT || effectiveOrcRuntime === RUNTIME_TYPES.ANTIGRAVITY_CLI)
       && sessionName
       && isInProcessRuntimeActive(sessionName)
     ) {
@@ -329,14 +329,14 @@ export async function isAgentActive(sessionName: string): Promise<boolean> {
       }
     }
 
-    // Runtime-aware fallback: in-process Crewly Agent runtimes have no PTY
-    // session. Cheap synchronous registry probe first, storage lookup only
-    // if it hits.
+    // Runtime-aware fallback: non-PTY runtimes (`crewly-agent` and
+    // `antigravity-cli` stream-json) have no PTY session. Cheap synchronous
+    // registry probe first, storage lookup only if it hits.
     if (!isInProcessRuntimeActive(sessionName)) {
       return false;
     }
     const runtimeType = await resolveRuntimeTypeForSession(sessionName);
-    return runtimeType === RUNTIME_TYPES.CREWLY_AGENT;
+    return Boolean(runtimeType) && (runtimeType === RUNTIME_TYPES.CREWLY_AGENT || runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI);
   } catch {
     return false;
   }

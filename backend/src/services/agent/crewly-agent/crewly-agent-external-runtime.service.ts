@@ -91,6 +91,7 @@ type WorkerMessage =
   | { type: 'state'; data: { historyLength: number; isProcessing: boolean; isInitialized: boolean } };
 
 export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
+  readonly runtimeType: RuntimeType = RUNTIME_TYPES.CREWLY_AGENT as RuntimeType;
   private initialized = false;
   private ready = false;
   private currentSessionName: string | null = null;
@@ -418,6 +419,10 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
 
   isReady(): boolean {
     return this.initialized && this.ready && this.child !== null && !this.child.killed;
+  }
+
+  isBusy(): boolean {
+    return this.pendingRuns.size > 0;
   }
 
   shutdown(): void {

@@ -1029,15 +1029,20 @@ describe('AgentRegistrationService', () => {
 			const realFs = jest.requireActual<typeof import('fs')>('fs');
 			let crewlyHome: string;
 			const originalCrewlyHome = process.env.CREWLY_HOME;
+			const originalAgyTransport = process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
 
 			beforeEach(() => {
 				crewlyHome = realFs.mkdtempSync('/tmp/crewly-agy-reg-');
 				process.env.CREWLY_HOME = crewlyHome;
+				// Exercise the legacy PTY spawn path for PTY env-isolation assertions
+				process.env.CREWLY_ANTIGRAVITY_TRANSPORT = 'pty';
 			});
 			afterEach(() => {
 				realFs.rmSync(crewlyHome, { recursive: true, force: true });
 				if (originalCrewlyHome === undefined) delete process.env.CREWLY_HOME;
 				else process.env.CREWLY_HOME = originalCrewlyHome;
+				if (originalAgyTransport === undefined) delete process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
+				else process.env.CREWLY_ANTIGRAVITY_TRANSPORT = originalAgyTransport;
 			});
 
 			/** Save an Antigravity key the way Settings → Runtimes does. */
@@ -1111,6 +1116,85 @@ describe('AgentRegistrationService', () => {
 				expect((service as any).buildAgentIdentityEnv('s', 'developer', '/p', RUNTIME_TYPES.ANTIGRAVITY_CLI).GEMINI_API_KEY).toBe('AIza-harness-key');
 				expect((service as any).buildAgentIdentityEnv('s', 'developer', '/p', RUNTIME_TYPES.GEMINI_CLI).GEMINI_API_KEY).toBeUndefined();
 				expect((service as any).buildAgentIdentityEnv('s', 'developer', '/p').GEMINI_API_KEY).toBeUndefined();
+			});
+		});
+
+		describe('antigravity-cli stream-json runtime', () => {
+			const originalAgyTransport = process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
+
+			beforeEach(() => {
+				delete process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
+			});
+
+			afterEach(async () => {
+				await service.terminateAgentSession('agy-stream-session', 'developer').catch(() => {});
+				if (originalAgyTransport === undefined) delete process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
+				else process.env.CREWLY_ANTIGRAVITY_TRANSPORT = originalAgyTransport;
+			});
+
+			it('boots antigravity-cli via stream-json without creating a PTY session and routes messages directly', async () => {
+				const fakeStream = {
+					runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI,
+					childPid: 8888,
+					initializeStream: jest.fn().mockImplementation(async (cfg: { onConversationId?: (id: string) => void }) => {
+						cfg.onConversationId?.('conv-stream-42');
+					}),
+					isReady: jest.fn().mockReturnValue(true),
+					isBusy: jest.fn().mockReturnValue(false),
+					handleMessage: jest.fn().mockResolvedValue({
+						text: 'Done',
+						steps: 1,
+						usage: { input: 100, output: 20, cachedInput: 50 },
+						toolCalls: [
+							{
+								toolName: 'run_command',
+								args: { CommandLine: 'bash /app/skills/reply-slack/execute.sh \'{"text":"Done"}\'' },
+								result: 'ok',
+							},
+						],
+						finishReason: 'stop',
+					}),
+					shutdown: jest.fn(),
+				};
+				jest.spyOn(service as any, 'createAntigravityStreamRuntime').mockReturnValue(fakeStream);
+				jest.spyOn(service as any, 'provisionRuntimeConfigFile').mockResolvedValue(undefined);
+				jest.spyOn(service as any, 'registerMemberActive').mockResolvedValue(true);
+				jest.spyOn(service as any, 'loadRegistrationPrompt').mockResolvedValue('Role prompt');
+				jest.spyOn(service as any, 'writePromptFile').mockResolvedValue('/tmp/agy-stream-session-init.md');
+				const routeSlackSpy = jest.spyOn(service as any, 'routeInProcessResponseToSlack').mockImplementation(() => {});
+
+				const created = await service.createAgentSession({
+					sessionName: 'agy-stream-session',
+					role: 'developer',
+					runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI,
+					projectPath: '/test/project',
+				});
+
+				expect(created.success).toBe(true);
+				expect(mockSessionHelper.createSession).not.toHaveBeenCalled();
+				expect(fakeStream.initializeStream).toHaveBeenCalledWith(
+					expect.objectContaining({
+						sessionName: 'agy-stream-session',
+						projectPath: '/test/project',
+					}),
+				);
+				expect(service.isInProcessRuntimeActive('agy-stream-session')).toBe(true);
+				expect(await (service as any).resolveSessionRuntimeType('agy-stream-session')).toBe(RUNTIME_TYPES.ANTIGRAVITY_CLI);
+
+				// Delivering a Slack-tagged message skips auto-routing because run_command already called reply-slack
+				const delivered = await service.sendMessageToAgent(
+					'agy-stream-session',
+					'[SLACK:C123:1700.1] Please check status',
+					RUNTIME_TYPES.ANTIGRAVITY_CLI,
+				);
+				expect(delivered.success).toBe(true);
+				await new Promise((r) => setImmediate(r));
+				expect(routeSlackSpy).not.toHaveBeenCalled();
+
+				// Shutting down cleans up stream runtime
+				await service.terminateAgentSession('agy-stream-session', 'developer');
+				expect(fakeStream.shutdown).toHaveBeenCalled();
+				expect(service.isInProcessRuntimeActive('agy-stream-session')).toBe(false);
 			});
 		});
 

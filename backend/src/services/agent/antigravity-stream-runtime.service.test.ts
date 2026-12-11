@@ -1,0 +1,565 @@
+import { EventEmitter } from 'events';
+import { PassThrough } from 'stream';
+import type { ChildProcessWithoutNullStreams } from 'child_process';
+import {
+  AntigravityStreamRuntimeService,
+  ANTIGRAVITY_TRANSPORT_ENV,
+  buildAntigravityStreamArgs,
+  extractAntigravityModelFlags,
+  formatAntigravityUserInput,
+  hasReplyToolCall,
+  isAntigravityModelSelectionError,
+  isAntigravityResumeError,
+  isAntigravityStreamTransportEnabled,
+  parseAntigravityStreamLine,
+} from './antigravity-stream-runtime.service.js';
+import { RuntimeStartupBlockedError } from './runtime-startup-blocked.error.js';
+import { InProcessLogBuffer } from './crewly-agent/in-process-log-buffer.js';
+import { TokenUsageService } from '../monitoring/token-usage.service.js';
+import { reportRuntimeOutput } from '../runtime-fallback/effective-runtime.js';
+import { RUNTIME_TYPES } from '../../constants.js';
+
+jest.mock('../runtime-fallback/effective-runtime.js', () => ({
+  reportRuntimeOutput: jest.fn(),
+}));
+
+jest.mock('../runtime-terms/runtime-terms-consent.service.js', () => ({
+  reportRuntimeTermsScreen: jest.fn(),
+}));
+
+jest.mock('./agent-heartbeat.service.js', () => ({
+  updateAgentHeartbeat: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('./pty-activity-tracker.service.js', () => ({
+  PtyActivityTrackerService: {
+    getInstance: () => ({ recordApiActivity: jest.fn() }),
+  },
+}));
+
+/** Fake ChildProcess backed by PassThrough streams for deterministic protocol tests. */
+interface FakeChild {
+  proc: ChildProcessWithoutNullStreams;
+  stdinChunks: string[];
+  stdinEnded: boolean;
+  emitStdout: (data: string) => void;
+  emitStderr: (data: string) => void;
+  emitExit: (code: number | null, signal?: NodeJS.Signals | null) => void;
+  emitError: (err: Error) => void;
+  killCalls: Array<string | undefined>;
+}
+
+function createFakeChild(pid = 4242): FakeChild {
+  const emitter = new EventEmitter();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const stdinChunks: string[] = [];
+  let stdinEnded = false;
+  const killCalls: Array<string | undefined> = [];
+
+  stdin.on('data', (buf: Buffer | string) => {
+    stdinChunks.push(buf.toString('utf8'));
+  });
+  stdin.on('finish', () => {
+    stdinEnded = true;
+  });
+
+  const proc = Object.assign(emitter, {
+    pid,
+    killed: false,
+    stdin,
+    stdout,
+    stderr,
+    kill: jest.fn((signal?: NodeJS.Signals) => {
+      killCalls.push(signal);
+      (proc as { killed: boolean }).killed = true;
+      return true;
+    }),
+  }) as unknown as ChildProcessWithoutNullStreams;
+
+  return {
+    proc,
+    stdinChunks,
+    get stdinEnded() {
+      return stdinEnded;
+    },
+    emitStdout: (data: string) => stdout.write(data),
+    emitStderr: (data: string) => stderr.write(data),
+    emitExit: (code: number | null, signal: NodeJS.Signals | null = null) => {
+      emitter.emit('exit', code, signal);
+    },
+    emitError: (err: Error) => {
+      emitter.emit('error', err);
+    },
+    killCalls,
+  };
+}
+
+describe('AntigravityStreamRuntimeService helpers', () => {
+  describe('isAntigravityStreamTransportEnabled', () => {
+    it('defaults to true when env var is unset', () => {
+      expect(isAntigravityStreamTransportEnabled({})).toBe(true);
+    });
+
+    it('returns true for stream-json and arbitrary non-pty values', () => {
+      expect(isAntigravityStreamTransportEnabled({ [ANTIGRAVITY_TRANSPORT_ENV]: 'stream-json' })).toBe(true);
+      expect(isAntigravityStreamTransportEnabled({ [ANTIGRAVITY_TRANSPORT_ENV]: '' })).toBe(true);
+    });
+
+    it('returns false when set to pty or tui (case-insensitive)', () => {
+      expect(isAntigravityStreamTransportEnabled({ [ANTIGRAVITY_TRANSPORT_ENV]: 'pty' })).toBe(false);
+      expect(isAntigravityStreamTransportEnabled({ [ANTIGRAVITY_TRANSPORT_ENV]: 'PTY' })).toBe(false);
+      expect(isAntigravityStreamTransportEnabled({ [ANTIGRAVITY_TRANSPORT_ENV]: 'tui' })).toBe(false);
+    });
+  });
+
+  describe('parseAntigravityStreamLine & formatAntigravityUserInput', () => {
+    it('parses valid init, step_update, and result NDJSON lines', () => {
+      expect(parseAntigravityStreamLine('{"event":"init","conversation_id":"abc"}')).toEqual({
+        event: 'init',
+        conversation_id: 'abc',
+      });
+      expect(parseAntigravityStreamLine('  {"event":"result","result":{"status":"SUCCESS"}}  ')).toEqual({
+        event: 'result',
+        result: { status: 'SUCCESS' },
+      });
+    });
+
+    it('returns null for blank, non-JSON, or non-event lines', () => {
+      expect(parseAntigravityStreamLine('')).toBeNull();
+      expect(parseAntigravityStreamLine('warning: ignoring unsupported')).toBeNull();
+      expect(parseAntigravityStreamLine('{"notAnEvent":1}')).toBeNull();
+      expect(parseAntigravityStreamLine('{bad json')).toBeNull();
+    });
+
+    it('serializes user input as newline-terminated NDJSON with event="user"', () => {
+      const line = formatAntigravityUserInput('hello\nworld');
+      expect(line.endsWith('\n')).toBe(true);
+      expect(JSON.parse(line)).toEqual({
+        event: 'user',
+        message: { content: 'hello\nworld' },
+      });
+    });
+  });
+
+  describe('error classifiers', () => {
+    it('detects invalid model selection errors', () => {
+      expect(isAntigravityModelSelectionError('error: invalid model selection (--model "gemini-2.5-flash")')).toBe(true);
+      expect(isAntigravityModelSelectionError('--effort is not supported for model "Gemini 3 Flash"')).toBe(true);
+      expect(isAntigravityModelSelectionError('network timeout')).toBe(false);
+    });
+
+    it('detects conversation resume errors', () => {
+      expect(isAntigravityResumeError('failed to resume conversation 1234')).toBe(true);
+      expect(isAntigravityResumeError('conversation abc not found')).toBe(true);
+      expect(isAntigravityResumeError('HTTP 429 rate limited')).toBe(false);
+    });
+  });
+
+  describe('hasReplyToolCall', () => {
+    it('detects direct reply tools and bash reply skills', () => {
+      expect(hasReplyToolCall([{ toolName: 'reply_slack', args: {}, result: {} }])).toBe(true);
+      expect(hasReplyToolCall([{ toolName: 'reply-chat', args: {}, result: {} }])).toBe(true);
+      expect(
+        hasReplyToolCall([
+          {
+            toolName: 'run_command',
+            args: { CommandLine: 'bash /app/config/skills/agent/core/reply-slack/execute.sh \'{"text":"hi"}\'' },
+            result: 'ok',
+          },
+        ]),
+      ).toBe(true);
+      expect(
+        hasReplyToolCall([
+          {
+            toolName: 'run_command',
+            args: { CommandLine: 'curl -X POST http://localhost:8787/api/slack/send -d "{}"' },
+            result: 'ok',
+          },
+        ]),
+      ).toBe(true);
+    });
+
+    it('returns false for non-reply tools', () => {
+      expect(hasReplyToolCall(undefined)).toBe(false);
+      expect(hasReplyToolCall([])).toBe(false);
+      expect(
+        hasReplyToolCall([
+          { toolName: 'run_command', args: { CommandLine: 'npm test' }, result: 'pass' },
+          { toolName: 'view_file', args: { Path: '/tmp/a.ts' }, result: 'content' },
+        ]),
+      ).toBe(false);
+    });
+  });
+
+  describe('buildAntigravityStreamArgs & extractAntigravityModelFlags', () => {
+    it('builds stream-json args with deduplicated --add-dir, model, effort, and conversation', () => {
+      const args = buildAntigravityStreamArgs({
+        addDirs: ['/tmp/a', '/tmp/b', '/tmp/a'],
+        modelId: 'Gemini 4 Carbon (Low)',
+        reasoningEffort: 'low',
+        resumeSessionId: 'conv-123',
+        extraFlags: ['--sandbox'],
+      });
+      expect(args).toEqual([
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--dangerously-skip-permissions',
+        '--mode=accept-edits',
+        '--disable-slash-commands',
+        '--model',
+        'Gemini 4 Carbon (Low)',
+        '--effort',
+        'low',
+        '--conversation=conv-123',
+        '--add-dir=/tmp/a',
+        '--add-dir=/tmp/b',
+        '--sandbox',
+      ]);
+    });
+
+    it('extracts --model, --effort, and skips --conversation from mixed flags', () => {
+      expect(
+        extractAntigravityModelFlags([
+          '--sandbox',
+          '--model',
+          'gemini-2.5-flash',
+          '--effort=low',
+          '--conversation=old-id',
+          '--custom',
+        ]),
+      ).toEqual({
+        modelId: 'gemini-2.5-flash',
+        reasoningEffort: 'low',
+        otherFlags: ['--sandbox', '--custom'],
+      });
+    });
+  });
+});
+
+describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
+  let recordUsageSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    InProcessLogBuffer.resetInstance();
+    recordUsageSpy = jest.spyOn(TokenUsageService.getInstance(), 'recordUsage').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    recordUsageSpy.mockRestore();
+    InProcessLogBuffer.resetInstance();
+  });
+
+  function makeService(
+    spawnImpl: jest.Mock,
+    overrides: Partial<ConstructorParameters<typeof AntigravityStreamRuntimeService>[1]> = {},
+  ) {
+    return new AntigravityStreamRuntimeService('/workspace/crewly', {
+      spawnFn: spawnImpl as unknown as typeof import('child_process').spawn,
+      resolveApiKey: jest.fn().mockResolvedValue(null),
+      hasStoredApiKey: jest.fn().mockReturnValue(false),
+      isGeminiProviderConfigured: jest.fn().mockResolvedValue(false),
+      ensureSettings: jest.fn().mockResolvedValue('unchanged'),
+      crewlyHome: () => '/home/user/.crewly',
+      tmpDir: () => '/tmp',
+      initTimeoutMs: 2_000,
+      turnInactivityTimeoutMs: 2_000,
+      turnMaxDurationMs: 5_000,
+      ...overrides,
+    });
+  }
+
+  it('prepares OAuth mode without forcing gemini provider, and fails fast if gemini provider lacks a key', async () => {
+    const ensureSettings = jest.fn().mockResolvedValue('written');
+    const svcOauth = makeService(jest.fn(), {
+      resolveApiKey: jest.fn().mockResolvedValue(null),
+      isGeminiProviderConfigured: jest.fn().mockResolvedValue(false),
+      ensureSettings,
+    });
+    await svcOauth.prepareLaunch('/project/a', ['/project/extra']);
+    expect(ensureSettings).toHaveBeenCalledWith(
+      ['/project/a', '/home/user/.crewly', '/tmp', '/project/extra'],
+      'preserve',
+    );
+
+    const svcMissingKey = makeService(jest.fn(), {
+      resolveApiKey: jest.fn().mockResolvedValue(null),
+      isGeminiProviderConfigured: jest.fn().mockResolvedValue(true),
+    });
+    await expect(svcMissingKey.prepareLaunch('/project/a')).rejects.toThrow(RuntimeStartupBlockedError);
+  });
+
+  it('initializes on init event, persists conversationId, runs multi-turn FIFO with tool calls & per-turn token deltas', async () => {
+    const fake = createFakeChild(7777);
+    const spawnMock = jest.fn().mockReturnValue(fake.proc);
+    const onConversationId = jest.fn();
+
+    const svc = makeService(spawnMock);
+    const initPromise = svc.initializeStream({
+      sessionName: 'agy-sam',
+      role: 'developer',
+      projectPath: '/project/app',
+      modelId: 'Gemini 4 Carbon (Low)',
+      env: { CREWLY_SESSION_NAME: 'agy-sam', CREWLY_API_TOKEN: 'secret-should-strip' },
+      onConversationId,
+    });
+
+    // Wait a tick for spawn to be invoked after prepareLaunch
+    await new Promise((r) => setImmediate(r));
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    const [, args, spawnOpts] = spawnMock.mock.calls[0];
+    expect(args).toContain('--input-format');
+    expect(args).toContain('stream-json');
+    expect(spawnOpts.shell).toBe(false);
+    expect(spawnOpts.env.AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true');
+    expect(spawnOpts.env.CREWLY_API_TOKEN).toBeUndefined();
+
+    // Emit init event
+    fake.emitStdout(
+      JSON.stringify({
+        event: 'init',
+        conversation_id: 'conv-abc-123',
+        init: { model: 'Gemini 4 Carbon (Low)', cwd: '/project/app' },
+      }) + '\n',
+    );
+    await initPromise;
+
+    expect(svc.isReady()).toBe(true);
+    expect(svc.isBusy()).toBe(false);
+    expect(svc.childPid).toBe(7777);
+    expect(svc.getConversationId()).toBe('conv-abc-123');
+    expect(onConversationId).toHaveBeenCalledWith('conv-abc-123');
+
+    // Queue TWO concurrent turns — FIFO serialization
+    const turn1Promise = svc.handleMessage('Run echo hi');
+    const turn2Promise = svc.handleMessage('What did you run?');
+    expect(svc.isBusy()).toBe(true);
+
+    // Emit Turn 1 across split chunks with a tool call
+    const toolActive = JSON.stringify({
+      event: 'step_update',
+      step_update: {
+        step_index: 2,
+        state: 'ACTIVE',
+        step_type: 'tool',
+        tool_name: 'run_command',
+        tool_info: { name: 'run_command', parameters: { CommandLine: 'echo hi' } },
+      },
+    });
+    const toolDone = JSON.stringify({
+      event: 'step_update',
+      step_update: {
+        step_index: 2,
+        state: 'DONE',
+        step_type: 'tool',
+        tool_name: 'run_command',
+        tool_info: { name: 'run_command', output: 'hi\n' },
+      },
+    });
+    const textChunk = JSON.stringify({
+      event: 'step_update',
+      step_update: {
+        step_index: 3,
+        state: 'DONE',
+        step_type: 'agent_response',
+        text_delta: 'OK1',
+        usage: { input_tokens: 1000, output_tokens: 40, cache_read_tokens: 500 },
+      },
+    });
+    const result1 = JSON.stringify({
+      event: 'result',
+      result: {
+        conversation_id: 'conv-abc-123',
+        status: 'SUCCESS',
+        response: 'OK1\n',
+        usage: { input_tokens: 1000, output_tokens: 40, cache_read_tokens: 500 },
+      },
+    });
+
+    // Split right in the middle of a JSON line to test stdout buffering
+    const combined1 = `${toolActive}\n${toolDone}\n${textChunk}\n${result1}\n`;
+    fake.emitStdout(combined1.slice(0, 45));
+    fake.emitStdout(combined1.slice(45));
+
+    const r1 = await turn1Promise;
+    expect(r1.text).toBe('OK1');
+    expect(r1.toolCalls).toEqual([
+      { toolName: 'run_command', args: { CommandLine: 'echo hi' }, result: 'hi\n' },
+    ]);
+    expect(r1.usage).toEqual({ input: 1000, output: 40, cachedInput: 500 });
+    expect(svc.isBusy()).toBe(true); // Turn 2 still pending
+
+    // Emit Turn 2 with CUMULATIVE usage (1300 total in => delta 300 in!)
+    fake.emitStdout(
+      JSON.stringify({
+        event: 'result',
+        result: {
+          conversation_id: 'conv-abc-123',
+          status: 'SUCCESS',
+          response: 'echo hi',
+          usage: { input_tokens: 1300, output_tokens: 55, cache_read_tokens: 1200 },
+        },
+      }) + '\n',
+    );
+
+    const r2 = await turn2Promise;
+    expect(r2.text).toBe('echo hi');
+    expect(r2.usage).toEqual({ input: 300, output: 15, cachedInput: 700 });
+    expect(svc.isBusy()).toBe(false);
+
+    // TokenUsageService recorded exact per-turn deltas with real model name
+    expect(recordUsageSpy).toHaveBeenCalledTimes(2);
+    expect(recordUsageSpy).toHaveBeenNthCalledWith(
+      1,
+      'agy-sam',
+      'agy-sam',
+      1000,
+      40,
+      'Gemini 4 Carbon (Low)',
+      undefined,
+      { cachedInput: 500, steps: 1 },
+    );
+    expect(recordUsageSpy).toHaveBeenNthCalledWith(
+      2,
+      'agy-sam',
+      'agy-sam',
+      300,
+      15,
+      'Gemini 4 Carbon (Low)',
+      undefined,
+      { cachedInput: 700, steps: 1 },
+    );
+
+    svc.shutdown();
+    expect(svc.isReady()).toBe(false);
+    expect(fake.proc.stdin.writableEnded).toBe(true);
+  });
+
+  it('automatically retries without --model/--effort when agy rejects model selection', async () => {
+    const first = createFakeChild(1001);
+    const second = createFakeChild(1002);
+    const spawnMock = jest.fn()
+      .mockReturnValueOnce(first.proc)
+      .mockReturnValueOnce(second.proc);
+
+    const svc = makeService(spawnMock);
+    const initPromise = svc.initializeStream({
+      sessionName: 'agy-worker',
+      role: 'developer',
+      projectPath: '/project/app',
+      modelId: 'gemini-2.5-flash',
+      reasoningEffort: 'low',
+    });
+
+    await new Promise((r) => setImmediate(r));
+    expect(spawnMock.mock.calls[0][1]).toContain('--model');
+    expect(spawnMock.mock.calls[0][1]).toContain('--effort');
+
+    // First process fails with invalid model selection (e.g. OAuth catalog mismatch)
+    first.emitStdout(
+      JSON.stringify({
+        event: 'result',
+        result: {
+          status: 'ERROR',
+          error: 'invalid model selection (--model "gemini-2.5-flash"): model gemini-2.5-flash is not recognized as a known model',
+          finished_reason: 'error',
+        },
+      }) + '\n',
+    );
+    first.emitExit(1);
+
+    // Wait for retry spawn
+    await new Promise((r) => setImmediate(r));
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(spawnMock.mock.calls[1][1]).not.toContain('--model');
+    expect(spawnMock.mock.calls[1][1]).not.toContain('--effort');
+
+    second.emitStdout(
+      JSON.stringify({
+        event: 'init',
+        conversation_id: 'conv-retry-ok',
+        init: { model: 'Gemini 4 Carbon (Medium)' },
+      }) + '\n',
+    );
+    await initPromise;
+
+    expect(svc.isReady()).toBe(true);
+    expect(svc.childPid).toBe(1002);
+    expect(svc.getConversationId()).toBe('conv-retry-ok');
+    svc.shutdown();
+  });
+
+  it('reports HTTP 429 / quota turn errors to runtime fallback service', async () => {
+    const fake = createFakeChild(2001);
+    const svc = makeService(jest.fn().mockReturnValue(fake.proc));
+
+    const initPromise = svc.initializeStream({
+      sessionName: 'agy-cole',
+      role: 'developer',
+      projectPath: '/project/app',
+    });
+    await new Promise((r) => setImmediate(r));
+    fake.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-cole' }) + '\n');
+    await initPromise;
+
+    const turnPromise = svc.handleMessage('Fix bug');
+    fake.emitStdout(
+      JSON.stringify({
+        event: 'result',
+        result: {
+          conversation_id: 'conv-cole',
+          status: 'ERROR',
+          error: 'RESOURCE_EXHAUSTED: 429 quota exceeded',
+          finished_reason: 'error',
+        },
+      }) + '\n',
+    );
+
+    await expect(turnPromise).rejects.toThrow('RESOURCE_EXHAUSTED: 429 quota exceeded');
+    expect(reportRuntimeOutput).toHaveBeenCalledWith(
+      'agy-cole',
+      RUNTIME_TYPES.ANTIGRAVITY_CLI,
+      expect.stringContaining('429 quota exceeded'),
+      'error',
+    );
+    svc.shutdown();
+  });
+
+  it('recycles the subprocess with --conversation when agy exits unexpectedly mid-session', async () => {
+    const first = createFakeChild(3001);
+    const second = createFakeChild(3002);
+    const spawnMock = jest.fn()
+      .mockReturnValueOnce(first.proc)
+      .mockReturnValueOnce(second.proc);
+
+    const svc = makeService(spawnMock);
+    const initPromise = svc.initializeStream({
+      sessionName: 'agy-ella',
+      role: 'marketing',
+      projectPath: '/project/app',
+    });
+    await new Promise((r) => setImmediate(r));
+    first.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-persist-9' }) + '\n');
+    await initPromise;
+
+    const pendingTurn = svc.handleMessage('Draft post');
+    first.emitExit(137, 'SIGKILL');
+
+    await expect(pendingTurn).rejects.toThrow(/exited/);
+
+    // Recycle spawns a replacement with --conversation=conv-persist-9
+    await new Promise((r) => setImmediate(r));
+    expect(spawnMock).toHaveBeenCalledTimes(2);
+    expect(spawnMock.mock.calls[1][1]).toContain('--conversation=conv-persist-9');
+
+    second.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-persist-9' }) + '\n');
+    await new Promise((r) => setImmediate(r));
+    expect(svc.isReady()).toBe(true);
+    expect(svc.childPid).toBe(3002);
+    svc.shutdown();
+  });
+});
