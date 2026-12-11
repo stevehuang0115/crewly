@@ -7,9 +7,8 @@
  * harness's own login command, which the login broker runs in a PTY; an
  * `api_key` method is a pasted key.
  *
- * - Antigravity CLI is **API key only**: Google does not allow third-party
- *   tools to use Antigravity product OAuth, so there is deliberately no
- *   broker method for it (specs/antigravity-runtime.md).
+ * - Antigravity CLI supports both Google OAuth (`agy login --no-browser`)
+ *   and a Gemini API key (`specs/antigravity-runtime.md`).
  * - Gemini CLI is detect-only (no methods) and retired: kept working for
  *   existing / enterprise users, not offered to new ones.
  *
@@ -116,8 +115,15 @@ export const HARNESS_DEFINITIONS: readonly HarnessDefinition[] = [
 			updateArgs: ANTIGRAVITY_CONSTANTS.UPDATE_ARGS,
 		},
 		versionArgs: ['--version'],
-		// API key only — never a broker/OAuth login (Google policy).
-		loginMethods: [{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' }],
+		loginMethods: [
+			{
+				id: 'oauth',
+				label: 'Google account (OAuth)',
+				kind: 'broker',
+				broker: { command: ANTIGRAVITY_CONSTANTS.BINARY, args: ['login', '--no-browser'] },
+			},
+			{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' },
+		],
 		retired: false,
 	},
 	{

@@ -29,11 +29,11 @@ describe('ApiKeyForm', () => {
     );
   });
 
-  it('for Antigravity: Google AI Studio link, an AIza placeholder and the API-key-only note', () => {
+  it('for Antigravity: Google AI Studio link, an AIza placeholder and the settings note', () => {
     render(<ApiKeyForm harnessId="antigravity-cli" label="Use a Gemini API key" />);
     expect(screen.getByLabelText('Use a Gemini API key')).toHaveAttribute('placeholder', 'AIza…');
     expect(screen.getByRole('link', { name: /Google AI Studio/ })).toHaveAttribute('href', 'https://aistudio.google.com/apikey');
-    expect(screen.getByTestId('api-key-note')).toHaveTextContent('never your Google account login');
+    expect(screen.getByTestId('api-key-note')).toHaveTextContent('Optional alternative to Google sign-in');
   });
 
   it('shows no note for harnesses without one', () => {

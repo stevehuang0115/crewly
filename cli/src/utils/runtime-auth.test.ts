@@ -162,12 +162,17 @@ describe('checkAntigravityAuth', () => {
 		expect(status.fix).toContain('crewly login antigravity');
 	});
 
-	it('needs a Gemini API key — an account login does not count', () => {
-		// An agy account login lives in the OS keyring; Crewly never uses it.
+	it('reports logged out when neither API key nor Google OAuth login is present', () => {
 		writeJson('.gemini/antigravity-cli/settings.json', {});
-		const status = checkAntigravityAuth(deps(['agy']));
+		const status = checkAntigravityAuth({ ...deps(['agy']), checkAntigravityOAuth: () => false });
 		expect(status).toMatchObject({ installed: true, loggedIn: false });
-		expect(status.detail).toContain('only with an API key');
+		expect(status.detail).toContain('no Google account login or Gemini API key');
+	});
+
+	it('reports logged in when Google OAuth login is present (without a Gemini API key)', () => {
+		writeJson('.gemini/antigravity-cli/settings.json', {});
+		const status = checkAntigravityAuth({ ...deps(['agy']), checkAntigravityOAuth: () => true });
+		expect(status).toMatchObject({ installed: true, loggedIn: true, detail: 'logged in (Google account)' });
 	});
 
 	it('finds the key saved in Crewly, a settings key or GEMINI_API_KEY — never returning the value', () => {

@@ -11,10 +11,8 @@
  *   keychain item "Claude Code-credentials" (existence only: `security
  *   find-generic-password -s …` without `-w`/`-g`, so no secret is printed).
  * - Codex: `codex login status`; falls back to `$CODEX_HOME/auth.json`.
- * - Antigravity CLI: a Gemini key Crewly stores, else `GEMINI_API_KEY` in the
- *   env. An account login in agy's keyring is deliberately NOT counted:
- *   Crewly never runs agy on it (Google policy), so without a key it is
- *   logged out as far as Crewly is concerned.
+ * - Antigravity CLI: a Gemini key Crewly stores, `GEMINI_API_KEY` in the env,
+ *   or `agy login --status` (Google OAuth account login or API key).
  * - Gemini CLI (detect only): Google-login credentials file or an API key env var.
  *
  * Latest versions come from `npm view` for npm-installed harnesses; a
@@ -146,6 +144,17 @@ export function parseCodexLoginSource(output: string): string {
 	if (/chatgpt/i.test(output)) return 'chatgpt';
 	if (/api\s*key/i.test(output)) return 'api_key';
 	return 'codex';
+}
+
+/**
+ * Classify `agy login --status` output.
+ *
+ * @param output - stdout + stderr (never returned raw)
+ * @returns `api_key` or `google-oauth`
+ */
+export function parseAntigravityLoginSource(output: string): string {
+	if (/api\s*key/i.test(output)) return 'api_key';
+	return 'google-oauth';
 }
 
 /** Detects install, version and login state of each harness. */
@@ -315,16 +324,27 @@ export class HarnessStatusService {
 	}
 
 	/**
-	 * Antigravity CLI login detection: only a Gemini API key counts.
+	 * Antigravity CLI login detection: supports both Gemini API key (stored in
+	 * Crewly or `GEMINI_API_KEY` env) and Google OAuth (`agy login --status`).
 	 *
+	 * @param binary - `agy` binary path, when installed
 	 * @returns Login facts
 	 */
-	private getAntigravityLogin(): LoginInfo {
+	private async getAntigravityLogin(binary: string | null): Promise<LoginInfo> {
 		if (this.credentials.getAntigravityGeminiApiKey()) {
 			return { loginState: 'logged_in', loginSource: HARNESS_CONSTANTS.ANTIGRAVITY.STORED_KEY_SOURCE };
 		}
 		const envName = this.firstSetEnv([ANTIGRAVITY_CONSTANTS.API_KEY_ENV]);
 		if (envName) return { loginState: 'logged_in', loginSource: `env:${envName}` };
+		if (binary) {
+			const result = await this.run(binary, ['login', '--status'], { env: this.probeEnv(), timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS });
+			if (result.code === 0) {
+				return { loginState: 'logged_in', loginSource: parseAntigravityLoginSource(`${result.stdout}\n${result.stderr}`) };
+			}
+			if (result.code !== null) return { loginState: 'logged_out', loginSource: null };
+			this.logger.debug('agy login --status could not run', { error: result.error });
+			return { loginState: 'unknown', loginSource: null };
+		}
 		return { loginState: 'logged_out', loginSource: null };
 	}
 
@@ -357,7 +377,7 @@ export class HarnessStatusService {
 				case HARNESS_CONSTANTS.IDS.CODEX_CLI:
 					return await this.getCodexLogin(binary);
 				case HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI:
-					return this.getAntigravityLogin();
+					return await this.getAntigravityLogin(binary);
 				default:
 					return this.getGeminiLogin();
 			}

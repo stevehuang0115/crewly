@@ -41,7 +41,7 @@ export const CODEX = makeHarness({
   ],
 });
 
-/** Antigravity CLI, not installed, Gemini API key login only. */
+/** Antigravity CLI, not installed, Google OAuth + Gemini API key login methods. */
 export const ANTIGRAVITY = makeHarness({
   id: 'antigravity-cli',
   displayName: 'Antigravity CLI',
@@ -49,7 +49,10 @@ export const ANTIGRAVITY = makeHarness({
   version: null,
   latestVersion: null,
   loginState: 'logged_out',
-  loginMethods: [{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' }],
+  loginMethods: [
+    { id: 'oauth', label: 'Google account (OAuth)', kind: 'broker' },
+    { id: 'api_key', label: 'Gemini API key', kind: 'api_key' },
+  ],
 });
 
 /** Gemini CLI, not installed, no login methods (detect-only), retired for new users. */

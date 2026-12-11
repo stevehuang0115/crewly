@@ -600,7 +600,7 @@ export function formatScreenDm(session: LoginSession, _waiting: readonly string[
  */
 export function formatRejectedDm(session: LoginSession): string {
 	const reason = safeForDm(session.message ?? '', HARNESS_CONSTANTS.RELOGIN.DM_MESSAGE_MAX_CHARS);
-	const what = session.method === 'subscription' ? 'code' : 'input';
+	const what = session.method === 'subscription' || session.method === 'oauth' ? 'code' : 'input';
 	return `That ${what} didn't work${reason ? ` (${reason})` : ''}. Reply with it again, or reply \`login\` for a fresh link.`;
 }
 
@@ -677,7 +677,7 @@ export function formatAccountLinkExpiredDm(account: string, machine: string): st
 }
 
 /** Harness names the owner can type, for the "which one?" reply. */
-const WHICH_HARNESS_HINT = 'Reply `relogin claude` or `relogin codex` (to switch accounts: `switch claude account`).';
+const WHICH_HARNESS_HINT = 'Reply `relogin claude`, `relogin codex`, or `relogin antigravity` (to switch accounts: `switch claude account`).';
 
 /**
  * Reply to a login request that named no harness Crewly can log in.
@@ -697,9 +697,6 @@ export function formatWhichHarnessDm(name: string | null): string {
  */
 export function formatNoBrokerLoginDm(harnessId: HarnessId): string {
 	const name = displayName(harnessId);
-	if (harnessId === HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI) {
-		return `${name} uses a Gemini API key, not a sign-in link. Run \`crewly login antigravity\` on the machine, or enter the key in Crewly Setup → Sign in.`;
-	}
 	if (harnessId === HARNESS_CONSTANTS.IDS.GEMINI_CLI) {
 		return `${name} is enterprise-only; Crewly can't sign it in. ${WHICH_HARNESS_HINT}`;
 	}
@@ -1251,7 +1248,11 @@ export class HarnessReloginService {
 			if (!session || isTerminalLoginState(session.state)) continue;
 
 			const takesCode =
-				flow.dm === 'link' && session.method === 'subscription' && session.state === 'awaiting_user' && session.needsInput && looksLikeAuthCode(reply);
+				flow.dm === 'link' &&
+				(session.method === 'subscription' || session.method === 'oauth') &&
+				session.state === 'awaiting_user' &&
+				session.needsInput &&
+				looksLikeAuthCode(reply);
 			const screenText = flow.dm === 'screen' ? stripScreenReplyPrefix(reply) : null;
 			const takesScreenReply =
 				screenText !== null &&

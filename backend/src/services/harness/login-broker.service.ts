@@ -43,10 +43,12 @@ import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import * as os from 'os';
 import * as pty from 'node-pty';
-import { API_SECURITY_CONSTANTS, HARNESS_CONSTANTS } from '../../constants.js';
+import { ANTIGRAVITY_CONSTANTS, API_SECURITY_CONSTANTS, HARNESS_CONSTANTS } from '../../constants.js';
+import { ensureAntigravityOAuthProvider } from '../../utils/antigravity-settings.utils.js';
 import { stripNestedClaudeSessionEnv } from '../agent/runtime-session-recovery.js';
 import { ensureClaudeAccountDir, prepareClaudeAccountAfterLogin } from './claude-accounts.js';
 import { prepareClaudeConfigForCrewlyLogin } from './claude-config.utils.js';
+import { getHarnessCredentialsStore } from './harness-credentials.store.js';
 import { buildHarnessPath, resolveExecutable } from './harness-exec.utils.js';
 import { getHarnessDefinition, getLoginMethod } from './harness-registry.js';
 import {
@@ -116,6 +118,10 @@ export interface LoginBrokerDeps {
 	verify?: (harnessId: HarnessId, account?: string) => Promise<boolean>;
 	/** Runs after a Claude Code login is verified (migrates a token Crewly stored earlier); never throws into the login */
 	afterClaudeLogin?: (account: string | null) => Promise<void>;
+	/** Switches Antigravity settings back to OAuth (removes `modelProvider: "gemini"`) before verifying an OAuth login */
+	prepareAntigravityOAuth?: () => Promise<void>;
+	/** Clears any stored Antigravity Gemini API key after an OAuth login succeeds */
+	afterAntigravityOAuthLogin?: () => Promise<void>;
 	/** Records Claude's first-run answers after a Claude login */
 	prepareClaudeConfig?: () => void;
 	/** Creates one of the owner's other Claude Code accounts' config dir; returns it */
@@ -169,6 +175,8 @@ export class LoginBrokerService extends EventEmitter {
 	private readonly homeDir: string;
 	private readonly verify: (harnessId: HarnessId, account?: string) => Promise<boolean>;
 	private readonly afterClaudeLogin: (account: string | null) => Promise<void>;
+	private readonly prepareAntigravityOAuth: () => Promise<void>;
+	private readonly afterAntigravityOAuthLogin: () => Promise<void>;
 	private readonly prepareClaudeConfig: () => void;
 	private readonly ensureAccountDir: (account: string) => string;
 	private readonly prepareAccount: (account: string) => void;
@@ -193,6 +201,16 @@ export class LoginBrokerService extends EventEmitter {
 		this.homeDir = deps.homeDir ?? os.homedir();
 		this.verify = deps.verify ?? (async () => true);
 		this.afterClaudeLogin = deps.afterClaudeLogin ?? (async () => undefined);
+		this.prepareAntigravityOAuth =
+			deps.prepareAntigravityOAuth ??
+			(async () => {
+				await ensureAntigravityOAuthProvider({ logger: this.logger });
+			});
+		this.afterAntigravityOAuthLogin =
+			deps.afterAntigravityOAuthLogin ??
+			(async () => {
+				getHarnessCredentialsStore().clearAntigravity();
+			});
 		this.prepareClaudeConfig = deps.prepareClaudeConfig ?? (() => void prepareClaudeConfigForCrewlyLogin());
 		this.ensureAccountDir = deps.ensureAccountDir ?? ((account) => ensureClaudeAccountDir(account));
 		this.prepareAccount = deps.prepareAccount ?? ((account) => prepareClaudeAccountAfterLogin(account));
@@ -269,6 +287,11 @@ export class LoginBrokerService extends EventEmitter {
 			// instead of its own stored login).
 			delete env[HARNESS_CONSTANTS.CLAUDE.OAUTH_TOKEN_ENV];
 			delete env[HARNESS_CONSTANTS.CLAUDE.API_KEY_ENV];
+		}
+		if (def.id === HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI) {
+			// Ensure `agy login --no-browser` performs Google OAuth rather than
+			// reading GEMINI_API_KEY from the backend environment.
+			delete env[ANTIGRAVITY_CONSTANTS.API_KEY_ENV];
 		}
 		const binary = this.resolveCommand(methodDef.broker.command, env.PATH);
 		if (!binary) {
@@ -535,6 +558,15 @@ export class LoginBrokerService extends EventEmitter {
 		this.verifying.add(record.session.id);
 		this.update(record, { state: 'verifying', needsInput: false });
 		try {
+			if (record.session.harnessId === HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI && record.session.method === 'oauth') {
+				try {
+					await this.prepareAntigravityOAuth();
+				} catch (error) {
+					this.logger.warn('Could not switch Antigravity settings to OAuth before verify', {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
 			const ok = record.rules.verifyAfterSuccess ? await this.verify(record.session.harnessId, record.session.account) : true;
 			if (isTerminalLoginState(record.session.state)) return;
 			if (ok) {
@@ -560,6 +592,16 @@ export class LoginBrokerService extends EventEmitter {
 	 * @param record - Session record
 	 */
 	private async onLoginVerified(record: SessionRecord): Promise<void> {
+		if (record.session.harnessId === HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI && record.session.method === 'oauth') {
+			try {
+				await this.afterAntigravityOAuthLogin();
+			} catch (error) {
+				this.logger.warn('Could not clear stored Antigravity API key after OAuth login', {
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+			return;
+		}
 		if (record.session.harnessId !== HARNESS_CONSTANTS.IDS.CLAUDE_CODE) return;
 		const account = record.session.account;
 		try {

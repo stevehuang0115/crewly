@@ -12,9 +12,8 @@
  *   the Gemini API (key in the `x-goog-api-key` header, never in the URL),
  *   stored in the harness credentials store (exported to antigravity-cli
  *   agents as `GEMINI_API_KEY`), and agy's settings are switched to the
- *   Gemini API key provider. This is the only Antigravity login Crewly
- *   offers: Google does not allow third-party tools to use Antigravity
- *   account (OAuth) login.
+ *   Gemini API key provider. Users can also sign in with Google OAuth
+ *   (`agy login --no-browser`) through the login broker instead.
  *
  * The key is never logged, echoed back or put in an error message.
  *

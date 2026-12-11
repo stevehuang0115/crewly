@@ -16,7 +16,7 @@ export type HarnessId = 'claude-code' | 'codex-cli' | 'antigravity-cli' | 'gemin
 export type HarnessLoginState = 'logged_in' | 'logged_out' | 'unknown';
 
 /** Login method identifiers. */
-export type HarnessLoginMethodId = 'subscription' | 'api_key' | 'device';
+export type HarnessLoginMethodId = 'subscription' | 'api_key' | 'device' | 'oauth';
 
 /** How a login method is completed: through the terminal broker or a pasted API key. */
 export type HarnessLoginMethodKind = 'broker' | 'api_key';

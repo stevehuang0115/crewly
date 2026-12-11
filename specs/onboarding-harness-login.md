@@ -17,7 +17,7 @@ setup page is built separately against the contract below.
   through the API (and printed by the CLI). The same routes work through the
   Cloud relay (portal / phone app).
 - Harnesses: Claude Code (`claude-code`), Codex (`codex-cli`), Antigravity
-  CLI (`antigravity-cli`, Gemini API key only — specs/antigravity-runtime.md)
+  CLI (`antigravity-cli`, Google OAuth or Gemini API key — specs/antigravity-runtime.md)
   and Gemini CLI (`gemini-cli`, detect only, **retired**: listed only when
   installed or the orchestrator's harness, as "Gemini CLI (enterprise
   only)"). The ids equal the existing `RuntimeType` values. The default is
@@ -124,9 +124,9 @@ would sit in the Cloud relay queue. API keys are entered on the machine
 - **Codex:** `codex login status`. Exit 0 means logged in, with the source
   `chatgpt`, `api_key` or `codex`. A non-zero exit means logged out. If the
   command cannot run, the check falls back to `$CODEX_HOME/auth.json`.
-- **Antigravity CLI:** the Gemini key Crewly stores (`crewly-api-key`), else
-  `GEMINI_API_KEY` in the env; otherwise `logged_out`. An account login in
-  agy's keyring never counts (Crewly does not use Antigravity OAuth).
+- **Antigravity CLI:** the Gemini key Crewly stores (`crewly-api-key`),
+  `GEMINI_API_KEY` in the env (`env:GEMINI_API_KEY`), or `agy login --status`
+  (`google-oauth` / `api_key`).
 - **Gemini CLI:** `~/.gemini/oauth_creds.json` or a Gemini key env var.
   Otherwise the state is `unknown`.
 
@@ -576,7 +576,7 @@ after normalising) must be the request:
 | 「重新登录 claude」 「帮我重新登陆claude code」 「claude 重新登录」 「登录 codex」 `relogin codex` `log in to claude` `claude login` | forced login of that harness |
 | 「换个账号登录 claude」 「用另一个账号登录 claude」 「给 claude 换个账号」 `switch claude account` | the same, account-switch wording |
 | 「重新登录」 `relogin` (no flow running) · 「登录 cursor」 · 「重新登录编程助手」 | 「要登录哪个？回复「重新登录 claude」或「重新登录 codex」…」 |
-| 「登录 agy」 / 「登录 antigravity」 | Antigravity uses a Gemini API key: `crewly login antigravity` or Setup |
+| 「登录 agy」 / 「登录 antigravity」 | Starts Antigravity Google OAuth login (`agy login --no-browser`) |
 | 「登录 gemini」 | Gemini CLI is enterprise-only; no link login |
 | 「claude 登录了吗」, 「登录 gmail」, any longer sentence | not consumed — goes to the orc |
 
@@ -604,7 +604,7 @@ which calls `POST /api/harness/:id/owner-login` (`controllers/harness/owner-logi
   harness or none; status questions and other harnesses do not count).
   None → 403 `owner_request_not_found`; unreadable history → 503
   `owner_request_unverifiable`.
-- No link login (Antigravity, Gemini) → 400 `no_link_login` with the Chinese
+- No link login (Gemini) → 400 `no_link_login` with the Chinese
   explanation to pass on.
 - The reply target is the orc's current conversation: its fresh turn origin
   (`OrcReplyRouteService`), mapped to the Slack DM thread via
