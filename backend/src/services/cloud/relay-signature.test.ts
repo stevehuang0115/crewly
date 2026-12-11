@@ -78,7 +78,24 @@ describe('RelaySignatureGate', () => {
 
 	it('lets unsigned requests and other message types through', () => {
 		expect(gate().check('api_request', undefined)).toEqual({ action: 'pass' });
+		expect(gate().check('chat_request', undefined)).toEqual({ action: 'pass' });
 		expect(gate().check('talk_message', undefined)).toEqual({ action: 'pass' });
+	});
+
+	it('enforces slack_event signatures by default while passing unsigned requests through', () => {
+		const defaultGate = new RelaySignatureGate({
+			accountId: () => 'acc',
+			queueIds: () => ['q'],
+			storeFile: () => join(dir, 'seen.json'),
+			keys: KEYS,
+			now: () => NOW,
+		});
+		expect(RELAY_SIGNATURE_CONSTANTS.ENFORCE).toBe(true);
+		expect(defaultGate.check('slack_event', undefined)).toEqual({ action: 'drop', reason: 'unsigned' });
+		expect(defaultGate.check('slack_event', { ...signed(), body: signed({ data: { forged: true } }).body })).toEqual({ action: 'drop', reason: 'bad_signature' });
+		expect(defaultGate.check('slack_event', signed())).toEqual({ action: 'use', data: { eventId: 'Ev1' } });
+		expect(defaultGate.check('chat_request', undefined)).toEqual({ action: 'pass' });
+		expect(defaultGate.check('api_request', undefined)).toEqual({ action: 'pass' });
 	});
 
 	it('changes nothing while not enforced', () => {
