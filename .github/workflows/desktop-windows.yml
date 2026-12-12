@@ -104,14 +104,17 @@ jobs:
         shell: pwsh
         run: |
           $rt = Join-Path $env:LOCALAPPDATA 'Crewly\rt'
-          $start = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8787/api/harness/claude-code/install -ContentType 'application/json' -Body '{}'
+          # The dashboard carries the owner's credential; a script has to send the token itself.
+          $token = (& "$rt\node\node.exe" "$rt\npm\node_modules\crewly\dist\cli\cli\src\index.js" token | Select-Object -Last 1).Trim()
+          if (-not $token) { 'crewly token printed nothing'; exit 1 }
+          $start = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8787/api/harness/claude-code/install -ContentType 'application/json' -Body '{}' -Headers @{ Authorization = "Bearer $token" }
           $start | ConvertTo-Json -Depth 6 -Compress
           $found = $false
           for ($i = 0; $i -lt 60; $i++) {
             Start-Sleep -Seconds 5
             if (Test-Path -LiteralPath "$rt\npm\claude.cmd") { $found = $true; break }
           }
-          Invoke-RestMethod -Uri http://127.0.0.1:8787/api/harness | ConvertTo-Json -Depth 6 -Compress | ForEach-Object { $_.Substring(0, [Math]::Min(1500, $_.Length)) }
+          Invoke-RestMethod -Uri "http://127.0.0.1:8787/api/harness/install/$($start.data.jobId)" -Headers @{ Authorization = "Bearer $token" } | ConvertTo-Json -Depth 6 -Compress | ForEach-Object { $_.Substring(0, [Math]::Min(1500, $_.Length)) }
           if (-not $found) { 'Claude Code was not installed into the runtime'; exit 1 }
           $env:Path = "$rt\npm;$rt\node;$rt\git\cmd;$rt\git\bin;$rt\bin;$env:SystemRoot\System32;$env:SystemRoot"
           & "$rt\npm\claude.cmd" --version
