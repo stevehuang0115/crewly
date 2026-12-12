@@ -4570,6 +4570,29 @@ Loop until done, blocked, or explicitly reassigned:
 								// Persistence unavailable
 							}
 						},
+						onRecycled: (recycledSession) => {
+							// Flush any messages that InProcessTurnFailure enqueued while the
+							// crashed `agy` subprocess was restarting — otherwise they sit in
+							// SubAgentMessageQueue until the user sends a follow-up.
+							const flushTimer = setTimeout(() => {
+								const queue = SubAgentMessageQueue.getInstance();
+								if (!queue.hasPending(recycledSession)) return;
+								if (!this.inProcessRuntimes.get(recycledSession)?.isReady()) return;
+								void queue
+									.flush(
+										recycledSession,
+										(data) => this.sendMessageToAgent(recycledSession, data),
+										SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY,
+									)
+									.catch((err) => {
+										this.logger.warn('Failed to flush queued messages after Antigravity recycle', {
+											sessionName: recycledSession,
+											error: err instanceof Error ? err.message : String(err),
+										});
+									});
+							}, 1_500);
+							flushTimer.unref?.();
+						},
 					});
 					clearStartupBlock(sessionName);
 				} catch (initError) {

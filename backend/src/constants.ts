@@ -2518,6 +2518,8 @@ export const SLACK_TYPING_CONSTANTS = {
 	WAKING_SLOW_MS: 60 * 1000,
 	/** Shown while the agent's start waits for a free slot: the message is held and delivered when it starts (not a failure) */
 	QUEUED_TEXT: '🕐 {name} will pick this up shortly — the reply will follow here.',
+	/** Shown when the agent is paused on a usage limit and the message is queued until reset */
+	USAGE_LIMITED_TEXT: '⏸️ {name} is paused on a usage limit — your message is queued and the reply will follow once usage resets.',
 	/** Shown when the message could not be delivered even after Crewly retried; never asks the owner to resend */
 	FAILED_TEXT: "⚠️ {name} couldn't take this message just now — Crewly will keep trying and the reply will follow here if it gets through.",
 	/** What the placeholder becomes when the agent has not replied in time */
