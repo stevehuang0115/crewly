@@ -2,24 +2,29 @@ appId: com.crewly.desktop
 productName: Crewly
 directories:
   output: release
+  buildResources: build
 files:
   - dist/**/*
-  - resources/**/*
-mac:
-  category: public.app-category.developer-tools
-  target:
-    - target: dmg
-      arch:
-        - universal
-  hardenedRuntime: true
-  icon: resources/icon.icns
+  - static/**/*
+  - build/icon.png
+  - "!dist/**/*.test.js"
+# What Crewly needs to run, built by scripts/build-seed.ps1: Node.js, Git for
+# Windows (Git Bash), jq and the Crewly package itself, each as one archive.
+# The app unpacks them into %LOCALAPPDATA%\Crewly\rt on first start.
+extraResources:
+  - from: seed
+    to: seed
 win:
   target:
     - target: nsis
       arch:
         - x64
-  icon: resources/icon.ico
-publish:
-  provider: github
-  owner: stevehuang0115
-  repo: crewly
+  icon: build/icon.png
+  artifactName: Crewly-Setup-${version}.${ext}
+nsis:
+  oneClick: true
+  perMachine: false
+  runAfterFinish: true
+  createDesktopShortcut: true
+  shortcutName: Crewly
+  include: build/installer.nsh
