@@ -871,15 +871,47 @@ export class DecisionService {
         ...(place.teamId && !decision.teamId ? { teamId: place.teamId } : {}),
         ...(deadline !== decision.deadline ? { deadline } : {}),
         postError: undefined,
+        postAttempts: undefined,
+        postFailed: undefined,
       }));
       this.logger.info('Decision card posted', { decisionId: decision.id, channel: place.slackChannelId, threaded: !!place.threadTs, ownBot });
       this.emitCardEvent(updated ?? decision, 'posted');
       return updated ?? decision;
     } catch (err) {
       const msg = err instanceof DecisionError ? err.message : errText(err);
-      this.logger.warn('Decision card not posted (retried on the next tick)', { decisionId: decision.id, error: msg });
-      return (await this.deps.store.update(decision.id, () => ({ postError: msg }))) ?? decision;
+      // Attempts so far: a card stuck before this counter existed has a postError and no count.
+      const attempts = (decision.postAttempts ?? (decision.postError ? 1 : 0)) + 1;
+      const permanent = DECISION_CONSTANTS.POST_PERMANENT_ERRORS.some((code) => msg.includes(code));
+      const giveUp = permanent && attempts >= DECISION_CONSTANTS.POST_PERMANENT_MAX_ATTEMPTS;
+      if (giveUp) {
+        this.logger.warn('Decision card abandoned: Slack refused it permanently (open on the dashboard, not retried)', {
+          decisionId: decision.id,
+          error: msg,
+          attempts,
+        });
+      } else {
+        this.logger.debug('Decision card not posted (retried with backoff)', { decisionId: decision.id, error: msg, attempts });
+      }
+      return (
+        (await this.deps.store.update(decision.id, () => ({
+          postError: msg,
+          postAttempts: attempts,
+          ...(giveUp ? { postFailed: true } : {}),
+        }))) ?? decision
+      );
     }
+  }
+
+  /**
+   * How long a card whose post failed waits before the next try: doubles per
+   * failed attempt from POST_RETRY_MS, capped at POST_RETRY_MAX_MS.
+   *
+   * @param d - Decision with a postError
+   * @returns Milliseconds to wait since its last update
+   */
+  private postRetryWait(d: OwnerDecision): number {
+    const attempts = Math.max(1, d.postAttempts ?? 1);
+    return Math.min(DECISION_CONSTANTS.POST_RETRY_MS * 2 ** (attempts - 1), DECISION_CONSTANTS.POST_RETRY_MAX_MS);
   }
 
   /**
@@ -1071,7 +1103,7 @@ export class DecisionService {
       try {
         return { ts: await slack.sendMessage({ ...base, botToken: identity.botToken }), ownBot: true };
       } catch (err) {
-        this.logger.warn("Agent's own bot could not post the decision card — using the shared bot", { channel: message.channelId, error: errText(err) });
+        this.logger.debug("Agent's own bot could not post the decision card — using the shared bot", { channel: message.channelId, error: errText(err) });
       }
     }
     const { botToken: _drop, ...shared } = identity;
@@ -1765,8 +1797,10 @@ export class DecisionService {
       for (const d of await this.deps.store.list((x) => x.status === 'open')) {
         try {
           if (!d.card) {
-            // A card Slack refused is retried every few minutes, not every tick.
-            if (d.postError && now.getTime() - Date.parse(d.updatedAt) < DECISION_CONSTANTS.POST_RETRY_MS) continue;
+            // A card Slack refused for good is not retried: it stays open on the dashboard.
+            if (d.postFailed) continue;
+            // A card Slack refused is retried with a growing wait, not every tick.
+            if (d.postError && now.getTime() - Date.parse(d.updatedAt) < this.postRetryWait(d)) continue;
             if ((await this.postCard(d)).card) acted.push(d.id);
             continue;
           }
