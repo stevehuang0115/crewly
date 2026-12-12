@@ -178,4 +178,61 @@ describe('receiveReloginWire', () => {
 		await expect(receiveReloginWire({ v: 2, kind: 'ack', id: 'r9', fromInstanceId: 'win' }, relogin, { acked }, deps, reader)).resolves.toBe('ack');
 		expect(acked).toHaveBeenCalledWith('r9');
 	});
+
+	it('routes directed installOn and askOn to the single target machine and executes even without an open sign-in', async () => {
+		const sent: Array<{ q: string; msg: ReloginWireMessage }> = [];
+		const deps = {
+			selfId: async () => 'air',
+			selfName: () => 'iriss-air.lan',
+			accountInstances: async () => new Map([['air', 'q-air'], ['win', 'q-win'], ['mini', 'q-mini']]),
+			listDevices: () => [
+				{ deviceId: 'air', deviceName: 'iriss-air.lan', status: 'online', isLocal: true },
+				{ deviceId: 'win', deviceName: 'DESKTOP-RIG1SOO', status: 'online', isLocal: false },
+				{ deviceId: 'mini', deviceName: 'Steves-Mac-Mini.local', status: 'online', isLocal: false },
+			],
+			hasOtherMachines: () => true,
+			send: async (q: string, msg: ReloginWireMessage) => {
+				sent.push({ q, msg });
+			},
+			ackWaitMs: 50,
+		};
+
+		const handle = createReloginSiblingRelay(deps);
+		const machines = await handle.relay.listMachines!();
+		expect(machines.map((m) => m.name)).toEqual(['iriss-air.lan', 'DESKTOP-RIG1SOO', 'Steves-Mac-Mini.local']);
+
+		// Directed installOn sends ONLY to q-win (never q-mini)
+		const installPromise = handle.relay.installOn!('win', 'antigravity-cli', { channelId: 'D01MASTER', threadTs: '10.1', messageTs: '10.2' });
+		await new Promise((r) => setImmediate(r));
+		expect(sent).toHaveLength(1);
+		expect(sent[0].q).toBe('q-win');
+		expect(sent[0].msg).toMatchObject({ kind: 'install', harnessId: 'antigravity-cli', targetInstanceId: 'win' });
+
+		// Receiving side on `win` accepts even though hasOpenSignIn() is false
+		const winSent: ReloginWireMessage[] = [];
+		const winDeps = {
+			...deps,
+			selfId: async () => 'win',
+			send: async (_q: string, msg: ReloginWireMessage) => {
+				winSent.push(msg);
+				if (msg.kind === 'ack') handle.acked(msg.id);
+			},
+		};
+		const winRelogin = {
+			hasOpenSignIn: () => false,
+			handleSiblingLogin: jest.fn(() => false),
+			handleSiblingCode: jest.fn(() => false),
+			handleSiblingInstall: jest.fn(() => true),
+			handleDirectedSiblingLogin: jest.fn(() => true),
+			noteUncheckedReply: jest.fn(),
+		};
+		const reader = slack('install antigravity');
+		// Non-target machine (`mini`) ignores directed message
+		await expect(receiveReloginWire(sent[0].msg, winRelogin, { acked: jest.fn() }, { ...deps, selfId: async () => 'mini' }, reader)).resolves.toBe('ignored');
+		// Target machine (`win`) takes it and sends ack
+		await expect(receiveReloginWire(sent[0].msg, winRelogin, { acked: jest.fn() }, winDeps, reader)).resolves.toBe('taken');
+		expect(winRelogin.handleSiblingInstall).toHaveBeenCalledWith('antigravity-cli', expect.objectContaining({ channelId: 'D12' }));
+		expect(await installPromise).toBe(true);
+		expect(winSent[0]).toMatchObject({ kind: 'ack', fromInstanceId: 'win' });
+	});
 });

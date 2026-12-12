@@ -4993,6 +4993,13 @@ export const ANTIGRAVITY_CONSTANTS = {
 	/** Settings key + the only accepted value that selects the Gemini API key provider */
 	MODEL_PROVIDER_KEY: 'modelProvider',
 	MODEL_PROVIDER_GEMINI: 'gemini',
+	/**
+	 * Session-scoped flag pair that temporarily clears `modelProvider: "gemini"`
+	 * without mutating `~/.gemini/antigravity-cli/settings.json`. Required when
+	 * running `agy login --no-browser` or `agy login --status` on a machine whose
+	 * settings file still selects `"gemini"` while `GEMINI_API_KEY` is stripped.
+	 */
+	OAUTH_SETTINGS_ARGS: ['--settings', '{"modelProvider":""}'] as readonly string[],
 	/** Settings key listing folders the user trusted (skips the folder-trust screen) */
 	TRUSTED_WORKSPACES_KEY: 'trustedWorkspaces',
 	/** One `<conversation id>.db` per conversation, created at the first prompt */

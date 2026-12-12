@@ -337,11 +337,24 @@ export class HarnessStatusService {
 		const envName = this.firstSetEnv([ANTIGRAVITY_CONSTANTS.API_KEY_ENV]);
 		if (envName) return { loginState: 'logged_in', loginSource: `env:${envName}` };
 		if (binary) {
-			const result = await this.run(binary, ['login', '--status'], { env: this.probeEnv(), timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS });
+			const env = this.probeEnv();
+			const result = await this.run(binary, ['login', '--status'], { env, timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS });
 			if (result.code === 0) {
 				return { loginState: 'logged_in', loginSource: parseAntigravityLoginSource(`${result.stdout}\n${result.stderr}`) };
 			}
-			if (result.code !== null) return { loginState: 'logged_out', loginSource: null };
+			if (result.code !== null) {
+				// Retry with session-scoped OAuth override in case settings.json still has
+				// `modelProvider: "gemini"` without GEMINI_API_KEY set.
+				const oauthResult = await this.run(
+					binary,
+					[...ANTIGRAVITY_CONSTANTS.OAUTH_SETTINGS_ARGS, 'login', '--status'],
+					{ env, timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS },
+				);
+				if (oauthResult.code === 0) {
+					return { loginState: 'logged_in', loginSource: parseAntigravityLoginSource(`${oauthResult.stdout}\n${oauthResult.stderr}`) };
+				}
+				return { loginState: 'logged_out', loginSource: null };
+			}
 			this.logger.debug('agy login --status could not run', { error: result.error });
 			return { loginState: 'unknown', loginSource: null };
 		}

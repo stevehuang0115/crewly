@@ -57,6 +57,15 @@
  */
 
 import type { ReloginSiblingRelay } from './relogin-reply.relay.js';
+import type { SlackBlock } from '../../types/slack.types.js';
+import {
+	buildMachinePickerBlocks,
+	extractExplicitMachineTarget,
+	extractMachineFromThreadText,
+	matchMachineChoice,
+	type MachineChoice,
+	type ParsedMachinePickerInteraction,
+} from './machine-routing.utils.js';
 import * as os from 'os';
 import { HARNESS_CONSTANTS, RELOGIN_RELAY_CONSTANTS } from '../../constants.js';
 import { listClaudeAccounts } from './claude-accounts.js';
@@ -149,6 +158,12 @@ export interface ReloginOwnerNotifier {
 	 * @returns True when {@link sendToOwner} can deliver
 	 */
 	isAvailable?(): boolean;
+	/** Post a Slack Block Kit message (e.g. machine picker buttons/dropdown). Optional. */
+	sendBlocksToOwner?(text: string, blocks: SlackBlock[], target?: ReloginReplyTarget | null): Promise<{ channelId: string; messageTs: string } | null>;
+	/** Replace a previously posted Block Kit message with plain status text. Optional. */
+	updateOwnerMessage?(channelId: string, messageTs: string, text: string): Promise<void>;
+	/** Read the root message text of a Slack thread to identify its originating machine. Optional. */
+	readThreadRootText?(channelId: string, threadTs: string): Promise<string | null>;
 }
 
 /** What started a flow. */
@@ -818,6 +833,28 @@ export function formatReminderDm(harnessId: HarnessId, waiting: readonly string[
 	return formatSignedOutDm(harnessId, machine, waiting, 'link_expired');
 }
 
+/** Pending interactive machine picker awaiting the owner's button/dropdown click or text reply. */
+interface PendingMachinePicker {
+	id: string;
+	kind: 'install' | 'login';
+	harnessId?: HarnessId;
+	loginRequest?: OwnerLoginRequest;
+	commandLabel: string;
+	target: ReloginReplyTarget | null;
+	machines: MachineChoice[];
+	pickerMessage?: { channelId: string; messageTs: string };
+	expiresAt: number;
+}
+
+/** How long a machine picker stays valid before expiring (10 minutes). */
+const MACHINE_PICKER_TTL_MS = 10 * 60 * 1000;
+
+/** Tracked thread routed to a sibling machine, for passing OAuth codes along. */
+interface SiblingThreadRoute {
+	until: number;
+	targetInstanceId?: string;
+}
+
 /** Coordinates re-login flows, one per harness. */
 export class HarnessReloginService {
 	private readonly broker: ReloginBroker;
@@ -839,8 +876,11 @@ export class HarnessReloginService {
 	private notifier: ReloginOwnerNotifier | null;
 	/** The account's other machines, for a `login` this machine has no use for. */
 	private siblings: ReloginSiblingRelay | null = null;
-	/** Threads another machine took a login request from → when passing codes on stops (ms). */
-	private readonly siblingThreads = new Map<string, number>();
+	/** Threads another machine took a login/install request from → expiry + optional target instance id. */
+	private readonly siblingThreads = new Map<string, SiblingThreadRoute>();
+	/** Open interactive machine pickers keyed by picker request id. */
+	private readonly pendingMachinePickers = new Map<string, PendingMachinePicker>();
+	private pickerSeq = 0;
 	private resumer: ReloginAgentResumer | null;
 	private readonly now: () => number;
 	private readonly logger: HarnessLogger;
@@ -1026,6 +1066,9 @@ export class HarnessReloginService {
 	 */
 	handleOwnerReply(text: string, target: ReloginReplyTarget | null = null, scope: OwnerReplyScope = 'orc'): boolean {
 		if (typeof text !== 'string') return false;
+		if (scope === 'orc' && target && this.tryConsumePendingMachinePickerText(text, target)) {
+			return true;
+		}
 		if (this.flows.size > 0 && this.consumeFlowReply(text, target)) {
 			// Another machine may be signed out too, and it never hears this DM.
 			if (scope === 'orc' && target?.channelId && !target.agentSession && isLoginKeyword(text)) void this.askSiblings(null, target);
@@ -1033,8 +1076,12 @@ export class HarnessReloginService {
 		}
 		// A login code in a thread another machine is signing in from: that
 		// machine never hears this DM, so the code is passed to it.
-		if (scope === 'orc' && target && this.siblingTookThread(target) && looksLikeAuthCode(unwrapReply(text))) {
-			void this.siblings?.passCode(text, target).catch((error: unknown) => {
+		const siblingRoute = scope === 'orc' && target ? this.getSiblingThreadRoute(target) : null;
+		if (siblingRoute && target && looksLikeAuthCode(unwrapReply(text))) {
+			const sendCode = siblingRoute.targetInstanceId
+				? this.siblings?.passCode(text, target, siblingRoute.targetInstanceId)
+				: this.siblings?.passCode(text, target);
+			void sendCode?.catch((error: unknown) => {
 				this.logger.warn('Could not pass the login code to the other machine', { error: error instanceof Error ? error.message : String(error) });
 			});
 			return true;
@@ -1056,16 +1103,18 @@ export class HarnessReloginService {
 			}
 		}
 
-		const installRequest = parseOwnerInstallRequest(text);
+		const { machine: explicitMachine, cleanedText } = extractExplicitMachineTarget(text);
+
+		const installRequest = parseOwnerInstallRequest(cleanedText);
 		if (installRequest) {
-			void this.handleOwnerInstallRequest(installRequest.harnessId, target);
+			void this.routeOwnerInstallRequest(installRequest.harnessId, target, scope, explicitMachine);
 			return true;
 		}
 
-		const request = parseOwnerLoginRequest(text, { knownClaudeAccounts: this.knownClaudeAccounts() });
+		const request = parseOwnerLoginRequest(cleanedText, { knownClaudeAccounts: this.knownClaudeAccounts() });
 		if (!request) return false;
 		if (scope === 'agent' && request.kind !== 'harness') return false;
-		void this.routeOwnerLoginRequest(request, target, scope);
+		void this.routeOwnerLoginRequest(request, target, scope, explicitMachine);
 		return true;
 	}
 
@@ -1079,36 +1128,333 @@ export class HarnessReloginService {
 	}
 
 	/**
+	 * Determine which machine a Slack DM command is meant for:
+	 * 1. Explicit `on <machine>` / `在 <machine>` in the owner's text.
+	 * 2. Machine named in the Slack thread's root message (`Machine: DESKTOP-RIG1SOO`).
+	 * 3. Ambiguous multi-machine command → return `'pick'` with the online machine list.
+	 */
+	private async resolveTargetMachine(
+		explicitMachine: string | null,
+		target: ReloginReplyTarget | null,
+		scope: OwnerReplyScope,
+		allowPicker: boolean,
+	): Promise<
+		| { kind: 'local' }
+		| { kind: 'remote'; machine: MachineChoice }
+		| { kind: 'not_found'; query: string; machines: MachineChoice[] }
+		| { kind: 'pick'; machines: MachineChoice[] }
+	> {
+		const canRoute = scope === 'orc' && Boolean(target?.channelId) && !target?.agentSession && Boolean(this.siblings?.hasSiblings());
+		if (!canRoute) return { kind: 'local' };
+
+		let hint = explicitMachine;
+		if (!hint && target?.channelId && target.threadTs && target.threadTs !== target.messageTs) {
+			try {
+				const rootText = await this.notifier?.readThreadRootText?.(target.channelId, target.threadTs);
+				hint = extractMachineFromThreadText(rootText);
+			} catch {
+				// Non-fatal — fall through without a thread hint
+			}
+		}
+
+		let machines: MachineChoice[] = [];
+		try {
+			machines = (await this.siblings?.listMachines?.()) ?? [];
+		} catch {
+			machines = [];
+		}
+
+		if (hint) {
+			const matched = matchMachineChoice(hint, machines);
+			if (matched) {
+				return matched.isLocal ? { kind: 'local' } : { kind: 'remote', machine: matched };
+			}
+			// Fallback check against local hostname when listMachines was unavailable
+			if (matchMachineChoice(hint, [{ instanceId: 'local', name: this.machineName(), isLocal: true, online: true }])) {
+				return { kind: 'local' };
+			}
+			return { kind: 'not_found', query: hint, machines };
+		}
+
+		if (allowPicker && machines.length >= 2 && typeof this.notifier?.sendBlocksToOwner === 'function') {
+			return { kind: 'pick', machines };
+		}
+
+		return { kind: 'local' };
+	}
+
+	/**
+	 * Route an `install <harness>` DM command to the right machine (thread root
+	 * machine, explicit machine, interactive picker, or local).
+	 */
+	private async routeOwnerInstallRequest(
+		harnessId: HarnessId,
+		target: ReloginReplyTarget | null,
+		scope: OwnerReplyScope,
+		explicitMachine: string | null,
+	): Promise<void> {
+		const canRoute = scope === 'orc' && Boolean(target?.channelId) && !target?.agentSession && Boolean(this.siblings?.hasSiblings());
+		if (canRoute) {
+			const commandLabel = `install ${harnessCommandWord(harnessId)}`;
+			const resolved = await this.resolveTargetMachine(explicitMachine, target, scope, true);
+			if (resolved.kind === 'remote') {
+				await this.dispatchInstallToRemote(resolved.machine, harnessId, target);
+				return;
+			}
+			if (resolved.kind === 'not_found') {
+				await this.notifyMachineNotFound(resolved.query, resolved.machines, target, harnessId);
+				return;
+			}
+			if (resolved.kind === 'pick') {
+				await this.postMachinePicker({
+					kind: 'install',
+					harnessId,
+					commandLabel,
+					target,
+					machines: resolved.machines,
+				});
+				return;
+			}
+		}
+		await this.handleOwnerInstallRequest(harnessId, target);
+	}
+
+	/**
 	 * Act on a login request, on the machine it is meant for.
 	 *
-	 * The owner's DM with the Crewly bot reaches the primary machine only. A
-	 * request this machine has no use for (a bare `login` with nothing signed
-	 * out here, or a harness that is signed in here) is offered to the
-	 * account's other machines first; if one of them is signed out it starts
-	 * its sign-in and answers in the same thread. Otherwise this machine
-	 * handles the request as before.
-	 *
-	 * @param request - Parsed request
-	 * @param target - Conversation to answer in
-	 * @param scope - Where the owner wrote
+	 * Resolution order when multiple machines share this account:
+	 * 1. Explicit machine (`relogin antigravity on DESKTOP-RIG1SOO`) or thread
+	 *    root machine (`Machine: DESKTOP-RIG1SOO`) → routed directly there.
+	 * 2. Top-level DM naming a harness when multiple machines are online and no
+	 *    local flow is active → interactive Slack machine picker (buttons/dropdown).
+	 * 3. Legacy broadcast fallback for bare `login` when nothing is signed out here.
 	 */
-	private async routeOwnerLoginRequest(request: OwnerLoginRequest, target: ReloginReplyTarget | null, scope: OwnerReplyScope): Promise<void> {
+	private async routeOwnerLoginRequest(
+		request: OwnerLoginRequest,
+		target: ReloginReplyTarget | null,
+		scope: OwnerReplyScope,
+		explicitMachine: string | null = null,
+	): Promise<void> {
 		const mine = scope === 'orc' && Boolean(target?.channelId) && !target?.agentSession;
+		const hasLocalFlow =
+			request.kind === 'harness' &&
+			[...this.flows.values()].some((flow) => flow.harnessId === request.harnessId);
+		const allowPicker =
+			request.kind === 'harness' &&
+			!request.switchAccount &&
+			!request.account &&
+			!hasLocalFlow;
+
+		if (mine && this.siblings?.hasSiblings()) {
+			const resolved = await this.resolveTargetMachine(explicitMachine, target, scope, allowPicker);
+			if (resolved.kind === 'remote') {
+				const harnessId = request.kind === 'harness' ? request.harnessId : null;
+				await this.dispatchLoginToRemote(resolved.machine, harnessId, target);
+				return;
+			}
+			if (resolved.kind === 'not_found') {
+				await this.notifyMachineNotFound(resolved.query, resolved.machines, target, request.kind === 'harness' ? request.harnessId : undefined);
+				return;
+			}
+			if (resolved.kind === 'pick') {
+				const commandLabel = request.kind === 'harness' ? `relogin ${harnessCommandWord(request.harnessId)}` : 'login';
+				await this.postMachinePicker({
+					kind: 'login',
+					harnessId: request.kind === 'harness' ? request.harnessId : undefined,
+					loginRequest: request,
+					commandLabel,
+					target,
+					machines: resolved.machines,
+				});
+				return;
+			}
+		}
+
 		const bare = request.kind === 'unknown' && !request.name && !request.switchAccount;
 		const namedButFineHere =
 			request.kind === 'harness' &&
 			!request.switchAccount &&
 			!request.account &&
 			!this.isSignedOut(request.harnessId) &&
-			![...this.flows.values()].some((flow) => flow.harnessId === request.harnessId);
-		if (mine && (bare || namedButFineHere)) {
+			!hasLocalFlow;
+		if (mine && !explicitMachine && (bare || namedButFineHere)) {
 			const took = await this.askSiblings(request.kind === 'harness' ? request.harnessId : null, target);
 			if (took) {
-				if (target?.threadTs) this.siblingThreads.set(threadKey(target), this.now() + RELOGIN_RELAY_CONSTANTS.CODE_FORWARD_WINDOW_MS);
+				this.rememberSiblingThread(target);
 				return;
 			}
 		}
 		await this.handleOwnerLoginRequest(request, target);
+	}
+
+	private rememberSiblingThread(target: ReloginReplyTarget | null, targetInstanceId?: string): void {
+		if (!target?.threadTs) return;
+		this.siblingThreads.set(threadKey(target), {
+			until: this.now() + RELOGIN_RELAY_CONSTANTS.CODE_FORWARD_WINDOW_MS,
+			...(targetInstanceId ? { targetInstanceId } : {}),
+		});
+	}
+
+	private async dispatchInstallToRemote(
+		machine: MachineChoice,
+		harnessId: HarnessId,
+		target: ReloginReplyTarget | null,
+	): Promise<void> {
+		const took = (await this.siblings?.installOn?.(machine.instanceId, harnessId, target)) ?? false;
+		if (took) {
+			this.rememberSiblingThread(target, machine.instanceId);
+			return;
+		}
+		await this.notify(
+			`Couldn't reach ${machine.name} to install ${displayName(harnessId)} (it may be offline or not connected to Cloud).`,
+			target,
+			harnessId,
+		);
+	}
+
+	private async dispatchLoginToRemote(
+		machine: MachineChoice,
+		harnessId: HarnessId | null,
+		target: ReloginReplyTarget | null,
+	): Promise<void> {
+		const took = (await this.siblings?.askOn?.(machine.instanceId, harnessId, target)) ?? false;
+		if (took) {
+			this.rememberSiblingThread(target, machine.instanceId);
+			return;
+		}
+		const label = harnessId ? displayName(harnessId) : 'harness';
+		await this.notify(
+			`Couldn't reach ${machine.name} to sign in to ${label} (it may be offline or not connected to Cloud).`,
+			target,
+			harnessId ?? undefined,
+		);
+	}
+
+	private async notifyMachineNotFound(
+		query: string,
+		machines: readonly MachineChoice[],
+		target: ReloginReplyTarget | null,
+		harnessId?: HarnessId,
+	): Promise<void> {
+		const list = machines.length > 0 ? ` Online machines: ${machines.map((m) => `\`${m.name}\``).join(', ')}.` : '';
+		await this.notify(`Couldn't find an online machine named \`${query}\`.${list}`, target, harnessId);
+	}
+
+	private async postMachinePicker(input: {
+		kind: 'install' | 'login';
+		harnessId?: HarnessId;
+		loginRequest?: OwnerLoginRequest;
+		commandLabel: string;
+		target: ReloginReplyTarget | null;
+		machines: MachineChoice[];
+	}): Promise<void> {
+		this.pruneExpiredPickers();
+		const id = `mp-${++this.pickerSeq}-${this.now().toString(36)}`;
+		const blocks = buildMachinePickerBlocks({
+			requestId: id,
+			commandLabel: input.commandLabel,
+			machines: input.machines,
+		});
+		const fallbackText = `Which machine should run \`${input.commandLabel}\`? Reply with one of: ${input.machines.map((m) => m.name).join(', ')}`;
+		const posted = await this.notifier?.sendBlocksToOwner?.(fallbackText, blocks, input.target);
+		const pending: PendingMachinePicker = {
+			id,
+			kind: input.kind,
+			...(input.harnessId ? { harnessId: input.harnessId } : {}),
+			...(input.loginRequest ? { loginRequest: input.loginRequest } : {}),
+			commandLabel: input.commandLabel,
+			target: input.target,
+			machines: input.machines,
+			...(posted ? { pickerMessage: posted } : {}),
+			expiresAt: this.now() + MACHINE_PICKER_TTL_MS,
+		};
+		this.pendingMachinePickers.set(id, pending);
+	}
+
+	/**
+	 * Handle a Slack Block Kit button click or dropdown selection from the
+	 * machine picker.
+	 *
+	 * @param interaction - Parsed machine picker interaction
+	 */
+	async handleMachinePickerChoice(interaction: ParsedMachinePickerInteraction): Promise<boolean> {
+		this.pruneExpiredPickers();
+		const pending = this.pendingMachinePickers.get(interaction.requestId);
+		if (!pending) return false;
+		this.pendingMachinePickers.delete(interaction.requestId);
+
+		if (interaction.cancelled) {
+			await this.notifier?.updateOwnerMessage?.(interaction.channelId, interaction.messageTs, `Cancelled \`${pending.commandLabel}\`.`);
+			return true;
+		}
+
+		const chosen = pending.machines.find((m) => m.instanceId === interaction.instanceId);
+		if (!chosen) return false;
+
+		await this.notifier?.updateOwnerMessage?.(
+			interaction.channelId,
+			interaction.messageTs,
+			`Routing \`${pending.commandLabel}\` → ${chosen.name}…`,
+		);
+		await this.executeMachinePickerSelection(pending, chosen);
+		return true;
+	}
+
+	/** Text-reply fallback for an open machine picker in the same thread. */
+	private tryConsumePendingMachinePickerText(text: string, target: ReloginReplyTarget): boolean {
+		this.pruneExpiredPickers();
+		const key = threadKey(target);
+		for (const [id, pending] of this.pendingMachinePickers) {
+			if (!pending.target || threadKey(pending.target) !== key) continue;
+			const trimmed = text.trim().toLowerCase();
+			if (trimmed === 'cancel' || trimmed === '取消') {
+				this.pendingMachinePickers.delete(id);
+				if (pending.pickerMessage) {
+					void this.notifier?.updateOwnerMessage?.(
+						pending.pickerMessage.channelId,
+						pending.pickerMessage.messageTs,
+						`Cancelled \`${pending.commandLabel}\`.`,
+					);
+				}
+				return true;
+			}
+			const chosen = matchMachineChoice(text, pending.machines);
+			if (!chosen) continue;
+			this.pendingMachinePickers.delete(id);
+			if (pending.pickerMessage) {
+				void this.notifier?.updateOwnerMessage?.(
+					pending.pickerMessage.channelId,
+					pending.pickerMessage.messageTs,
+					`Routing \`${pending.commandLabel}\` → ${chosen.name}…`,
+				);
+			}
+			void this.executeMachinePickerSelection(pending, chosen);
+			return true;
+		}
+		return false;
+	}
+
+	private async executeMachinePickerSelection(pending: PendingMachinePicker, chosen: MachineChoice): Promise<void> {
+		if (chosen.isLocal) {
+			if (pending.kind === 'install' && pending.harnessId) {
+				await this.handleOwnerInstallRequest(pending.harnessId, pending.target);
+			} else if (pending.loginRequest) {
+				await this.handleOwnerLoginRequest(pending.loginRequest, pending.target);
+			}
+			return;
+		}
+		if (pending.kind === 'install' && pending.harnessId) {
+			await this.dispatchInstallToRemote(chosen, pending.harnessId, pending.target);
+		} else {
+			await this.dispatchLoginToRemote(chosen, pending.harnessId ?? null, pending.target);
+		}
+	}
+
+	private pruneExpiredPickers(): void {
+		const now = this.now();
+		for (const [id, pending] of this.pendingMachinePickers) {
+			if (pending.expiresAt <= now) this.pendingMachinePickers.delete(id);
+		}
 	}
 
 	/**
@@ -1131,18 +1477,16 @@ export class HarnessReloginService {
 	}
 
 	/**
-	 * Whether another machine recently took a login request from this thread.
-	 *
-	 * @param target - Conversation the owner wrote in
-	 * @returns True while a code written there should be passed on
+	 * Active sibling route for a thread, or null when expired/absent.
 	 */
-	private siblingTookThread(target: ReloginReplyTarget): boolean {
-		if (!target.threadTs || target.agentSession) return false;
-		const until = this.siblingThreads.get(threadKey(target));
-		if (until === undefined) return false;
-		if (until > this.now()) return true;
-		this.siblingThreads.delete(threadKey(target));
-		return false;
+	private getSiblingThreadRoute(target: ReloginReplyTarget): SiblingThreadRoute | null {
+		if (!target.threadTs || target.agentSession) return null;
+		const key = threadKey(target);
+		const entry = this.siblingThreads.get(key);
+		if (!entry) return null;
+		if (entry.until > this.now()) return entry;
+		this.siblingThreads.delete(key);
+		return null;
 	}
 
 	/**
@@ -1209,6 +1553,56 @@ export class HarnessReloginService {
 		}
 		if (started.size > 0) this.logger.info('Sign-in started on a login reply passed on by another machine', { harnessIds: [...started] });
 		return started.size > 0;
+	}
+
+	/**
+	 * Handle a directed harness install forwarded from the primary machine over
+	 * the Cloud relay (after Slack pointer ownership verification).
+	 *
+	 * @param harnessId - Harness to install on this machine
+	 * @param target - Slack conversation/thread to report progress in
+	 * @returns True when the install was accepted
+	 */
+	handleSiblingInstall(harnessId: HarnessId, target: ReloginReplyTarget): boolean {
+		void this.handleOwnerInstallRequest(harnessId, target);
+		return true;
+	}
+
+	/**
+	 * Handle a directed login request explicitly targeting this machine from
+	 * the primary machine (via thread attribution, `on <machine>`, or the
+	 * interactive Slack machine picker). Runs even when this machine has no
+	 * prior sign-out notice open.
+	 *
+	 * @param text - Owner's message read from Slack
+	 * @param target - Slack conversation/thread to answer in
+	 * @param explicitHarnessId - Optional harness id carried on the wire
+	 * @returns True when a login request was accepted
+	 */
+	handleDirectedSiblingLogin(text: string, target: ReloginReplyTarget, explicitHarnessId?: HarnessId): boolean {
+		const { cleanedText } = extractExplicitMachineTarget(text);
+		const parsed = parseOwnerLoginRequest(cleanedText, { knownClaudeAccounts: this.knownClaudeAccounts() });
+		if (explicitHarnessId) {
+			void this.handleOwnerLoginRequest(
+				{
+					kind: 'harness',
+					harnessId: explicitHarnessId,
+					switchAccount: parsed?.switchAccount ?? false,
+					...(parsed?.kind === 'harness' && parsed.account ? { account: parsed.account } : {}),
+				},
+				target,
+			);
+			return true;
+		}
+		if (parsed && parsed.kind === 'harness') {
+			void this.handleOwnerLoginRequest(parsed, target);
+			return true;
+		}
+		if (this.handleSiblingLogin(cleanedText, target)) {
+			return true;
+		}
+		void this.handleOwnerLoginRequest(parsed ?? { kind: 'unknown', name: null, switchAccount: false }, target);
+		return true;
 	}
 
 	/**

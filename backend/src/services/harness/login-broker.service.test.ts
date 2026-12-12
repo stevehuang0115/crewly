@@ -520,7 +520,7 @@ describe('LoginBrokerService', () => {
 			afterAntigravityOAuthLogin,
 		});
 		const { id } = broker.start('antigravity-cli', 'oauth');
-		expect(spawnPty.mock.calls[0][1]).toEqual(['login', '--no-browser']);
+		expect(spawnPty.mock.calls[0][1]).toEqual(['--settings', '{"modelProvider":""}', 'login', '--no-browser']);
 		expect(spawnPty.mock.calls[0][2].env.GEMINI_API_KEY).toBeUndefined();
 
 		ptys[0].emit(`Open this URL in a browser to sign in with Google:\r\n\r\n  ${agyUrl}\r\n\r\nPaste the authorization code (or full callback URL) and press Enter:\r\n`);

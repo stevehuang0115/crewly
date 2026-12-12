@@ -1410,3 +1410,129 @@ describe('HarnessReloginService — Slack DM harness install & not_installed aut
 		expect(ctx.sent[2].text).toBe(formatInstallSucceededDm('antigravity-cli', { machine: MACHINE, continuingLogin: false }));
 	});
 });
+
+describe('multi-machine thread routing and interactive Slack machine picker', () => {
+	const MACHINES = [
+		{ instanceId: 'dev-air', name: 'iriss-air.lan', isLocal: true, online: true },
+		{ instanceId: 'dev-win', name: 'DESKTOP-RIG1SOO', isLocal: false, online: true },
+	];
+
+	function makeMultiMachineCtx() {
+		const startInstall = jest.fn((harnessId: HarnessId) => ({
+			jobId: 'local-job',
+			harnessId,
+			state: 'running' as const,
+			log: '',
+			usedUserPrefix: false,
+		}));
+		const installer: ReloginInstaller = {
+			startInstall,
+			waitForJob: jest.fn().mockResolvedValue({
+				jobId: 'local-job',
+				harnessId: 'antigravity-cli',
+				state: 'succeeded',
+				log: 'ok',
+				usedUserPrefix: false,
+			}),
+		};
+		const ctx = setup({ installer });
+		const postedBlocks: Array<{ text: string; blocks: unknown[]; target?: ReloginReplyTarget | null }> = [];
+		const updatedMessages: Array<{ channelId: string; messageTs: string; text: string }> = [];
+		let threadRootText: string | null = null;
+
+		const notifierWithExtras = {
+			sendToOwner: async (text: string, target?: ReloginReplyTarget | null) => {
+				ctx.sent.push({ text, target });
+				return target ?? { channelId: 'DMASTER' };
+			},
+			sendBlocksToOwner: jest.fn(async (text: string, blocks: unknown[], target?: ReloginReplyTarget | null) => {
+				postedBlocks.push({ text, blocks, target });
+				return { channelId: target?.channelId ?? 'D1', messageTs: '999.1' };
+			}),
+			updateOwnerMessage: jest.fn(async (channelId: string, messageTs: string, text: string) => {
+				updatedMessages.push({ channelId, messageTs, text });
+			}),
+			readThreadRootText: jest.fn(async () => threadRootText),
+		};
+		ctx.service.setNotifier(notifierWithExtras);
+
+		const relay = {
+			hasSiblings: () => true,
+			listMachines: jest.fn(async () => MACHINES),
+			ask: jest.fn(async () => false),
+			askOn: jest.fn(async () => true),
+			installOn: jest.fn(async () => true),
+			passCode: jest.fn(async () => 1),
+		};
+		ctx.service.setSiblings(relay);
+
+		return {
+			...ctx,
+			startInstall,
+			relay,
+			postedBlocks,
+			updatedMessages,
+			setThreadRootText: (t: string | null) => {
+				threadRootText = t;
+			},
+		};
+	}
+
+	it('auto-routes `install antigravity` in DESKTOP-RIG1SOO thread to DESKTOP-RIG1SOO instead of running locally', async () => {
+		const ctx = makeMultiMachineCtx();
+		ctx.setThreadRootText('*Crewly auto-upgraded to 1.47.12 (machine: DESKTOP-RIG1SOO)*\nMachine: DESKTOP-RIG1SOO');
+		const threadTarget: ReloginReplyTarget = { channelId: 'DMASTER', threadTs: '1700.1', messageTs: '1700.2' };
+
+		expect(ctx.service.handleOwnerReply('install antigravity', threadTarget)).toBe(true);
+		await flush();
+
+		expect(ctx.startInstall).not.toHaveBeenCalled();
+		expect(ctx.relay.installOn).toHaveBeenCalledWith('dev-win', 'antigravity-cli', threadTarget);
+	});
+
+	it('routes explicit `relogin antigravity on DESKTOP-RIG1SOO` directly and passes subsequent OAuth code to dev-win', async () => {
+		const ctx = makeMultiMachineCtx();
+		const target: ReloginReplyTarget = { channelId: 'DMASTER', threadTs: '1800.1', messageTs: '1800.1' };
+
+		expect(ctx.service.handleOwnerReply('relogin antigravity on DESKTOP-RIG1SOO', target)).toBe(true);
+		await flush();
+
+		expect(ctx.broker.startCalls).toHaveLength(0);
+		expect(ctx.relay.askOn).toHaveBeenCalledWith('dev-win', 'antigravity-cli', target);
+
+		const code = '4/0AeaYSHAbCdEfGhIjKlMnOpQrStUvWxYz123456';
+		expect(ctx.service.handleOwnerReply(code, { channelId: 'DMASTER', threadTs: '1800.1', messageTs: '1800.2' })).toBe(true);
+		expect(ctx.relay.passCode).toHaveBeenCalledWith(code, { channelId: 'DMASTER', threadTs: '1800.1', messageTs: '1800.2' }, 'dev-win');
+	});
+
+	it('shows interactive Slack machine picker for top-level `install antigravity` and forwards when DESKTOP-RIG1SOO is clicked', async () => {
+		const ctx = makeMultiMachineCtx();
+		const topLevel: ReloginReplyTarget = { channelId: 'DMASTER', threadTs: '1900.1', messageTs: '1900.1' };
+
+		expect(ctx.service.handleOwnerReply('install antigravity', topLevel)).toBe(true);
+		await flush();
+
+		expect(ctx.startInstall).not.toHaveBeenCalled();
+		expect(ctx.relay.installOn).not.toHaveBeenCalled();
+		expect(ctx.postedBlocks).toHaveLength(1);
+
+		const actionsBlock = (ctx.postedBlocks[0].blocks as Array<{ type: string; elements?: Array<{ value?: string }> }>).find(
+			(b) => b.type === 'actions',
+		);
+		const winVal = JSON.parse(actionsBlock!.elements![1].value!) as { r: string; m: string };
+		expect(winVal.m).toBe('dev-win');
+
+		const handled = await ctx.service.handleMachinePickerChoice({
+			userId: 'U-OWNER',
+			channelId: 'DMASTER',
+			messageTs: '999.1',
+			threadTs: '1900.1',
+			requestId: winVal.r,
+			instanceId: 'dev-win',
+			cancelled: false,
+		});
+		expect(handled).toBe(true);
+		expect(ctx.updatedMessages[0].text).toContain('DESKTOP-RIG1SOO');
+		expect(ctx.relay.installOn).toHaveBeenCalledWith('dev-win', 'antigravity-cli', topLevel);
+	});
+});

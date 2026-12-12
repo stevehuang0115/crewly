@@ -411,6 +411,7 @@ export const ANTIGRAVITY_OAUTH_LOGIN_RULES: LoginRuleSet = {
 		/login\s*failed/i,
 		/authentication\s*failed/i,
 		/failed\s*to\s*(?:exchange|authenticate|sign\s*in)/i,
+		/^\s*error:/im,
 	],
 	successOnExitZero: true,
 	verifyAfterSuccess: true,

@@ -4749,9 +4749,13 @@ void (async () => {
 			try {
 				const { startRuntimeConsentRelay } = await import('./services/harness/runtime-consent.relay.js');
 				await startRuntimeConsentRelay(getRuntimeConsentService());
-				// Same for `login`: it is passed to the machine that is signed out.
+				// Same for `login` / `install`: route to the target machine, and wire
+				// Slack interactive buttons/dropdowns for the multi-machine picker.
 				const { startReloginReplyRelay } = await import('./services/harness/relogin-reply.relay.js');
-				await startReloginReplyRelay(getHarnessReloginService());
+				const reloginService = getHarnessReloginService();
+				await startReloginReplyRelay(reloginService);
+				const { attachMachinePickerSlackListener } = await import('./services/slack/slack-relogin-dm.service.js');
+				attachMachinePickerSlackListener(getSlackService(), reloginService);
 			} catch (consentErr) {
 				this.logger.warn('Runtime consent relay not wired (non-critical)', {
 					error: consentErr instanceof Error ? consentErr.message : String(consentErr),
