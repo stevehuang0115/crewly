@@ -428,8 +428,7 @@ describe('CrewlyServer bindHost + API token gate', () => {
 		// supertest connects over loopback → no token needed.
 		expect((await request(app).get('/api/teams')).status).toBe(200);
 
-		// Simulate a LAN caller by trusting a forwarded address.
-		process.env.CREWLY_TRUST_PROXY = '1';
+		// A forwarded request is not local → token required.
 		const denied = await request(app).get('/api/teams').set('X-Forwarded-For', '192.168.1.20');
 		expect(denied.status).toBe(401);
 		expect(denied.body).toMatchObject({ success: false, error: 'unauthorized' });
@@ -474,9 +473,11 @@ describe('CrewlyServer bindHost + API token gate', () => {
 			expect(after.headers['www-authenticate']).toBeUndefined();
 		});
 
-		it('trust-proxy OFF: a forged X-Forwarded-For is ignored, the (loopback) socket decides → 200', async () => {
-			const res = await request(healthApp(true)).get('/health').set('X-Forwarded-For', '192.168.1.20');
-			expect(res.status).toBe(200);
+		it('trust-proxy OFF: a forwarded request needs the token → 401 without it, 200 with it', async () => {
+			const app = healthApp(true);
+			const forwarded = () => request(app).get('/health').set('X-Forwarded-For', '192.168.1.20');
+			expect((await forwarded()).status).toBe(401);
+			expect((await forwarded().set('X-Crewly-Token', 'idx-test-token')).status).toBe(200);
 		});
 
 		it('trust-proxy ON: a LAN caller without the token → 401 with the token challenge and no install details', async () => {
