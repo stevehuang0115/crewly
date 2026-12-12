@@ -336,8 +336,8 @@ export const API_SECURITY_CONSTANTS = {
 	 * scrollback and its session log.
 	 */
 	AGENT_ENV_DENYLIST: ['SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'SLACK_SIGNING_SECRET'] as readonly string[],
-	/** Default bind host — every interface, for backward compatibility */
-	DEFAULT_BIND_HOST: '0.0.0.0',
+	/** Default bind host — this machine only. Set CREWLY_BIND_HOST=0.0.0.0 to listen on every interface (Docker images do). */
+	DEFAULT_BIND_HOST: '127.0.0.1',
 	/** Loopback-only bind host suggested in the startup warning */
 	LOOPBACK_BIND_HOST: '127.0.0.1',
 	/** File (relative to CREWLY_HOME) holding the generated API token */

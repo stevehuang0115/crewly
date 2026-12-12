@@ -7,6 +7,7 @@
 import {
   isHeadlessEnvironment,
   isLoopbackBindHost,
+  resolveBindHost,
   describeNetworkExposure,
   type NetworkExposureInput,
 } from './network-exposure.utils.js';
@@ -90,5 +91,27 @@ describe('describeNetworkExposure', () => {
     expect(String(details.configure)).toContain('CREWLY_BIND_HOST');
     expect(String(details.configure)).toContain('CREWLY_API_TOKEN');
     expect(String(details.configure)).toContain('crewly token');
+  });
+});
+
+describe('resolveBindHost', () => {
+  it('defaults to loopback when nothing is set', () => {
+    expect(resolveBindHost(undefined, {})).toBe('127.0.0.1');
+  });
+
+  it.each(['darwin', 'linux', 'win32'])('defaults to loopback on %s, headless or not', (platform) => {
+    // The default does not depend on platform or headless mode.
+    const env = platform === 'linux' ? { CREWLY_HEADLESS: 'true' } : {};
+    const headless = isHeadlessEnvironment(env, platform as NodeJS.Platform);
+    expect(typeof headless).toBe('boolean');
+    expect(resolveBindHost(undefined, env)).toBe('127.0.0.1');
+  });
+
+  it('honours CREWLY_BIND_HOST', () => {
+    expect(resolveBindHost(undefined, { CREWLY_BIND_HOST: '0.0.0.0' })).toBe('0.0.0.0');
+  });
+
+  it('lets config override the environment', () => {
+    expect(resolveBindHost('::1', { CREWLY_BIND_HOST: '0.0.0.0' })).toBe('::1');
   });
 });
