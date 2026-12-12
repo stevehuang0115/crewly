@@ -98,7 +98,10 @@ export const RUNTIME_AUTH_INFO = {
 	antigravity: {
 		displayName: 'Antigravity CLI',
 		bin: ANTIGRAVITY_CONSTANTS.BINARY,
-		install: `curl -fsSL ${ANTIGRAVITY_CONSTANTS.INSTALL_SCRIPT_URL} | bash`,
+		install:
+			process.platform === 'win32'
+				? `irm ${ANTIGRAVITY_CONSTANTS.WINDOWS_INSTALL_SCRIPT_URL} | iex`
+				: `curl -fsSL ${ANTIGRAVITY_CONSTANTS.INSTALL_SCRIPT_URL} | bash`,
 		login: `crewly login antigravity   (sign in with Google, or paste a Gemini API key from ${ANTIGRAVITY_CONSTANTS.API_KEY_CONSOLE_URL})`,
 		/** The only env var agy reads a key from */
 		keyEnv: [ANTIGRAVITY_CONSTANTS.API_KEY_ENV],

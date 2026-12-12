@@ -44,8 +44,9 @@ export type FetchScript = (url: string) => Promise<string>;
 export function isAllowedInstallerUrl(url: string, spec: ScriptInstallSpec): boolean {
 	try {
 		const parsed = new URL(url);
-		const expected = new URL(spec.scriptUrl);
-		return parsed.protocol === 'https:' && parsed.href === expected.href;
+		if (parsed.protocol !== 'https:') return false;
+		const allowed = [spec.scriptUrl, ...(spec.windowsScriptUrl ? [spec.windowsScriptUrl] : [])];
+		return allowed.some((candidate) => parsed.href === new URL(candidate).href);
 	} catch {
 		return false;
 	}
@@ -86,6 +87,8 @@ export interface HarnessInstallDeps {
 	fetchScript?: FetchScript;
 	/** PATH lookup of an installed harness binary (script harnesses update in place) */
 	resolveCommand?: (command: string) => string | null;
+	/** Target OS platform (injectable for tests; defaults to `process.platform`) */
+	platform?: NodeJS.Platform;
 }
 
 /** Error with a machine-readable code, for the REST layer. */
@@ -132,6 +135,7 @@ export class HarnessInstallService {
 	private readonly onInstalled?: (harnessId: HarnessId) => void;
 	private readonly fetchScript: FetchScript;
 	private readonly resolveCommand: (command: string) => string | null;
+	private readonly platform: NodeJS.Platform;
 	private readonly jobs = new Map<string, JobRecord>();
 
 	/**
@@ -146,7 +150,19 @@ export class HarnessInstallService {
 		this.logger = deps.logger ?? SILENT_HARNESS_LOGGER;
 		this.onInstalled = deps.onInstalled;
 		this.fetchScript = deps.fetchScript ?? defaultFetchScript;
-		this.resolveCommand = deps.resolveCommand ?? ((command) => resolveExecutable(command, buildHarnessPath(this.env.PATH)));
+		this.platform = deps.platform ?? process.platform;
+		this.resolveCommand =
+			deps.resolveCommand ??
+			((command) =>
+				resolveExecutable(
+					command,
+					buildHarnessPath(this.env.PATH ?? this.env.Path, os.homedir(), {
+						platform: this.platform,
+						localAppData: this.env.LOCALAPPDATA ?? this.env.LocalAppData,
+					}),
+					undefined,
+					{ platform: this.platform },
+				));
 	}
 
 	/**
@@ -238,7 +254,14 @@ export class HarnessInstallService {
 	 * @returns True on success
 	 */
 	private async installScript(record: JobRecord, def: HarnessDefinition, spec: ScriptInstallSpec): Promise<boolean> {
-		const env = { ...this.env, PATH: buildHarnessPath(this.env.PATH) };
+		const isWin = this.platform === 'win32';
+		const nextPath = buildHarnessPath(this.env.PATH ?? this.env.Path, os.homedir(), {
+			platform: this.platform,
+			localAppData: this.env.LOCALAPPDATA ?? this.env.LocalAppData,
+		});
+		const env: NodeJS.ProcessEnv = { ...this.env, PATH: nextPath };
+		if (isWin && 'Path' in env) env.Path = nextPath;
+
 		const installed = this.resolveCommand(def.command);
 		if (installed) {
 			this.append(record, `$ ${def.command} ${spec.updateArgs.join(' ')}\n`);
@@ -249,6 +272,42 @@ export class HarnessInstallService {
 			});
 			if (result.code !== 0 && result.error) this.append(record, `\n${result.error}\n`);
 			return result.code === 0;
+		}
+
+		if (isWin) {
+			if (!spec.windowsScriptUrl) {
+				this.append(record, `No Windows installer script is configured for ${def.displayName}.\n`);
+				return false;
+			}
+			if (!isAllowedInstallerUrl(spec.windowsScriptUrl, spec)) {
+				this.append(record, `Refusing to download an installer from ${spec.windowsScriptUrl}\n`);
+				return false;
+			}
+			this.append(record, `$ irm ${spec.windowsScriptUrl} | iex\n`);
+			const script = await this.fetchScript(spec.windowsScriptUrl);
+			const trimmed = script.trimStart();
+			if (!trimmed || /^<(?:!doctype|html)\b/i.test(trimmed)) {
+				this.append(record, 'The downloaded installer is not a PowerShell script; not running it.\n');
+				return false;
+			}
+			const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crewly-harness-install-'));
+			const file = path.join(dir, 'install.ps1');
+			try {
+				fs.writeFileSync(file, script, { mode: 0o700 });
+				const result = await this.run(
+					HARNESS_CONSTANTS.ANTIGRAVITY.WINDOWS_INSTALL_SHELL,
+					[...HARNESS_CONSTANTS.ANTIGRAVITY.WINDOWS_INSTALL_SHELL_ARGS, file],
+					{
+						env,
+						timeoutMs: HARNESS_CONSTANTS.INSTALL_TIMEOUT_MS,
+						onOutput: (chunk) => this.append(record, chunk),
+					},
+				);
+				if (result.code !== 0 && result.error) this.append(record, `\n${result.error}\n`);
+				return result.code === 0;
+			} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
 		}
 
 		if (!isAllowedInstallerUrl(spec.scriptUrl, spec)) {

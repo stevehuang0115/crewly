@@ -273,9 +273,11 @@ describe('ANTIGRAVITY_CONSTANTS', () => {
   });
 
   it('fetches the installer only from the official https URL', () => {
-    const url = new URL(ANTIGRAVITY_CONSTANTS.INSTALL_SCRIPT_URL);
-    expect(url.protocol).toBe('https:');
-    expect(url.hostname).toBe('antigravity.google');
+    for (const rawUrl of [ANTIGRAVITY_CONSTANTS.INSTALL_SCRIPT_URL, ANTIGRAVITY_CONSTANTS.WINDOWS_INSTALL_SCRIPT_URL]) {
+      const url = new URL(rawUrl);
+      expect(url.protocol).toBe('https:');
+      expect(url.hostname).toBe('antigravity.google');
+    }
   });
 
   it('checks keys against the Gemini API with the key in a header', () => {

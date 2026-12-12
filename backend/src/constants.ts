@@ -5020,8 +5020,12 @@ export const ANTIGRAVITY_CONSTANTS = {
 	 */
 	CONVERSATION_DISCOVERY_TIMEOUT_MS: 5 * 60 * 1000,
 	CONVERSATION_DISCOVERY_INTERVAL_MS: 2_000,
-	/** Official installer; fetched only from this exact https URL */
+	/** Official Unix installer; fetched only from this exact https URL */
 	INSTALL_SCRIPT_URL: 'https://antigravity.google/cli/install.sh',
+	/** Official Windows PowerShell installer; fetched only from this exact https URL */
+	WINDOWS_INSTALL_SCRIPT_URL: 'https://antigravity.google/cli/install.ps1',
+	/** Subdirectory under %LOCALAPPDATA% where install.ps1 places agy.exe */
+	WINDOWS_BIN_SUBDIR_SEGMENTS: ['agy', 'bin'] as readonly string[],
 	/** Update subcommand, used when agy is already installed */
 	UPDATE_ARGS: ['update'] as readonly string[],
 	/** Where users create a Gemini API key */
@@ -7702,8 +7706,12 @@ export const HARNESS_CONSTANTS = {
 		INSTALL_SCRIPT_MAX_BYTES: 256 * 1024,
 		/** Timeout for downloading the installer script */
 		INSTALL_SCRIPT_FETCH_TIMEOUT_MS: 30_000,
-		/** Shell the official installer is written for */
+		/** Shell the official Unix installer is written for */
 		INSTALL_SHELL: 'bash',
+		/** PowerShell executable used to run the official Windows installer */
+		WINDOWS_INSTALL_SHELL: 'powershell.exe',
+		/** Non-interactive flags for running the downloaded install.ps1 file */
+		WINDOWS_INSTALL_SHELL_ARGS: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File'] as readonly string[],
 	},
 	/** Gemini CLI facts (detect only) */
 	GEMINI: {
