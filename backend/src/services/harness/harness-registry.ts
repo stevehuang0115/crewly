@@ -42,13 +42,16 @@ export interface NpmInstallSpec {
 }
 
 /**
- * Installed with the vendor's official shell installer, downloaded over
- * https from exactly `scriptUrl` and run with bash. An installed binary is
- * updated with `<binary> <updateArgs>` instead.
+ * Installed with the vendor's official installer script, downloaded over
+ * https from exactly `scriptUrl` (Unix/bash) or `windowsScriptUrl`
+ * (Windows/PowerShell). An installed binary is updated with
+ * `<binary> <updateArgs>` instead.
  */
 export interface ScriptInstallSpec {
 	kind: 'script';
 	scriptUrl: string;
+	/** Official PowerShell installer URL on Windows (when supported) */
+	windowsScriptUrl?: string;
 	updateArgs: readonly string[];
 }
 
@@ -112,6 +115,7 @@ export const HARNESS_DEFINITIONS: readonly HarnessDefinition[] = [
 		install: {
 			kind: 'script',
 			scriptUrl: ANTIGRAVITY_CONSTANTS.INSTALL_SCRIPT_URL,
+			windowsScriptUrl: ANTIGRAVITY_CONSTANTS.WINDOWS_INSTALL_SCRIPT_URL,
 			updateArgs: ANTIGRAVITY_CONSTANTS.UPDATE_ARGS,
 		},
 		versionArgs: ['--version'],
@@ -191,12 +195,17 @@ export function toPublicLoginMethods(def: HarnessDefinition): HarnessLoginMethod
  * The install command a person would run by hand, for hints and prompts.
  *
  * @param def - Harness definition
- * @returns e.g. `npm install -g @openai/codex` or `curl -fsSL https://antigravity.google/cli/install.sh | bash`
+ * @param platform - Target OS platform (defaults to `process.platform`)
+ * @returns e.g. `npm install -g @openai/codex`, `curl -fsSL … | bash`, or `irm … | iex`
  */
-export function describeInstallCommand(def: HarnessDefinition): string {
-	return def.install.kind === 'npm'
-		? `npm install -g ${def.install.npmPackage}`
-		: `curl -fsSL ${def.install.scriptUrl} | ${HARNESS_CONSTANTS.ANTIGRAVITY.INSTALL_SHELL}`;
+export function describeInstallCommand(def: HarnessDefinition, platform: NodeJS.Platform = process.platform): string {
+	if (def.install.kind === 'npm') {
+		return `npm install -g ${def.install.npmPackage}`;
+	}
+	if (platform === 'win32' && def.install.windowsScriptUrl) {
+		return `irm ${def.install.windowsScriptUrl} | iex`;
+	}
+	return `curl -fsSL ${def.install.scriptUrl} | ${HARNESS_CONSTANTS.ANTIGRAVITY.INSTALL_SHELL}`;
 }
 
 /**

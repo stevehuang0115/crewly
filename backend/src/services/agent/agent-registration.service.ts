@@ -76,6 +76,7 @@ import { buildRemoteMcpLaunchFlags } from '../connector/remote-mcp-launch.servic
 import { effectiveMemberModelId, fallbackRuntimeModelId } from '../../utils/member-default-model.utils.js';
 import { canMemberDelegate, getLeadSubordinates } from '../../utils/team.utils.js';
 import { stripToolCallMarkup } from '../../utils/tool-call-markup.utils.js';
+import { stripNotifyMarkup } from '../../utils/notify-markup.utils.js';
 import { appendIncompleteNotice } from '../../utils/incomplete-turn.utils.js';
 import { filterAgentTurnReply } from '../../utils/agent-reply-filter.utils.js';
 import { getSettingsService } from '../settings/settings.service.js';
@@ -5215,14 +5216,19 @@ Loop until done, blocked, or explicitly reassigned:
 								toolCalls: result.toolCalls?.length ?? 0,
 							});
 						}
-						const { text: replyText, stripped: replyHadMarkup } = stripToolCallMarkup(
+						const afterToolMarkup = stripToolCallMarkup(
 							stripTraceMarkers(appendIncompleteNotice(turnFilter.text, result.incomplete)),
 						);
+						const afterNotifyMarkup = stripNotifyMarkup(afterToolMarkup.text);
+						const replyText = afterNotifyMarkup.text;
+						const replyHadMarkup = afterToolMarkup.stripped || afterNotifyMarkup.stripped;
 						if (replyHadMarkup) {
-							this.logger.warn('Stripped tool-call markup from in-process agent response', {
+							this.logger.warn('Stripped internal protocol markup from in-process agent response', {
 								sessionName,
 								rawLength: result.text?.length ?? 0,
 								cleanLength: replyText.length,
+								strippedToolMarkup: afterToolMarkup.stripped,
+								strippedNotifyMarkup: afterNotifyMarkup.stripped,
 								dropped: replyText.length === 0,
 							});
 						}

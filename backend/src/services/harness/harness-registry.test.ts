@@ -34,8 +34,14 @@ describe('harness registry', () => {
 	it('installs Antigravity CLI with the official script from antigravity.google (no npm package exists)', () => {
 		const def = getHarnessDefinition('antigravity-cli')!;
 		expect(def).toMatchObject({ displayName: 'Antigravity CLI', command: 'agy', versionArgs: ['--version'] });
-		expect(def.install).toEqual({ kind: 'script', scriptUrl: 'https://antigravity.google/cli/install.sh', updateArgs: ['update'] });
-		expect(describeInstallCommand(def)).toBe('curl -fsSL https://antigravity.google/cli/install.sh | bash');
+		expect(def.install).toEqual({
+			kind: 'script',
+			scriptUrl: 'https://antigravity.google/cli/install.sh',
+			windowsScriptUrl: 'https://antigravity.google/cli/install.ps1',
+			updateArgs: ['update'],
+		});
+		expect(describeInstallCommand(def, 'darwin')).toBe('curl -fsSL https://antigravity.google/cli/install.sh | bash');
+		expect(describeInstallCommand(def, 'win32')).toBe('irm https://antigravity.google/cli/install.ps1 | iex');
 		expect(describeInstallCommand(getHarnessDefinition('codex-cli')!)).toBe('npm install -g @openai/codex');
 	});
 

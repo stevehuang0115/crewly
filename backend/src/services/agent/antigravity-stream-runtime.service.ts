@@ -37,6 +37,7 @@ import {
 } from '../../utils/antigravity-settings.utils.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { getHarnessCredentialsStore } from '../harness/harness-credentials.store.js';
+import { buildHarnessPath, resolveExecutable } from '../harness/harness-exec.utils.js';
 import { TokenUsageService } from '../monitoring/token-usage.service.js';
 import { reportRuntimeOutput } from '../runtime-fallback/effective-runtime.js';
 import { detectUsageLimit } from '../runtime-fallback/usage-limit-rules.js';
@@ -816,6 +817,13 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       ...(config.env ?? {}),
       [ANTIGRAVITY_CONSTANTS.DISABLE_AUTO_UPDATE_ENV]: 'true',
     };
+    const nextPath = buildHarnessPath(env.PATH ?? env.Path, os.homedir(), {
+      localAppData: env.LOCALAPPDATA ?? env.LocalAppData,
+    });
+    env.PATH = nextPath;
+    if (process.platform === 'win32' && 'Path' in env) {
+      env.Path = nextPath;
+    }
     delete env[API_SECURITY_CONSTANTS.ENV.API_TOKEN];
     for (const key of API_SECURITY_CONSTANTS.AGENT_ENV_DENYLIST) {
       delete env[key];
@@ -842,11 +850,16 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
     this.stdoutBuffer = '';
     this.recentStderr = '';
 
-    const spawned = this.spawnFn(this.binary, args, {
+    const resolvedBinary =
+      process.platform === 'win32'
+        ? resolveExecutable(this.binary, env.PATH ?? env.Path) ?? this.binary
+        : this.binary;
+    const spawned = this.spawnFn(resolvedBinary, args, {
       cwd: config.projectPath || this.projectRoot,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
+      windowsHide: true,
     });
     this.child = spawned;
 
