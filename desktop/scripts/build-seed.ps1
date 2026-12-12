@@ -28,7 +28,8 @@ function Compress-Folder {
     if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
     Push-Location $Folder
     try {
-        & 7z a -tzip -mx=7 -bso0 -bsp0 $Zip '*'
+        # Stored, not compressed: the installer compresses everything once, far better than zip does.
+        & 7z a -tzip -mx=0 -bso0 -bsp0 $Zip '*'
         Assert-LastExit "7z a $Zip"
     } finally { Pop-Location }
 }
