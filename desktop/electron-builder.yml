@@ -28,3 +28,5 @@ nsis:
   createDesktopShortcut: true
   shortcutName: Crewly
   include: build/installer.nsh
+# No auto-update feed: Crewly updates itself inside its runtime; the shell is replaced by a newer installer.
+publish: null
