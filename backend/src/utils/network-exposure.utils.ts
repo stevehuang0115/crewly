@@ -119,7 +119,9 @@ export function describeNetworkExposure(input: NetworkExposureInput): NetworkExp
   if (loopbackOnly) {
     return {
       level: 'info',
-      message: `API bound to ${input.bindHost}:${input.port} (loopback only); ${tokenHint}`,
+      message:
+        `API bound to ${input.bindHost}:${input.port} (loopback only); ${tokenHint}. ` +
+        `To reach it from another machine, set ${ENV.BIND_HOST}=0.0.0.0 and restart.`,
       details,
     };
   }

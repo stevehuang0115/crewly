@@ -106,4 +106,22 @@ describe('crewly token', () => {
   it('buildDashboardUrl URL-encodes the token', () => {
     expect(buildDashboardUrl('a&b', 'x', 1)).toBe('http://x:1/?token=a%26b');
   });
+
+  it('--url tells the user to set CREWLY_BIND_HOST when the server binds loopback', async () => {
+    delete process.env.CREWLY_BIND_HOST;
+    await tokenCommand({ url: true });
+    expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('CREWLY_BIND_HOST=0.0.0.0'));
+  });
+
+  it('--url prints no bind note when CREWLY_BIND_HOST opts in', async () => {
+    process.env.CREWLY_BIND_HOST = '0.0.0.0';
+    await tokenCommand({ url: true });
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+
+  it('--url prints no bind note when --host is given explicitly', async () => {
+    delete process.env.CREWLY_BIND_HOST;
+    await tokenCommand({ url: true, host: 'example.test' });
+    expect(errSpy).not.toHaveBeenCalled();
+  });
 });

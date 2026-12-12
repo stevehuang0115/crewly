@@ -99,12 +99,28 @@ describe('resolveBindHost', () => {
     expect(resolveBindHost(undefined, {})).toBe('127.0.0.1');
   });
 
-  it.each(['darwin', 'linux', 'win32'])('defaults to loopback on %s, headless or not', (platform) => {
-    // The default does not depend on platform or headless mode.
-    const env = platform === 'linux' ? { CREWLY_HEADLESS: 'true' } : {};
-    const headless = isHeadlessEnvironment(env, platform as NodeJS.Platform);
-    expect(typeof headless).toBe('boolean');
-    expect(resolveBindHost(undefined, env)).toBe('127.0.0.1');
+  it.each([
+    ['darwin', {}, false],
+    ['win32', {}, false],
+    ['linux', { DISPLAY: ':0' }, false],
+    ['linux', {}, true],
+    ['linux', { CREWLY_HEADLESS: 'true', DISPLAY: ':0' }, true],
+  ] as const)('on %s with %j (headless=%s) the default bind stays loopback with no warning', (platform, extra, expectedHeadless) => {
+    const headless = isHeadlessEnvironment({ ...extra }, platform as NodeJS.Platform);
+    expect(headless).toBe(expectedHeadless);
+    const bindHost = resolveBindHost(undefined, { ...extra });
+    expect(bindHost).toBe('127.0.0.1');
+    const out = describeNetworkExposure({
+      bindHost,
+      port: 8787,
+      bindHostExplicit: false,
+      tokenSource: 'generated',
+      tokenFilePath: '/home/x/.crewly/api-token',
+      headless,
+    });
+    expect(out.level).toBe('info');
+    expect(out.details.loopbackOnly).toBe(true);
+    expect(out.message).toContain('CREWLY_BIND_HOST=0.0.0.0');
   });
 
   it('honours CREWLY_BIND_HOST', () => {
