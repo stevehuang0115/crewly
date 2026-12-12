@@ -29,6 +29,7 @@ import type { Request, Response } from 'express';
 import { LoggerService, type ComponentLogger } from '../../services/core/logger.service.js';
 import { DesktopRemoteService, type DesktopRemoteInput } from '../../services/desktop/desktop-remote.service.js';
 import { rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
+import { isLoopbackRequest } from '../../middleware/api-token.middleware.js';
 
 let logger: ComponentLogger | null = null;
 function log(): ComponentLogger {
@@ -312,10 +313,8 @@ const OWNER_ONLY_DESKTOP_REMOTE = Object.freeze({
  * @returns True for a loopback caller
  */
 export function isLocalRequest(req: Request): boolean {
-  const addr = req.socket?.remoteAddress ?? '';
   // Anything forwarded (a proxy, the relay adapter) is not "at the machine".
-  if (req.get('X-Forwarded-For')) return false;
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  return isLoopbackRequest(req);
 }
 
 /**

@@ -213,12 +213,14 @@ Switch explicitly with `PUT /api/slack/source {"source":"env"|"cloud"}`.
 Crewly agents run as real shells on the host, and `POST /api/terminal/:session/write`
 types into them — so the API must not be open to the network. The rules:
 
-- **Loopback needs no token.** Requests from `127.0.0.1` / `::1` (local skills via
-  `api_call`, the dashboard at `http://localhost:8787`) work with zero setup, as before.
+- **Direct local requests need no token.** Requests from `127.0.0.1` / `::1` (local skills via
+  `api_call`, the dashboard at `http://localhost:8787`) work with zero setup. A request that
+  carries a proxy forwarding header is not local and needs the token; a reverse proxy in front
+  of Crewly should send `X-Forwarded-For`.
 - **Every other address must send the API token** on `/api/*`, Socket.IO and WebSocket
   connections: `Authorization: Bearer <token>`, `X-Crewly-Token: <token>`, a
   `crewly_token` cookie, or `?token=` for WebSocket handshakes. Missing/invalid → `401
-  {"error":"unauthorized"}`. `X-Forwarded-For` is only honoured with `CREWLY_TRUST_PROXY=1`.
+  {"error":"unauthorized"}`. `CREWLY_TRUST_PROXY=1` only changes the client address shown in logs.
 - **The token** is `CREWLY_API_TOKEN` if set, otherwise generated on first boot and stored
   (mode 0600) at `~/.crewly/api-token`. Print it with `crewly token`; `crewly token --url`
   prints a ready-to-open `http://<lan-ip>:8787/?token=…` link — the dashboard stores the

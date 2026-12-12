@@ -88,7 +88,7 @@ describe('parseSkillJson', () => {
 
 describe('isLocalRequest — remote control is switched on at the machine only', () => {
   const req = (addr: string, forwarded?: string) =>
-    ({ socket: { remoteAddress: addr }, get: (h: string) => (h === 'X-Forwarded-For' ? forwarded : undefined) }) as never;
+    ({ socket: { remoteAddress: addr }, headers: forwarded ? { 'x-forwarded-for': forwarded } : {} }) as never;
 
   it('accepts loopback and nothing else', () => {
     expect(isLocalRequest(req('127.0.0.1'))).toBe(true);
