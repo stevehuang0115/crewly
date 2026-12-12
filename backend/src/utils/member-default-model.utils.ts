@@ -3,9 +3,10 @@
  *
  * A member that has someone above it reviewing its work (its parent member,
  * else the team lead — the same rule the bridge uses to pick a reviewer)
- * runs on Sonnet unless a model was chosen for it. Leads, and members with no
- * separate reviewer, keep Claude Code's own default (Opus). An explicit
- * `modelId` always wins, and the orchestrator is never touched.
+ * runs on Sonnet unless a model was chosen for it. Leads, members with no
+ * separate reviewer and the orchestrator get no model here; the launcher
+ * then passes {@link claudeUnpinnedModel} (Opus) so they never follow Claude
+ * Code's own default. An explicit `modelId` always wins.
  *
  * `CREWLY_MEMBER_DEFAULT_MODEL` replaces `sonnet`; `''` or `off` turns the
  * default off entirely. A member's tier (crewly#1173) comes before this
@@ -35,6 +36,22 @@ type TeamLike = Pick<Team, 'id' | 'name' | 'members' | 'leaderIds' | 'leaderId'>
 export function reviewedMemberDefaultModel(env: NodeJS.ProcessEnv = process.env): string | null {
   const raw = env[MEMBER_MODEL_DEFAULT_CONSTANTS.ENV_OVERRIDE];
   if (raw === undefined) return MEMBER_MODEL_DEFAULT_CONSTANTS.DEFAULT_REVIEWED_MEMBER_MODEL;
+  const value = raw.trim();
+  if (!value || value.toLowerCase() === 'off') return null;
+  return value;
+}
+
+/**
+ * The model a Claude Code agent launches with when no model was chosen for
+ * it, after the env override. Crewly passes it explicitly so the agent does
+ * not follow Claude Code's own default, which moves with CLI updates.
+ *
+ * @param env - Environment (tests)
+ * @returns The model name, or null when the pin is disabled
+ */
+export function claudeUnpinnedModel(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = env[MEMBER_MODEL_DEFAULT_CONSTANTS.CLAUDE_UNPINNED_ENV_OVERRIDE];
+  if (raw === undefined) return MEMBER_MODEL_DEFAULT_CONSTANTS.CLAUDE_UNPINNED_MODEL;
   const value = raw.trim();
   if (!value || value.toLowerCase() === 'off') return null;
   return value;
@@ -89,7 +106,7 @@ export function memberHasReviewer(team: Pick<Team, 'id' | 'name' | 'members' | '
  * @example
  * ```typescript
  * defaultModelForMember(team, worker); // 'sonnet'
- * defaultModelForMember(team, lead);   // null → Claude Code's own default (Opus)
+ * defaultModelForMember(team, lead);   // null → the launcher passes claudeUnpinnedModel() (opus)
  * ```
  */
 export function defaultModelForMember(

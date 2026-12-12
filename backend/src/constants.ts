@@ -4269,13 +4269,22 @@ export const TEAM_LEAD_CONSTANTS = {
 /**
  * Default model for Claude Code team members that have no `modelId`: members
  * with a reviewer above them run on Sonnet, leads (and anyone without a
- * reviewer) keep Claude Code's own default (Opus). Never the orchestrator.
+ * reviewer) launch on CLAUDE_UNPINNED_MODEL (Opus), passed explicitly.
  */
 export const MEMBER_MODEL_DEFAULT_CONSTANTS = {
 	/** Model passed to reviewed members when nothing else is set */
 	DEFAULT_REVIEWED_MEMBER_MODEL: 'sonnet',
 	/** Env override for that model; `''` or `off` disables the default entirely */
 	ENV_OVERRIDE: 'CREWLY_MEMBER_DEFAULT_MODEL',
+	/**
+	 * Model a Claude Code agent launches with when nothing else chose one (a
+	 * lead, an unreviewed member, the orchestrator). Passed explicitly so an
+	 * agent never follows Claude Code's own default, which changes with CLI
+	 * updates (2.1.346 made it Fable). A costlier model is the owner's call.
+	 */
+	CLAUDE_UNPINNED_MODEL: 'opus',
+	/** Env override for that model; `''` or `off` leaves Claude Code's own default */
+	CLAUDE_UNPINNED_ENV_OVERRIDE: 'CREWLY_CLAUDE_DEFAULT_MODEL',
 	/**
 	 * Model passed to reviewed Antigravity CLI members when no modelId or tier
 	 * is set: keeps concurrent workers on fast Flash instead of inheriting

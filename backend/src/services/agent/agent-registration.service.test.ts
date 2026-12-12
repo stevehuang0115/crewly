@@ -3436,6 +3436,9 @@ describe('AgentRegistrationService', () => {
 		it('maps a member model / effort onto the runtime flag and ignores unsafe values', () => {
 			const resolveModelFlags = (service as any).resolveModelFlags.bind(service);
 			expect(resolveModelFlags('s', 'claude-code', 'opus', 'high')).toEqual(['--model', 'opus', '--effort', 'high']);
+			// No model chosen on Claude Code → pinned to opus, not the CLI default
+			expect(resolveModelFlags('s', 'claude-code')).toEqual(['--model', 'opus']);
+			expect(resolveModelFlags('s', 'codex-cli')).toEqual([]);
 			expect(resolveModelFlags('s', 'codex-cli', 'gpt-5.6-sol')).toEqual(['-m', 'gpt-5.6-sol']);
 			expect(resolveModelFlags('s', 'crewly-agent', 'google/gemini-3-flash-preview')).toEqual([]);
 			expect(resolveModelFlags('s', 'claude-code', 'opus && rm -rf /')).toEqual([]);
