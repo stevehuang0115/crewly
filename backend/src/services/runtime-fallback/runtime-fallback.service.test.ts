@@ -551,6 +551,30 @@ describe('RuntimeFallbackService — out of credit (billing) and switch-back pro
 		expect(h.service.overrideFor('dev-1')).toBeNull();
 		expect(h.relaunched).toEqual(['dev-1']);
 	});
+
+	it('recovers an unprobed runtime with no reset time (e.g. antigravity 429 quota) after the cooldown interval', async () => {
+		const h = make();
+		h.probe.mockResolvedValue('unsupported');
+		h.service.reportOutput(
+			'dev-1',
+			'antigravity-cli',
+			'Error 429, Message: You exceeded your current quota, Status: RESOURCE_EXHAUSTED',
+			'error',
+		);
+		await settle();
+		expect(h.store.load().exhausted['antigravity-cli']).toBeDefined();
+		expect(h.store.load().exhausted['antigravity-cli'].until).toBeUndefined();
+
+		// Before cooldown (probeIntervalMinutes = 15m): still exhausted.
+		h.clock.now += 5 * 60_000;
+		await h.service.tick();
+		expect(h.store.load().exhausted['antigravity-cli']).toBeDefined();
+
+		// After cooldown elapses: recovers instead of deadlocking forever.
+		h.clock.now += 15 * 60_000;
+		await h.service.tick();
+		expect(h.store.load().exhausted['antigravity-cli']).toBeUndefined();
+	});
 });
 
 describe('RuntimeFallbackService — owner notices', () => {
@@ -1079,11 +1103,30 @@ describe('RuntimeFallbackService — two Claude accounts: prefer the better targ
 		expect(h.store.load().exhausted['claude-code']).toBeUndefined();
 	});
 
-	it('does nothing for a session on a non-Claude runtime', async () => {
+	it('does nothing for a session on a non-Claude/non-Antigravity runtime', async () => {
 		const h = incident();
 		h.service.reportWorking('nova-1');
 		await settle();
 		expect(Object.keys(h.store.load().exhausted)).toContain('codex-cli');
+	});
+
+	it('a working session on antigravity-cli clears a stale antigravity-cli exhausted mark', async () => {
+		const h = incident();
+		h.store.save({
+			...h.store.load(),
+			exhausted: {
+				...h.store.load().exhausted,
+				'antigravity-cli': mark('antigravity-cli', { since: iso(T0 - 5 * 60_000) }),
+			},
+			overrides: {
+				...h.store.load().overrides,
+				'dev-1': { runtime: 'antigravity-cli', primary: 'claude-code', reason: 'usage_limit', since: iso(T0 - 10 * 60_000) },
+			},
+		} as never);
+		const service = new RuntimeFallbackService(h.deps);
+		service.reportWorking('dev-1');
+		await settle();
+		expect(h.store.load().exhausted['antigravity-cli']).toBeUndefined();
 	});
 
 	it('a sign-in of the default login clears its mark when the probe answers', async () => {

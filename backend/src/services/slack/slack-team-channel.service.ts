@@ -67,6 +67,7 @@ import {
   type PeopleAddressing,
 } from '../chat-v2/chat-v2.dispatcher.service.js';
 import { ROOM_RESPONDER_CONSTANTS } from '../../constants.js';
+import { usageLimitOf } from '../runtime-fallback/usage-limit-state.js';
 import { isDriveModeRow } from '../drive/drive-row.utils.js';
 import {
   buildRoomAgentDirectory,
@@ -2355,8 +2356,9 @@ export class SlackTeamChannelService {
             : { displayName: member?.name ?? session, ...slackIdentityFor(member, session) };
           const key = { agentSession: session, slackChannelId: message.channelId, threadTs: slackThreadTs };
           const awake = this.deps.isAgentAwake ? this.deps.isAgentAwake(session) : true;
+          const initialPhase = usageLimitOf(session) ? 'usage_limited' : awake ? 'typing' : 'waking';
           routeGuard?.notePlaceholder(key);
-          await this.bounded(this.deps.typing.begin(key, identity, awake ? 'typing' : 'waking', message.ts), null, 'placeholder', message);
+          await this.bounded(this.deps.typing.begin(key, identity, initialPhase, message.ts), null, 'placeholder', message);
           typingTargets.push({ session, key });
         }
       }
@@ -2462,10 +2464,13 @@ export class SlackTeamChannelService {
       if (this.deps.typing && typingTargets.length > 0) {
         const outcomes = new Map((dispatch?.huddleOutcomes ?? []).map((o) => [o.sessionName, o.dispatched]));
         const deferred = new Set((dispatch?.huddleOutcomes ?? []).filter((o) => o.deferred).map((o) => o.sessionName));
+        const queued = new Set((dispatch?.huddleOutcomes ?? []).filter((o) => o.queued).map((o) => o.sessionName));
         for (const { session, key } of typingTargets) {
           const delivered = outcomes.get(session) ?? dispatch?.dispatched ?? false;
-          // Start deferred, message held on the agent's queue: delivered, just later.
-          if (delivered && deferred.has(session)) await this.deps.typing.setPhase(key, 'queued');
+          // Reflect when the message was actually queued or held on a usage limit
+          // rather than falsely claiming the agent is actively working on it.
+          if (delivered && usageLimitOf(session)) await this.deps.typing.setPhase(key, 'usage_limited');
+          else if (delivered && (deferred.has(session) || queued.has(session))) await this.deps.typing.setPhase(key, 'queued');
           else if (delivered) await this.deps.typing.setPhase(key, 'typing');
           else await this.deps.typing.fail(key);
         }
@@ -2490,7 +2495,8 @@ export class SlackTeamChannelService {
             : { displayName: member?.name ?? o.sessionName, ...slackIdentityFor(member, o.sessionName) };
           const key = { agentSession: o.sessionName, slackChannelId: message.channelId, threadTs: slackThreadTs };
           routeGuard?.notePlaceholder(key);
-          await this.bounded(this.deps.typing.begin(key, identity, 'queued', message.ts), null, 'placeholder', message);
+          const phase = usageLimitOf(o.sessionName) ? 'usage_limited' : 'queued';
+          await this.bounded(this.deps.typing.begin(key, identity, phase, message.ts), null, 'placeholder', message);
         }
       }
 

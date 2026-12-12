@@ -59,6 +59,7 @@ export interface OwnerDecision {
   status: DecisionStatus;
   card?: DecisionCardRef;
   postError?: string;
+  postFailed?: boolean;
   createdAt: string;
   updatedAt: string;
   remindAt?: string;

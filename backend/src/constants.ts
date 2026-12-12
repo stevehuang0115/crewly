@@ -2518,6 +2518,8 @@ export const SLACK_TYPING_CONSTANTS = {
 	WAKING_SLOW_MS: 60 * 1000,
 	/** Shown while the agent's start waits for a free slot: the message is held and delivered when it starts (not a failure) */
 	QUEUED_TEXT: '🕐 {name} will pick this up shortly — the reply will follow here.',
+	/** Shown when the agent is paused on a usage limit and the message is queued until reset */
+	USAGE_LIMITED_TEXT: '⏸️ {name} is paused on a usage limit — your message is queued and the reply will follow once usage resets.',
 	/** Shown when the message could not be delivered even after Crewly retried; never asks the owner to resend */
 	FAILED_TEXT: "⚠️ {name} couldn't take this message just now — Crewly will keep trying and the reply will follow here if it gets through.",
 	/** What the placeholder becomes when the agent has not replied in time */
@@ -8476,6 +8478,28 @@ export const DECISION_CONSTANTS = {
 	TICK_MS: 60 * 1000,
 	/** A card Slack refused to post is retried at most this often (ms) */
 	POST_RETRY_MS: 5 * 60 * 1000,
+	/** The wait between post retries doubles each attempt, up to this cap (ms) */
+	POST_RETRY_MAX_MS: 60 * 60 * 1000,
+	/**
+	 * A card refused with a permanent Slack error (see POST_PERMANENT_ERRORS) is
+	 * given up after this many attempts, and no longer retried.
+	 */
+	POST_PERMANENT_MAX_ATTEMPTS: 3,
+	/**
+	 * Slack errors that never fix themselves (chat.postMessage / conversations.open
+	 * docs): the conversation is gone, archived, or the bot or user cannot be there.
+	 * Not listed on purpose: ratelimited, network and 5xx errors, and auth errors
+	 * (invalid_auth, token_revoked), which a reconnect fixes.
+	 */
+	POST_PERMANENT_ERRORS: [
+		'channel_not_found',
+		'is_archived',
+		'not_in_channel',
+		'user_not_found',
+		'user_disabled',
+		'account_inactive',
+		'cannot_dm_bot',
+	] as readonly string[],
 	/** Resolved decisions are kept this long, then pruned (ms) */
 	RESOLVED_KEEP_MS: 30 * 24 * 60 * 60 * 1000,
 	/** Sensitive categories (never auto-applied) */

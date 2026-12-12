@@ -848,7 +848,44 @@ describe('isHoldingPlaceholderText', () => {
     expect(isHoldingPlaceholderText(':crescent_moon: Ella is waking up…')).toBe(true);
     expect(isHoldingPlaceholderText(C.WAKING_SLOW_TEXT.replace('{name}', 'Ella'))).toBe(true);
     expect(isHoldingPlaceholderText(C.QUEUED_TEXT.replace('{name}', 'Ella'))).toBe(true);
+    expect(isHoldingPlaceholderText(C.USAGE_LIMITED_TEXT.replace('{name}', 'Ella'))).toBe(true);
     expect(isHoldingPlaceholderText(C.TIMEOUT_TEXT.replace('{name}', 'Ella'))).toBe(true);
+  });
+
+  it('does not overwrite a usage_limited placeholder with TIMEOUT_TEXT on expiry and still resolves on reply', async () => {
+    const updates: Array<{ text: string }> = [];
+    const sent: Array<{ text: string }> = [];
+    const expireCallbacks: Array<() => void> = [];
+    const slack = {
+      isConnected: () => true,
+      sendMessage: async (msg: { text: string }) => {
+        sent.push({ text: msg.text });
+        return '100.1';
+      },
+      updateMessage: async (_c: string, _ts: string, text: string) => {
+        updates.push({ text });
+      },
+    };
+    const svc = new SlackTypingPlaceholderService({
+      slack: slack as any,
+      setTimer: (fn) => {
+        expireCallbacks.push(fn);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: () => undefined,
+    });
+    const key = { agentSession: 'crewly-sam', slackChannelId: 'C1', threadTs: '100.0' };
+    await svc.begin(key, { displayName: 'Sam', botToken: 'xoxb-sam' }, 'usage_limited', '100.0');
+    expect(sent[0].text).toContain('paused on a usage limit');
+
+    // Timeout firing must NOT replace the honest usage-limit notice with "still working on this".
+    for (const cb of expireCallbacks) cb();
+    await new Promise((r) => setImmediate(r));
+    expect(updates).toEqual([]);
+
+    // Once usage resets and Sam finally replies, the placeholder is replaced with the answer.
+    expect(await svc.resolve(key, 'Got the support update.', { displayName: 'Sam', botToken: 'xoxb-sam' })).toBe('edited');
+    expect(updates).toEqual([{ text: 'Got the support update.' }]);
   });
 
   it('does not match a real reply, the failed notice or the settled note', () => {

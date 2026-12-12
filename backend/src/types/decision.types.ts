@@ -404,6 +404,13 @@ export interface OwnerDecision {
   card?: DecisionCardRef;
   /** Why the card could not be posted (shown in the dashboard; retried on the next tick) */
   postError?: string;
+  /** Failed post attempts since the last success (drives the retry backoff) */
+  postAttempts?: number;
+  /**
+   * Slack refused the card for good (the conversation is gone) and Crewly gave up.
+   * The decision stays open and can be answered on the dashboard; `postError` says why.
+   */
+  postFailed?: boolean;
   /**
    * The Slack card still shows an older state (chat.update failed — e.g. live
    * buttons on a closed decision). Retried on the tick until Slack takes it.

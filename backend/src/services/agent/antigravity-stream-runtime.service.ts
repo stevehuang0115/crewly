@@ -39,7 +39,7 @@ import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { getHarnessCredentialsStore } from '../harness/harness-credentials.store.js';
 import { buildHarnessPath, resolveExecutable } from '../harness/harness-exec.utils.js';
 import { TokenUsageService } from '../monitoring/token-usage.service.js';
-import { reportRuntimeOutput } from '../runtime-fallback/effective-runtime.js';
+import { reportRuntimeOutput, reportRuntimeWorking } from '../runtime-fallback/effective-runtime.js';
 import { detectUsageLimit } from '../runtime-fallback/usage-limit-rules.js';
 import { reportRuntimeTermsScreen } from '../runtime-terms/runtime-terms-consent.service.js';
 import { updateAgentHeartbeat } from './agent-heartbeat.service.js';
@@ -285,6 +285,8 @@ export interface AntigravityStreamLaunchConfig {
   env?: Record<string, string>;
   /** Invoked as soon as `agy` reports its `conversation_id` */
   onConversationId?: (conversationId: string) => void;
+  /** Invoked after a crashed/wedged `agy` subprocess finishes recycling and is ready again */
+  onRecycled?: (sessionName: string) => void;
 }
 
 /** Injectable dependencies for testing {@link AntigravityStreamRuntimeService}. */
@@ -1134,6 +1136,12 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
         finishReason: res.finished_reason || (res.status === 'SUCCESS' ? 'stop' : 'unknown'),
       };
 
+      // Live proof that antigravity-cli is working again: clear any stale
+      // exhausted mark past WORKING_EVIDENCE_GRACE_MS.
+      if (session && res.status === 'SUCCESS') {
+        reportRuntimeWorking(session);
+      }
+
       turn.resolve(runResult);
       this.dispatchNextTurn();
     }
@@ -1226,6 +1234,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
     if (!config || !session) return;
 
     this.recycling = true;
+    let recycled = false;
     try {
       const doomed = this.child;
       this.child = null;
@@ -1243,6 +1252,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       await this.spawnWithFallbacks(resumeConfig);
       this.initialized = true;
       this.ready = true;
+      recycled = true;
       this.logBuffer.append(session, 'info', 'Antigravity CLI [stream-json] recycled and ready');
       this.logger.info('Antigravity stream-json runtime recycled', {
         sessionName: session,
@@ -1257,6 +1267,16 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       this.logger.error('Antigravity stream-json recycle failed', { sessionName: session, error: errMsg });
     } finally {
       this.recycling = false;
+      if (recycled && !this.shuttingDown && config.onRecycled) {
+        try {
+          config.onRecycled(session);
+        } catch (cbErr) {
+          this.logger.warn('Antigravity onRecycled callback failed', {
+            sessionName: session,
+            error: cbErr instanceof Error ? cbErr.message : String(cbErr),
+          });
+        }
+      }
     }
   }
 
