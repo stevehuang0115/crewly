@@ -9,8 +9,12 @@ import {
 	HarnessReloginService,
 	describeWaitingAgents,
 	formatFailureDm,
+	formatInstallFailedDm,
+	formatInstallStartedDm,
+	formatInstallSucceededDm,
 	formatLinkDm,
 	formatNoBrokerLoginDm,
+	formatNotInstalledDm,
 	formatOwnerSuccessDm,
 	formatRejectedDm,
 	formatScreenDm,
@@ -26,6 +30,7 @@ import {
 	type ConfiguredAgent,
 	type HarnessReloginDeps,
 	type ReloginAgentResumer,
+	type ReloginInstaller,
 	type ReloginReplyTarget,
 } from './harness-relogin.service.js';
 import { getHarnessService, setHarnessServiceForTesting } from './harness.service.js';
@@ -624,13 +629,18 @@ describe('owner replies `login` → link → code → agents back (Claude)', () 
 		expect(ctx.sent).toHaveLength(before); // no failure DM for the cancelled one
 	});
 
-	it('DMs a failure when the login cannot even start', async () => {
+	it('DMs a failure when the login cannot even start, and hints install when not_installed', async () => {
 		const ctx = setup();
 		await signOutClaude(ctx);
+		ctx.broker.startError = new LoginBrokerError('spawn_failed', 'posix_spawnp failed');
+		ctx.service.handleOwnerReply('login', ORC_DM);
+		await flush();
+		expect(ctx.sent[ctx.sent.length - 1].text).toMatch(/Crewly could not start the sign-in \(posix_spawnp failed\)/);
+
 		ctx.broker.startError = new LoginBrokerError('not_installed', 'claude is not installed');
 		ctx.service.handleOwnerReply('login', ORC_DM);
 		await flush();
-		expect(ctx.sent[ctx.sent.length - 1].text).toMatch(/Crewly could not start the sign-in \(claude is not installed\)/);
+		expect(ctx.sent[ctx.sent.length - 1].text).toBe(formatNotInstalledDm('claude-code', MACHINE));
 	});
 
 	it('an unrecognised screen: DMs the screen after a while and types an `input …` reply into it', async () => {
@@ -1246,5 +1256,157 @@ describe('HarnessReloginService — `login` signs in the account the agent actua
 		await ctx.service.checkHarnesses();
 		expect(ctx.service.handleOwnerReply('login', ORC_DM)).toBe(true);
 		expect(ctx.broker.startCalls).toEqual([{ harnessId: 'claude-code', method: 'subscription', account: 'b' }]);
+	});
+});
+
+describe('HarnessReloginService — Slack DM harness install & not_installed auto-continue', () => {
+	function makeInstaller(result: { state: 'succeeded' | 'failed'; log?: string } = { state: 'succeeded', log: 'Installed.\n' }) {
+		let jobSeq = 0;
+		const startInstall = jest.fn((harnessId: HarnessId) => ({
+			jobId: `job-${++jobSeq}`,
+			harnessId,
+			state: 'running' as const,
+			log: '',
+			usedUserPrefix: false,
+		}));
+		const waitForJob = jest.fn(async (jobId: string) => ({
+			jobId,
+			harnessId: 'antigravity-cli' as HarnessId,
+			state: result.state,
+			log: result.log ?? '',
+			usedUserPrefix: false,
+		}));
+		const installer: ReloginInstaller = {
+			startInstall: startInstall as unknown as ReloginInstaller['startInstall'],
+			waitForJob: waitForJob as unknown as ReloginInstaller['waitForJob'],
+		};
+		return { installer, startInstall, waitForJob };
+	}
+
+	it('relogin <harness> hitting not_installed hints `install <harness>`, then replying `install agy` installs and auto-continues login', async () => {
+		const { installer, startInstall } = makeInstaller({ state: 'succeeded', log: 'Installed.\n' });
+		const ctx = setup({ installer });
+		const origStart = ctx.broker.start.bind(ctx.broker);
+		let installed = false;
+		ctx.broker.start = (harnessId, method, options) => {
+			if (!installed && harnessId === 'antigravity-cli') {
+				throw new LoginBrokerError('not_installed', 'Antigravity CLI is not installed (`agy` not found)');
+			}
+			return origStart(harnessId, method, options);
+		};
+
+		// 1. Owner asks to relogin antigravity while agy is missing
+		expect(ctx.service.handleOwnerReply('relogin antigravity', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(ctx.sent[0].target).toEqual(ORC_THREAD);
+		expect(ctx.sent[0].text).toBe(formatNotInstalledDm('antigravity-cli', MACHINE));
+		expect(ctx.sent[0].text).toContain('`install antigravity`');
+
+		// 2. Owner replies `install agy` in the same thread -> installs and auto-starts login
+		installed = true;
+		expect(ctx.service.handleOwnerReply('install agy', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(startInstall).toHaveBeenCalledWith('antigravity-cli');
+		expect(ctx.sent[1].text).toBe(formatInstallStartedDm('antigravity-cli', MACHINE, false));
+		expect(ctx.sent[2].text).toBe(formatInstallSucceededDm('antigravity-cli', { machine: MACHINE, continuingLogin: true }));
+		expect(ctx.broker.startCalls).toEqual([{ harnessId: 'antigravity-cli', method: 'oauth' }]);
+	});
+
+	it('standalone `install claude` and `install codex` report start and completion without auto-starting login', async () => {
+		const { installer, startInstall } = makeInstaller({ state: 'succeeded', log: 'Installed.\n' });
+		const ctx = setup({ installer });
+		expect(ctx.service.handleOwnerReply('install claude', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(startInstall).toHaveBeenCalledWith('claude-code');
+		expect(ctx.sent[0].text).toBe(formatInstallStartedDm('claude-code', MACHINE, false));
+		expect(ctx.sent[1].text).toBe(formatInstallSucceededDm('claude-code', { machine: MACHINE, continuingLogin: false }));
+		expect(ctx.sent[1].text).toContain('`relogin claude`');
+		expect(ctx.broker.startCalls).toHaveLength(0);
+
+		expect(ctx.service.handleOwnerReply('install codex', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(startInstall).toHaveBeenCalledWith('codex-cli');
+		expect(ctx.broker.startCalls).toHaveLength(0);
+	});
+
+	it('reports redacted install failure and keeps pending login so a retry still auto-continues', async () => {
+		let shouldSucceed = false;
+		const installer: ReloginInstaller = {
+			startInstall: jest.fn((harnessId: HarnessId) => ({
+				jobId: shouldSucceed ? 'job-2' : 'job-1',
+				harnessId,
+				state: 'running' as const,
+				log: '',
+				usedUserPrefix: false,
+			})),
+			waitForJob: jest.fn(async (jobId: string) => ({
+				jobId,
+				harnessId: 'antigravity-cli' as HarnessId,
+				state: shouldSucceed ? ('succeeded' as const) : ('failed' as const),
+				log: shouldSucceed ? 'Installed.\n' : 'Download failed: HTTP 502 AIzaSy1234567890123456789012345678901234\nInstall failed.\n',
+				usedUserPrefix: false,
+			})),
+		};
+		const ctx = setup({ installer });
+		const origStart = ctx.broker.start.bind(ctx.broker);
+		ctx.broker.start = (harnessId, method, options) => {
+			if (!shouldSucceed) throw new LoginBrokerError('not_installed', 'Antigravity CLI is not installed (`agy` not found)');
+			return origStart(harnessId, method, options);
+		};
+
+		ctx.service.handleOwnerReply('relogin agy', ORC_THREAD);
+		await flush();
+		expect(ctx.sent[0].text).toContain('`install antigravity`');
+
+		// First install attempt fails
+		ctx.service.handleOwnerReply('install antigravity', ORC_THREAD);
+		await flush();
+		const failDm = ctx.sent[ctx.sent.length - 1].text;
+		expect(failDm).toContain('Installing Antigravity CLI on iriss-air.lan failed');
+		expect(failDm).toContain('HTTP 502');
+		expect(failDm).not.toContain('AIzaSy1234567890');
+		expect(failDm).toContain('`install antigravity`');
+		expect(ctx.broker.startCalls).toHaveLength(0);
+		expect(formatInstallFailedDm('antigravity-cli', 'HTTP 502', MACHINE)).toContain('`install antigravity`');
+
+		// Retry succeeds -> auto-continues login
+		shouldSucceed = true;
+		ctx.service.handleOwnerReply('install agy', ORC_THREAD);
+		await flush();
+		expect(ctx.broker.startCalls).toEqual([{ harnessId: 'antigravity-cli', method: 'oauth' }]);
+	});
+
+	it('coalesces concurrent `install agy` messages while an install is already running', async () => {
+		let finishJob!: (job: { jobId: string; harnessId: HarnessId; state: 'succeeded'; log: string; usedUserPrefix: boolean }) => void;
+		const startInstall = jest.fn((harnessId: HarnessId) => ({
+			jobId: 'job-1',
+			harnessId,
+			state: 'running' as const,
+			log: '',
+			usedUserPrefix: false,
+		}));
+		const installer: ReloginInstaller = {
+			startInstall,
+			waitForJob: jest.fn(
+				() =>
+					new Promise((resolve) => {
+						finishJob = resolve;
+					}),
+			),
+		};
+		const ctx = setup({ installer });
+
+		expect(ctx.service.handleOwnerReply('install agy', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(ctx.service.handleOwnerReply('install antigravity', ORC_THREAD)).toBe(true);
+		await flush();
+
+		expect(startInstall).toHaveBeenCalledTimes(1);
+		expect(ctx.sent[0].text).toBe(formatInstallStartedDm('antigravity-cli', MACHINE, false));
+		expect(ctx.sent[1].text).toBe(formatInstallStartedDm('antigravity-cli', MACHINE, true));
+
+		finishJob({ jobId: 'job-1', harnessId: 'antigravity-cli', state: 'succeeded', log: 'Installed.\n', usedUserPrefix: false });
+		await flush();
+		expect(ctx.sent[2].text).toBe(formatInstallSucceededDm('antigravity-cli', { machine: MACHINE, continuingLogin: false }));
 	});
 });

@@ -576,7 +576,8 @@ after normalising) must be the request:
 | 「重新登录 claude」 「帮我重新登陆claude code」 「claude 重新登录」 「登录 codex」 `relogin codex` `log in to claude` `claude login` | forced login of that harness |
 | 「换个账号登录 claude」 「用另一个账号登录 claude」 「给 claude 换个账号」 `switch claude account` | the same, account-switch wording |
 | 「重新登录」 `relogin` (no flow running) · 「登录 cursor」 · 「重新登录编程助手」 | 「要登录哪个？回复「重新登录 claude」或「重新登录 codex」…」 |
-| 「登录 agy」 / 「登录 antigravity」 | Starts Antigravity Google OAuth login (`agy login --no-browser`) |
+| 「登录 agy」 / 「登录 antigravity」 | Starts Antigravity Google OAuth login (`agy login --no-browser`). If the binary is missing (`not_installed`), replies with a hint to reply `install antigravity` and auto-continues login once installed |
+| `install antigravity` / `install agy` / `install claude` / `install codex` / 「安装 agy」 | Runs `HarnessInstallService` safely in the background, reporting start + success/failure in the DM thread; if a `relogin <harness>` in that thread failed with `not_installed`, automatically continues into the login flow on install success |
 | 「登录 gemini」 | Gemini CLI is enterprise-only; no link login |
 | 「claude 登录了吗」, 「登录 gmail」, any longer sentence | not consumed — goes to the orc |
 
