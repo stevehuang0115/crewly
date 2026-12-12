@@ -119,9 +119,9 @@ describe('crewly token', () => {
     expect(errSpy).not.toHaveBeenCalled();
   });
 
-  it('--url prints no bind note when --host is given explicitly', async () => {
+  it('--url still prints the bind note when --host is given (--host does not change the bind)', async () => {
     delete process.env.CREWLY_BIND_HOST;
     await tokenCommand({ url: true, host: 'example.test' });
-    expect(errSpy).not.toHaveBeenCalled();
+    expect(errSpy.mock.calls.flat().join(' ')).toContain('CREWLY_BIND_HOST');
   });
 });

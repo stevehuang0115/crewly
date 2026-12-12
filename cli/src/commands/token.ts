@@ -80,7 +80,7 @@ export async function tokenCommand(options: TokenOptions = {}): Promise<void> {
     const port = Number.parseInt(options.port ?? process.env.WEB_PORT ?? String(DEFAULT_WEB_PORT), 10) || DEFAULT_WEB_PORT;
     const host = options.host || pickAdvertisedHost();
     console.log(buildDashboardUrl(resolved.token, host, port));
-    if (!options.host && isLoopbackBindHost(resolveBindHost(undefined, process.env))) {
+    if (isLoopbackBindHost(resolveBindHost(undefined, process.env))) {
       console.error(
         chalk.yellow(
           `Note: the server binds to loopback by default, so this link only works from this machine. ` +
