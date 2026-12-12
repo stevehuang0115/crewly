@@ -950,4 +950,79 @@ describe('Settings Controller — who may write and read keys (#1012)', () => {
       expect((await request(app).get('/api/settings/api-key/nope').set(agentAuthHeaders(AGENT))).status).toBe(400);
     });
   });
+
+  describe('GET /api/settings/ollama-models', () => {
+    const originalFetch = globalThis.fetch;
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    it('returns discovered ollama/* models from /api/tags', async () => {
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          models: [
+            { name: 'qwen3.6:35b-mlx', size: 23105798956, capabilities: ['completion', 'tools', 'thinking'] },
+            { name: 'qwen3.8:27b-mlx', size: 18174721847 },
+          ],
+        }),
+      }) as unknown as typeof fetch;
+
+      const res = await request(app).get('/api/settings/ollama-models?baseUrl=http://10.0.0.167:11434/v1');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toEqual({
+        baseUrl: 'http://10.0.0.167:11434',
+        reachable: true,
+        models: [
+          { id: 'ollama/qwen3.6:35b-mlx', name: 'qwen3.6:35b-mlx', size: 23105798956, capabilities: ['completion', 'tools', 'thinking'] },
+          { id: 'ollama/qwen3.8:27b-mlx', name: 'qwen3.8:27b-mlx', size: 18174721847 },
+        ],
+      });
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        'http://10.0.0.167:11434/api/tags',
+        expect.objectContaining({ method: 'GET' }),
+      );
+    });
+
+    it('falls back to /v1/models when /api/tags returns non-OK', async () => {
+      globalThis.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({ ok: false, status: 404 })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ data: [{ id: 'local-qwen' }] }),
+        }) as unknown as typeof fetch;
+
+      const res = await request(app).get('/api/settings/ollama-models?baseUrl=http://localhost:1234');
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({
+        baseUrl: 'http://localhost:1234',
+        reachable: true,
+        models: [{ id: 'ollama/local-qwen', name: 'local-qwen' }],
+      });
+    });
+
+    it('returns reachable: false without failing when Ollama is offline', async () => {
+      globalThis.fetch = jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) as unknown as typeof fetch;
+
+      const res = await request(app).get('/api/settings/ollama-models?baseUrl=http://127.0.0.1:11434');
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({
+        baseUrl: 'http://127.0.0.1:11434',
+        reachable: false,
+        models: [],
+        error: 'ECONNREFUSED',
+      });
+    });
+
+    it('rejects non-http(s) baseUrl with 400', async () => {
+      const res = await request(app).get('/api/settings/ollama-models?baseUrl=file:///etc/passwd');
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
+  });
 });

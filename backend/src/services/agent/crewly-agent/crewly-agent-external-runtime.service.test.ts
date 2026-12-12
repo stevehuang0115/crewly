@@ -437,6 +437,16 @@ describe('CrewlyAgentExternalRuntimeService — IPC deadline and recycle', () =>
     );
   });
 
+  it('applies the Ollama timeout budget for local Ollama models', () => {
+    const { inner } = makeService('qwen3.6:35b-mlx');
+    (inner as unknown as { storedConfig: { model: { provider: string; modelId: string } } }).storedConfig = {
+      model: { provider: 'ollama', modelId: 'qwen3.6:35b-mlx' },
+    };
+    expect(inner.resolveIpcTimeoutMs()).toBe(
+      CREWLY_AGENT_DEFAULTS.OLLAMA_TIMEOUT_MS + CREWLY_AGENT_DEFAULTS.IPC_RUN_TIMEOUT_GRACE_MS,
+    );
+  });
+
   it('rejects instead of hanging forever when the child never replies', async () => {
     const { svc, inner } = makeService();
     inner.spawnAgentProcess = jest.fn().mockResolvedValue(undefined);

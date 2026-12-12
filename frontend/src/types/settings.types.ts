@@ -59,6 +59,8 @@ export interface GeneralSettings {
   enableAuditor: boolean;
   /** Enable token usage tracking for agent sessions */
   tokenTracking?: boolean;
+  /** Base URL of local or LAN Ollama server for `crewly-agent` `ollama/*` models */
+  ollamaBaseUrl?: string;
 }
 
 /**

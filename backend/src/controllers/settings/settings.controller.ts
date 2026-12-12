@@ -138,6 +138,33 @@ function logSettingsChange(req: Request, action: string, scope: string, before: 
 /** Timeout in milliseconds for API key validation requests */
 const API_KEY_TEST_TIMEOUT_MS = 10_000;
 
+/** Timeout in milliseconds for local/LAN Ollama model discovery */
+const OLLAMA_DISCOVERY_TIMEOUT_MS = 3_000;
+
+/** Default Ollama host when neither Settings nor OLLAMA_BASE_URL is configured */
+const DEFAULT_OLLAMA_ORIGIN = 'http://localhost:11434';
+
+/**
+ * Strip trailing `/`, `/v1`, or `/api` from an Ollama base URL to get its root origin.
+ *
+ * @param rawUrl - User-configured or env Ollama URL
+ * @returns Normalized root URL (e.g. `http://10.0.0.167:11434`)
+ */
+function normalizeOllamaOrigin(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (trimmed.endsWith('/v1')) return trimmed.slice(0, -3);
+  if (trimmed.endsWith('/api')) return trimmed.slice(0, -4);
+  return trimmed;
+}
+
+/** Discovered model entry from an Ollama or OpenAI-compatible local server. */
+interface DiscoveredOllamaModel {
+  id: string;
+  name: string;
+  size?: number;
+  capabilities?: string[];
+}
+
 /** DeepSeek's OpenAI-compatible model-list endpoint, used to validate a key. */
 const DEEPSEEK_MODELS_URL = 'https://api.deepseek.com/v1/models';
 
@@ -427,6 +454,113 @@ router.post('/test-api-key', async (req: Request, res: Response, next: NextFunct
     next(error);
   }
 });
+
+/**
+ * GET /api/settings/ollama-models
+ * Discover available local/LAN Ollama models (with `/v1/models` fallback for
+ * other OpenAI-compatible local servers). Accepts an optional `?baseUrl=...`
+ * query override so Settings can test a URL before saving.
+ */
+router.get('/ollama-models', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const queryBaseUrl = typeof req.query.baseUrl === 'string' ? req.query.baseUrl.trim() : '';
+    const settings = await getSettingsService().getSettings();
+    const rawUrl =
+      queryBaseUrl ||
+      settings.general?.ollamaBaseUrl?.trim() ||
+      process.env.OLLAMA_BASE_URL?.trim() ||
+      DEFAULT_OLLAMA_ORIGIN;
+
+    let origin: string;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return res.status(400).json({
+          success: false,
+          error: 'Ollama baseUrl must use http:// or https://',
+        });
+      }
+      origin = normalizeOllamaOrigin(rawUrl);
+    } catch {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid Ollama baseUrl',
+      });
+    }
+
+    const result = await discoverOllamaModels(origin);
+    res.json({
+      success: true,
+      data: {
+        baseUrl: origin,
+        ...result,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Probe an Ollama (or OpenAI-compatible) server for installed models.
+ * Tries `/api/tags` first (rich metadata: size, capabilities), then falls back
+ * to `/v1/models` for generic OpenAI-compatible local engines.
+ *
+ * @param origin - Normalized server root URL without trailing `/api` or `/v1`
+ * @returns Reachability flag, discovered `ollama/<name>` models, and optional error
+ */
+async function discoverOllamaModels(
+  origin: string,
+): Promise<{ reachable: boolean; models: DiscoveredOllamaModel[]; error?: string }> {
+  try {
+    const tagsResponse = await fetch(`${origin}/api/tags`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(OLLAMA_DISCOVERY_TIMEOUT_MS),
+    });
+    if (tagsResponse.ok) {
+      const body = (await tagsResponse.json().catch(() => ({}))) as {
+        models?: Array<{ name?: string; model?: string; size?: number; capabilities?: string[] }>;
+      };
+      const models: DiscoveredOllamaModel[] = (body.models ?? [])
+        .map((m) => {
+          const name = (m.name || m.model || '').trim();
+          if (!name) return null;
+          return {
+            id: `ollama/${name}`,
+            name,
+            ...(typeof m.size === 'number' ? { size: m.size } : {}),
+            ...(Array.isArray(m.capabilities) ? { capabilities: m.capabilities } : {}),
+          };
+        })
+        .filter((m): m is DiscoveredOllamaModel => m !== null);
+      return { reachable: true, models };
+    }
+
+    // Fallback for non-Ollama OpenAI-compatible servers (LM Studio, vLLM, llama.cpp, MLX).
+    const v1Response = await fetch(`${origin}/v1/models`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(OLLAMA_DISCOVERY_TIMEOUT_MS),
+    });
+    if (v1Response.ok) {
+      const body = (await v1Response.json().catch(() => ({}))) as {
+        data?: Array<{ id?: string }>;
+      };
+      const models: DiscoveredOllamaModel[] = (body.data ?? [])
+        .map((m) => {
+          const name = (m.id || '').trim();
+          if (!name) return null;
+          return { id: `ollama/${name}`, name };
+        })
+        .filter((m): m is DiscoveredOllamaModel => m !== null);
+      return { reachable: true, models };
+    }
+
+    return { reachable: false, models: [], error: `HTTP ${tagsResponse.status}` };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Connection failed';
+    return { reachable: false, models: [], error: message };
+  }
+}
 
 /**
  * Test an API key by making a minimal request to the provider

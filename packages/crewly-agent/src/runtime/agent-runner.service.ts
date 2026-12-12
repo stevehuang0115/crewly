@@ -1228,10 +1228,10 @@ export class AgentRunnerService {
    * @returns Budget in milliseconds for the currently configured model
    */
   private resolveRunTimeoutMs(): number {
-    return (
-      CREWLY_AGENT_DEFAULTS.MODEL_TIMEOUT_MS[this.config.model.modelId]
-      ?? CREWLY_AGENT_DEFAULTS.MESSAGE_TIMEOUT_MS
-    );
+    const perModel = CREWLY_AGENT_DEFAULTS.MODEL_TIMEOUT_MS[this.config.model.modelId];
+    if (perModel !== undefined) return perModel;
+    if (this.config.model.provider === 'ollama') return CREWLY_AGENT_DEFAULTS.OLLAMA_TIMEOUT_MS;
+    return CREWLY_AGENT_DEFAULTS.MESSAGE_TIMEOUT_MS;
   }
 
   /**
@@ -1714,7 +1714,9 @@ export class AgentRunnerService {
       // wrapper accumulated for this run. Returns null for non-DeepSeek providers
       // (the wrapper only runs on the DeepSeek provider path) or when no
       // reasoning was produced.
-      const reasoning = this.config.model.provider === 'deepseek'
+      const hasReasoningStream =
+        this.config.model.provider === 'deepseek' || this.config.model.provider === 'ollama';
+      const reasoning = hasReasoningStream
         ? await this.modelManager.consumeDeepseekReasoning()
         : undefined;
 
@@ -1731,11 +1733,11 @@ export class AgentRunnerService {
       // Cleanup-drain — if try block threw before the success-path consume,
       // this prevents the parser handle array from leaking across runs.
       // Safe on success path: consume-once semantics return null on 2nd call.
-      if (this.config.model.provider === 'deepseek') {
+      if (this.config.model.provider === 'deepseek' || this.config.model.provider === 'ollama') {
         try {
           await this.modelManager.consumeDeepseekReasoning();
         } catch (e) {
-          console.warn('[AgentRunner] DeepSeek reasoning cleanup-drain failed:', e);
+          console.warn('[AgentRunner] Reasoning cleanup-drain failed:', e);
         }
       }
     }
@@ -1895,9 +1897,10 @@ export class AgentRunnerService {
     // I2 — DeepSeek-R1 reasoning_content drain (generateText path).
     // Same as the streamText path: pull buffered reasoning the custom fetch
     // wrapper accumulated. Returns null for non-DeepSeek providers.
-    const reasoning = this.config.model.provider === 'deepseek'
-      ? await this.modelManager.consumeDeepseekReasoning()
-      : undefined;
+    const reasoning =
+      this.config.model.provider === 'deepseek' || this.config.model.provider === 'ollama'
+        ? await this.modelManager.consumeDeepseekReasoning()
+        : undefined;
 
     return {
       text: finalText,

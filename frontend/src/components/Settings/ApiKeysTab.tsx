@@ -10,7 +10,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Save, Check, AlertCircle, Eye, EyeOff, ChevronDown, ChevronRight, Zap, Key } from 'lucide-react';
 import { useSettings } from '../../hooks/useSettings';
-import { settingsService } from '../../services/settings.service';
+import { settingsService, type OllamaModelInfo } from '../../services/settings.service';
 import {
   ApiKeysSettings,
   ApiKeyProvider,
@@ -100,12 +100,21 @@ export const ApiKeysTab: React.FC = () => {
   const [testStatus, setTestStatus] = useState<TestStatus>({});
   const [testErrors, setTestErrors] = useState<Record<string, string>>({});
   const [expandedRuntimes, setExpandedRuntimes] = useState<Record<string, boolean>>({});
+  const [ollamaBaseUrl, setOllamaBaseUrl] = useState<string>('');
+  const [ollamaUrlChanged, setOllamaUrlChanged] = useState(false);
+  const [ollamaStatus, setOllamaStatus] = useState<'idle' | 'testing' | 'reachable' | 'unreachable'>('idle');
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
+  const [ollamaError, setOllamaError] = useState<string | null>(null);
 
   // Sync local state with fetched settings
   useEffect(() => {
     if (settings?.apiKeys) {
       setLocalApiKeys(settings.apiKeys);
       setHasChanges(false);
+    }
+    if (settings?.general) {
+      setOllamaBaseUrl(settings.general.ollamaBaseUrl ?? '');
+      setOllamaUrlChanged(false);
     }
   }, [settings]);
 
@@ -157,13 +166,40 @@ export const ApiKeysTab: React.FC = () => {
     setSaveStatus('saving');
     setSaveError(null);
     try {
-      await updateSettings({ apiKeys: localApiKeys });
+      const payload: Parameters<typeof updateSettings>[0] = { apiKeys: localApiKeys };
+      if (ollamaUrlChanged) {
+        payload.general = { ollamaBaseUrl: ollamaBaseUrl.trim() };
+      }
+      await updateSettings(payload);
       setSaveStatus('saved');
       setHasChanges(false);
+      setOllamaUrlChanged(false);
       setTimeout(() => setSaveStatus('idle'), SAVE_STATUS_RESET_DELAY_MS);
     } catch (err) {
       setSaveStatus('error');
       setSaveError(err instanceof Error ? err.message : 'Failed to save');
+    }
+  };
+
+  /**
+   * Probe the configured Ollama server and list discovered models.
+   */
+  const handleTestOllama = async () => {
+    setOllamaStatus('testing');
+    setOllamaError(null);
+    try {
+      const res = await settingsService.getOllamaModels(ollamaBaseUrl.trim() || undefined);
+      setOllamaModels(res.models);
+      if (res.reachable) {
+        setOllamaStatus('reachable');
+      } else {
+        setOllamaStatus('unreachable');
+        setOllamaError(res.error || 'Server unreachable');
+      }
+    } catch (err) {
+      setOllamaStatus('unreachable');
+      setOllamaModels([]);
+      setOllamaError(err instanceof Error ? err.message : 'Failed to connect');
     }
   };
 
@@ -434,6 +470,81 @@ export const ApiKeysTab: React.FC = () => {
               </div>
             );
           })}
+        </div>
+      </CollapsibleSection>
+
+      {/* Local Models (Ollama / OpenAI-compatible) */}
+      <CollapsibleSection
+        title="Local Models (Ollama)"
+        defaultOpen={false}
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-text-secondary-dark">
+            Connect Crewly Agent to a local or LAN Ollama server (no API key required). Use{' '}
+            <code>ollama/&lt;model&gt;</code> in any team member&apos;s AI Model field.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="flex-1">
+              <label htmlFor="ollama-base-url" className="block text-xs font-medium text-text-secondary-dark mb-1">
+                Ollama Base URL
+              </label>
+              <FormInput
+                id="ollama-base-url"
+                type="url"
+                value={ollamaBaseUrl}
+                placeholder="http://localhost:11434"
+                onChange={(e) => {
+                  setOllamaBaseUrl(e.target.value);
+                  setOllamaUrlChanged(true);
+                  setHasChanges(true);
+                  setSaveStatus('idle');
+                  setOllamaStatus('idle');
+                }}
+              />
+            </div>
+            <div className="flex items-end">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleTestOllama}
+                disabled={ollamaStatus === 'testing'}
+              >
+                <Zap className="h-3.5 w-3.5 mr-1.5" />
+                {ollamaStatus === 'testing' ? 'Checking...' : 'Test & Discover'}
+              </Button>
+            </div>
+          </div>
+
+          {ollamaStatus === 'reachable' && (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs">
+              <div className="flex items-center gap-1.5 text-emerald-400 font-medium mb-1.5">
+                <Check className="h-3.5 w-3.5" />
+                Connected — {ollamaModels.length} model{ollamaModels.length === 1 ? '' : 's'} available
+              </div>
+              {ollamaModels.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {ollamaModels.map((m) => (
+                    <code
+                      key={m.id}
+                      className="px-2 py-0.5 rounded bg-surface-dark border border-border-dark text-text-primary-dark"
+                    >
+                      {m.id}
+                    </code>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-text-secondary-dark">No models pulled yet. Run `ollama pull ...` on the host.</p>
+              )}
+            </div>
+          )}
+
+          {ollamaStatus === 'unreachable' && (
+            <div className="flex items-center gap-1.5 text-xs text-red-400">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>Could not reach Ollama: {ollamaError || 'Connection failed'}</span>
+            </div>
+          )}
         </div>
       </CollapsibleSection>
     </div>

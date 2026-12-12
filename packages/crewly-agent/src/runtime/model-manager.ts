@@ -66,6 +66,24 @@ import { teeAndParse, type ParsedDeepseekSse } from './deepseek-sse-transform.js
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1';
 
 /**
+ * Normalize a user-supplied Ollama URL to its OpenAI-compatible `/v1` base URL.
+ *
+ * Accepts bare host (`http://localhost:11434`), legacy native path
+ * (`http://localhost:11434/api`), or an explicit OpenAI-compatible URL
+ * (`http://10.0.0.167:11434/v1`). Trailing slashes are stripped.
+ *
+ * @param rawUrl - Configured `OLLAMA_BASE_URL` or undefined
+ * @returns Normalized base URL ending in `/v1`
+ */
+export function normalizeOllamaBaseUrl(rawUrl?: string): string {
+  const trimmed = (rawUrl ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return CREWLY_AGENT_DEFAULTS.OLLAMA_BASE_URL;
+  if (trimmed.endsWith('/v1')) return trimmed;
+  if (trimmed.endsWith('/api')) return `${trimmed.slice(0, -4)}/v1`;
+  return `${trimmed}/v1`;
+}
+
+/**
  * Factory for creating AI SDK language model instances from configuration.
  *
  * Uses dynamic imports to avoid loading provider SDKs that aren't needed,
@@ -78,8 +96,8 @@ const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1';
  * ```
  */
 export class ModelManager {
-  /** Cached provider module references to avoid re-importing */
-  private providerCache = new Map<ModelProvider, (modelId: string) => LanguageModel>();
+  /** Cached provider module references keyed by provider (plus baseURL when dynamic) */
+  private providerCache = new Map<string, (modelId: string) => LanguageModel>();
 
   /**
    * Per-instance buffer of parsed DeepSeek-R1 reasoning_content from in-flight
@@ -124,7 +142,11 @@ export class ModelManager {
    * @returns Function that creates a model from a model ID string
    */
   private async getProviderFunction(provider: ModelProvider): Promise<(modelId: string) => LanguageModel> {
-    const cached = this.providerCache.get(provider);
+    const cacheKey =
+      provider === 'ollama'
+        ? `ollama:${normalizeOllamaBaseUrl(process.env.OLLAMA_BASE_URL)}:${process.env.OLLAMA_API_KEY ?? ''}`
+        : provider;
+    const cached = this.providerCache.get(cacheKey);
     if (cached) return cached;
 
     let providerFn: (modelId: string) => LanguageModel;
@@ -147,12 +169,19 @@ export class ModelManager {
           break;
         }
         case 'ollama': {
-          const { createOllama } = await import('ollama-ai-provider');
-          const baseURL = process.env.OLLAMA_BASE_URL || CREWLY_AGENT_DEFAULTS.OLLAMA_BASE_URL;
-          const ollamaProvider = createOllama({ baseURL });
-          // ollama-ai-provider exports LanguageModelV1 which is compatible but
-          // doesn't extend the newer LanguageModel union — safe to cast.
-          providerFn = (modelId: string) => ollamaProvider(modelId) as unknown as LanguageModel;
+          // Route Ollama through its OpenAI-compatible /v1/chat/completions
+          // endpoint via @ai-sdk/openai. The legacy `ollama-ai-provider` v1
+          // package only implements LanguageModelV1 and fails under AI SDK v6.
+          // Must use `.chat(modelId)` (not the bare factory which hits /responses).
+          const { createOpenAI } = await import('@ai-sdk/openai');
+          const baseURL = normalizeOllamaBaseUrl(process.env.OLLAMA_BASE_URL);
+          const customFetch = this.makeDeepseekFetch();
+          const ollamaProvider = createOpenAI({
+            baseURL,
+            apiKey: process.env.OLLAMA_API_KEY || 'ollama',
+            fetch: customFetch as unknown as typeof globalThis.fetch,
+          });
+          providerFn = (modelId: string) => ollamaProvider.chat(modelId);
           break;
         }
         case 'deepseek': {
@@ -191,7 +220,7 @@ export class ModelManager {
       );
     }
 
-    this.providerCache.set(provider, providerFn);
+    this.providerCache.set(cacheKey, providerFn);
     return providerFn;
   }
 

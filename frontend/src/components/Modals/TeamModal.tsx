@@ -9,6 +9,7 @@ import { useProjects } from '../../hooks/useProjects';
 import { useTeams } from '../../hooks/useTeams';
 import { useSkills } from '../../hooks/useSkills';
 import { rolesService } from '../../services/roles.service';
+import { settingsService, type OllamaModelInfo } from '../../services/settings.service';
 import { SUPPORTED_MODELS, RUNTIME_MODEL_PRESETS, RUNTIME_EFFORT_LEVELS, RUNTIME_MODEL_HINTS, type Project, type TeamMember as AppTeamMember } from '../../types';
 import type { RoleWithPrompt } from '../../types/role.types';
 import type { SkillSummary } from '../../types/skill.types';
@@ -71,6 +72,23 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose, onSubmit,
   const [expandedSkills, setExpandedSkills] = useState<Record<string, boolean>>({});
   // Cache role details including assignedSkills
   const [roleDetailsCache, setRoleDetailsCache] = useState<Record<string, RoleWithPrompt>>({});
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
+
+  useEffect(() => {
+    if (!isOpen || !settingsService.getOllamaModels) return;
+    let cancelled = false;
+    settingsService
+      .getOllamaModels()
+      .then((res) => {
+        if (!cancelled && res.reachable) setOllamaModels(res.models);
+      })
+      .catch(() => {
+        // Local Ollama is optional; ignore when unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   // Transform fetched roles into TeamRole format
   const availableRoles: TeamRole[] = (fetchedRoles || []).map(role => ({
@@ -522,20 +540,26 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose, onSubmit,
                     </FormSelect>
                   </div>
 
-                  {/* AI Model — crewly-agent picks provider/model; PTY runtimes take the harness's own model name */}
+                  {/* AI Model — crewly-agent picks provider/model (supports discovered Ollama & custom models) */}
                   {member.runtimeType === 'crewly-agent' ? (
                     <div>
                       <FormLabel htmlFor={`model-id-${index}`}>AI Model</FormLabel>
-                      <FormSelect
+                      <FormInput
                         id={`model-id-${index}`}
+                        list={`crewly-agent-models-${index}`}
                         value={member.modelId || ''}
-                        onChange={(e) => handleMemberChange(member.id, 'modelId', e.target.value)}
-                      >
-                        <option value="">Default</option>
-                        {SUPPORTED_MODELS.map(m => (
+                        placeholder="Default (or e.g. ollama/qwen3.6:35b-mlx)"
+                        onChange={(e) => handleMemberChange(member.id, 'modelId', e.target.value.trim())}
+                      />
+                      <datalist id={`crewly-agent-models-${index}`}>
+                        {ollamaModels.map(m => (
+                          <option key={m.id} value={m.id}>{`${m.name} (Ollama)`}</option>
+                        ))}
+                        {SUPPORTED_MODELS.filter(m => !ollamaModels.some(o => o.id === m.id)).map(m => (
                           <option key={m.id} value={m.id}>{m.label}</option>
                         ))}
-                      </FormSelect>
+                      </datalist>
+                      <p className="mt-1 text-xs text-text-secondary-dark">{RUNTIME_MODEL_HINTS['crewly-agent']}</p>
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

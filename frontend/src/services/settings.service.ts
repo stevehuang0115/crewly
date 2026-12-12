@@ -17,6 +17,22 @@ import { ApiResponse } from '../types';
 /** Base URL for settings API */
 const SETTINGS_API_BASE = '/api/settings';
 
+/** Discovered local/LAN Ollama model metadata. */
+export interface OllamaModelInfo {
+  id: string;
+  name: string;
+  size?: number;
+  capabilities?: string[];
+}
+
+/** Response payload from GET /api/settings/ollama-models. */
+export interface OllamaModelsResponse {
+  baseUrl: string;
+  reachable: boolean;
+  models: OllamaModelInfo[];
+  error?: string;
+}
+
 /**
  * Settings service for managing application settings via API
  */
@@ -133,6 +149,23 @@ class SettingsService {
     );
     if (!response.data.success || !response.data.data) {
       throw new Error(response.data.error || 'Failed to test API key');
+    }
+    return response.data.data;
+  }
+
+  /**
+   * Discover models installed on the configured (or overridden) Ollama server.
+   *
+   * @param baseUrl - Optional Ollama base URL to probe before saving
+   * @returns Reachability flag and list of `ollama/<model>` entries
+   */
+  async getOllamaModels(baseUrl?: string): Promise<OllamaModelsResponse> {
+    const response = await axios.get<ApiResponse<OllamaModelsResponse>>(
+      `${SETTINGS_API_BASE}/ollama-models`,
+      baseUrl ? { params: { baseUrl } } : undefined,
+    );
+    if (!response.data.success || !response.data.data) {
+      throw new Error(response.data.error || 'Failed to discover Ollama models');
     }
     return response.data.data;
   }
