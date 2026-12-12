@@ -395,6 +395,33 @@ describe('SessionStatePersistence', () => {
 			expect(persistence.isSessionRegistered('session2')).toBe(false);
 			expect(persistence.isSessionRegistered('session3')).toBe(true);
 		});
+
+		it('restores antigravity-cli stream-json metadata without spawning a PTY session', async () => {
+			const state: PersistedState = {
+				version: 1,
+				savedAt: new Date().toISOString(),
+				sessions: [
+					{
+						name: 'agy-stream',
+						cwd: '/project',
+						command: 'agy',
+						args: ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+						runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI,
+						claudeSessionId: 'conv-agy-777',
+					},
+				],
+			};
+
+			await fs.writeFile(testFilePath, JSON.stringify(state));
+
+			const restored = await persistence.restoreState(mockBackend);
+
+			expect(restored).toBe(1);
+			expect(mockBackend.createSession).not.toHaveBeenCalled();
+			expect(persistence.isSessionRegistered('agy-stream')).toBe(true);
+			expect(persistence.isRestoredSession('agy-stream')).toBe(true);
+			expect(persistence.getSessionId('agy-stream')).toBe('conv-agy-777');
+		});
 	});
 
 	describe('clearSessionId', () => {

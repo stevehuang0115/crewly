@@ -25,7 +25,14 @@ import { OrcReplyRouteService } from '../orc/orc-reply-route.service.js';
 import {
 	registerInProcessRuntime,
 	unregisterInProcessRuntime,
+	type InProcessRuntimeHandle,
 } from './crewly-agent/in-process-runtime-registry.js';
+import {
+	AntigravityStreamRuntimeService,
+	extractAntigravityModelFlags,
+	hasReplyToolCall,
+	isAntigravityStreamTransportEnabled,
+} from './antigravity-stream-runtime.service.js';
 import { StorageService } from '../core/storage.service.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import {
@@ -154,7 +161,12 @@ import { usageLimitOf, usageLimitReason, usageLimitRemainingMs } from '../runtim
 import { noteTurnDelivery, traceTurnActivity, traceTurnError } from '../trace/trace-recorder.js';
 import { stripTraceMarkers } from '../trace/trace-markers.js';
 import { mintAgentBadge } from '../core/owner-auth.service.js';
-import { credentialGuardEnvFor } from './credential-guard.service.js';
+import {
+	credentialGuardEnvFor,
+	isCredentialGuardEnabled,
+	prepareCredentialGuard,
+	syncAntigravityCredentialHook,
+} from './credential-guard.service.js';
 import { isDriveWarm } from '../drive/drive-keep-warm.js';
 
 /**
@@ -316,9 +328,9 @@ export class AgentRegistrationService {
 	// Consecutive guard refusals per session, for escalation.
 	private guardRefusalCount = new Map<string, number>();
 
-	// In-process Crewly Agent runtimes (sessionName → runtime instance).
-	// Used for crewly-agent runtimeType agents that run without PTY sessions.
-	private inProcessRuntimes = new Map<string, CrewlyAgentExternalRuntimeService>();
+	// In-process / non-PTY runtimes (sessionName → runtime instance).
+	// Used for crewly-agent and antigravity-cli (stream-json) agents that run without PTY sessions.
+	private inProcessRuntimes = new Map<string, InProcessRuntimeHandle>();
 
 	/** #167: Optional scheduler service for DLQ drain on agent activation. */
 	private schedulerService: { drainDeadLetterQueue(sessionName: string): Promise<number> } | null = null;
@@ -530,10 +542,10 @@ export class AgentRegistrationService {
 			});
 		}
 
-		// Check in-process runtimes before defaulting to CLAUDE_CODE.
-		// crewly-agent runtimes may not have a team config entry yet.
-		if (this.inProcessRuntimes.has(sessionName)) {
-			return RUNTIME_TYPES.CREWLY_AGENT;
+		// Check in-process / non-PTY runtimes before defaulting to CLAUDE_CODE.
+		const inProcess = this.inProcessRuntimes.get(sessionName);
+		if (inProcess) {
+			return inProcess.runtimeType ?? RUNTIME_TYPES.CREWLY_AGENT;
 		}
 
 		return RUNTIME_TYPES.CLAUDE_CODE;
@@ -960,13 +972,21 @@ export class AgentRegistrationService {
 	}
 
 	/**
-	 * Get an in-process Crewly Agent runtime by session name.
-	 * Used by the terminal controller for force-delivery to in-process agents.
+	 * Create an Antigravity CLI stream-json runtime service instance.
+	 * Extracted as a method so unit tests can inject a stub cleanly.
+	 */
+	private createAntigravityStreamRuntime(): AntigravityStreamRuntimeService {
+		return new AntigravityStreamRuntimeService(this.projectRoot);
+	}
+
+	/**
+	 * Get an in-process / non-PTY runtime by session name.
+	 * Used by the terminal controller for force-delivery to non-PTY agents.
 	 *
 	 * @param sessionName - Session name to look up
-	 * @returns The CrewlyAgentExternalRuntimeService if it exists, undefined otherwise
+	 * @returns The InProcessRuntimeHandle if it exists, undefined otherwise
 	 */
-	getInProcessRuntime(sessionName: string): CrewlyAgentExternalRuntimeService | undefined {
+	getInProcessRuntime(sessionName: string): InProcessRuntimeHandle | undefined {
 		return this.inProcessRuntimes.get(sessionName);
 	}
 
@@ -4093,11 +4113,21 @@ Loop until done, blocked, or explicitly reassigned:
 			});
 
 			// Check if session already exists
-			const sessionExists = sessionHelper.sessionExists(sessionName);
+			let sessionExists = sessionHelper.sessionExists(sessionName);
 			this.logger.debug('Checked if session exists', {
 				sessionName,
 				sessionExists,
 			});
+
+			// When launching antigravity-cli over stream-json, clean up any stale legacy
+			// PTY session instead of entering PTY recovery.
+			if (sessionExists && runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && isAntigravityStreamTransportEnabled()) {
+				this.logger.info('Killing stale PTY session before starting Antigravity stream-json runtime', { sessionName });
+				RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName);
+				this.cancelPendingRegistration(sessionName, 'session-killed');
+				await sessionHelper.killSession(sessionName).catch(() => {});
+				sessionExists = false;
+			}
 
 			if (!sessionExists) {
 				// Session doesn't exist, go directly to creating a new session
@@ -4439,6 +4469,187 @@ Loop until done, blocked, or explicitly reassigned:
 					success: true,
 					sessionName,
 					message: 'Crewly Agent in-process runtime initialized and registered',
+				};
+			}
+
+			// ===== Antigravity CLI stream-json branch =====
+			// Drives `agy --input-format stream-json --output-format stream-json`
+			// directly over NDJSON stdin/stdout, bypassing PTY/TUI scraping and
+			// 30-second idle polling. Set CREWLY_ANTIGRAVITY_TRANSPORT=pty to use
+			// the legacy PTY path instead.
+			if (runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && isAntigravityStreamTransportEnabled()) {
+				const existingStream = this.inProcessRuntimes.get(sessionName);
+				if (existingStream && existingStream.isReady() && !forceRecreate) {
+					this.logger.info('Antigravity stream-json session already running — reusing', { sessionName });
+					return {
+						success: true,
+						sessionName,
+						message: 'Antigravity CLI stream-json session is already running',
+					};
+				}
+				if (existingStream) {
+					existingStream.shutdown();
+					this.inProcessRuntimes.delete(sessionName);
+					unregisterInProcessRuntime(sessionName);
+				}
+
+				const cwdToUse = projectPath || this.projectRoot || process.cwd();
+				this.logger.info('Starting Antigravity CLI stream-json runtime', {
+					sessionName,
+					role,
+					cwd: cwdToUse,
+				});
+
+				// Best-effort project config & credential guard hook sync
+				await this.provisionRuntimeConfigFile(cwdToUse, runtimeType);
+				try {
+					if (!isCredentialGuardEnabled()) {
+						syncAntigravityCredentialHook(null);
+					} else {
+						const cred = prepareCredentialGuard(getCrewlyHomePath(), this.projectRoot);
+						syncAntigravityCredentialHook(cred.wrappers.antigravity);
+					}
+				} catch (guardErr) {
+					this.logger.warn('Antigravity credential guard setup failed (non-fatal)', {
+						sessionName,
+						error: guardErr instanceof Error ? guardErr.message : String(guardErr),
+					});
+				}
+
+				const effectiveFlags = [...runtimeFlags];
+				const sessionPlan = await this.planSessionRecovery(sessionName, runtimeType, effectiveFlags, cwdToUse);
+				const { modelId, reasoningEffort, otherFlags } = extractAntigravityModelFlags(effectiveFlags);
+				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType);
+				const telemetryEnv = await this.buildTelemetryEnv(runtimeType);
+				const childEnv: Record<string, string> = {
+					...this.buildAgentIdentityEnv(sessionName, role, cwdToUse, runtimeType),
+					...telemetryEnv,
+					...apiKeyEnv,
+				};
+
+				// Register session persistence before init so onConversationId can persist immediately
+				try {
+					const persistence = getSessionStatePersistence();
+					persistence.registerSession(
+						sessionName,
+						{ cwd: cwdToUse, command: 'agy', args: ['--input-format', 'stream-json', '--output-format', 'stream-json'] },
+						runtimeType,
+						role,
+						config.teamId,
+						config.memberId,
+					);
+				} catch (persistError) {
+					this.logger.warn('Failed to register Antigravity stream-json session for persistence (non-critical)', {
+						sessionName,
+						error: persistError instanceof Error ? persistError.message : String(persistError),
+					});
+				}
+
+				const agyRuntime = this.createAntigravityStreamRuntime();
+				try {
+					await agyRuntime.initializeStream({
+						sessionName,
+						role,
+						projectPath: cwdToUse,
+						memberId: config.memberId,
+						modelId,
+						reasoningEffort,
+						resumeSessionId: sessionPlan.resumeSessionId ?? undefined,
+						additionalAllowlistPaths: config.additionalAllowlistPaths,
+						extraFlags: otherFlags,
+						env: childEnv,
+						onConversationId: (convId) => {
+							try {
+								getSessionStatePersistence().updateSessionId(sessionName, convId);
+								this.logger.info('Antigravity conversation id recorded from stream-json init', {
+									sessionName,
+									sessionId: convId,
+								});
+							} catch {
+								// Persistence unavailable
+							}
+						},
+					});
+					clearStartupBlock(sessionName);
+				} catch (initError) {
+					agyRuntime.shutdown();
+					if (isRuntimeStartupBlockedError(initError)) {
+						recordStartupBlock(sessionName, initError.reason, initError.message);
+						return {
+							success: false,
+							sessionName,
+							error: initError.message,
+							errorCode: initError.reason,
+						};
+					}
+					throw initError;
+				}
+
+				this.inProcessRuntimes.set(sessionName, agyRuntime);
+				registerInProcessRuntime(sessionName, agyRuntime);
+
+				// Auto-register agent active immediately (consistent with crewly-agent)
+				try {
+					const registerResult = await this.registerMemberActive(sessionName, role, config.memberId);
+					this.logger.info('Auto-registered Antigravity stream-json agent as active', {
+						sessionName,
+						role,
+						success: registerResult,
+					});
+				} catch (registerErr) {
+					this.logger.warn('Auto-registration failed for Antigravity stream-json agent (non-fatal)', {
+						sessionName,
+						error: registerErr instanceof Error ? registerErr.message : String(registerErr),
+					});
+				}
+
+				// Deliver full role prompt (fresh start) or concise resumed kickoff as Turn 1.
+				// Subsequent messages queue behind Turn 1 in FIFO order automatically.
+				try {
+					const prompt = await this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType);
+					let promptFilePath: string | undefined;
+					try {
+						promptFilePath = await this.writePromptFile(sessionName, prompt, {
+							runtimeType,
+							projectPath: cwdToUse,
+							role,
+						});
+					} catch {
+						// Non-fatal — we pass the prompt content directly on fresh starts
+					}
+					const switchNote = takeRuntimeSwitchKickoffNote(sessionName);
+					const kickoffMessage = sessionPlan.resumeSessionId
+						? `${this.resumedKickoff(sessionName, role, promptFilePath)}${switchNote ? `\n\n${switchNote}` : ''}`
+						: `${prompt}${switchNote ? `\n\n${switchNote}` : ''}`;
+
+					agyRuntime.handleMessage(kickoffMessage).catch((promptError) => {
+						this.logger.warn('Initial Antigravity stream-json kickoff turn failed (non-fatal)', {
+							sessionName,
+							error: promptError instanceof Error ? promptError.message : String(promptError),
+						});
+					});
+				} catch (promptLoadErr) {
+					this.logger.warn('Failed to load registration prompt for Antigravity stream-json agent (non-fatal)', {
+						sessionName,
+						error: promptLoadErr instanceof Error ? promptLoadErr.message : String(promptLoadErr),
+					});
+				}
+
+				// Start context window monitoring if applicable
+				if (role !== ORCHESTRATOR_ROLE && config.teamId && config.memberId) {
+					ContextWindowMonitorService.getInstance().startSessionMonitoring(
+						sessionName,
+						config.memberId,
+						config.teamId,
+						role,
+						runtimeType,
+					);
+				}
+
+				return {
+					success: true,
+					sessionName,
+					message: 'Antigravity CLI stream-json runtime initialized and registered',
 				};
 			}
 
@@ -4966,9 +5177,7 @@ Loop until done, blocked, or explicitly reassigned:
 						// For Slack-sourced messages: check if the agent already sent a
 						// reply via reply_slack tool during processing. If so, skip routing
 						// to avoid duplicates. If not, route normally to ensure delivery.
-						const agentAlreadyReplied = result.toolCalls?.some(
-							tc => tc.toolName === 'reply_slack' || tc.toolName === 'reply-slack'
-						) ?? false;
+						const agentAlreadyReplied = hasReplyToolCall(result.toolCalls);
 
 						// A model sometimes writes its function-call envelope into the
 						// *text* part as well as making the real call. The PTY runtimes
@@ -5535,6 +5744,10 @@ Loop until done, blocked, or explicitly reassigned:
 	 * @returns True when the agent may be working
 	 */
 	private async isAgentWorkingNow(sessionName: string, quietMs: number): Promise<boolean> {
+		const inProcess = this.inProcessRuntimes.get(sessionName);
+		if (inProcess) {
+			return Boolean(inProcess.isBusy?.());
+		}
 		try {
 			const helper = await this.getSessionHelper();
 			if (await helper.isAgentBusy(sessionName)) return true;
