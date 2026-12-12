@@ -318,7 +318,7 @@ export const API_SECURITY_CONSTANTS = {
 		BIND_HOST: 'CREWLY_BIND_HOST',
 		/** Pinned API token; when unset one is generated on first boot */
 		API_TOKEN: 'CREWLY_API_TOKEN',
-		/** Set to `1` to honour `X-Forwarded-For` when classifying loopback callers */
+		/** Set to `1` to report the client address from `X-Forwarded-For` (logs); it never makes a request local */
 		TRUST_PROXY: 'CREWLY_TRUST_PROXY',
 		/** Set to `1`/`true` to force headless (no display) detection */
 		HEADLESS: 'CREWLY_HEADLESS',
@@ -383,6 +383,8 @@ export const API_SECURITY_CONSTANTS = {
 		'Non-loopback callers must send the API token: `Authorization: Bearer <token>`, `X-Crewly-Token: <token>` or a `crewly_token` cookie. Run `crewly token` on the server to print it.',
 	/** Loopback addresses that bypass token auth */
 	LOOPBACK_ADDRESSES: ['127.0.0.1', '::1', '::ffff:127.0.0.1'],
+	/** A request carrying any of these was forwarded by a proxy, so it is not treated as local */
+	PROXY_HEADERS: ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip'],
 } as const;
 
 /**
