@@ -12,7 +12,7 @@
  * @module desktop/main
  */
 
-import { BrowserWindow, Menu, type Tray, app, clipboard, ipcMain, shell } from 'electron';
+import { BrowserWindow, Menu, type Tray, app, clipboard, ipcMain, nativeTheme, shell } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
 import { RUNTIME, StartupError, type Step, crewlyCli, ensureCrewly, runtimePaths, stopCrewly, tailFile } from './runtime';
@@ -23,6 +23,8 @@ import { createTray } from './tray';
 interface SplashState {
 	step: Step;
 	firstRun: boolean;
+	/** How far the unpacking is, 0 to 1; absent or null when not known */
+	progress?: number | null;
 	error?: string;
 }
 
@@ -94,9 +96,15 @@ async function startup(): Promise<void> {
 	try {
 		if (!isSplash(window.webContents.getURL())) await window.loadFile(splashFile);
 		setState({ step: 'check', firstRun });
-		await ensureCrewly(paths, (step, detail) => {
-			log(`step ${step}${detail ? ` (${detail})` : ''}`);
-			setState({ step, firstRun });
+		let logged: string | null = null;
+		const began = Date.now();
+		await ensureCrewly(paths, (step, detail, progress) => {
+			// One log line per step (with the seconds since the start), not one per percent.
+			if (step !== logged) {
+				logged = step;
+				log(`step ${step}${detail ? ` (${detail})` : ''} +${Math.round((Date.now() - began) / 1000)}s`);
+			}
+			setState({ step, firstRun, progress });
 		});
 		await window.loadURL(RUNTIME.URL);
 		void screenshotForTests();
@@ -135,6 +143,8 @@ function createWindow(): void {
 		title: 'Crewly',
 		icon: iconFile,
 		autoHideMenuBar: true,
+		// Same colours as the splash screen, so the window is not a white rectangle while the first page loads.
+		backgroundColor: nativeTheme.shouldUseDarkColors ? '#111317' : '#ffffff',
 		webPreferences: { preload: path.join(__dirname, '..', 'preload', 'index.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
 	});
 

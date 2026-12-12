@@ -105,6 +105,24 @@ export function resolveTaskTarget(checklist: OnboardingChecklist | null, starter
 }
 
 /**
+ * The skippable steps that are not finished, as step indexes. While the
+ * checklist is still loading, its steps are not reported.
+ *
+ * @param input - Sign-in state, the checklist and whether a first task was just sent
+ * @returns Step indexes
+ */
+export function unfinishedSteps(input: { loggedIn: boolean; checklist: OnboardingChecklist | null; taskSent: boolean }): number[] {
+  const out: number[] = [];
+  if (!input.loggedIn) out.push(STEP.LOGIN);
+  if (!input.checklist) return out;
+  if (!findStep(input.checklist, 'team')?.done) out.push(STEP.TEAM);
+  if (!input.taskSent && !findStep(input.checklist, 'first_task')?.done) out.push(STEP.TASK);
+  if (!findStep(input.checklist, 'cloud')?.done) out.push(STEP.CLOUD);
+  if (!findStep(input.checklist, 'slack')?.done) out.push(STEP.SLACK);
+  return out;
+}
+
+/**
  * Step title with Chinese heading and short English subtitle.
  *
  * @param props - Title and subtitle
@@ -243,6 +261,13 @@ export const Setup: React.FC = () => {
     );
   };
 
+  // Steps the user went past without finishing: the indicator shows a dash for them, not a checkmark.
+  const skippedSteps = unfinishedSteps({
+    loggedIn: orcHarness?.loginState === 'logged_in',
+    checklist,
+    taskSent,
+  });
+
   /** Step body. */
   const renderStep = (): React.ReactNode => {
     if (step <= STEP.LOGIN && !overview) return renderHarnessGate();
@@ -348,7 +373,7 @@ export const Setup: React.FC = () => {
       case STEP.TASK:
         return (
           <>
-            <StepHeading title="Give your team its first task" subtitle="One sentence is enough." />
+            <StepHeading title="Give your team its first task" subtitle="Tell the team what to do." />
             {taskTarget?.bundle && (
               <Alert variant="success" size="sm" className="mb-3" data-testid="setup-bundle-first-week">
                 The first week of work is already planned and the team will start day by day. Want to add something else? Write it below.
@@ -490,7 +515,7 @@ export const Setup: React.FC = () => {
           Step {step + 1}/{SETUP_FLOW_STEPS.length} · {SETUP_FLOW_STEPS[step]}
         </p>
         <div className="mb-6 hidden overflow-x-auto sm:block">
-          <StepIndicator steps={[...SETUP_FLOW_STEPS]} currentStep={step} />
+          <StepIndicator steps={[...SETUP_FLOW_STEPS]} currentStep={step} skipped={skippedSteps} />
         </div>
         <Card padding="none" className="p-4 sm:p-6">
           {renderStep()}

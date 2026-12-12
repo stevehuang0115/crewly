@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as path from 'path';
-import { RUNTIME, cliEnv, compareVersions, componentsToUnpack, mergeServiceEnv, runtimePaths, serviceEnvEntries } from './runtime';
+import { RUNTIME, cliEnv, compareVersions, componentsToUnpack, mergeServiceEnv, runCounting, runtimePaths, serviceEnvEntries, unpackProgress } from './runtime';
 
 const p = runtimePaths(path.join('C:', 'app', 'resources'), path.join('C:', 'Users', 'me', 'AppData', 'Local'), path.join('C:', 'Users', 'me'));
 
@@ -46,4 +46,33 @@ test('the CLI environment has the shipped tools in front of PATH', () => {
 	assert.ok(String(env.Path).endsWith(';C:\\Windows\\System32'));
 	assert.equal(env.NPM_CONFIG_PREFIX, p.npm);
 	assert.equal(env[RUNTIME.PATH_PREPEND_KEY], undefined);
+});
+
+test('unpack progress is the share of entries written, over all parts', () => {
+	const totals = { node: 1000, git: 3000, crewly: 6000 };
+	assert.equal(unpackProgress(['node', 'git', 'jq', 'crewly'], totals, {}), 0);
+	assert.equal(unpackProgress(['node', 'git', 'jq', 'crewly'], totals, { node: 1000, git: 1500, crewly: 2500 }), 0.5);
+	// tar may print a few lines more than the archive has entries: never past 100%.
+	assert.equal(unpackProgress(['node'], totals, { node: 1200 }), 1);
+	// Only the parts being unpacked count.
+	assert.equal(unpackProgress(['crewly'], totals, { crewly: 3000 }), 0.5);
+});
+
+test('unpack progress is unknown without entry counts (an older seed)', () => {
+	assert.equal(unpackProgress(['node', 'git'], { node: 1000 }, { node: 10 }), null);
+	assert.equal(unpackProgress(['jq'], {}, {}), null);
+});
+
+test('runCounting reports the lines a program prints', async () => {
+	const seen: number[] = [];
+	const result = await runCounting(process.execPath, ['-e', "console.log('a\\nb'); console.error('c')"], 30_000, (n) => seen.push(n));
+	assert.equal(result.ok, true);
+	assert.equal(seen[seen.length - 1], 3);
+});
+
+test('runCounting reports a failing program with the end of its output', async () => {
+	const result = await runCounting(process.execPath, ['-e', "console.error('boom'); process.exit(3)"], 30_000);
+	assert.equal(result.ok, false);
+	assert.equal(result.code, 3);
+	assert.ok(result.output.includes('boom'));
 });

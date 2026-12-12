@@ -41,4 +41,18 @@ describe('StepIndicator', () => {
     render(<StepIndicator steps={STEPS} currentStep={0} />);
     expect(screen.getByTestId('step-indicator')).toBeInTheDocument();
   });
+
+  it('shows a dash, not a checkmark, for a passed step that was skipped', () => {
+    render(<StepIndicator steps={STEPS} currentStep={3} skipped={[1]} />);
+    expect(screen.getByTestId('step-0').querySelector('[data-state="completed"]')).toBeInTheDocument();
+    expect(screen.getByTestId('step-1').querySelector('[data-state="skipped"]')).toBeInTheDocument();
+    expect(screen.getByLabelText('Skipped')).toBeInTheDocument();
+    expect(screen.getAllByLabelText('Done')).toHaveLength(2);
+  });
+
+  it('ignores a skipped index that has not been passed yet', () => {
+    render(<StepIndicator steps={STEPS} currentStep={1} skipped={[2]} />);
+    expect(screen.getByTestId('step-2').querySelector('[data-state="upcoming"]')).toBeInTheDocument();
+    expect(screen.getByTestId('step-2').textContent).toContain('3');
+  });
 });

@@ -65,6 +65,50 @@ describe('AppStatusBar', () => {
 	});
 });
 
+describe('AppStatusBar when the orchestrator is down and its runtime is signed out', () => {
+	const signedOutState = {
+		...baseState,
+		exhausted: [{ runtime: 'claude-code', since: '2026-12-12T10:00:00Z', ruleId: 'r', kind: 'login', switched: [], switchedTo: [], notified: true, noFallback: true }],
+	};
+
+	beforeEach(() => {
+		vi.mocked(usePendingLoginsItem).mockReturnValue(null);
+		vi.mocked(useUpdateStatusItem).mockReturnValue(null);
+		vi.mocked(useOrchestratorStatusItem).mockReturnValue({
+			id: 'orchestrator',
+			tone: 'danger',
+			title: 'Orchestrator Not Running',
+			message: 'The Crewly orchestrator is not running. Check the application logs for issues.',
+		});
+	});
+
+	it('says to sign in, with a link, instead of pointing at the logs', async () => {
+		vi.mocked(runtimeFallbackService.getState).mockResolvedValue(signedOutState as never);
+		renderBar();
+		expect(await screen.findByText('Sign in to Claude Code to start the orchestrator')).toBeInTheDocument();
+		expect(screen.getByTestId('orchestrator-sign-in-link')).toHaveAttribute('href', '/settings?tab=runtimes');
+		expect(screen.queryByText(/application logs/)).not.toBeInTheDocument();
+		expect(screen.queryByText('Orchestrator Not Running')).not.toBeInTheDocument();
+		// One line, not two: the separate "is signed out" line is folded in.
+		expect(screen.queryByTestId('system-status-more')).not.toBeInTheDocument();
+	});
+
+	it('keeps the "not running" line when no runtime is signed out', async () => {
+		vi.mocked(runtimeFallbackService.getState).mockResolvedValue(baseState as never);
+		renderBar();
+		await waitFor(() => expect(runtimeFallbackService.getState).toHaveBeenCalled());
+		expect(screen.getByRole('status')).toHaveTextContent('Orchestrator Not Running');
+	});
+
+	it('leaves a starting orchestrator alone', async () => {
+		vi.mocked(useOrchestratorStatusItem).mockReturnValue({ id: 'orchestrator', tone: 'attention', title: 'Orchestrator Initializing' });
+		vi.mocked(runtimeFallbackService.getState).mockResolvedValue(signedOutState as never);
+		renderBar();
+		expect(await screen.findByText('Claude Code is signed out')).toBeInTheDocument();
+		expect(screen.getByRole('status')).toHaveTextContent('Orchestrator Initializing');
+	});
+});
+
 describe('runtimeUsageLines', () => {
 	it('matches the Settings › Runtimes wording', () => {
 		const lines = runtimeUsageLines({
