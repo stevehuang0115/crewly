@@ -386,18 +386,15 @@ describe('CrewlyServer headless mode', () => {
 // ---------------------------------------------------------------------------
 
 import { API_SECURITY_CONSTANTS } from './constants.js';
+import { resolveBindHost as realResolveBindHost } from './utils/network-exposure.utils.js';
 import { apiTokenMiddleware, healthGateMiddleware } from './middleware/api-token.middleware.js';
 import { readFileSync } from 'fs';
 import { join as joinPath } from 'path';
 import { resetApiTokenCache } from './services/core/api-token.service.js';
 
-/** Replicates the bindHost resolution in CrewlyServer's constructor. */
+/** The bindHost resolution used by CrewlyServer's constructor. */
 function resolveBindHost(config?: { bindHost?: string }): string {
-	return (
-		config?.bindHost ||
-		process.env[API_SECURITY_CONSTANTS.ENV.BIND_HOST] ||
-		API_SECURITY_CONSTANTS.DEFAULT_BIND_HOST
-	);
+	return realResolveBindHost(config?.bindHost);
 }
 
 describe('CrewlyServer bindHost + API token gate', () => {
@@ -408,9 +405,9 @@ describe('CrewlyServer bindHost + API token gate', () => {
 		resetApiTokenCache();
 	});
 
-	it('defaults bindHost to 0.0.0.0 for backward compatibility', () => {
+	it('defaults bindHost to loopback only', () => {
 		delete process.env.CREWLY_BIND_HOST;
-		expect(resolveBindHost()).toBe('0.0.0.0');
+		expect(resolveBindHost()).toBe('127.0.0.1');
 	});
 
 	it('honours CREWLY_BIND_HOST and lets config override it', () => {

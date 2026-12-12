@@ -181,7 +181,7 @@ describe('CLOUD_SYNC_CONSTANTS', () => {
 
 describe('API_SECURITY_CONSTANTS (backend re-export)', () => {
   it('re-exports the cross-domain block so index.ts can read the bind host default', () => {
-    expect(API_SECURITY_CONSTANTS.DEFAULT_BIND_HOST).toBe('0.0.0.0');
+    expect(API_SECURITY_CONSTANTS.DEFAULT_BIND_HOST).toBe('127.0.0.1');
     expect(API_SECURITY_CONSTANTS.ENV.BIND_HOST).toBe('CREWLY_BIND_HOST');
   });
 });

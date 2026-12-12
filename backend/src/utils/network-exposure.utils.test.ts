@@ -7,6 +7,7 @@
 import {
   isHeadlessEnvironment,
   isLoopbackBindHost,
+  resolveBindHost,
   describeNetworkExposure,
   type NetworkExposureInput,
 } from './network-exposure.utils.js';
@@ -90,5 +91,43 @@ describe('describeNetworkExposure', () => {
     expect(String(details.configure)).toContain('CREWLY_BIND_HOST');
     expect(String(details.configure)).toContain('CREWLY_API_TOKEN');
     expect(String(details.configure)).toContain('crewly token');
+  });
+});
+
+describe('resolveBindHost', () => {
+  it('defaults to loopback when nothing is set', () => {
+    expect(resolveBindHost(undefined, {})).toBe('127.0.0.1');
+  });
+
+  it.each([
+    ['darwin', {}, false],
+    ['win32', {}, false],
+    ['linux', { DISPLAY: ':0' }, false],
+    ['linux', {}, true],
+    ['linux', { CREWLY_HEADLESS: 'true', DISPLAY: ':0' }, true],
+  ] as const)('on %s with %j (headless=%s) the default bind stays loopback with no warning', (platform, extra, expectedHeadless) => {
+    const headless = isHeadlessEnvironment({ ...extra }, platform as NodeJS.Platform);
+    expect(headless).toBe(expectedHeadless);
+    const bindHost = resolveBindHost(undefined, { ...extra });
+    expect(bindHost).toBe('127.0.0.1');
+    const out = describeNetworkExposure({
+      bindHost,
+      port: 8787,
+      bindHostExplicit: false,
+      tokenSource: 'generated',
+      tokenFilePath: '/home/x/.crewly/api-token',
+      headless,
+    });
+    expect(out.level).toBe('info');
+    expect(out.details.loopbackOnly).toBe(true);
+    expect(out.message).toContain('CREWLY_BIND_HOST=0.0.0.0');
+  });
+
+  it('honours CREWLY_BIND_HOST', () => {
+    expect(resolveBindHost(undefined, { CREWLY_BIND_HOST: '0.0.0.0' })).toBe('0.0.0.0');
+  });
+
+  it('lets config override the environment', () => {
+    expect(resolveBindHost('::1', { CREWLY_BIND_HOST: '0.0.0.0' })).toBe('::1');
   });
 });

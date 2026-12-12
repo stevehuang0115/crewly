@@ -486,8 +486,8 @@ describe('Crewly Cross-Domain Constants', () => {
   });
 
   describe('API_SECURITY_CONSTANTS', () => {
-    test('defaults to binding every interface with a loopback alternative', () => {
-      expect(API_SECURITY_CONSTANTS.DEFAULT_BIND_HOST).toBe('0.0.0.0');
+    test('defaults to binding loopback only', () => {
+      expect(API_SECURITY_CONSTANTS.DEFAULT_BIND_HOST).toBe('127.0.0.1');
       expect(API_SECURITY_CONSTANTS.LOOPBACK_BIND_HOST).toBe('127.0.0.1');
       expect(API_SECURITY_CONSTANTS.ENV.BIND_HOST).toBe('CREWLY_BIND_HOST');
       expect(API_SECURITY_CONSTANTS.ENV.API_TOKEN).toBe('CREWLY_API_TOKEN');

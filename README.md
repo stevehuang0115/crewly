@@ -167,7 +167,7 @@ CREWLY_SLACK_PRIMARY=1             # Optional: this instance handles DMs / unmap
 
 LOG_LEVEL=info                     # debug, info, warn, error
 WEB_PORT=8787                      # Dashboard port (default: 8787)
-CREWLY_BIND_HOST=0.0.0.0           # Interface to listen on (127.0.0.1 = this machine only)
+CREWLY_BIND_HOST=127.0.0.1         # Interface to listen on (default 127.0.0.1 = this machine only; 0.0.0.0 = every interface, e.g. for a LAN link)
 CREWLY_API_TOKEN=...               # Pin the API token (otherwise generated at ~/.crewly/api-token)
 ```
 
@@ -226,9 +226,11 @@ types into them — so the API must not be open to the network. The rules:
   prints a ready-to-open `http://<lan-ip>:8787/?token=…` link — the dashboard stores the
   token once and strips it from the address bar. Otherwise the dashboard asks for it the
   first time a request is refused.
-- **Bind loopback only** with `CREWLY_BIND_HOST=127.0.0.1` and reach the box over SSH
-  (`ssh -L 8787:localhost:8787 user@host`) or a VPN. Headless installs that bind every
-  interface with neither variable set log a WARN at startup.
+- **The API listens on this machine only (`127.0.0.1`) by default.** Reach a server install
+  over SSH (`ssh -L 8787:localhost:8787 user@host`) or a VPN. To open it to the network
+  (a `crewly token --url` link, a phone on your LAN, a reverse proxy on another host), set
+  `CREWLY_BIND_HOST=0.0.0.0` (or one interface's address); headless installs that do so
+  with an auto-generated token log a WARN at startup. The Docker image sets it already.
 - **OKR approvals are owner-only.** `POST /api/missions/:id/approve|reject` require the
   token even from loopback and refuse agent sessions (`403 owner_approval_required`);
   agent PTYs never inherit `CREWLY_API_TOKEN`.

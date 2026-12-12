@@ -13,6 +13,8 @@
 
 Local classification is `isLoopbackRequest` from the API-token middleware (spec: README "API token"). A request carrying a proxy forwarding header is never local; `CREWLY_TRUST_PROXY` only changes the logged client address.
 
+By default the server listens on `127.0.0.1` only, so a non-loopback caller cannot connect at all. The LAN cases below apply when `CREWLY_BIND_HOST=0.0.0.0` (or one interface's address) opens it to the network.
+
 ## Why
 
 crewly-mobile's AUTO mode probes `GET http://<lan>:<port>/health` and takes the LAN transport when it answers 2xx. Since 9eb405b9 (1.15.0) every `/api` call from a non-loopback address needs the token, which older app builds never send. So a phone on the same Wi-Fi chose LAN and got 401 on everything, without falling back to the Cloud relay that works (`mobile-api-relay.service` replays on loopback with the owner token).

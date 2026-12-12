@@ -61,6 +61,23 @@ export function isHeadlessEnvironment(
 }
 
 /**
+ * Resolve the interface the API listens on.
+ *
+ * Precedence: explicit config, then `CREWLY_BIND_HOST`, then the default
+ * (loopback only, the same on every platform and in headless mode).
+ *
+ * @param configBindHost - Host from the startup config, if any
+ * @param env - Environment to read (defaults to process.env)
+ * @returns Host passed to `listen`
+ */
+export function resolveBindHost(
+  configBindHost?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return configBindHost || env[API_SECURITY_CONSTANTS.ENV.BIND_HOST] || API_SECURITY_CONSTANTS.DEFAULT_BIND_HOST;
+}
+
+/**
  * Whether a bind host only exposes the server to the local machine.
  *
  * @param bindHost - Host passed to `listen`
@@ -102,7 +119,9 @@ export function describeNetworkExposure(input: NetworkExposureInput): NetworkExp
   if (loopbackOnly) {
     return {
       level: 'info',
-      message: `API bound to ${input.bindHost}:${input.port} (loopback only); ${tokenHint}`,
+      message:
+        `API bound to ${input.bindHost}:${input.port} (loopback only); ${tokenHint}. ` +
+        `To reach it from another machine, set ${ENV.BIND_HOST}=0.0.0.0 and restart.`,
       details,
     };
   }

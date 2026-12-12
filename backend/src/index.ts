@@ -207,7 +207,7 @@ import {
 import { getApiTokenFilePath, mirrorEnvTokenToFile, resolveApiToken } from './services/core/api-token.service.js';
 import { CredentialGuardAlertService } from './services/monitoring/credential-guard-alerts.js';
 import { isCredentialGuardEnabled, prepareCredentialGuard, syncAntigravityCredentialHook } from './services/agent/credential-guard.service.js';
-import { isHeadlessEnvironment, describeNetworkExposure } from './utils/network-exposure.utils.js';
+import { isHeadlessEnvironment, describeNetworkExposure, resolveBindHost } from './utils/network-exposure.utils.js';
 import { RedisCacheService } from './services/cache/redis-cache.service.js';
 import { OrchestratorRestartService } from './services/orchestrator/orchestrator-restart.service.js';
 import { setOrchestratorSetupDependencies } from './services/orchestrator/orchestrator-setup.service.js';
@@ -529,9 +529,7 @@ export class CrewlyServer {
 				config?.autoCommitInterval || parseIntWithFallback(process.env.AUTO_COMMIT_INTERVAL, 30, 'AUTO_COMMIT_INTERVAL'),
 			headless: config?.headless ?? process.env.CREWLY_HEADLESS === 'true',
 			bindHost:
-				config?.bindHost ||
-				process.env[API_SECURITY_CONSTANTS.ENV.BIND_HOST] ||
-				API_SECURITY_CONSTANTS.DEFAULT_BIND_HOST,
+				resolveBindHost(config?.bindHost),
 		};
 		// Single source of truth for "where is this instance's API": agents get
 		// it as CREWLY_API_URL and internal self-calls use it (#777). An IP
