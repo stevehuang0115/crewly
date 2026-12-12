@@ -73,7 +73,7 @@ import { extractSlackThreadKeys, formatSlackThreadKey } from '../slack/slack-thr
 import { delay } from '../../utils/async.utils.js';
 import { buildRuntimeModelFlags, isSafeSkillRuntimeFlag } from '../../utils/runtime-model-flags.utils.js';
 import { buildRemoteMcpLaunchFlags } from '../connector/remote-mcp-launch.service.js';
-import { effectiveMemberModelId, fallbackRuntimeModelId } from '../../utils/member-default-model.utils.js';
+import { claudeUnpinnedModel, effectiveMemberModelId, fallbackRuntimeModelId } from '../../utils/member-default-model.utils.js';
 import { canMemberDelegate, getLeadSubordinates } from '../../utils/team.utils.js';
 import { stripToolCallMarkup } from '../../utils/tool-call-markup.utils.js';
 import { stripNotifyMarkup } from '../../utils/notify-markup.utils.js';
@@ -847,7 +847,8 @@ export class AgentRegistrationService {
 	 * Turn a member's model / reasoning-effort choice into launch flags for
 	 * its PTY runtime (`--model` for Claude Code, `-m` for Codex / Gemini,
 	 * `--model provider/model` for OpenCode). The in-process Crewly Agent
-	 * runtime reads `modelId` directly and gets no flags here.
+	 * runtime reads `modelId` directly and gets no flags here. Claude Code with
+	 * no model chosen gets the pinned default (`claudeUnpinnedModel`).
 	 *
 	 * @param sessionName - For logging
 	 * @param runtimeType - The member's runtime
@@ -856,6 +857,8 @@ export class AgentRegistrationService {
 	 * @returns Flags to inject after the binary, or `[]`
 	 */
 	private resolveModelFlags(sessionName: string, runtimeType: RuntimeType, modelId?: string, reasoningEffort?: string): string[] {
+		// Claude Code with no model chosen: pass ours, never the CLI's own default (it moved to Fable in 2.1.346).
+		if (!modelId && runtimeType === RUNTIME_TYPES.CLAUDE_CODE) modelId = claudeUnpinnedModel() ?? undefined;
 		const flags = buildRuntimeModelFlags(runtimeType, modelId, reasoningEffort);
 		if ((modelId || reasoningEffort) && flags.length === 0 && runtimeType !== RUNTIME_TYPES.CREWLY_AGENT) {
 			this.logger.warn('Ignoring per-agent model setting (not shell-safe or unsupported runtime)', { sessionName, runtimeType, modelId, reasoningEffort });

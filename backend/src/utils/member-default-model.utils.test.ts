@@ -5,6 +5,7 @@
 
 import { describe, it, expect } from '@jest/globals';
 import {
+  claudeUnpinnedModel,
   defaultModelForMember,
   effectiveMemberModelId,
   fallbackRuntimeModelId,
@@ -188,5 +189,13 @@ describe('model tiers (crewly#1173)', () => {
         CREWLY_ANTIGRAVITY_MEMBER_DEFAULT_MODEL: 'off',
       } as NodeJS.ProcessEnv),
     ).toBeUndefined();
+  });
+});
+
+describe('claudeUnpinnedModel', () => {
+  it('is opus unless the env replaces or disables it', () => {
+    expect(claudeUnpinnedModel({} as NodeJS.ProcessEnv)).toBe('opus');
+    expect(claudeUnpinnedModel({ CREWLY_CLAUDE_DEFAULT_MODEL: 'sonnet' } as NodeJS.ProcessEnv)).toBe('sonnet');
+    expect(claudeUnpinnedModel({ CREWLY_CLAUDE_DEFAULT_MODEL: 'off' } as NodeJS.ProcessEnv)).toBeNull();
   });
 });
