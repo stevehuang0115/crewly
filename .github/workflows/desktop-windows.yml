@@ -1,11 +1,17 @@
 # Crewly for Windows: build the one-click installer (Node.js, Git Bash, jq and
 # Crewly inside), install it on a clean-PATH runner, and check that Crewly
 # starts, an agent tool installs from the app, and uninstall cleans up.
-# The installer is kept as a workflow artifact.
+# The installer is kept as a workflow artifact; on a release tag it is also
+# attached to the GitHub release, after every check passed.
 name: Windows desktop installer
 
 on:
   workflow_dispatch:
+  # A release tag: build, test, then attach the installer to that GitHub release
+  # (Crewly-Setup.exe is what crewlyai.com/download and the README link to).
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   pull_request:
     paths:
       - 'desktop/**'
@@ -23,6 +29,8 @@ jobs:
   installer:
     runs-on: windows-latest
     timeout-minutes: 75
+    permissions:
+      contents: write   # attach the installer to the release (tag runs only)
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -174,3 +182,37 @@ jobs:
           if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Crewly\rt\node\node.exe')) { 'the runtime was not removed'; exit 1 }
           if (-not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.crewly'))) { 'the user data was removed'; exit 1 }
           'uninstall is clean'
+
+      - name: Attach the installer to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $versioned = (Get-ChildItem desktop/release/Crewly-Setup-*.exe | Select-Object -First 1).FullName
+          $stable = Join-Path $env:RUNNER_TEMP 'Crewly-Setup.exe'
+          Copy-Item -LiteralPath $versioned -Destination $stable -Force
+          $hash = (Get-FileHash -LiteralPath $stable -Algorithm SHA256).Hash.ToLower()
+          $size = [Math]::Round((Get-Item -LiteralPath $stable).Length / 1MB)
+          $notes = @"
+          ## Crewly for Windows (installer)
+
+          **[Download Crewly-Setup.exe](https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Crewly-Setup.exe)** ($size MB, Windows 10/11, 64-bit)
+
+          One download with everything Crewly needs inside: Node.js, Git Bash, jq and Crewly itself. After the install, the app opens the first-run setup, where you pick an AI tool and sign in with your subscription or an API key.
+
+          The installer is not code-signed yet, so Windows shows a SmartScreen notice the first time: choose **More info**, then **Run anyway**.
+
+          macOS and Linux: ``curl -fsSL https://crewlyai.com/install.sh | bash``
+
+          SHA-256 of Crewly-Setup.exe: ``$hash``
+          "@ -replace '(?m)^          ', ''
+          $notesFile = Join-Path $env:RUNNER_TEMP 'notes.md'
+          Set-Content -LiteralPath $notesFile -Value $notes -Encoding utf8
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Crewly $($tag.TrimStart('v'))" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          gh release upload $tag $stable $versioned --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "attached to $tag"
