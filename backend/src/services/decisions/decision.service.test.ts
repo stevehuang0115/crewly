@@ -28,13 +28,18 @@ class FakeSlack implements DecisionSlackApi {
   connected = true;
   failTokens = new Set<string>();
   failAll = false;
+  /** sendMessage calls so far */
+  attempts = 0;
+  /** Slack error code `failAll` throws (default: a permanent one) */
+  failCode = 'channel_not_found';
   failUpdates = false;
   private n = 0;
   isConnected(): boolean {
     return this.connected;
   }
   async sendMessage(m: SlackOutgoingMessage): Promise<string> {
-    if (this.failAll) throw Object.assign(new Error('An API error occurred: channel_not_found'), { data: { error: 'channel_not_found' } });
+    this.attempts += 1;
+    if (this.failAll) throw Object.assign(new Error(`An API error occurred: ${this.failCode}`), { data: { error: this.failCode } });
     if (m.botToken && this.failTokens.has(m.botToken)) throw Object.assign(new Error('not_in_channel'), { data: { error: 'not_in_channel' } });
     this.sent.push(m);
     this.n += 1;
@@ -285,6 +290,74 @@ describe('ask + routing', () => {
     expect(d.card?.ownBot).toBe(false);
     expect(d.card?.postedBy).toBe('crewly');
     expect(h.slack.sent.every((m) => !m.botToken && m.username === 'Ann')).toBe(true);
+  });
+
+  it('a permanent Slack error stops the retries after a bounded number of attempts, marks the card failed and logs one warn', async () => {
+    const logger = quiet();
+    const h = await harness({ logger });
+    h.slack.failAll = true;
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    expect(d.postAttempts).toBe(1);
+    expect(d.postFailed).toBeUndefined();
+    let calls = h.slack.attempts;
+    for (let i = 0; i < 12; i += 1) {
+      h.clock.now = new Date(h.clock.now.getTime() + DECISION_CONSTANTS.POST_RETRY_MAX_MS);
+      await h.service.tick();
+    }
+    const after = await h.service.get(d.id);
+    expect(after?.postFailed).toBe(true);
+    expect(after?.postError).toBe('channel_not_found');
+    expect(after?.status).toBe('open');
+    expect(after?.postAttempts).toBe(DECISION_CONSTANTS.POST_PERMANENT_MAX_ATTEMPTS);
+    // ask + 2 retries; the other ticks sent nothing
+    calls = h.slack.attempts - calls;
+    expect(h.slack.attempts).toBeLessThanOrEqual(DECISION_CONSTANTS.POST_PERMANENT_MAX_ATTEMPTS * 2); // own bot, then shared bot, per attempt
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('a card stuck before the attempt counter existed is given up after fewer further tries', async () => {
+    const h = await harness();
+    h.slack.failAll = true;
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    await h.deps.store.update(d.id, () => ({ postAttempts: undefined }));
+    h.clock.now = new Date(h.clock.now.getTime() + DECISION_CONSTANTS.POST_RETRY_MAX_MS);
+    await h.service.tick();
+    h.clock.now = new Date(h.clock.now.getTime() + DECISION_CONSTANTS.POST_RETRY_MAX_MS);
+    await h.service.tick();
+    expect((await h.service.get(d.id))?.postFailed).toBe(true);
+  });
+
+  it('a transient Slack error keeps retrying with a growing wait and is never marked failed', async () => {
+    const logger = quiet();
+    const h = await harness({ logger });
+    h.slack.failAll = true;
+    h.slack.failCode = 'ratelimited';
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    for (let i = 0; i < 8; i += 1) {
+      h.clock.now = new Date(h.clock.now.getTime() + DECISION_CONSTANTS.POST_RETRY_MAX_MS);
+      await h.service.tick();
+    }
+    const stuck = await h.service.get(d.id);
+    expect(stuck?.postFailed).toBeUndefined();
+    expect(stuck?.postAttempts).toBe(9);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('a transient Slack error waits longer after each failure and posts once Slack recovers', async () => {
+    const fresh = await harness();
+    fresh.slack.failAll = true;
+    fresh.slack.failCode = 'ratelimited';
+    const e = await fresh.service.ask('dev-ann', ticketAsk);
+    fresh.clock.now = new Date(fresh.clock.now.getTime() + DECISION_CONSTANTS.POST_RETRY_MS);
+    await fresh.service.tick();
+    const before = fresh.slack.attempts;
+    fresh.clock.now = new Date(fresh.clock.now.getTime() + DECISION_CONSTANTS.POST_RETRY_MS);
+    await fresh.service.tick();
+    expect(fresh.slack.attempts).toBe(before);
+    fresh.slack.failAll = false;
+    fresh.clock.now = new Date(fresh.clock.now.getTime() + DECISION_CONSTANTS.POST_RETRY_MS);
+    await fresh.service.tick();
+    expect((await fresh.service.get(e.id))?.card).toBeDefined();
   });
 
   it('a card that cannot be posted keeps postError and is retried on the tick', async () => {

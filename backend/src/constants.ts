@@ -8478,6 +8478,28 @@ export const DECISION_CONSTANTS = {
 	TICK_MS: 60 * 1000,
 	/** A card Slack refused to post is retried at most this often (ms) */
 	POST_RETRY_MS: 5 * 60 * 1000,
+	/** The wait between post retries doubles each attempt, up to this cap (ms) */
+	POST_RETRY_MAX_MS: 60 * 60 * 1000,
+	/**
+	 * A card refused with a permanent Slack error (see POST_PERMANENT_ERRORS) is
+	 * given up after this many attempts, and no longer retried.
+	 */
+	POST_PERMANENT_MAX_ATTEMPTS: 3,
+	/**
+	 * Slack errors that never fix themselves (chat.postMessage / conversations.open
+	 * docs): the conversation is gone, archived, or the bot or user cannot be there.
+	 * Not listed on purpose: ratelimited, network and 5xx errors, and auth errors
+	 * (invalid_auth, token_revoked), which a reconnect fixes.
+	 */
+	POST_PERMANENT_ERRORS: [
+		'channel_not_found',
+		'is_archived',
+		'not_in_channel',
+		'user_not_found',
+		'user_disabled',
+		'account_inactive',
+		'cannot_dm_bot',
+	] as readonly string[],
 	/** Resolved decisions are kept this long, then pruned (ms) */
 	RESOLVED_KEEP_MS: 30 * 24 * 60 * 60 * 1000,
 	/** Sensitive categories (never auto-applied) */
