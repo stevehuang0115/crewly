@@ -1,5 +1,5 @@
 {
-  "name": "crewly-desktop",
+  "name": "crewly",
   "version": "0.0.0",
   "description": "Crewly for Windows: one installer with everything Crewly needs, a window and a tray icon",
   "main": "dist/main/index.js",

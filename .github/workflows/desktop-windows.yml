@@ -76,7 +76,7 @@ jobs:
           $setup = (Get-ChildItem desktop/release/Crewly-Setup-*.exe | Select-Object -First 1).FullName
           $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
           "installer exit code: $($p.ExitCode)"
-          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Crewly\Crewly.exe'
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\crewly\Crewly.exe'
           if (-not (Test-Path -LiteralPath $exe)) { 'Crewly.exe was not installed'; exit 1 }
           if (-not (Get-Process Crewly -ErrorAction SilentlyContinue)) { Start-Process -FilePath $exe }
           $ok = $false
@@ -129,7 +129,7 @@ jobs:
         run: |
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
           Get-Process Crewly -ErrorAction SilentlyContinue | Stop-Process -Force
-          $un = Join-Path $env:LOCALAPPDATA 'Programs\Crewly\Uninstall Crewly.exe'
+          $un = Join-Path $env:LOCALAPPDATA 'Programs\crewly\Uninstall Crewly.exe'
           $p = Start-Process -FilePath $un -ArgumentList '/S' -PassThru -Wait
           "uninstaller exit code: $($p.ExitCode)"
           $free = $false
