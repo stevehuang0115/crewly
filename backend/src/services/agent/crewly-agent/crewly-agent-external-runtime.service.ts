@@ -365,9 +365,10 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
    */
   private resolveIpcTimeoutMs(): number {
     const modelId = this.storedConfig?.model.modelId ?? '';
+    const provider = this.storedConfig?.model.provider;
     const childBudget =
       CREWLY_AGENT_DEFAULTS.MODEL_TIMEOUT_MS[modelId]
-      ?? CREWLY_AGENT_DEFAULTS.MESSAGE_TIMEOUT_MS;
+      ?? (provider === 'ollama' ? CREWLY_AGENT_DEFAULTS.OLLAMA_TIMEOUT_MS : CREWLY_AGENT_DEFAULTS.MESSAGE_TIMEOUT_MS);
     return childBudget + CREWLY_AGENT_DEFAULTS.IPC_RUN_TIMEOUT_GRACE_MS;
   }
 
@@ -540,6 +541,17 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
       for (const envVar of API_KEY_ENV_VARS[provider]) {
         env[envVar] = key;
       }
+    }
+
+    // Bridge configured Ollama base URL (local or LAN server) to crewly-agent.
+    try {
+      const fullSettings = await settings.getSettings();
+      const ollamaBaseUrl = fullSettings.general?.ollamaBaseUrl?.trim();
+      if (ollamaBaseUrl) {
+        env.OLLAMA_BASE_URL = ollamaBaseUrl;
+      }
+    } catch {
+      // Non-fatal: fall back to inherited OLLAMA_BASE_URL or localhost default.
     }
 
     // The owner's API token never reaches an agent (#999). PTY sessions strip

@@ -42,6 +42,8 @@ interface DeepseekSseChunk {
 		delta?: {
 			content?: string;
 			reasoning_content?: string;
+			/** Ollama OpenAI-compatible thinking field (e.g. Qwen3 MLX) */
+			reasoning?: string;
 		};
 		finish_reason?: string | null;
 	}>;
@@ -83,7 +85,7 @@ export function parseSseBlock(block: string): string | null {
 		if (payload === '[DONE]') return null;
 		try {
 			const chunk = JSON.parse(payload) as DeepseekSseChunk;
-			const r = chunk.choices?.[0]?.delta?.reasoning_content;
+			const r = chunk.choices?.[0]?.delta?.reasoning_content ?? chunk.choices?.[0]?.delta?.reasoning;
 			if (typeof r === 'string') {
 				reasoning += r;
 			}

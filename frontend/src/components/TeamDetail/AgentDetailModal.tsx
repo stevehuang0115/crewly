@@ -14,6 +14,7 @@ import { FormInput, FormSelect } from '@crewly/ui/Form';
 import { Popup } from '@crewly/ui/Popup';
 import { TeamMember, SUPPORTED_MODELS, RUNTIME_MODEL_PRESETS, RUNTIME_EFFORT_LEVELS, RUNTIME_MODEL_HINTS } from '../../types';
 import { rolesService } from '../../services/roles.service';
+import { settingsService, type OllamaModelInfo } from '../../services/settings.service';
 import { RoleWithPrompt, ROLE_CATEGORY_DISPLAY_NAMES } from '../../types/role.types';
 import { useSkills } from '../../hooks/useSkills';
 import { usePeople } from '../../hooks/usePeople';
@@ -53,6 +54,23 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({ member, onCl
   const [skillDisplayInfos, setSkillDisplayInfos] = useState<SkillDisplayInfo[]>([]);
   const [editedRuntime, setEditedRuntime] = useState<string>(member.runtimeType || 'claude-code');
   const [editedModelId, setEditedModelId] = useState<string>(member.modelId || '');
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
+
+  useEffect(() => {
+    if (!isEditable || !settingsService.getOllamaModels) return;
+    let cancelled = false;
+    settingsService
+      .getOllamaModels()
+      .then((res) => {
+        if (!cancelled && res.reachable) setOllamaModels(res.models);
+      })
+      .catch(() => {
+        // Local Ollama is optional; ignore when unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isEditable]);
   const [editedEffort, setEditedEffort] = useState<string>(member.reasoningEffort || '');
   const [editedExpertId, setEditedExpertId] = useState<string | undefined>(member.expertId);
   const [editedDedicatedTo, setEditedDedicatedTo] = useState<string>(member.dedicatedTo || '');
@@ -362,16 +380,24 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({ member, onCl
               AI Model
             </div>
             {isEditable ? (
-              <FormSelect
-                aria-label="AI Model"
-                value={editedModelId}
-                onChange={(e) => setEditedModelId(e.target.value)}
-              >
-                <option value="">Default</option>
-                {SUPPORTED_MODELS.map(m => (
-                  <option key={m.id} value={m.id}>{m.label}</option>
-                ))}
-              </FormSelect>
+              <>
+                <FormInput
+                  aria-label="AI Model"
+                  list="crewly-agent-models-detail"
+                  value={editedModelId}
+                  placeholder="Default (or e.g. ollama/qwen3.6:35b-mlx)"
+                  onChange={(e) => setEditedModelId(e.target.value.trim())}
+                />
+                <datalist id="crewly-agent-models-detail">
+                  {ollamaModels.map(m => (
+                    <option key={m.id} value={m.id}>{`${m.name} (Ollama)`}</option>
+                  ))}
+                  {SUPPORTED_MODELS.filter(m => !ollamaModels.some(o => o.id === m.id)).map(m => (
+                    <option key={m.id} value={m.id}>{m.label}</option>
+                  ))}
+                </datalist>
+                <p className="mt-1 text-xs text-text-secondary-dark">{RUNTIME_MODEL_HINTS['crewly-agent']}</p>
+              </>
             ) : (
               <div className="bg-background-dark/50 rounded-lg px-4 py-2">
                 <span className="text-sm text-text-primary-dark">

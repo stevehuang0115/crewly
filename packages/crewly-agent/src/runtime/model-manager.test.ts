@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mocked, type MockInstance } from 'vitest';
-import { ModelManager } from './model-manager.js';
+import { createOpenAI } from '@ai-sdk/openai';
+import { ModelManager, normalizeOllamaBaseUrl } from './model-manager.js';
 
 // Mock provider SDKs so we don't make real API calls. vitest's vi.mock is
 // hoisted to the top of the file, so it intercepts ModelManager's imports.
@@ -65,10 +66,27 @@ describe('ModelManager', () => {
       expect((model as any).modelId).toBe('gemini-2.0-flash');
     });
 
-    it('should create an Ollama model', async () => {
-      const model = await manager.getModel({ provider: 'ollama', modelId: 'llama3.3:70b' });
+    it('should create an Ollama model via the OpenAI-compatible .chat() factory', async () => {
+      process.env.OLLAMA_BASE_URL = 'http://10.0.0.167:11434';
+      const model = await manager.getModel({ provider: 'ollama', modelId: 'qwen3.6:35b-mlx' });
       expect(model).toBeDefined();
-      expect((model as any).modelId).toBe('llama3.3:70b');
+      expect((model as any).modelId).toBe('qwen3.6:35b-mlx');
+      expect((model as any).provider).toBe('openai.chat');
+      expect(createOpenAI).toHaveBeenCalledWith(
+        expect.objectContaining({
+          baseURL: 'http://10.0.0.167:11434/v1',
+          apiKey: 'ollama',
+        }),
+      );
+    });
+
+    it('should normalize Ollama base URLs cleanly', () => {
+      expect(normalizeOllamaBaseUrl(undefined)).toBe('http://localhost:11434/v1');
+      expect(normalizeOllamaBaseUrl('')).toBe('http://localhost:11434/v1');
+      expect(normalizeOllamaBaseUrl('http://localhost:11434')).toBe('http://localhost:11434/v1');
+      expect(normalizeOllamaBaseUrl('http://localhost:11434/')).toBe('http://localhost:11434/v1');
+      expect(normalizeOllamaBaseUrl('http://localhost:11434/api')).toBe('http://localhost:11434/v1');
+      expect(normalizeOllamaBaseUrl('http://10.0.0.167:11434/v1/')).toBe('http://10.0.0.167:11434/v1');
     });
 
     it('should create a DeepSeek model via the OpenAI-compatible API', async () => {

@@ -592,6 +592,8 @@ export const CREWLY_AGENT_DEFAULTS = {
     /** DeepSeek-R1: 2× default — reasoning chain-of-thought is slower per token. */
     'deepseek-reasoner': 600_000,
   }) as Readonly<Record<string, number>>,
+  /** Default timeout for local Ollama models (cold loads + thinking models need extra headroom). */
+  OLLAMA_TIMEOUT_MS: Number(process.env.CREWLY_AGENT_OLLAMA_TIMEOUT_MS) || 600_000,
   /** Soft warning threshold in milliseconds — logs a warning but does not kill the request.
    *  Override via CREWLY_AGENT_MESSAGE_SOFT_WARNING_MS env var. */
   MESSAGE_SOFT_WARNING_MS: Number(process.env.CREWLY_AGENT_MESSAGE_SOFT_WARNING_MS) || 240_000,
@@ -610,8 +612,8 @@ export const CREWLY_AGENT_DEFAULTS = {
   MAX_RETRIES: 3,
   /** Base delay in milliseconds for exponential backoff between retries */
   RETRY_BASE_DELAY_MS: 1_000,
-  /** Default Ollama API base URL for local LLM provider */
-  OLLAMA_BASE_URL: 'http://localhost:11434/api',
+  /** Default Ollama OpenAI-compatible API base URL for local LLM provider */
+  OLLAMA_BASE_URL: 'http://localhost:11434/v1',
   /** Default security policy */
   SECURITY_POLICY: {
     auditEnabled: true,

@@ -53,6 +53,11 @@ describe('parseSseBlock', () => {
 		expect(parseSseBlock(block)).toBe('Let me think...');
 	});
 
+	it('extracts Ollama reasoning field from a single delta chunk', () => {
+		const block = 'data: {"choices":[{"delta":{"reasoning":"Analyzing request..."}}]}';
+		expect(parseSseBlock(block)).toBe('Analyzing request...');
+	});
+
 	it('returns empty string when delta has only content (no reasoning)', () => {
 		const block = 'data: {"choices":[{"delta":{"content":"answer"}}]}';
 		expect(parseSseBlock(block)).toBe('');

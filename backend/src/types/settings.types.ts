@@ -155,6 +155,13 @@ export interface GeneralSettings {
    *   token spend; the event path still fires immediately on idle).
    */
   autonomyTickIntervalMinutes: number;
+
+  /**
+   * Base URL of the local or LAN Ollama server for `crewly-agent` `ollama/*`
+   * models (e.g. `http://localhost:11434` or `http://10.0.0.167:11434`).
+   * Optional; defaults to `OLLAMA_BASE_URL` env var or `http://localhost:11434`.
+   */
+  ollamaBaseUrl?: string;
 }
 
 /**
@@ -515,6 +522,21 @@ export function validateSettings(settings: CrewlySettings): SettingsValidationRe
 
   if (settings.general.usageAuditReminders !== undefined && typeof settings.general.usageAuditReminders !== 'boolean') {
     errors.push('usageAuditReminders must be a boolean');
+  }
+
+  if (settings.general.ollamaBaseUrl !== undefined && settings.general.ollamaBaseUrl !== '') {
+    if (typeof settings.general.ollamaBaseUrl !== 'string') {
+      errors.push('ollamaBaseUrl must be a string');
+    } else {
+      try {
+        const parsed = new URL(settings.general.ollamaBaseUrl.trim());
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          errors.push('ollamaBaseUrl must use http:// or https://');
+        }
+      } catch {
+        errors.push('ollamaBaseUrl must be a valid URL');
+      }
+    }
   }
   if (settings.general.teamRetro !== undefined && typeof settings.general.teamRetro !== 'boolean') {
     errors.push('teamRetro must be a boolean');
