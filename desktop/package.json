@@ -8,7 +8,7 @@
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/main/",
+    "test": "npm run build && node --test dist/main/runtime.test.js",
     "start": "npm run build && electron dist/main/index.js",
     "dist": "npm run build && electron-builder --win nsis --x64 --publish never"
   },

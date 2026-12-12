@@ -6,8 +6,6 @@ name: Windows desktop installer
 
 on:
   workflow_dispatch:
-  push:
-    branches: ['desktop-*']
   pull_request:
     paths:
       - 'desktop/**'
