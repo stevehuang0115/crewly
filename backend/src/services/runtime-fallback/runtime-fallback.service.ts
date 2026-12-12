@@ -470,7 +470,14 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	reportWorking(sessionName: string): void {
 		if (!this.state.settings.enabled || this.isExempt(sessionName)) return;
-		if (!Object.keys(this.state.exhausted).some((r) => baseRuntimeOf(r) === RUNTIME_TYPES.CLAUDE_CODE)) return;
+		if (
+			!Object.keys(this.state.exhausted).some((r) => {
+				const base = baseRuntimeOf(r);
+				return base === RUNTIME_TYPES.CLAUDE_CODE || base === RUNTIME_TYPES.ANTIGRAVITY_CLI;
+			})
+		) {
+			return;
+		}
 		if (this.switching.has(sessionName)) return;
 		const now = this.now();
 		if (now - (this.workingSeen.get(sessionName) ?? Number.NEGATIVE_INFINITY) < C.WORKING_EVIDENCE_THROTTLE_MS) return;
@@ -487,9 +494,10 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	private async onWorking(sessionName: string): Promise<void> {
 		const target = this.state.overrides[sessionName]?.runtime ?? (await this.deps.getAgent(sessionName).catch(() => null))?.primary;
-		if (!target || baseRuntimeOf(target) !== RUNTIME_TYPES.CLAUDE_CODE) return;
+		const base = target ? baseRuntimeOf(target) : null;
+		if (!target || (base !== RUNTIME_TYPES.CLAUDE_CODE && base !== RUNTIME_TYPES.ANTIGRAVITY_CLI)) return;
 		const entry = this.state.exhausted[target];
-		if (!entry) return;
+		if (!entry || entry.kind === 'login') return;
 		if (this.now() - Date.parse(entry.since) < C.WORKING_EVIDENCE_GRACE_MS) return;
 		this.logger.info('A session is working on a runtime marked out of usage — clearing the mark', { runtime: target, sessionName, since: entry.since });
 		await this.recover(target);
@@ -1119,10 +1127,13 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		entry.lastProbeAt = new Date(now).toISOString();
 		const until = entry.until ? Date.parse(entry.until) : null;
 		const resetPassed = until !== null && now >= until;
-		// Only a probe that answered normally proves the runtime works. A
-		// runtime without a probe (`unsupported`) may come back on its parsed
-		// reset time; a billing limit has none and never comes back on a clock.
-		const back = result === 'available' || (result === 'unsupported' && entry.kind !== 'billing' && resetPassed);
+		// A runtime without a probe (`unsupported`, e.g. antigravity-cli) cannot
+		// prove recovery actively: when it has a parsed reset time, wait until
+		// that time passes; when it has no reset time (e.g. 429 quota/RPM burst),
+		// recover once isRecoveryCheckDue's cooldown/backoff interval has elapsed
+		// so it never deadlocks forever. Billing limits still never recover on a clock.
+		const resetOrCooldownPassed = until !== null ? resetPassed : true;
+		const back = result === 'available' || (result === 'unsupported' && entry.kind !== 'billing' && resetOrCooldownPassed);
 		if (!back) {
 			// The reset time passed but it is still limited: probe on the interval from now on.
 			if (result === 'limited' && resetPassed) delete entry.until;

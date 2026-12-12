@@ -53,7 +53,7 @@ export interface TypingSlackApi {
 }
 
 /** What the agent is doing while the reply is owed. */
-export type TypingPhase = 'waking' | 'queued' | 'typing';
+export type TypingPhase = 'waking' | 'queued' | 'typing' | 'usage_limited';
 
 /**
  * Why a placeholder came down without its agent posting the answer:
@@ -175,6 +175,7 @@ const HOLDING_TEXT_PATTERNS = [
   SLACK_TYPING_CONSTANTS.WAKING_TEXT,
   SLACK_TYPING_CONSTANTS.WAKING_SLOW_TEXT,
   SLACK_TYPING_CONSTANTS.QUEUED_TEXT,
+  SLACK_TYPING_CONSTANTS.USAGE_LIMITED_TEXT,
   SLACK_TYPING_CONSTANTS.TIMEOUT_TEXT,
 ].map((text) => {
   // Slack returns the leading emoji as a shortcode (":gear:"), so only the
@@ -468,7 +469,9 @@ export class SlackTypingPlaceholderService {
         ? SLACK_TYPING_CONSTANTS.WAKING_TEXT
         : phase === 'queued'
           ? SLACK_TYPING_CONSTANTS.QUEUED_TEXT
-          : SLACK_TYPING_CONSTANTS.TYPING_TEXT;
+          : phase === 'usage_limited'
+            ? SLACK_TYPING_CONSTANTS.USAGE_LIMITED_TEXT
+            : SLACK_TYPING_CONSTANTS.TYPING_TEXT;
     return template.replace('{name}', readableAgentName(name));
   }
 
@@ -1146,6 +1149,8 @@ export class SlackTypingPlaceholderService {
     this.pruneExpired();
     this.expired.set(k, { placeholder, at: Date.now() });
     this.persist();
+    // Do not overwrite an honest usage-limit pause note with "still working on this".
+    if (placeholder.phase === 'usage_limited') return;
     try {
       await this.deps.slack.updateMessage(
         placeholder.slackChannelId,
