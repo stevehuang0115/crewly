@@ -16,11 +16,12 @@ import {
 import { RuntimeStartupBlockedError } from './runtime-startup-blocked.error.js';
 import { InProcessLogBuffer } from './crewly-agent/in-process-log-buffer.js';
 import { TokenUsageService } from '../monitoring/token-usage.service.js';
-import { reportRuntimeOutput } from '../runtime-fallback/effective-runtime.js';
+import { reportRuntimeOutput, reportRuntimeWorking } from '../runtime-fallback/effective-runtime.js';
 import { RUNTIME_TYPES } from '../../constants.js';
 
 jest.mock('../runtime-fallback/effective-runtime.js', () => ({
   reportRuntimeOutput: jest.fn(),
+  reportRuntimeWorking: jest.fn(),
 }));
 
 jest.mock('../runtime-terms/runtime-terms-consent.service.js', () => ({
@@ -687,6 +688,49 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
       }) + '\n',
     );
     expect((await p2).text).toBe('Done 2');
+    svc.shutdown();
+  });
+
+  it('calls onRecycled after an unexpected exit recycles the subprocess, and reportRuntimeWorking on SUCCESS', async () => {
+    const first = createFakeChild(5001);
+    const second = createFakeChild(5002);
+    let spawns = 0;
+    const spawnMock = jest.fn(() => (++spawns === 1 ? first.proc : second.proc));
+    const onRecycled = jest.fn();
+
+    const svc = makeService(spawnMock);
+    const initPromise = svc.initializeStream({
+      sessionName: 'agy-sam',
+      role: 'team-leader',
+      projectPath: '/project',
+      onRecycled,
+    });
+    await new Promise((r) => setImmediate(r));
+    first.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-rec-1' }) + '\n');
+    await initPromise;
+
+    // Simulate an unexpected code=3 crash during a turn; recycle spawns `second`
+    const failedTurn = svc.handleMessage('Check support messages');
+    first.emitExit(3, null);
+    await expect(failedTurn).rejects.toThrow(/code=3/);
+
+    await new Promise((r) => setImmediate(r));
+    second.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-rec-1' }) + '\n');
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(onRecycled).toHaveBeenCalledWith('agy-sam');
+    expect(svc.isReady()).toBe(true);
+
+    // Next turn succeeds and reports live working evidence for runtime fallback
+    const okTurn = svc.handleMessage('Retry check');
+    second.emitStdout(
+      JSON.stringify({
+        event: 'result',
+        result: { conversation_id: 'conv-rec-1', status: 'SUCCESS', response: 'All good.' },
+      }) + '\n',
+    );
+    expect((await okTurn).text).toBe('All good.');
+    expect(reportRuntimeWorking).toHaveBeenCalledWith('agy-sam');
     svc.shutdown();
   });
 });
