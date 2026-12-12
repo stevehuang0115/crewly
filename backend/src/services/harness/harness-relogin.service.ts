@@ -64,6 +64,7 @@ import { effectiveClaudeAccount } from '../runtime-fallback/effective-runtime.js
 import { LoggerService } from '../core/logger.service.js';
 import type { HarnessApiKeyService } from './harness-api-key.service.js';
 import { getHarnessCredentialsStore, type HarnessCredentialsStore } from './harness-credentials.store.js';
+import type { HarnessInstallService } from './harness-install.service.js';
 import { createHarnessLoginProbe } from './harness-login-probe.js';
 import { getBrokerLoginMethod, getHarnessDefinition } from './harness-registry.js';
 import { getHarnessService } from './harness.service.js';
@@ -77,10 +78,17 @@ import {
 	type LoginState,
 	type ReloginPending,
 } from './harness.types.js';
-import { LOGIN_BROKER_EVENTS, type LoginBrokerService } from './login-broker.service.js';
+import { LOGIN_BROKER_EVENTS, LoginBrokerError, type LoginBrokerService } from './login-broker.service.js';
 import { redactSecrets } from './login-rules.js';
-import { parseOwnerLoginRequest, type OwnerLoginRequest } from './owner-login-request.js';
+import {
+	parseOwnerInstallRequest,
+	parseOwnerLoginRequest,
+	type OwnerInstallRequest,
+	type OwnerLoginRequest,
+} from './owner-login-request.js';
 import { MemoryReloginStateStore, createDefaultReloginStateStore, type ReloginStateStore } from './relogin-state.store.js';
+
+export { parseOwnerInstallRequest, type OwnerInstallRequest };
 
 /** Where an expiry report came from. */
 export type ExpirySource = 'output' | 'screen' | 'status';
@@ -214,9 +222,14 @@ export interface ConfiguredAgent {
 /** The slice of the login broker the coordinator uses. */
 export type ReloginBroker = Pick<LoginBrokerService, 'start' | 'get' | 'input' | 'cancel' | 'on'>;
 
+/** The slice of the harness installer the coordinator uses. */
+export type ReloginInstaller = Pick<HarnessInstallService, 'startInstall' | 'waitForJob'>;
+
 /** Injectable dependencies. */
 export interface HarnessReloginDeps {
 	broker: ReloginBroker;
+	/** Safe harness installer for Slack DM `install <harness>` commands */
+	installer?: ReloginInstaller | null;
 	credentials: Pick<HarnessCredentialsStore, 'read' | 'getClaudeCredentialKind'>;
 	apiKeys: Pick<HarnessApiKeyService, 'submit'>;
 	/** The harness's login state from its own status command (cheap; a stored Claude credential reads as logged in) */
@@ -703,8 +716,7 @@ export function formatNoBrokerLoginDm(harnessId: HarnessId): string {
 	return `${name} has no sign-in link Crewly can use. ${WHICH_HARNESS_HINT}`;
 }
 
-/**
- * DM after the login failed (sent once per failure).
+/** DM after the login failed (sent once per failure).
  *
  * @param harnessId - Harness
  * @param reason - Broker message (redacted here)
@@ -714,6 +726,84 @@ export function formatFailureDm(harnessId: HarnessId, reason: string | null): st
 	const detail = safeForDm(reason ?? '', HARNESS_CONSTANTS.RELOGIN.DM_MESSAGE_MAX_CHARS);
 	const clause = detail ? `: ${detail.replace(/[.!?。！？]+$/u, '')}.` : '.';
 	return `Signing in to ${displayName(harnessId)} didn't finish${clause} ${RETRY_HINT}`;
+}
+
+/**
+ * DM when `relogin <harness>` fails because the harness CLI is not installed.
+ *
+ * @param harnessId - Harness
+ * @param machine - This machine's name
+ * @returns Slack mrkdwn text
+ */
+export function formatNotInstalledDm(harnessId: HarnessId, machine?: string): string {
+	const name = displayName(harnessId);
+	const word = harnessCommandWord(harnessId);
+	const where = machine ? ` on ${machine}` : '';
+	return `${name} is not installed${where}. Reply \`install ${word}\` here and I'll install it and continue signing you in.`;
+}
+
+/**
+ * DM when a Slack-triggered harness install starts (or is already running).
+ *
+ * @param harnessId - Harness
+ * @param machine - This machine's name
+ * @param alreadyRunning - True when an install job for this harness is already in progress
+ * @returns Slack mrkdwn text
+ */
+export function formatInstallStartedDm(harnessId: HarnessId, machine?: string, alreadyRunning: boolean = false): string {
+	const name = displayName(harnessId);
+	const where = machine ? ` on ${machine}` : '';
+	return alreadyRunning
+		? `${name} is already installing${where}… I'll reply here when it finishes.`
+		: `Installing ${name}${where}… I'll reply here when it finishes.`;
+}
+
+/**
+ * DM when a Slack-triggered harness install succeeds.
+ *
+ * @param harnessId - Harness
+ * @param options - Machine name and whether login is continuing automatically
+ * @returns Slack mrkdwn text
+ */
+export function formatInstallSucceededDm(
+	harnessId: HarnessId,
+	options: { machine?: string; continuingLogin?: boolean } = {},
+): string {
+	const name = displayName(harnessId);
+	const word = harnessCommandWord(harnessId);
+	const where = options.machine ? ` on ${options.machine}` : '';
+	if (options.continuingLogin) {
+		return `Done: ${name} is installed${where}. Starting sign-in now…`;
+	}
+	return hasBrokerLogin(harnessId)
+		? `Done: ${name} is installed${where}. Reply \`relogin ${word}\` to sign in.`
+		: `Done: ${name} is installed${where}.`;
+}
+
+/**
+ * DM when a Slack-triggered harness install fails.
+ *
+ * @param harnessId - Harness
+ * @param reason - Error or log tail (redacted here)
+ * @param machine - This machine's name
+ * @returns Slack mrkdwn text
+ */
+export function formatInstallFailedDm(harnessId: HarnessId, reason: string | null, machine?: string): string {
+	const name = displayName(harnessId);
+	const word = harnessCommandWord(harnessId);
+	const where = machine ? ` on ${machine}` : '';
+	const detail = safeForDm(reason ?? '', HARNESS_CONSTANTS.RELOGIN.DM_MESSAGE_MAX_CHARS);
+	const clause = detail ? `: ${detail.replace(/[.!?。！？]+$/u, '')}.` : '.';
+	return `Installing ${name}${where} failed${clause} Reply \`install ${word}\` to try again.`;
+}
+
+/** A login waiting for the owner to install the missing harness CLI. */
+interface PendingInstallLogin {
+	harnessId: HarnessId;
+	account: string | null;
+	switchAccount: boolean;
+	replyTarget: ReloginReplyTarget | null;
+	recordedAt: number;
 }
 
 /**
@@ -731,6 +821,7 @@ export function formatReminderDm(harnessId: HarnessId, waiting: readonly string[
 /** Coordinates re-login flows, one per harness. */
 export class HarnessReloginService {
 	private readonly broker: ReloginBroker;
+	private readonly installer: ReloginInstaller | null;
 	private readonly credentials: HarnessReloginDeps['credentials'];
 	private readonly apiKeys: HarnessReloginDeps['apiKeys'];
 	private readonly checkLoginState: HarnessReloginDeps['checkLoginState'];
@@ -755,6 +846,10 @@ export class HarnessReloginService {
 	private readonly logger: HarnessLogger;
 	/** Flows by {@link flowKey} (harness, or harness@account) */
 	private readonly flows = new Map<string, ReloginFlow>();
+	/** Harnesses currently being installed via Slack DM `install <harness>` */
+	private readonly activeInstalls = new Set<HarnessId>();
+	/** Pending login requests blocked on `not_installed`, keyed by harnessId */
+	private readonly pendingInstallLogins = new Map<HarnessId, PendingInstallLogin>();
 	/** Harnesses whose expiry is being confirmed → sessions reported meanwhile */
 	private readonly confirming = new Map<HarnessId, Set<string>>();
 	/** Harnesses whose re-reminder is being prepared */
@@ -780,6 +875,7 @@ export class HarnessReloginService {
 	 */
 	constructor(deps: HarnessReloginDeps) {
 		this.broker = deps.broker;
+		this.installer = deps.installer ?? null;
 		this.credentials = deps.credentials;
 		this.apiKeys = deps.apiKeys;
 		this.checkLoginState = deps.checkLoginState;
@@ -958,6 +1054,12 @@ export class HarnessReloginService {
 				this.startOwnerLogin(harnessId, { replyTarget: target, requestedBy: 'owner_dm', ...(account ? { account } : {}) });
 				return true;
 			}
+		}
+
+		const installRequest = parseOwnerInstallRequest(text);
+		if (installRequest) {
+			void this.handleOwnerInstallRequest(installRequest.harnessId, target);
+			return true;
 		}
 
 		const request = parseOwnerLoginRequest(text, { knownClaudeAccounts: this.knownClaudeAccounts() });
@@ -1194,6 +1296,97 @@ export class HarnessReloginService {
 	signedOutHarnessOf(sessionName: string): HarnessId | null {
 		const harnessId = this.harnessOfSession(sessionName);
 		return harnessId && this.isSignedOut(harnessId) ? harnessId : null;
+	}
+
+	/**
+	 * Run a harness install requested by the owner in Slack DM (`install agy`,
+	 * `install claude`, `install codex`…). Uses {@link HarnessInstallService}
+	 * safely (concurrent requests for the same harness coalesce) and, if a
+	 * `relogin <harness>` failed with `not_installed` in the same thread,
+	 * automatically continues into the login flow on success.
+	 *
+	 * @param harnessId - Harness to install
+	 * @param target - Conversation to report progress and outcome in
+	 */
+	private async handleOwnerInstallRequest(harnessId: HarnessId, target: ReloginReplyTarget | null): Promise<void> {
+		if (!this.installer) {
+			await this.notify(`Installing ${displayName(harnessId)} is not available from Slack right now.`, target, harnessId);
+			return;
+		}
+		if (this.activeInstalls.has(harnessId)) {
+			await this.notify(formatInstallStartedDm(harnessId, this.machineName(), true), target, harnessId);
+			return;
+		}
+		this.activeInstalls.add(harnessId);
+		this.logger.info('Owner-requested harness install started', { harnessId, answersInThread: Boolean(target) });
+		try {
+			const job = this.installer.startInstall(harnessId);
+			await this.notify(formatInstallStartedDm(harnessId, this.machineName(), false), target, harnessId);
+			const finished = await this.installer.waitForJob(job.jobId);
+			if (finished.state === 'succeeded') {
+				const pending = this.consumePendingInstallLogin(harnessId, target);
+				const continuingLogin = Boolean(pending && hasBrokerLogin(harnessId));
+				await this.notify(
+					formatInstallSucceededDm(harnessId, { machine: this.machineName(), continuingLogin }),
+					target,
+					harnessId,
+				);
+				if (continuingLogin && pending) {
+					this.startOwnerLogin(harnessId, {
+						switchAccount: pending.switchAccount,
+						replyTarget: target ?? pending.replyTarget,
+						requestedBy: 'owner_dm',
+						...(pending.account ? { account: pending.account } : {}),
+					});
+				}
+				return;
+			}
+			const tail = this.extractInstallFailureTail(finished.log);
+			this.logger.warn('Owner-requested harness install failed', { harnessId, jobId: job.jobId });
+			await this.notify(formatInstallFailedDm(harnessId, tail, this.machineName()), target, harnessId);
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			this.logger.warn('Owner-requested harness install errored', { harnessId, error: reason });
+			await this.notify(formatInstallFailedDm(harnessId, reason, this.machineName()), target, harnessId);
+		} finally {
+			this.activeInstalls.delete(harnessId);
+		}
+	}
+
+	/**
+	 * Consume a pending login that was blocked on `not_installed` when the
+	 * owner replies `install <harness>` in the same thread (or DM).
+	 *
+	 * @param harnessId - Harness just installed
+	 * @param target - Conversation where `install` was sent
+	 * @returns The pending login to continue, or null
+	 */
+	private consumePendingInstallLogin(harnessId: HarnessId, target: ReloginReplyTarget | null): PendingInstallLogin | null {
+		const pending = this.pendingInstallLogins.get(harnessId);
+		if (!pending) return null;
+		const sameConversation =
+			!pending.replyTarget ||
+			!target ||
+			(pending.replyTarget.channelId === target.channelId &&
+				(pending.replyTarget.threadTs ?? '') === (target.threadTs ?? ''));
+		if (!sameConversation) return null;
+		this.pendingInstallLogins.delete(harnessId);
+		return pending;
+	}
+
+	/**
+	 * Last meaningful non-empty line(s) from an install job log for failure DMs.
+	 *
+	 * @param log - Raw install log
+	 * @returns Concise error detail, or null
+	 */
+	private extractInstallFailureTail(log: string): string | null {
+		const lines = log
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.filter((line) => line.length > 0 && line.toLowerCase() !== 'install failed.');
+		if (lines.length === 0) return null;
+		return lines.slice(-2).join(' — ');
 	}
 
 	/**
@@ -1609,6 +1802,22 @@ export class HarnessReloginService {
 			session = flow.account ? this.broker.start(flow.harnessId, method.id, { account: flow.account }) : this.broker.start(flow.harnessId, method.id);
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
+			const isNotInstalled =
+				(error instanceof LoginBrokerError && error.code === 'not_installed') ||
+				(typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'not_installed');
+			if (isNotInstalled) {
+				this.logger.warn('Re-login: harness is not installed', { harnessId: flow.harnessId, error: reason });
+				flow.phase = 'signed_out';
+				this.pendingInstallLogins.set(flow.harnessId, {
+					harnessId: flow.harnessId,
+					account: flow.account,
+					switchAccount: flow.switchAccount,
+					replyTarget: flow.replyTarget,
+					recordedAt: this.now(),
+				});
+				void this.dm(flow, formatNotInstalledDm(flow.harnessId, this.machineName()));
+				return;
+			}
 			this.logger.warn('Re-login: could not start the login', { harnessId: flow.harnessId, error: reason });
 			flow.phase = 'signed_out';
 			void this.dm(flow, formatFailureDm(flow.harnessId, `Crewly could not start the sign-in (${reason})`));
@@ -2094,6 +2303,7 @@ export function getHarnessReloginService(): HarnessReloginService {
 		const harness = getHarnessService();
 		const service = new HarnessReloginService({
 			broker: harness.broker,
+			installer: harness.install,
 			credentials: getHarnessCredentialsStore(),
 			apiKeys: harness.apiKeys,
 			checkLoginState: async (harnessId) => {
