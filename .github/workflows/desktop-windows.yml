@@ -78,13 +78,26 @@ jobs:
           "installer exit code: $($p.ExitCode)"
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\crewly\Crewly.exe'
           if (-not (Test-Path -LiteralPath $exe)) { 'Crewly.exe was not installed'; exit 1 }
-          if (-not (Get-Process Crewly -ErrorAction SilentlyContinue)) { Start-Process -FilePath $exe }
+          # Start it ourselves so it takes a picture of the first screen (a silent install does not launch the app).
+          Get-Process Crewly -ErrorAction SilentlyContinue | Stop-Process -Force
+          $env:CREWLY_DESKTOP_SCREENSHOT = "$env:RUNNER_TEMP\first-screen.png"
+          Start-Process -FilePath $exe
           $ok = $false
           for ($i = 0; $i -lt 120; $i++) {
             Start-Sleep -Seconds 5
             try { $r = Invoke-WebRequest -Uri http://127.0.0.1:8787/api/health -UseBasicParsing -TimeoutSec 4; "healthy after $(($i + 1) * 5)s: $($r.Content.Substring(0, [Math]::Min(200, $r.Content.Length)))"; $ok = $true; break } catch { }
           }
           if (-not $ok) { 'Crewly did not become healthy'; exit 1 }
+          for ($i = 0; $i -lt 12; $i++) { if (Test-Path -LiteralPath $env:CREWLY_DESKTOP_SCREENSHOT) { break }; Start-Sleep -Seconds 5 }
+          if (-not (Test-Path -LiteralPath $env:CREWLY_DESKTOP_SCREENSHOT)) { 'the app did not show the dashboard'; exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: first-screen
+          path: ${{ runner.temp }}/first-screen.png
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: The runtime is in place and self-contained
         shell: pwsh

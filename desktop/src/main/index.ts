@@ -99,11 +99,30 @@ async function startup(): Promise<void> {
 			setState({ step, firstRun });
 		});
 		await window.loadURL(RUNTIME.URL);
+		void screenshotForTests();
 	} catch (error) {
 		log(`failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
 		setState({ step: state.step, firstRun, error: failureDetails(error) });
 	} finally {
 		starting = false;
+	}
+}
+
+/**
+ * For the installer's automated test only: when CREWLY_DESKTOP_SCREENSHOT
+ * names a file, save a picture of the dashboard there a few seconds after it
+ * loads, so the test can show what a new user sees.
+ */
+async function screenshotForTests(): Promise<void> {
+	const file = process.env.CREWLY_DESKTOP_SCREENSHOT;
+	if (!file || !window) return;
+	try {
+		await new Promise((resolve) => setTimeout(resolve, 12_000));
+		const image = await window.webContents.capturePage();
+		fs.writeFileSync(file, image.toPNG());
+		log(`screenshot saved (${window.webContents.getURL()}, title "${window.webContents.getTitle()}")`);
+	} catch (error) {
+		log(`screenshot failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
 
