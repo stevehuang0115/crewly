@@ -16,23 +16,28 @@
  * @module services/harness/relogin-reply.relay
  */
 
+import * as os from 'os';
 import { randomUUID } from 'crypto';
 import { RELOGIN_RELAY_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../core/logger.service.js';
-import { type HarnessId } from './harness.types.js';
+import { isHarnessId, type HarnessId } from './harness.types.js';
+import type { MachineChoice } from './machine-routing.utils.js';
 import { createOwnerPointerReader, parseOwnerPointer, pointerOf, type OwnerMessagePointer, type OwnerMessagePointerReader } from '../slack/slack-owner-pointer.js';
 import type { HarnessReloginService, ReloginReplyTarget } from './harness-relogin.service.js';
 
 /** What travels on the relay. */
 export type ReloginWireMessage =
-	| { v: number; kind: 'ask'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string }
+	| { v: number; kind: 'ask'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string; targetInstanceId?: string; harnessId?: HarnessId }
+	| { v: number; kind: 'install'; id: string; harnessId: HarnessId; pointer: OwnerMessagePointer; fromInstanceId: string; targetInstanceId?: string }
 	| { v: number; kind: 'ack'; id: string; fromInstanceId: string }
-	| { v: number; kind: 'code'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string };
+	| { v: number; kind: 'code'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string; targetInstanceId?: string };
 
 /** What the relogin service forwards through. */
 export interface ReloginSiblingRelay {
 	/** Whether the account is known to have another machine (cheap, synchronous) */
 	hasSiblings(): boolean;
+	/** List this machine and all other known online machines of this account. */
+	listMachines?(): Promise<MachineChoice[]>;
 	/**
 	 * Ask the other machines to sign in.
 	 *
@@ -42,22 +47,45 @@ export interface ReloginSiblingRelay {
 	 */
 	ask(harnessId: HarnessId | null, target: ReloginReplyTarget | null): Promise<boolean>;
 	/**
+	 * Send a directed sign-in request to ONE specific sibling machine.
+	 *
+	 * @param targetInstanceId - Target machine's device/instance id
+	 * @param harnessId - Harness to sign in, or null for bare `login`
+	 * @param target - Conversation the owner wrote in
+	 * @returns True when that machine confirmed taking it
+	 */
+	askOn?(targetInstanceId: string, harnessId: HarnessId | null, target: ReloginReplyTarget | null): Promise<boolean>;
+	/**
+	 * Send a directed harness install request to ONE specific sibling machine.
+	 *
+	 * @param targetInstanceId - Target machine's device/instance id
+	 * @param harnessId - Harness to install
+	 * @param target - Conversation the owner wrote in
+	 * @returns True when that machine confirmed taking it
+	 */
+	installOn?(targetInstanceId: string, harnessId: HarnessId, target: ReloginReplyTarget | null): Promise<boolean>;
+	/**
 	 * Pass a login code to the other machines; the one signing in from that
 	 * thread types it in.
 	 *
 	 * @param text - What the owner wrote (never logged)
 	 * @param target - The thread it was written in
+	 * @param targetInstanceId - Optional specific machine to route the code to
 	 * @returns How many machines it was sent to
 	 */
-	passCode(text: string, target: ReloginReplyTarget): Promise<number>;
+	passCode(text: string, target: ReloginReplyTarget, targetInstanceId?: string): Promise<number>;
 }
 
 /** What the relay needs from the rest of the backend (injectable). */
 export interface ReloginRelayDeps {
 	/** This machine's instance id */
 	selfId: () => Promise<string>;
+	/** Human-readable hostname of this machine (default `os.hostname()`) */
+	selfName?: () => string;
 	/** The account's machines: instance id → relay queue id */
 	accountInstances: () => Promise<Map<string, string>>;
+	/** Known devices with names and online status (for machine picker & hostname matching) */
+	listDevices?: () => Array<{ deviceId: string; deviceName?: string; status?: string; isLocal?: boolean }>;
 	/** Whether the account is known to have another machine */
 	hasOtherMachines: () => boolean;
 	/** Put a message on another machine's relay queue */
@@ -88,9 +116,20 @@ export function parseReloginWire(payload: unknown): ReloginWireMessage | null {
 	const fromInstanceId = p['fromInstanceId'];
 	if (typeof id !== 'string' || !id || typeof fromInstanceId !== 'string' || !fromInstanceId) return null;
 	if (p['kind'] === 'ack') return { v, kind: 'ack', id, fromInstanceId };
+	const targetInstanceId = typeof p['targetInstanceId'] === 'string' && p['targetInstanceId'] ? p['targetInstanceId'] : undefined;
+	if (p['kind'] === 'install') {
+		const pointer = parseOwnerPointer(p['pointer']);
+		if (!pointer || !isHarnessId(p['harnessId'])) return null;
+		return { v, kind: 'install', id, harnessId: p['harnessId'], pointer, fromInstanceId, ...(targetInstanceId ? { targetInstanceId } : {}) };
+	}
 	if (p['kind'] !== 'ask' && p['kind'] !== 'code') return null;
 	const pointer = parseOwnerPointer(p['pointer']);
-	return pointer ? { v, kind: p['kind'], id, pointer, fromInstanceId } : null;
+	if (!pointer) return null;
+	if (p['kind'] === 'ask') {
+		const harnessId = isHarnessId(p['harnessId']) ? p['harnessId'] : undefined;
+		return { v, kind: 'ask', id, pointer, fromInstanceId, ...(targetInstanceId ? { targetInstanceId } : {}), ...(harnessId ? { harnessId } : {}) };
+	}
+	return { v, kind: 'code', id, pointer, fromInstanceId, ...(targetInstanceId ? { targetInstanceId } : {}) };
 }
 
 /** A relay plus the hook its listener feeds confirmations into. */
@@ -131,32 +170,136 @@ export function createReloginSiblingRelay(deps: ReloginRelayDeps): ReloginRelayH
 		);
 		return results.filter(Boolean).length;
 	};
+	const sendDirect = async (targetInstanceId: string, build: (selfId: string) => ReloginWireMessage): Promise<boolean> => {
+		const selfId = await deps.selfId();
+		if (targetInstanceId === selfId) return false;
+		const instances = await deps.accountInstances();
+		const queueId = instances.get(targetInstanceId);
+		if (!queueId) {
+			deps.logger?.warn('Target machine has no active relay queue', { targetInstanceId });
+			return false;
+		}
+		try {
+			await deps.send(queueId, build(selfId));
+			return true;
+		} catch (error) {
+			deps.logger?.warn('Could not pass the message to target machine', {
+				targetInstanceId,
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return false;
+		}
+	};
+
+	const awaitAck = async (id: string, dispatch: () => Promise<boolean>): Promise<boolean> => {
+		const answered = new Promise<boolean>((resolve) => waiting.set(id, resolve));
+		const sent = await dispatch();
+		if (!sent) {
+			waiting.delete(id);
+			return false;
+		}
+		const timer = setTimeout(() => waiting.get(id)?.(false), deps.ackWaitMs ?? RELOGIN_RELAY_CONSTANTS.ACK_WAIT_MS);
+		timer.unref?.();
+		try {
+			return await answered;
+		} finally {
+			clearTimeout(timer);
+			waiting.delete(id);
+		}
+	};
+
 	const relay: ReloginSiblingRelay = {
 		hasSiblings: () => deps.hasOtherMachines(),
-		passCode: async (_text, target) => {
+		listMachines: async () => {
+			const selfId = await deps.selfId();
+			const selfName = deps.selfName ? deps.selfName() : os.hostname();
+			const instances = await deps.accountInstances();
+			const devices = deps.listDevices ? deps.listDevices() : [];
+			const byId = new Map<string, MachineChoice>();
+			byId.set(selfId, { instanceId: selfId, name: selfName, isLocal: true, online: true });
+			for (const d of devices) {
+				if (!d.deviceId || !d.deviceName) continue;
+				const isLocal = d.isLocal === true || d.deviceId === selfId;
+				const online = isLocal || d.status === 'online' || instances.has(d.deviceId);
+				if (!online) continue;
+				byId.set(d.deviceId, {
+					instanceId: d.deviceId,
+					name: d.deviceName,
+					isLocal,
+					online: true,
+				});
+			}
+			for (const instanceId of instances.keys()) {
+				if (!byId.has(instanceId)) {
+					byId.set(instanceId, { instanceId, name: instanceId, isLocal: instanceId === selfId, online: true });
+				}
+			}
+			return [...byId.values()].sort((a, b) => (a.isLocal === b.isLocal ? a.name.localeCompare(b.name) : a.isLocal ? -1 : 1));
+		},
+		passCode: async (_text, target, targetInstanceId) => {
 			// The text stays here: the other machine reads it from Slack.
 			const pointer = pointerOf(target);
 			if (!pointer) return 0;
+			if (targetInstanceId) {
+				const ok = await sendDirect(targetInstanceId, (selfId) => ({
+					v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION,
+					kind: 'code',
+					id: randomUUID(),
+					pointer,
+					fromInstanceId: selfId,
+					targetInstanceId,
+				}));
+				return ok ? 1 : 0;
+			}
 			return broadcast((selfId) => ({ v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION, kind: 'code', id: randomUUID(), pointer, fromInstanceId: selfId }));
 		},
-		ask: async (_harnessId, target) => {
+		ask: async (harnessId, target) => {
 			const pointer = pointerOf(target);
 			if (!pointer) return false;
 			const id = randomUUID();
-			const answered = new Promise<boolean>((resolve) => waiting.set(id, resolve));
-			const sent = await broadcast((selfId) => ({ v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION, kind: 'ask', id, pointer, fromInstanceId: selfId }));
-			if (sent === 0) {
-				waiting.delete(id);
-				return false;
-			}
-			const timer = setTimeout(() => waiting.get(id)?.(false), deps.ackWaitMs ?? RELOGIN_RELAY_CONSTANTS.ACK_WAIT_MS);
-			timer.unref?.();
-			try {
-				return await answered;
-			} finally {
-				clearTimeout(timer);
-				waiting.delete(id);
-			}
+			return awaitAck(id, async () => {
+				const sent = await broadcast((selfId) => ({
+					v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION,
+					kind: 'ask',
+					id,
+					pointer,
+					fromInstanceId: selfId,
+					...(harnessId ? { harnessId } : {}),
+				}));
+				return sent > 0;
+			});
+		},
+		askOn: async (targetInstanceId, harnessId, target) => {
+			const pointer = pointerOf(target);
+			if (!pointer) return false;
+			const id = randomUUID();
+			return awaitAck(id, () =>
+				sendDirect(targetInstanceId, (selfId) => ({
+					v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION,
+					kind: 'ask',
+					id,
+					pointer,
+					fromInstanceId: selfId,
+					targetInstanceId,
+					...(harnessId ? { harnessId } : {}),
+				})),
+			);
+		},
+		installOn: async (targetInstanceId, harnessId, target) => {
+			const pointer = pointerOf(target);
+			if (!pointer) return false;
+			const id = randomUUID();
+			return awaitAck(id, () =>
+				sendDirect(targetInstanceId, (selfId) => ({
+					v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION,
+					kind: 'install',
+					id,
+					harnessId,
+					pointer,
+					fromInstanceId: selfId,
+					targetInstanceId,
+				})),
+			);
 		},
 	};
 	return { relay, acked: (id) => waiting.get(id)?.(true) };
@@ -177,7 +320,10 @@ export function createReloginSiblingRelay(deps: ReloginRelayDeps): ReloginRelayH
  */
 export async function receiveReloginWire(
 	payload: unknown,
-	relogin: Pick<HarnessReloginService, 'handleSiblingLogin' | 'handleSiblingCode' | 'hasOpenSignIn' | 'noteUncheckedReply'>,
+	relogin: Pick<HarnessReloginService, 'handleSiblingLogin' | 'handleSiblingCode' | 'hasOpenSignIn' | 'noteUncheckedReply'> & {
+		handleSiblingInstall?: (harnessId: HarnessId, target: ReloginReplyTarget) => boolean;
+		handleDirectedSiblingLogin?: (text: string, target: ReloginReplyTarget, harnessId?: HarnessId) => boolean;
+	},
 	handle: Pick<ReloginRelayHandle, 'acked'>,
 	deps: ReloginRelayDeps,
 	reader: Pick<OwnerMessagePointerReader, 'read' | 'shouldNote'>,
@@ -195,8 +341,18 @@ export async function receiveReloginWire(
 		handle.acked(message.id);
 		return 'ack';
 	}
-	// Nothing waits here: no reason to read Slack at all.
-	if (!relogin.hasOpenSignIn()) return message.kind === 'code' ? 'code_not_mine' : 'nothing_signed_out';
+	if (message.targetInstanceId && message.targetInstanceId !== selfId) {
+		return 'ignored';
+	}
+	const isDirected = message.targetInstanceId === selfId;
+	// Undirected broadcast requests only matter when this machine already has an open sign-in.
+	// Directed requests (`targetInstanceId === selfId`) and installs explicitly target this machine.
+	if (!isDirected && message.kind !== 'install' && !relogin.hasOpenSignIn()) {
+		return message.kind === 'code' ? 'code_not_mine' : 'nothing_signed_out';
+	}
+	if (message.kind === 'code' && !relogin.hasOpenSignIn()) {
+		return 'code_not_mine';
+	}
 	const found = await reader.read(message.pointer);
 	if (found.status !== 'ok') {
 		if (found.status === 'unreadable' && reader.shouldNote()) relogin.noteUncheckedReply();
@@ -204,7 +360,13 @@ export async function receiveReloginWire(
 	}
 	if (!found.target) return 'refused';
 	if (message.kind === 'code') return relogin.handleSiblingCode(found.text, found.target) ? 'code_typed' : 'code_not_mine';
-	if (!relogin.handleSiblingLogin(found.text, found.target)) return 'nothing_signed_out';
+	if (message.kind === 'install') {
+		if (!relogin.handleSiblingInstall?.(message.harnessId, found.target)) return 'nothing_signed_out';
+	} else if (isDirected && relogin.handleDirectedSiblingLogin) {
+		if (!relogin.handleDirectedSiblingLogin(found.text, found.target, message.harnessId)) return 'nothing_signed_out';
+	} else {
+		if (!relogin.handleSiblingLogin(found.text, found.target)) return 'nothing_signed_out';
+	}
 	try {
 		await deps.send(senderQueue, { v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION, kind: 'ack', id: message.id, fromInstanceId: selfId });
 	} catch (error) {
@@ -234,7 +396,9 @@ export async function startReloginReplyRelay(relogin: HarnessReloginService): Pr
 		const sync = CloudSyncService.getInstance();
 		const deps: ReloginRelayDeps = {
 			selfId: async () => (await DeviceIdentityService.getInstance().getOrCreateIdentity()).deviceId,
+			selfName: () => os.hostname(),
 			accountInstances,
+			listDevices: () => sync.getDevices(),
 			hasOtherMachines: () => sync.isStarted() && sync.getDevices().some((d) => d.isLocal !== true),
 			send: (queueId, message) => sync.sendToPeerQueueId(queueId, RELOGIN_RELAY_CONSTANTS.RELAY_MESSAGE_TYPE, message),
 			logger,

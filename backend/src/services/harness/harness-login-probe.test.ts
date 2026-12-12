@@ -97,9 +97,13 @@ describe('createHarnessLoginProbe (fake CLIs, temp homes)', () => {
 		expect(await probe()('codex-cli')).toBe('logged_in');
 	});
 
-	it('Antigravity: `agy login --status` exit code decides', async () => {
+	it('Antigravity: `agy login --status` exit code decides and retries with OAuth settings override', async () => {
 		fakeCli('agy', '[ "$1 $2" = "login --status" ] || exit 9; echo "Error: not signed in"; exit 1');
 		expect(await probe()('antigravity-cli')).toBe('logged_out');
+		// Bare `login --status` fails when settings.json pins modelProvider: "gemini" without GEMINI_API_KEY,
+		// but `--settings {"modelProvider":""} login --status` succeeds with Google OAuth.
+		fakeCli('agy', 'if [ "$1" = "--settings" ]; then echo "Signed in as user@example.com (Google OAuth)"; exit 0; fi; echo "Error: modelProvider is set to gemini" >&2; exit 1');
+		expect(await probe()('antigravity-cli')).toBe('logged_in');
 		fakeCli('agy', '[ "$1 $2" = "login --status" ] || exit 9; echo "Signed in as user@example.com"; exit 0');
 		expect(await probe()('antigravity-cli')).toBe('logged_in');
 		fs.rmSync(path.join(bin, 'agy'));

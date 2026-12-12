@@ -19,7 +19,7 @@
  * @module services/slack/slack-relogin-dm.service
  */
 
-import type { SlackIncomingMessage, SlackNotification, SlackOutgoingMessage } from '../../types/slack.types.js';
+import type { SlackBlock, SlackIncomingMessage, SlackInteractionEvent, SlackNotification, SlackOutgoingMessage } from '../../types/slack.types.js';
 import type { SlackConfig } from '../../types/slack.types.js';
 import { isSlackOwner } from './slack-owner-check.js';
 import type {
@@ -29,8 +29,9 @@ import type {
 	ReloginOwnerNotifier,
 	ReloginReplyTarget,
 } from '../harness/harness-relogin.service.js';
+import { parseMachinePickerInteraction } from '../harness/machine-routing.utils.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
-import { ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
+import { ORCHESTRATOR_SESSION_NAME, OWNER_POINTER_CONSTANTS, SLACK_THREAD_CONTEXT_CONSTANTS } from '../../constants.js';
 
 /** Prefix of Slack direct-message channel ids. */
 const DM_CHANNEL_PREFIX = 'D';
@@ -44,6 +45,8 @@ export interface ReloginDmSlackApi {
 	isAgentOwnedConversation: ((channelId: string) => boolean) | null;
 	openDirectMessage(userId: string, botToken?: string): Promise<string>;
 	sendMessage(message: SlackOutgoingMessage): Promise<string>;
+	updateMessage?(channelId: string, messageTs: string, text: string, blocks?: SlackBlock[]): Promise<void>;
+	getBotToken?(): string | null;
 	sendNotification(notification: SlackNotification): Promise<unknown>;
 }
 
@@ -260,6 +263,157 @@ export class SlackReloginDmService implements ReloginOwnerNotifier {
 	isOwnerDmReply(message: SlackIncomingMessage): boolean {
 		return this.ownerDmScope(message) !== null;
 	}
+
+	/**
+	 * Post an interactive Block Kit message (e.g. machine picker buttons/dropdown)
+	 * into the target conversation or owner DM.
+	 */
+	async sendBlocksToOwner(
+		text: string,
+		blocks: SlackBlock[],
+		target?: ReloginReplyTarget | null,
+	): Promise<{ channelId: string; messageTs: string } | null> {
+		const slack = this.getSlack();
+		if (!slack.isConnected()) return null;
+		const escaped = escapeSlackText(text);
+		if (target) {
+			const botToken = target.agentSession ? this.getAgentBotToken(target.agentSession) : null;
+			if (!target.agentSession || botToken) {
+				try {
+					const ts = await slack.sendMessage({
+						channelId: target.channelId,
+						text: escaped,
+						blocks,
+						...(target.threadTs ? { threadTs: target.threadTs } : {}),
+						...(botToken ? { botToken } : {}),
+						unfurlLinks: false,
+						unfurlMedia: false,
+						skipChatV2Mirror: true,
+					});
+					if (typeof ts === 'string' && ts) {
+						return { channelId: target.channelId, messageTs: ts };
+					}
+				} catch (error) {
+					this.logger.warn('Could not post Block Kit picker to target', {
+						channelId: target.channelId,
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+		}
+		const ownerId = slack.getOwnerUserId?.() ?? null;
+		if (!ownerId) return null;
+		try {
+			const channelId = await slack.openDirectMessage(ownerId);
+			const ts = await slack.sendMessage({
+				channelId,
+				text: escaped,
+				blocks,
+				unfurlLinks: false,
+				unfurlMedia: false,
+				skipChatV2Mirror: true,
+			});
+			this.dmChannelId = channelId;
+			return typeof ts === 'string' && ts ? { channelId, messageTs: ts } : null;
+		} catch (error) {
+			this.logger.warn('Could not post Block Kit picker to owner DM', {
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return null;
+		}
+	}
+
+	/**
+	 * Replace an interactive picker message with a plain status line once clicked.
+	 */
+	async updateOwnerMessage(channelId: string, messageTs: string, text: string): Promise<void> {
+		const slack = this.getSlack();
+		if (!slack.isConnected() || typeof slack.updateMessage !== 'function') return;
+		try {
+			await slack.updateMessage(channelId, messageTs, escapeSlackText(text), []);
+		} catch (error) {
+			this.logger.debug('Could not update picker message (non-fatal)', {
+				channelId,
+				messageTs,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+
+	/**
+	 * Fetch the root message text of a Slack thread so multi-machine routing can
+	 * identify which machine posted the notice (e.g. `Machine: DESKTOP-RIG1SOO`).
+	 */
+	async readThreadRootText(channelId: string, threadTs: string): Promise<string | null> {
+		const slack = this.getSlack();
+		const botToken = slack.getBotToken?.() ?? null;
+		const orcToken = this.getAgentBotToken(ORCHESTRATOR_SESSION_NAME);
+		const tokens = [...new Set([botToken, orcToken].filter((t): t is string => Boolean(t)))];
+		if (tokens.length === 0) return null;
+		const query = new URLSearchParams({
+			channel: channelId,
+			ts: threadTs,
+			oldest: threadTs,
+			latest: threadTs,
+			inclusive: 'true',
+			limit: '1',
+		});
+		for (const token of tokens) {
+			try {
+				const res = await fetch(`${SLACK_THREAD_CONTEXT_CONSTANTS.API_BASE_URL}/conversations.replies?${query.toString()}`, {
+					headers: { Authorization: `Bearer ${token}` },
+					signal: AbortSignal.timeout(OWNER_POINTER_CONSTANTS.FETCH_TIMEOUT_MS),
+				});
+				const body = (await res.json()) as { ok?: boolean; messages?: Array<{ ts?: string; text?: string; blocks?: unknown[] }> };
+				if (body.ok && Array.isArray(body.messages) && body.messages.length > 0) {
+					const root = body.messages[0];
+					const parts: string[] = [];
+					if (typeof root.text === 'string' && root.text.trim()) parts.push(root.text);
+					if (Array.isArray(root.blocks)) {
+						for (const block of root.blocks) {
+							const b = block as { text?: { text?: string }; elements?: Array<{ text?: string }> };
+							if (typeof b?.text?.text === 'string') parts.push(b.text.text);
+							if (Array.isArray(b?.elements)) {
+								for (const el of b.elements) {
+									if (typeof el?.text === 'string') parts.push(el.text);
+								}
+							}
+						}
+					}
+					return parts.length > 0 ? parts.join('\n') : null;
+				}
+			} catch {
+				// Try next token
+			}
+		}
+		return null;
+	}
+}
+
+/**
+ * Subscribe the harness relogin service to Slack `interaction` events so
+ * machine-picker buttons and dropdowns work across both Cloud and Socket Mode.
+ */
+export function attachMachinePickerSlackListener(
+	slack: {
+		on(event: 'interaction', listener: (ev: SlackInteractionEvent) => void): unknown;
+		off(event: 'interaction', listener: (ev: SlackInteractionEvent) => void): unknown;
+		getOwnerUserId?: (() => string | null) | null;
+		getConfig?(): SlackConfig | null;
+	},
+	relogin: Pick<HarnessReloginService, 'handleMachinePickerChoice'>,
+): () => void {
+	const onInteraction = (event: SlackInteractionEvent): void => {
+		const parsed = parseMachinePickerInteraction(event.payload);
+		if (!parsed) return;
+		const ownerId = slack.getOwnerUserId?.() ?? null;
+		if (!isSlackOwner(parsed.userId, slack.getConfig?.(), ownerId)) return;
+		void relogin.handleMachinePickerChoice(parsed);
+	};
+	slack.on('interaction', onInteraction);
+	return () => {
+		slack.off('interaction', onInteraction);
+	};
 }
 
 /** The slice of the orc's turn origin the reply-target resolver reads. */

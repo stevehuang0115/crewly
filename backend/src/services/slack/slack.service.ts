@@ -1282,9 +1282,13 @@ export class SlackService extends EventEmitter {
       this.handleInboundEvent({ ...event, type: 'app_mention' }, { source: 'socket' });
     });
 
-    // Decision cards: button clicks and reactions (Socket Mode delivers both
-    // when the app has Interactivity on and the reaction_added bot event).
+    // Decision cards & harness machine picker: button/dropdown clicks and reactions
+    // (Socket Mode delivers both when the app has Interactivity on and the reaction_added bot event).
     this.app.action(new RegExp(`^${DECISION_CONSTANTS.ACTION_PREFIX}`), async ({ ack, body }) => {
+      await ack();
+      this.emitInteraction({ payload: body, source: 'socket' });
+    });
+    this.app.action(/^harness_machine_pick:/, async ({ ack, body }) => {
       await ack();
       this.emitInteraction({ payload: body, source: 'socket' });
     });

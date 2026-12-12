@@ -120,7 +120,7 @@ export const HARNESS_DEFINITIONS: readonly HarnessDefinition[] = [
 				id: 'oauth',
 				label: 'Google account (OAuth)',
 				kind: 'broker',
-				broker: { command: ANTIGRAVITY_CONSTANTS.BINARY, args: ['login', '--no-browser'] },
+				broker: { command: ANTIGRAVITY_CONSTANTS.BINARY, args: [...ANTIGRAVITY_CONSTANTS.OAUTH_SETTINGS_ARGS, 'login', '--no-browser'] },
 			},
 			{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' },
 		],

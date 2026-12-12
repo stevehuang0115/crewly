@@ -311,12 +311,18 @@ describe('Antigravity Google OAuth rules (captured `agy login --no-browser` outp
 		expect(match.failureMessage).toBeNull();
 	});
 
-	it('detects OAuth exchange failures', () => {
+	it('detects OAuth exchange failures and generic Error: output', () => {
 		const after = 'Error: failed to exchange authorization code: invalid_grant\r\n';
 		const match = evaluateLoginRules(ANTIGRAVITY_OAUTH_LOGIN_RULES, normalizeTerminalOutput(`${AGY_CAPTURE}bad-code\r\n${after}`), {
 			promptScreen: normalizeTerminalOutput(after),
 		});
 		expect(match.failureMessage).toContain('failed to exchange');
+
+		const providerErr = evaluateLoginRules(
+			ANTIGRAVITY_OAUTH_LOGIN_RULES,
+			normalizeTerminalOutput('Error: modelProvider is set to "gemini" in settings.json\r\n'),
+		);
+		expect(providerErr.failureMessage).toContain('modelProvider is set to "gemini"');
 	});
 });
 

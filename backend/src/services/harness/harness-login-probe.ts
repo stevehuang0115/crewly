@@ -111,9 +111,21 @@ export function createHarnessLoginProbe(deps: HarnessLoginProbeDeps = {}): Harne
 			if (harnessId === HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI) {
 				const binary = resolve(ANTIGRAVITY_CONSTANTS.BINARY);
 				if (!binary) return 'unknown';
-				const result = await run(binary, ['login', '--status'], { env: envFor(harnessId), timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS });
+				const probeEnv = envFor(harnessId);
+				const result = await run(binary, ['login', '--status'], { env: probeEnv, timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS });
 				if (result.code === 0) return 'logged_in';
-				return result.code === null ? 'unknown' : 'logged_out';
+				if (result.code !== null) {
+					// settings.json may still pin `modelProvider: "gemini"` while GEMINI_API_KEY
+					// is unset; re-check Google OAuth status with a session-only override.
+					const oauthResult = await run(
+						binary,
+						[...ANTIGRAVITY_CONSTANTS.OAUTH_SETTINGS_ARGS, 'login', '--status'],
+						{ env: probeEnv, timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS },
+					);
+					if (oauthResult.code === 0) return 'logged_in';
+					return 'logged_out';
+				}
+				return 'unknown';
 			}
 			return 'unknown';
 		} catch {
