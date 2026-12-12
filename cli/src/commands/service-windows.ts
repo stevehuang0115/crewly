@@ -248,12 +248,12 @@ function serviceEnv() {
   const env = Object.assign({}, process.env);
   let text = '';
   try { text = fs.readFileSync(ENV_FILE, 'utf-8'); } catch (_) { return env; }
-  for (const raw of text.split(/\r?\n/)) {
+  for (const raw of text.split(/\\r?\\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith('#')) continue;
     const eq = line.indexOf('=');
     if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim().replace(/^export\s+/, '');
+    const key = line.slice(0, eq).trim().replace(/^export\\s+/, '');
     let value = line.slice(eq + 1).trim();
     if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value[value.length - 1] === value[0]) value = value.slice(1, -1);
     if (key === ${JSON.stringify(W.PATH_PREPEND_KEY)}) {
