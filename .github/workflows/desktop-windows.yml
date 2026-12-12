@@ -119,6 +119,21 @@ jobs:
         if: always()
         shell: pwsh
         run: |
+          $home2 = Join-Path $env:USERPROFILE '.crewly'
+          $rt = Join-Path $env:LOCALAPPDATA 'Crewly\rt'
+          '===== .crewly'; Get-ChildItem -LiteralPath $home2 -ErrorAction SilentlyContinue | Select-Object Name, Length | Format-Table -AutoSize | Out-String
+          '===== launcher'; Get-Content -LiteralPath (Join-Path $home2 'crewly-start.vbs') -ErrorAction SilentlyContinue
+          '===== Run entry'; reg.exe query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v CrewlyBackend 2>&1
+          '===== task'; schtasks.exe /Query /TN CrewlyWatchdog 2>&1 | Select-Object -Last 3
+          '===== processes'; Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'node|wscript|Crewly|bash' } | Select-Object ProcessId, Name, CommandLine | Format-List | Out-String -Width 400
+          '===== port 8787'; Test-NetConnection -ComputerName 127.0.0.1 -Port 8787 -InformationLevel Quiet -WarningAction SilentlyContinue
+          if ((Test-Path -LiteralPath "$rt\node\node.exe") -and -not (Test-NetConnection -ComputerName 127.0.0.1 -Port 8787 -InformationLevel Quiet -WarningAction SilentlyContinue)) {
+            '===== run the supervisor by hand for 90 seconds'
+            $sup = Start-Process -FilePath "$rt\node\node.exe" -ArgumentList "`"$home2\crewly-supervisor.cjs`"" -PassThru -WindowStyle Hidden -RedirectStandardOutput "$env:RUNNER_TEMP\sup.out" -RedirectStandardError "$env:RUNNER_TEMP\sup.err"
+            Start-Sleep -Seconds 90
+            "supervisor exited: $($sup.HasExited)"; Get-Content "$env:RUNNER_TEMP\sup.out", "$env:RUNNER_TEMP\sup.err" -ErrorAction SilentlyContinue | Select-Object -Last 30
+            try { (Invoke-WebRequest -Uri http://127.0.0.1:8787/api/health -UseBasicParsing -TimeoutSec 4).StatusCode } catch { "health: $($_.Exception.Message)" }
+          }
           foreach ($f in @("$env:LOCALAPPDATA\Crewly\desktop.log", "$env:USERPROFILE\.crewly\logs\service.log")) {
             "===== $f"
             if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Tail 80 } else { '(missing)' }

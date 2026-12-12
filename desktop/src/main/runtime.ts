@@ -409,8 +409,17 @@ export class StartupError extends Error {
  * @param args - CLI arguments
  * @returns The outcome
  */
-export function crewlyCli(p: RuntimePaths, args: readonly string[]): Promise<RunResult> {
-	return run(p.nodeExe, [p.cli, ...args], { env: cliEnv(p), cwd: path.dirname(p.cli) });
+export async function crewlyCli(p: RuntimePaths, args: readonly string[]): Promise<RunResult> {
+	const result = await run(p.nodeExe, [p.cli, ...args], { env: cliEnv(p), cwd: path.dirname(p.cli) });
+	// Keep what the CLI said: it is the first thing to read when a start fails.
+	try {
+		// eslint-disable-next-line no-control-regex
+		const plain = result.output.replace(/\u001b\[[0-9;]*m/g, '').trim();
+		fs.appendFileSync(p.desktopLog, `${new Date().toISOString()} crewly ${args.join(' ')} -> ${result.ok ? 'ok' : `failed (${result.code})`}\n${plain}\n`);
+	} catch {
+		// the log is best-effort
+	}
+	return result;
 }
 
 /**
