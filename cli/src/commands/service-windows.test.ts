@@ -125,6 +125,22 @@ describe('Windows supervisor script', () => {
 		expect(run.log).toContain('by the watchdog task');
 	});
 
+	it('gives Crewly the variables of service.env, with CREWLY_PATH_PREPEND in front of PATH', () => {
+		const seen = path.join(tmp, 'seen.json');
+		fs.writeFileSync(
+			path.join(home, WINDOWS_SERVICE.ENV_FILE),
+			['# written by the desktop app', '', 'CREWLY_SHELL="C:\\rt\\git\\bin\\bash.exe"', `${WINDOWS_SERVICE.PATH_PREPEND_KEY}=C:\\rt\\node;C:\\rt\\git\\bin`, 'not a pair'].join('\r\n'),
+		);
+		writeFakeCli(
+			`const p = Object.keys(process.env).find((k) => k.toLowerCase() === 'path');\nfs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ shell: process.env.CREWLY_SHELL, path: process.env[p], prepend: process.env.${WINDOWS_SERVICE.PATH_PREPEND_KEY} }));\nfs.writeFileSync(${JSON.stringify(marker)}, '{}'); process.exit(0);`,
+		);
+		runSupervisor();
+		const env = JSON.parse(fs.readFileSync(seen, 'utf-8')) as { shell: string; path: string; prepend?: string };
+		expect(env.shell).toBe('C:\\rt\\git\\bin\\bash.exe');
+		expect(env.path.startsWith('C:\\rt\\node;C:\\rt\\git\\bin;')).toBe(true);
+		expect(env.prepend).toBeUndefined();
+	});
+
 	it('does nothing while another supervisor holds a fresh lock', () => {
 		writeFakeCli('process.exit(0);');
 		fs.writeFileSync(path.join(home, WINDOWS_SERVICE.LOCK_FILE), String(process.pid));
