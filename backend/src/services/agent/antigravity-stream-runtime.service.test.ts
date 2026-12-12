@@ -161,6 +161,34 @@ describe('AntigravityStreamRuntimeService helpers', () => {
     it('detects direct reply tools and bash reply skills', () => {
       expect(hasReplyToolCall([{ toolName: 'reply_slack', args: {}, result: {} }])).toBe(true);
       expect(hasReplyToolCall([{ toolName: 'reply-chat', args: {}, result: {} }])).toBe(true);
+      expect(hasReplyToolCall([{ toolName: 'reply', args: {}, result: {} }])).toBe(true);
+      expect(
+        hasReplyToolCall([
+          {
+            toolName: 'run_command',
+            args: { CommandLine: 'bash /app/config/skills/agent/core/reply/execute.sh \'{"text":"hi"}\'' },
+            result: 'ok',
+          },
+        ]),
+      ).toBe(true);
+      expect(
+        hasReplyToolCall([
+          {
+            toolName: 'run_command',
+            args: { CommandLine: 'bash /app/config/skills/agent/core/send-chat-response/execute.sh \'{"text":"hi"}\'' },
+            result: 'ok',
+          },
+        ]),
+      ).toBe(true);
+      expect(
+        hasReplyToolCall([
+          {
+            toolName: 'run_command',
+            args: { CommandLine: 'bash /app/config/skills/agent/core/slack-post/execute.sh \'{"text":"hi"}\'' },
+            result: 'ok',
+          },
+        ]),
+      ).toBe(true);
       expect(
         hasReplyToolCall([
           {
@@ -604,6 +632,61 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     const res = await turnPromise;
     expect(res.text).toBe('Resumed OK');
     expect(res.usage).toEqual({ input: 2300, output: 25, cachedInput: 7600 });
+    svc.shutdown();
+  });
+
+  it('dispatches strictly one turn at a time on stdin and does not time out queued turns while Turn 1 streams', async () => {
+    const fake = createFakeChild(5001);
+    const svc = makeService(jest.fn().mockReturnValue(fake.proc), {
+      turnInactivityTimeoutMs: 120,
+      turnMaxDurationMs: 2_000,
+    });
+
+    const initPromise = svc.initializeStream({
+      sessionName: 'agy-fifo-timer',
+      role: 'developer',
+      projectPath: '/project/app',
+    });
+    await new Promise((r) => setImmediate(r));
+    fake.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-fifo' }) + '\n');
+    await initPromise;
+
+    const p1 = svc.handleMessage('Long Turn 1');
+    const p2 = svc.handleMessage('Queued Turn 2');
+
+    // Only Turn 1 should be written to stdin while Turn 1 is still active
+    expect(fake.stdinChunks.join('')).toContain('Long Turn 1');
+    expect(fake.stdinChunks.join('')).not.toContain('Queued Turn 2');
+
+    // Keep Turn 1 alive past 120ms inactivity window via periodic step_update heartbeats;
+    // Turn 2 must NOT trip its own inactivity timeout while queued behind Turn 1.
+    for (let i = 0; i < 3; i++) {
+      await new Promise((r) => setTimeout(r, 60));
+      fake.emitStdout(
+        JSON.stringify({
+          event: 'step_update',
+          step_update: { step_index: i + 1, state: 'ACTIVE', step_type: 'agent_response', text_delta: '.' },
+        }) + '\n',
+      );
+    }
+
+    fake.emitStdout(
+      JSON.stringify({
+        event: 'result',
+        result: { conversation_id: 'conv-fifo', status: 'SUCCESS', response: 'Done 1' },
+      }) + '\n',
+    );
+    expect((await p1).text).toBe('Done 1');
+
+    // Now Turn 2 is written to stdin
+    expect(fake.stdinChunks.join('')).toContain('Queued Turn 2');
+    fake.emitStdout(
+      JSON.stringify({
+        event: 'result',
+        result: { conversation_id: 'conv-fifo', status: 'SUCCESS', response: 'Done 2' },
+      }) + '\n',
+    );
+    expect((await p2).text).toBe('Done 2');
     svc.shutdown();
   });
 });

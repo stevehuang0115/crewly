@@ -4113,11 +4113,21 @@ Loop until done, blocked, or explicitly reassigned:
 			});
 
 			// Check if session already exists
-			const sessionExists = sessionHelper.sessionExists(sessionName);
+			let sessionExists = sessionHelper.sessionExists(sessionName);
 			this.logger.debug('Checked if session exists', {
 				sessionName,
 				sessionExists,
 			});
+
+			// When launching antigravity-cli over stream-json, clean up any stale legacy
+			// PTY session instead of entering PTY recovery.
+			if (sessionExists && runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && isAntigravityStreamTransportEnabled()) {
+				this.logger.info('Killing stale PTY session before starting Antigravity stream-json runtime', { sessionName });
+				RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName);
+				this.cancelPendingRegistration(sessionName, 'session-killed');
+				await sessionHelper.killSession(sessionName).catch(() => {});
+				sessionExists = false;
+			}
 
 			if (!sessionExists) {
 				// Session doesn't exist, go directly to creating a new session

@@ -13,6 +13,7 @@ import type { ISessionBackend, SessionOptions } from './session-backend.interfac
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import { RuntimeType, RUNTIME_TYPES, ORC_CONVERSATION_CONSTANTS } from '../../constants.js';
 import { rememberLastConversation } from '../agent/runtime-session-recovery.js';
+import { isAntigravityStreamTransportEnabled } from '../agent/antigravity-stream-runtime.service.js';
 import { atomicWriteJson, safeReadJson } from '../../utils/file-io.utils.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 
@@ -383,6 +384,23 @@ export class SessionStatePersistence {
 
 			for (const sessionInfo of state.sessions) {
 				try {
+					// Antigravity stream-json sessions run as non-PTY subprocesses;
+					// restore their metadata + conversation ID without spawning a PTY
+					// so boot auto-restore relaunches them cleanly via stream-json.
+					const isStreamAgy =
+						sessionInfo.runtimeType === 'antigravity-cli' &&
+						(sessionInfo.args?.includes('stream-json') || isAntigravityStreamTransportEnabled());
+					if (isStreamAgy) {
+						this.sessionMetadata.set(sessionInfo.name, sessionInfo);
+						this.restoredSessionNames.add(sessionInfo.name);
+						restored++;
+						this.logger.info('Restored Antigravity stream-json session metadata (non-PTY)', {
+							name: sessionInfo.name,
+							hasConversationId: !!sessionInfo.claudeSessionId,
+						});
+						continue;
+					}
+
 					// For Claude, always use --resume to restore conversation
 					const args = this.getRestoreArgs(sessionInfo);
 

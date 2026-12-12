@@ -208,6 +208,7 @@ export function isAntigravityResumeError(text: string): boolean {
 
 /** Direct tool names that indicate an agent already replied to Slack / Chat. */
 const DIRECT_REPLY_TOOL_NAMES = new Set([
+  'reply',
   'reply_slack',
   'reply-slack',
   'reply_chat',
@@ -218,11 +219,21 @@ const DIRECT_REPLY_TOOL_NAMES = new Set([
   'reply-telegram',
   'reply_gchat',
   'reply-gchat',
+  'reply_remote',
+  'reply-remote',
+  'send_chat_response',
+  'send-chat-response',
+  'slack_post',
+  'slack-post',
+  'slack_file',
+  'slack-file',
+  'send_pdf_to_slack',
+  'send-pdf-to-slack',
 ]);
 
 /** Shell command patterns indicating a bash skill already delivered a user reply. */
 const SHELL_REPLY_COMMAND_RE =
-  /(?:reply[-_](?:slack|chat|channel|telegram|gchat)\b|\/api\/slack\/send\b|\/api\/chat\/agent-response\b)/i;
+  /(?:(?:\/|^)reply\/execute\.sh\b|reply[-_](?:slack|chat|channel|telegram|gchat|remote)\b|send[-_]chat[-_]response\b|slack[-_](?:post|file)\b|send[-_]pdf[-_]to[-_]slack\b|\/api\/slack\/send\b|\/api\/chat\/agent-response\b)/i;
 
 /**
  * Check whether an agent turn already sent its reply via a reply tool or by
@@ -392,10 +403,12 @@ export function extractAntigravityModelFlags(flags: readonly string[] | undefine
 
 /** Active or queued turn awaiting a matching `result` event on stdout. */
 interface PendingTurn {
+  message: string;
+  dispatched: boolean;
   resolve: (result: AgentRunResult) => void;
   reject: (error: Error) => void;
-  inactivityTimer: ReturnType<typeof setTimeout>;
-  maxTimer: ReturnType<typeof setTimeout>;
+  inactivityTimer: ReturnType<typeof setTimeout> | null;
+  maxTimer: ReturnType<typeof setTimeout> | null;
   steps: number;
   toolCalls: ToolCallRecord[];
   textChunks: string[];
@@ -585,25 +598,19 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
 
     return await new Promise<AgentRunResult>((resolve, reject) => {
       const clearTimers = (turn: PendingTurn) => {
-        clearTimeout(turn.inactivityTimer);
-        clearTimeout(turn.maxTimer);
-      };
-
-      const onTimeout = (reason: string) => {
-        const idx = this.pendingTurns.indexOf(turn);
-        if (idx >= 0) this.pendingTurns.splice(idx, 1);
-        clearTimers(turn);
-        this.logBuffer.append(session, 'error', reason);
-        this.logger.error('Antigravity stream-json turn timeout — recycling process', {
-          sessionName: session,
-          reason,
-          conversationId: this.conversationId,
-        });
-        void this.recycleChild();
-        reject(new Error(reason));
+        if (turn.inactivityTimer) {
+          clearTimeout(turn.inactivityTimer);
+          turn.inactivityTimer = null;
+        }
+        if (turn.maxTimer) {
+          clearTimeout(turn.maxTimer);
+          turn.maxTimer = null;
+        }
       };
 
       const turn: PendingTurn = {
+        message,
+        dispatched: false,
         resolve: (result) => {
           clearTimers(turn);
           const preview = result.text ? result.text.substring(0, 150) : '(no text)';
@@ -641,14 +648,8 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
           this.recentStderr = '';
           reject(error);
         },
-        inactivityTimer: setTimeout(
-          () => onTimeout(`Antigravity stream-json turn had no activity for ${this.turnInactivityTimeoutMs}ms — recycling process.`),
-          this.turnInactivityTimeoutMs,
-        ),
-        maxTimer: setTimeout(
-          () => onTimeout(`Antigravity stream-json turn exceeded ${this.turnMaxDurationMs}ms hard limit — recycling process.`),
-          this.turnMaxDurationMs,
-        ),
+        inactivityTimer: null,
+        maxTimer: null,
         steps: 0,
         toolCalls: [],
         textChunks: [],
@@ -659,16 +660,65 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       };
 
       this.pendingTurns.push(turn);
+      this.dispatchNextTurn();
+    });
+  }
+
+  /**
+   * Dispatch the head queued turn to `agy`'s stdin if none is currently in flight.
+   *
+   * Keeping strictly one turn in flight on stdin guarantees:
+   * - Queued turns never start (or trip) watchdog timers while waiting behind a
+   *   long-running, actively streaming head turn.
+   * - Large prompts never accumulate past the OS stdin pipe buffer.
+   */
+  private dispatchNextTurn(): void {
+    while (this.pendingTurns.length > 0) {
+      const head = this.pendingTurns[0];
+      if (head.dispatched) return;
+      head.dispatched = true;
+
+      const session = this.currentSessionName ?? 'unknown';
+      const onTimeout = (reason: string) => {
+        const idx = this.pendingTurns.indexOf(head);
+        if (idx >= 0) this.pendingTurns.splice(idx, 1);
+        if (head.inactivityTimer) clearTimeout(head.inactivityTimer);
+        if (head.maxTimer) clearTimeout(head.maxTimer);
+        head.inactivityTimer = null;
+        head.maxTimer = null;
+        this.logBuffer.append(session, 'error', reason);
+        this.logger.error('Antigravity stream-json turn timeout — recycling process', {
+          sessionName: session,
+          reason,
+          conversationId: this.conversationId,
+        });
+        // Reject any remaining queued turns before recycling the child
+        this.rejectAllPendingTurns(new Error(reason));
+        void this.recycleChild();
+        head.reject(new Error(reason));
+      };
+
+      head.inactivityTimer = setTimeout(
+        () => onTimeout(`Antigravity stream-json turn had no activity for ${this.turnInactivityTimeoutMs}ms — recycling process.`),
+        this.turnInactivityTimeoutMs,
+      );
+      head.maxTimer = setTimeout(
+        () => onTimeout(`Antigravity stream-json turn exceeded ${this.turnMaxDurationMs}ms hard limit — recycling process.`),
+        this.turnMaxDurationMs,
+      );
 
       try {
-        this.writeUserTurn(message);
+        this.writeUserTurn(head.message);
+        return;
       } catch (writeErr) {
-        const idx = this.pendingTurns.indexOf(turn);
-        if (idx >= 0) this.pendingTurns.splice(idx, 1);
-        clearTimers(turn);
-        reject(writeErr instanceof Error ? writeErr : new Error(String(writeErr)));
+        this.pendingTurns.shift();
+        if (head.inactivityTimer) clearTimeout(head.inactivityTimer);
+        if (head.maxTimer) clearTimeout(head.maxTimer);
+        head.inactivityTimer = null;
+        head.maxTimer = null;
+        head.reject(writeErr instanceof Error ? writeErr : new Error(String(writeErr)));
       }
-    });
+    }
   }
 
   /**
@@ -921,13 +971,18 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       if (!activeTurn) return;
 
       // Reset inactivity timer whenever real progress arrives.
-      clearTimeout(activeTurn.inactivityTimer);
+      if (activeTurn.inactivityTimer) {
+        clearTimeout(activeTurn.inactivityTimer);
+      }
       activeTurn.inactivityTimer = setTimeout(() => {
         const idx = this.pendingTurns.indexOf(activeTurn);
         if (idx >= 0) this.pendingTurns.splice(idx, 1);
-        clearTimeout(activeTurn.maxTimer);
+        if (activeTurn.maxTimer) clearTimeout(activeTurn.maxTimer);
+        activeTurn.inactivityTimer = null;
+        activeTurn.maxTimer = null;
         const reason = `Antigravity stream-json turn had no activity for ${this.turnInactivityTimeoutMs}ms — recycling process.`;
         if (this.currentSessionName) this.logBuffer.append(this.currentSessionName, 'error', reason);
+        this.rejectAllPendingTurns(new Error(reason));
         void this.recycleChild();
         activeTurn.reject(new Error(reason));
       }, this.turnInactivityTimeoutMs);
@@ -1019,6 +1074,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       if (res.status === 'ERROR' || res.finished_reason === 'error') {
         const errMessage = res.error || this.recentStderr.trim() || 'Antigravity turn failed';
         turn.reject(new Error(errMessage));
+        this.dispatchNextTurn();
         return;
       }
 
@@ -1066,6 +1122,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       };
 
       turn.resolve(runResult);
+      this.dispatchNextTurn();
     }
   }
 
@@ -1193,8 +1250,10 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
   private rejectAllPendingTurns(error: Error): void {
     const turns = this.pendingTurns.splice(0, this.pendingTurns.length);
     for (const turn of turns) {
-      clearTimeout(turn.inactivityTimer);
-      clearTimeout(turn.maxTimer);
+      if (turn.inactivityTimer) clearTimeout(turn.inactivityTimer);
+      if (turn.maxTimer) clearTimeout(turn.maxTimer);
+      turn.inactivityTimer = null;
+      turn.maxTimer = null;
       try {
         turn.reject(error);
       } catch {
