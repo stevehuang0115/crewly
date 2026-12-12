@@ -7,7 +7,7 @@
 import React from 'react';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Setup, initialStepFromQuery, resolveTaskTarget, STEP } from './Setup';
+import { Setup, initialStepFromQuery, resolveTaskTarget, unfinishedSteps, STEP } from './Setup';
 import { harnessService } from '../services/harness.service';
 import { makeHarness, makeOverview, CODEX, GEMINI } from '../test/harness.fixtures';
 import { SETUP_SKIP_STORAGE_KEY } from '../constants/harness.constants';
@@ -326,5 +326,13 @@ describe('Setup helpers', () => {
     });
     expect(resolveTaskTarget(makeChecklist([]), STARTERS)).toEqual({ teamId: null, teamName: null, suggestions: STARTERS[2].suggestions });
     expect(resolveTaskTarget(null, [])).toEqual({ teamId: null, teamName: null, suggestions: [] });
+  });
+
+  it('unfinishedSteps lists the skippable steps that are not done', () => {
+    expect(unfinishedSteps({ loggedIn: false, checklist: makeChecklist(['team']), taskSent: false })).toEqual([STEP.LOGIN, STEP.TASK, STEP.CLOUD, STEP.SLACK]);
+    expect(unfinishedSteps({ loggedIn: true, checklist: makeChecklist(['team', 'cloud', 'slack']), taskSent: true })).toEqual([]);
+    expect(unfinishedSteps({ loggedIn: true, checklist: makeChecklist(['team', 'first_task', 'cloud', 'slack']), taskSent: false })).toEqual([]);
+    // Checklist still loading: only the sign-in is known.
+    expect(unfinishedSteps({ loggedIn: false, checklist: null, taskSent: false })).toEqual([STEP.LOGIN]);
   });
 });

@@ -15,6 +15,8 @@
   #note { color:var(--muted); font-size:13px; margin-top:10px; min-height:20px; }
   .bar { height:4px; border-radius:2px; background:var(--line); overflow:hidden; margin:18px auto 0; width:260px; }
   .bar i { display:block; height:100%; width:40%; background:var(--accent); border-radius:2px; animation:slide 1.4s ease-in-out infinite; }
+  .bar.known i { animation:none; transform:none; transition:width .4s ease; }
+  #percent { color:var(--muted); font-size:13px; margin-top:8px; min-height:20px; font-variant-numeric:tabular-nums; }
   @keyframes slide { 0% { transform:translateX(-110%);} 100% { transform:translateX(280%);} }
   #failed { display:none; text-align:left; }
   #failed h2 { color:var(--err); font-size:18px; margin:0 0 6px; }
@@ -30,7 +32,8 @@
   <h1>Crewly</h1>
   <section id="progress">
     <div id="step"></div>
-    <div class="bar"><i></i></div>
+    <div class="bar" id="bar"><i id="fill"></i></div>
+    <div id="percent"></div>
     <div id="note"></div>
   </section>
   <section id="failed">
@@ -56,6 +59,11 @@
       $('details').textContent = state.error;
     } else {
       $('step').textContent = texts.steps[state.step] || '';
+      const known = typeof state.progress === 'number';
+      const percent = known ? Math.max(0, Math.min(100, Math.floor(state.progress * 100))) : 0;
+      $('bar').className = known ? 'bar known' : 'bar';
+      $('fill').style.width = known ? percent + '%' : '';
+      $('percent').textContent = known ? percent + '%' : '';
       $('note').textContent = state.firstRun ? texts.firstRunNote : '';
     }
   }

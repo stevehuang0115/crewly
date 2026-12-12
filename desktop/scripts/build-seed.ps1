@@ -23,6 +23,30 @@ function Assert-LastExit {
     if ($LASTEXITCODE -ne 0) { throw "$What failed with exit code $LASTEXITCODE" }
 }
 
+# Number of files and folders in a folder: what `tar -xv` prints one line each for.
+function Get-EntryCount {
+    param([string]$Folder)
+    (Get-ChildItem -LiteralPath $Folder -Recurse -Force | Measure-Object).Count
+}
+
+# Delete files nothing reads at run time. The first start writes every file
+# of the seed to disk and antivirus scans each one, so fewer files is a
+# faster first start.
+function Remove-Unneeded {
+    param([string]$Root, [string[]]$Folders = @(), [string[]]$Patterns = @())
+    $before = Get-EntryCount $Root
+    foreach ($f in $Folders) {
+        $path = Join-Path $Root $f
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+    }
+    if ($Patterns.Count -gt 0) {
+        Get-ChildItem -LiteralPath $Root -Recurse -Force -File |
+            Where-Object { $name = $_.Name; @($Patterns | Where-Object { $name -like $_ }).Count -gt 0 } |
+            Remove-Item -Force
+    }
+    "  pruned ${Root}: $before -> $(Get-EntryCount $Root) entries"
+}
+
 function Compress-Folder {
     param([string]$Folder, [string]$Zip)
     if (Test-Path -LiteralPath $Zip) { Remove-Item -LiteralPath $Zip -Force }
@@ -52,6 +76,9 @@ Expand-Archive -LiteralPath $nodeZip -DestinationPath (Join-Path $Work 'node-x')
 $nodeDir = Join-Path $Work 'node'
 if (Test-Path -LiteralPath $nodeDir) { Remove-Item -LiteralPath $nodeDir -Recurse -Force }
 Move-Item -LiteralPath (Join-Path $Work "node-x/node-$nodeVersion-win-x64") -Destination $nodeDir
+# npm's manual (thousands of small HTML and Markdown pages).
+Remove-Unneeded $nodeDir -Folders 'node_modules/npm/docs', 'node_modules/npm/man'
+$nodeEntries = Get-EntryCount $nodeDir
 Compress-Folder $nodeDir (Join-Path $Out 'node.zip')
 "node $nodeVersion"
 
@@ -70,6 +97,10 @@ if (Test-Path -LiteralPath $gitDir) { Remove-Item -LiteralPath $gitDir -Recurse 
 & 7z x $gitExe "-o$gitDir" -y -bso0 -bsp0
 Assert-LastExit '7z x PortableGit'
 if (-not (Test-Path -LiteralPath (Join-Path $gitDir 'bin/bash.exe'))) { throw 'PortableGit has no bin/bash.exe' }
+# Manuals and documentation; Git, Bash and the Unix tools stay whole.
+Remove-Unneeded $gitDir -Folders 'mingw64/share/doc', 'usr/share/doc', 'usr/share/man', 'mingw64/share/man', 'usr/share/info', 'mingw64/share/info', 'usr/share/gtk-doc', 'mingw64/share/gtk-doc'
+if (-not (Test-Path -LiteralPath (Join-Path $gitDir 'bin/bash.exe'))) { throw 'bin/bash.exe is gone after pruning' }
+$gitEntries = Get-EntryCount $gitDir
 Compress-Folder $gitDir (Join-Path $Out 'git.zip')
 $gitVersion = $gitRelease.tag_name
 "git $gitVersion"
@@ -97,8 +128,20 @@ try {
     Assert-LastExit 'native module check'
 } finally { Pop-Location }
 $crewlyVersion = (Get-Content -LiteralPath (Join-Path $pkgDir 'package.json') -Raw | ConvertFrom-Json).version
+# Source maps and type declarations of Crewly's dependencies (not of Crewly itself): only compilers and debuggers read them.
+$depsDir = Join-Path $pkgDir 'node_modules'
+if (Test-Path -LiteralPath $depsDir) { Remove-Unneeded $depsDir -Patterns '*.map', '*.d.ts', '*.d.mts', '*.d.cts' }
+Push-Location $pkgDir
+try {
+    & (Join-Path $nodeDir 'node.exe') (Join-Path $pkgDir 'dist/cli/cli/src/index.js') --version
+    Assert-LastExit 'crewly --version after pruning'
+    & (Join-Path $nodeDir 'node.exe') -e "require('node-pty'); require('better-sqlite3'); console.log('native modules load after pruning')"
+    Assert-LastExit 'native module check after pruning'
+} finally { Pop-Location }
+$crewlyEntries = Get-EntryCount $npmPrefix
 Compress-Folder $npmPrefix (Join-Path $Out 'crewly.zip')
 "crewly $crewlyVersion"
 
-@{ node = $nodeVersion; git = $gitVersion; jq = $jqVersion; crewly = $crewlyVersion } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Out 'manifest.json') -Encoding utf8
+"entries: node $nodeEntries, git $gitEntries, crewly $crewlyEntries"
+@{ node = $nodeVersion; git = $gitVersion; jq = $jqVersion; crewly = $crewlyVersion; entries = @{ node = $nodeEntries; git = $gitEntries; crewly = $crewlyEntries } } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Out 'manifest.json') -Encoding utf8
 Get-ChildItem -LiteralPath $Out | ForEach-Object { '{0,-16} {1,8:N1} MB' -f $_.Name, ($_.Length / 1MB) }

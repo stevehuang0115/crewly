@@ -23,7 +23,7 @@
  * @module desktop/main/runtime
  */
 
-import { execFile } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as net from 'net';
@@ -74,6 +74,33 @@ export type Component = (typeof COMPONENTS)[number];
 
 /** Version of each part: what the installer carries, or what is unpacked. */
 export type Versions = Partial<Record<Component, string>>;
+
+/** How many files and folders each archive holds (for the progress bar). */
+export type EntryCounts = Partial<Record<Component, number>>;
+
+/** `manifest.json` of the seed: the versions, plus the entry counts. */
+export type Manifest = Versions & { entries?: EntryCounts };
+
+/**
+ * How far the unpacking is, over all parts being unpacked.
+ *
+ * @param parts - The parts being unpacked
+ * @param totals - Entries each archive holds
+ * @param done - Entries unpacked so far, per part
+ * @returns A fraction from 0 to 1, or null when a total is not known
+ */
+export function unpackProgress(parts: readonly Component[], totals: EntryCounts, done: EntryCounts): number | null {
+	let all = 0;
+	let finished = 0;
+	for (const part of parts) {
+		if (part === 'jq') continue; // one file, copied in an instant
+		const total = totals[part];
+		if (!total || total <= 0) return null;
+		all += total;
+		finished += Math.min(done[part] ?? 0, total);
+	}
+	return all > 0 ? finished / all : null;
+}
 
 /** Where everything lives on this PC. */
 export interface RuntimePaths {
@@ -335,21 +362,61 @@ export async function waitFor(check: () => Promise<boolean>, timeoutMs: number):
 }
 
 /**
+ * Run a program that prints one line per item it handles (`tar -v`), and
+ * report the running count of lines. Only the end of the output is kept.
+ *
+ * @param file - Program
+ * @param args - Arguments
+ * @param timeoutMs - Kill it after this long
+ * @param onLines - Called with the number of lines printed so far
+ * @returns Whether it exited with 0, and the end of its output
+ */
+export function runCounting(file: string, args: readonly string[], timeoutMs: number, onLines?: (count: number) => void): Promise<RunResult> {
+	return new Promise((resolve) => {
+		let lines = 0;
+		let tail = '';
+		let settled = false;
+		const child = spawn(file, [...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+		const finish = (result: RunResult): void => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			resolve(result);
+		};
+		const timer = setTimeout(() => {
+			child.kill();
+			finish({ ok: false, code: null, output: `${tail}\ntimed out after ${Math.round(timeoutMs / 1000)} seconds` });
+		}, timeoutMs);
+		const onData = (chunk: Buffer): void => {
+			const text = chunk.toString('utf-8');
+			for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) lines++;
+			tail = (tail + text).slice(-2000);
+			onLines?.(lines);
+		};
+		child.stdout?.on('data', onData);
+		child.stderr?.on('data', onData);
+		child.once('error', (error) => finish({ ok: false, code: null, output: `${tail}\n${error.message}` }));
+		child.once('close', (code) => finish({ ok: code === 0, code, output: tail }));
+	});
+}
+
+/**
  * Unpack a zip archive into an empty folder, with Windows' own `tar.exe`
  * (Windows 10 1803 and later) and PowerShell as the fallback.
  *
  * @param archive - The .zip file
  * @param dest - Folder to create and fill
+ * @param onEntries - Called with the number of entries unpacked so far
  * @returns Null on success, else what went wrong
  */
-export async function unpackZip(archive: string, dest: string): Promise<string | null> {
+export async function unpackZip(archive: string, dest: string, onEntries?: (count: number) => void): Promise<string | null> {
 	fs.rmSync(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 	fs.mkdirSync(dest, { recursive: true });
 	const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
 	const tar = path.join(systemRoot, 'System32', 'tar.exe');
 	let failure = 'tar.exe is not on this PC';
 	if (fs.existsSync(tar)) {
-		const result = await run(tar, ['-xf', archive, '-C', dest], { timeoutMs: RUNTIME.UNPACK_TIMEOUT_MS });
+		const result = await runCounting(tar, ['-xvf', archive, '-C', dest], RUNTIME.UNPACK_TIMEOUT_MS, onEntries);
 		if (result.ok) return null;
 		failure = result.output.trim().slice(-600);
 		fs.rmSync(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
@@ -370,12 +437,13 @@ export async function unpackZip(archive: string, dest: string): Promise<string |
  *
  * @param archive - The .zip file
  * @param target - Folder to replace
+ * @param onEntries - Called with the number of entries unpacked so far
  * @returns Null on success, else what went wrong
  */
-export async function replaceFolder(archive: string, target: string): Promise<string | null> {
+export async function replaceFolder(archive: string, target: string, onEntries?: (count: number) => void): Promise<string | null> {
 	const fresh = `${target}.new`;
 	const old = `${target}.old`;
-	const failure = await unpackZip(archive, fresh);
+	const failure = await unpackZip(archive, fresh, onEntries);
 	if (failure) return failure;
 	try {
 		fs.rmSync(old, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
@@ -389,7 +457,7 @@ export async function replaceFolder(archive: string, target: string): Promise<st
 }
 
 /** A step of the start-up, shown on the splash screen. */
-export type Step = 'check' | 'stop' | 'unpack-node' | 'unpack-git' | 'unpack-jq' | 'unpack-crewly' | 'service' | 'start' | 'ready';
+export type Step = 'check' | 'stop' | 'unpack' | 'service' | 'start' | 'ready';
 
 /** Why the start-up stopped. */
 export class StartupError extends Error {
@@ -443,14 +511,17 @@ export async function stopCrewly(p: RuntimePaths): Promise<boolean> {
  *   install) is left alone: the window just opens it.
  * - Parts are unpacked only when missing or outdated; a running Crewly of
  *   ours is stopped first, because Windows cannot replace files in use.
+ * - The parts are unpacked side by side: most of the time goes into writing
+ *   tens of thousands of small files, which antivirus scans one by one.
  *
  * @param p - Runtime paths
- * @param report - Called at each step (for the splash screen and the log)
+ * @param report - Called at each step, and while unpacking with how far it
+ *   is (0 to 1, or null when not known), for the splash screen and the log
  * @returns Nothing; throws {@link StartupError} with the failing step
  */
-export async function ensureCrewly(p: RuntimePaths, report: (step: Step, detail?: string) => void): Promise<void> {
+export async function ensureCrewly(p: RuntimePaths, report: (step: Step, detail?: string, progress?: number | null) => void): Promise<void> {
 	report('check');
-	const manifest = readJson<Versions>(path.join(p.seed, RUNTIME.MANIFEST_FILE));
+	const manifest = readJson<Manifest>(path.join(p.seed, RUNTIME.MANIFEST_FILE));
 	const stamp = readJson<Versions>(p.stamp);
 	const ours = fs.existsSync(p.stamp);
 	if (!ours && (await healthy())) {
@@ -464,24 +535,43 @@ export async function ensureCrewly(p: RuntimePaths, report: (step: Step, detail?
 			if (!(await stopCrewly(p))) throw new StartupError('stop', `Port ${RUNTIME.PORT} is still in use, so the files cannot be replaced.`);
 		}
 		fs.mkdirSync(p.rt, { recursive: true });
-		for (const part of todo) {
-			report(`unpack-${part}` as Step, manifest[part]);
-			let failure: string | null;
-			if (part === 'jq') {
-				try {
-					fs.mkdirSync(p.bin, { recursive: true });
-					fs.copyFileSync(path.join(p.seed, 'jq.exe'), path.join(p.bin, 'jq.exe'));
-					failure = null;
-				} catch (error) {
-					failure = error instanceof Error ? error.message : String(error);
+		const detail = todo.map((part) => `${part} ${manifest[part]}`).join(', ');
+		const totals = manifest.entries ?? {};
+		const done: EntryCounts = {};
+		let shown = -1;
+		const tell = (): void => {
+			const progress = unpackProgress(todo, totals, done);
+			const percent = progress === null ? -1 : Math.floor(progress * 100);
+			if (percent === shown) return;
+			shown = percent;
+			report('unpack', detail, progress);
+		};
+		report('unpack', detail, unpackProgress(todo, totals, done));
+		const failures = await Promise.all(
+			todo.map(async (part): Promise<string | null> => {
+				let failure: string | null;
+				if (part === 'jq') {
+					try {
+						fs.mkdirSync(p.bin, { recursive: true });
+						fs.copyFileSync(path.join(p.seed, 'jq.exe'), path.join(p.bin, 'jq.exe'));
+						failure = null;
+					} catch (error) {
+						failure = error instanceof Error ? error.message : String(error);
+					}
+				} else {
+					failure = await replaceFolder(path.join(p.seed, `${part}.zip`), part === 'crewly' ? p.npm : part === 'node' ? p.node : p.git, (count) => {
+						done[part] = count;
+						tell();
+					});
 				}
-			} else {
-				failure = await replaceFolder(path.join(p.seed, `${part}.zip`), part === 'crewly' ? p.npm : part === 'node' ? p.node : p.git);
-			}
-			if (failure) throw new StartupError(`unpack-${part}` as Step, failure);
-			stamp[part] = manifest[part];
-			fs.writeFileSync(p.stamp, JSON.stringify(stamp, null, 2));
-		}
+				if (failure) return `${part}: ${failure}`;
+				stamp[part] = manifest[part];
+				fs.writeFileSync(p.stamp, JSON.stringify(stamp, null, 2));
+				return null;
+			}),
+		);
+		const failed = failures.filter((f): f is string => f !== null);
+		if (failed.length > 0) throw new StartupError('unpack', failed.join('\n'));
 	}
 	for (const file of [p.nodeExe, p.bashExe, p.cli]) {
 		if (!fs.existsSync(file)) throw new StartupError('check', `A file Crewly needs is missing: ${file}`);
