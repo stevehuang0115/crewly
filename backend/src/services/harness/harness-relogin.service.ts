@@ -951,6 +951,8 @@ export class HarnessReloginService {
 	 */
 	setNotifier(notifier: ReloginOwnerNotifier | null): void {
 		this.notifier = notifier;
+		// A new path to the owner: try the notices that did not get through now.
+		this.undelivered.clear();
 	}
 
 	/**
@@ -2134,7 +2136,10 @@ export class HarnessReloginService {
 		}
 		const record = this.state.get(harnessId);
 		// A restart forgets the flow but not the notice: the next one is a reminder.
-		const text = formatSignedOutDm(harnessId, this.machineName(), this.agentNamesOn(flow), kind === 'notice' && record.lastNoticeAt ? 'reminder' : kind);
+		// The first notice that actually reaches the owner is not a "reminder",
+		// however many undelivered tries came before it.
+		const wording = kind === 'notice' && record.lastNoticeAt ? 'reminder' : kind === 'reminder' && !record.lastNoticeAt ? 'notice' : kind;
+		const text = formatSignedOutDm(harnessId, this.machineName(), this.agentNamesOn(flow), wording);
 		const delivered = await this.dm(flow, text);
 		if (!delivered) {
 			this.undelivered.set(harnessId, { at: this.now(), count: (this.undelivered.get(harnessId)?.count ?? 0) + 1 });
