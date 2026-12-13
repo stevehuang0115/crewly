@@ -3,63 +3,6 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { vi } from 'vitest';
 import { TeamModal } from './TeamModal';
 
-// Mock fetch globally
-global.fetch = vi.fn();
-
-// Mock window.alert
-Object.defineProperty(window, 'alert', {
-  value: vi.fn(),
-  writable: true
-});
-
-// Mock UI components to simplify testing
-vi.mock('@crewly/ui', () => ({
-  FormPopup: ({ isOpen, onClose, onSubmit, title, subtitle, size, submitText, submitDisabled, loading, children }: any) => (
-    isOpen ? (
-      <div data-testid="form-popup">
-        <h2>{title}</h2>
-        <p>{subtitle}</p>
-        <div>Size: {size}</div>
-        <form onSubmit={onSubmit}>
-          {children}
-          <button
-            type="submit"
-            disabled={submitDisabled}
-            data-testid="submit-button"
-          >
-            {loading ? 'Loading...' : submitText}
-          </button>
-          <button type="button" onClick={onClose} data-testid="close-button">
-            Close
-          </button>
-        </form>
-      </div>
-    ) : null
-  ),
-  Dropdown: ({ id, name, value, onChange, placeholder, options, required }: any) => (
-    <div data-testid={`dropdown-${id || name}`}>
-      <select
-        id={id}
-        name={name}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        required={required}
-      >
-        <option value="">{placeholder}</option>
-        {options.map((option: any) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-    </div>
-  ),
-  FormLabel: ({ children, htmlFor }: any) => <label htmlFor={htmlFor}>{children}</label>,
-  FormInput: (props: any) => <input {...props} />,
-  FormSelect: ({ children, ...props }: any) => <select {...props}>{children}</select>,
-  Button: ({ children, ...props }: any) => <button {...props}>{children}</button>,
-}));
-
 // Mock hooks
 const mockTeamsData = [
   { id: 'team-alpha', name: 'Alpha Team', members: [], projectIds: [], createdAt: '', updatedAt: '' },
@@ -70,8 +13,19 @@ vi.mock('../../hooks/useTeams', () => ({
   useTeams: () => ({ teams: mockTeamsData, loading: false, error: null, refresh: vi.fn() }),
 }));
 
+// State the hook and dialog mocks read, so a test can change it
+const mocks = vi.hoisted(() => ({
+  rolesLoading: false,
+  showWarning: vi.fn(),
+  roles: [
+    { id: 'r1', name: 'tpm', displayName: 'Technical Product Manager', category: 'management', isDefault: true },
+    { id: 'r2', name: 'fullstack-dev', displayName: 'Fullstack Developer', category: 'development', isDefault: true },
+    { id: 'r3', name: 'qa', displayName: 'QA Engineer', category: 'quality', isDefault: false },
+  ],
+}));
+
 vi.mock('../../hooks/useRoles', () => ({
-  useRoles: () => ({ roles: [], isLoading: false }),
+  useRoles: () => ({ roles: mocks.roles, isLoading: mocks.rolesLoading }),
 }));
 
 vi.mock('../../hooks/useProjects', () => ({
@@ -94,7 +48,7 @@ vi.mock('../../services/roles.service', () => ({
 
 vi.mock('@crewly/ui/Dialog', () => ({
   useAlert: () => ({
-    showWarning: vi.fn(),
+    showWarning: mocks.showWarning,
     AlertComponent: () => null,
   }),
 }));
@@ -104,65 +58,22 @@ vi.mock('../Hierarchy', () => ({
 }));
 
 // Test data
-const mockProjects = [
-  {
-    id: 'project-1',
-    name: 'Frontend App',
-    path: '/path/to/frontend'
-  },
-  {
-    id: 'project-2',
-    name: 'Backend API',
-    path: '/path/to/backend'
-  }
-];
-
-const mockRoles = {
-  roles: [
-    {
-      key: 'tpm',
-      displayName: 'Technical Product Manager',
-      promptFile: 'tpm.md',
-      description: 'Technical Product Manager role',
-      category: 'management',
-      isDefault: true
-    },
-    {
-      key: 'fullstack-dev',
-      displayName: 'Fullstack Developer',
-      promptFile: 'fullstack-dev.md',
-      description: 'Fullstack Developer role',
-      category: 'development',
-      isDefault: true
-    },
-    {
-      key: 'qa',
-      displayName: 'QA Engineer',
-      promptFile: 'qa.md',
-      description: 'QA Engineer role',
-      category: 'quality',
-      isDefault: false
-    }
-  ]
-};
-
 const mockTeam = {
   id: 'team-1',
   name: 'Development Team',
-  description: 'Frontend development team',
   projectPath: 'project-1',
   members: [
     {
       id: '1',
       name: 'John Doe',
       role: 'tpm',
-      systemPrompt: 'Load from tpm.md'
+      systemPrompt: 'Load from tpm-prompt.md'
     },
     {
       id: '2',
       name: 'Jane Smith',
       role: 'fullstack-dev',
-      systemPrompt: 'Load from fullstack-dev.md'
+      systemPrompt: 'Load from fullstack-dev-prompt.md'
     }
   ]
 };
@@ -174,564 +85,345 @@ const defaultProps = {
 };
 
 describe('TeamModal Component', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
-    
-    // Setup default fetch mocks
-    (global.fetch as any).mockImplementation((url: string) => {
-      if (url.includes('/api/projects')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve({
-            success: true,
-            data: mockProjects
-          })
-        });
-      }
-      if (url.includes('/api/config/available_team_roles.json')) {
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve(mockRoles)
-        });
-      }
-      return Promise.resolve({ ok: false });
-    });
+    mocks.rolesLoading = false;
+    const { rolesService } = await import('../../services/roles.service');
+    // The modal caches role details; an empty answer would make it ask again on every render
+    vi.mocked(rolesService.getRole).mockImplementation(async (name: string) => ({
+      name,
+      assignedSkills: [],
+    }) as any);
+    const { settingsService } = await import('../../services/settings.service');
+    vi.spyOn(settingsService, 'getOllamaModels').mockResolvedValue({ reachable: false, models: [] });
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
+  /** Render the modal and let its effects settle */
+  const renderModal = async (props: Partial<React.ComponentProps<typeof TeamModal>> = {}) => {
+    let view!: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(<TeamModal {...defaultProps} {...props} />);
+    });
+    return view;
+  };
+
+  const nameInput = () => screen.getByLabelText('Team Name');
+  const projectSelect = () => screen.getByLabelText('Assigned Project') as HTMLSelectElement;
+  const createButton = () => screen.getByRole('button', { name: 'Create Team' });
+  const saveButton = () => screen.getByRole('button', { name: 'Save Changes' });
+  const memberNames = () =>
+    screen.queryAllByLabelText('Agent Name').map((el) => (el as HTMLInputElement).value);
+  const deleteButtons = () => screen.getAllByRole('button', { name: 'Delete Member' });
+  const type = (element: HTMLElement, value: string) =>
+    fireEvent.change(element, { target: { value } });
+  const click = async (element: HTMLElement) => {
+    await act(async () => {
+      fireEvent.click(element);
+    });
+  };
+
   describe('Basic Rendering', () => {
-    it('should render modal when isOpen is true', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      expect(screen.getByTestId('form-popup')).toBeInTheDocument();
+    it('should render the dialog when isOpen is true', async () => {
+      await renderModal();
+
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
       expect(screen.getByText('Create New Team')).toBeInTheDocument();
-      expect(screen.getByText('Set up a new collaborative team')).toBeInTheDocument();
     });
 
-    it('should not render modal when isOpen is false', () => {
-      render(<TeamModal {...defaultProps} isOpen={false} />);
-      
-      expect(screen.queryByTestId('form-popup')).not.toBeInTheDocument();
+    it('should not render the dialog when isOpen is false', async () => {
+      await renderModal({ isOpen: false });
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
 
-    it('should render edit mode when team is provided', () => {
-      render(<TeamModal {...defaultProps} team={mockTeam} />);
-      
+    it('should show "Edit Team" title when editing existing team', async () => {
+      await renderModal({ team: mockTeam });
+
       expect(screen.getByText('Edit Team')).toBeInTheDocument();
-      expect(screen.getByText('Modify team configuration and members')).toBeInTheDocument();
-    });
-
-    it('should render modal with lg size', () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      expect(screen.getByText('Size: lg')).toBeInTheDocument();
     });
   });
 
   describe('Form Fields', () => {
     it('should render all form fields', async () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      expect(screen.getByLabelText('Team Name *')).toBeInTheDocument();
-      expect(screen.getByLabelText('Description')).toBeInTheDocument();
-      expect(screen.getByLabelText('Project (Optional)')).toBeInTheDocument();
+      await renderModal();
+
+      expect(nameInput()).toBeInTheDocument();
+      expect(projectSelect()).toBeInTheDocument();
+      expect(screen.getByLabelText('Parent Team')).toBeInTheDocument();
+      expect(screen.getByTestId('hierarchy-config')).toBeInTheDocument();
+      expect(screen.queryByLabelText('Issue repo while paused')).not.toBeInTheDocument();
     });
 
     it('should populate form fields when editing team', async () => {
-      render(<TeamModal {...defaultProps} team={mockTeam} />);
-      
-      await waitFor(() => {
-        const nameInput = screen.getByDisplayValue('Development Team');
-        expect(nameInput).toBeInTheDocument();
-        
-        const descriptionInput = screen.getByDisplayValue('Frontend development team');
-        expect(descriptionInput).toBeInTheDocument();
-      });
+      await renderModal({ team: { ...mockTeam, issueRepo: 'owner/repo' } });
+
+      expect(nameInput()).toHaveValue('Development Team');
+      expect(projectSelect().value).toBe('project-1');
+      expect(screen.getByLabelText('Issue repo while paused')).toHaveValue('owner/repo');
     });
 
     it('should handle form field changes', async () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      const nameInput = screen.getByLabelText('Team Name *');
-      fireEvent.change(nameInput, { target: { value: 'New Team Name' } });
-      
-      expect(nameInput).toHaveValue('New Team Name');
-      
-      const descriptionInput = screen.getByLabelText('Description');
-      fireEvent.change(descriptionInput, { target: { value: 'New description' } });
-      
-      expect(descriptionInput).toHaveValue('New description');
+      await renderModal();
+
+      type(nameInput(), 'New Team Name');
+
+      expect(nameInput()).toHaveValue('New Team Name');
     });
   });
 
   describe('Projects Dropdown', () => {
-    it('should fetch and render projects', async () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      await waitFor(() => {
-        expect(global.fetch).toHaveBeenCalledWith('/api/projects');
-      });
+    it('should list the projects', async () => {
+      await renderModal();
 
-      await waitFor(() => {
-        const dropdown = screen.getByTestId('dropdown-projectPath');
-        const select = dropdown.querySelector('select');
-        expect(select).toBeInTheDocument();
-      });
+      const labels = Array.from(projectSelect().options).map((o) => o.textContent);
+      expect(labels).toEqual(['No project assigned', 'Frontend App', 'Backend API']);
     });
 
     it('should handle project selection', async () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      await waitFor(() => {
-        const dropdown = screen.getByTestId('dropdown-projectPath');
-        const select = dropdown.querySelector('select');
-        fireEvent.change(select!, { target: { value: 'project-1' } });
-        expect(select).toHaveValue('project-1');
-      });
-    });
+      await renderModal();
 
-    it('should handle projects fetch error', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      (global.fetch as any).mockImplementation((url: string) => {
-        if (url.includes('/api/projects')) {
-          return Promise.reject(new Error('Network error'));
-        }
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(mockRoles) });
-      });
+      type(projectSelect(), 'project-2');
 
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      await waitFor(() => {
-        expect(consoleSpy).toHaveBeenCalledWith('Error fetching projects:', expect.any(Error));
-      });
-
-      consoleSpy.mockRestore();
-    });
-  });
-
-  describe('Team Roles', () => {
-    it('should fetch and use team roles', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      await waitFor(() => {
-        expect(global.fetch).toHaveBeenCalledWith('/api/config/available_team_roles.json');
-      });
-    });
-
-    it('should handle roles fetch error', async () => {
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-      (global.fetch as any).mockImplementation((url: string) => {
-        if (url.includes('/api/config/available_team_roles.json')) {
-          return Promise.reject(new Error('Config error'));
-        }
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: mockProjects }) });
-      });
-
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      await waitFor(() => {
-        expect(consoleSpy).toHaveBeenCalledWith('Error fetching available roles:', expect.any(Error));
-      });
-
-      consoleSpy.mockRestore();
+      expect(projectSelect().value).toBe('project-2');
     });
   });
 
   describe('Team Members', () => {
-    it('should initialize with default members for new teams', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      await waitFor(() => {
-        expect(screen.getByText('Team Members (2)')).toBeInTheDocument();
-        expect(screen.getByText('Member 1')).toBeInTheDocument();
-        expect(screen.getByText('Member 2')).toBeInTheDocument();
-      });
+    it('should initialize with the default roles for new teams', async () => {
+      await renderModal();
+
+      expect(memberNames()).toEqual(['Technical Product Manager', 'Fullstack Developer']);
     });
 
     it('should render existing members when editing team', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} team={mockTeam} />);
-      });
-      
-      await waitFor(() => {
-        expect(screen.getByText('Team Members (2)')).toBeInTheDocument();
-        expect(screen.getByDisplayValue('John Doe')).toBeInTheDocument();
-        expect(screen.getByDisplayValue('Jane Smith')).toBeInTheDocument();
-      });
+      await renderModal({ team: mockTeam });
+
+      expect(memberNames()).toEqual(['John Doe', 'Jane Smith']);
     });
 
-    it('should add new member when Add Member button is clicked', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      await waitFor(() => {
-        expect(screen.getByText('Team Members (2)')).toBeInTheDocument();
-      });
+    it('should add a member when Add Team Member is clicked', async () => {
+      await renderModal();
 
-      const addButton = screen.getByText('+ Add Member');
-      fireEvent.click(addButton);
+      await click(screen.getByRole('button', { name: 'Add Team Member' }));
 
-      await waitFor(() => {
-        expect(screen.getByText('Team Members (3)')).toBeInTheDocument();
-        expect(screen.getByText('Member 3')).toBeInTheDocument();
-      });
+      expect(memberNames()).toEqual([
+        'Technical Product Manager',
+        'Fullstack Developer',
+        'Fullstack Developer',
+      ]);
     });
 
-    it('should remove member when Remove button is clicked', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      await waitFor(() => {
-        expect(screen.getByText('Team Members (2)')).toBeInTheDocument();
-      });
+    it('should remove the member whose Delete Member button is clicked', async () => {
+      await renderModal();
 
-      const removeButtons = screen.getAllByText('Remove');
-      fireEvent.click(removeButtons[0]);
+      await click(deleteButtons()[0]);
 
-      await waitFor(() => {
-        expect(screen.getByText('Team Members (1)')).toBeInTheDocument();
-      });
+      expect(memberNames()).toEqual(['Fullstack Developer']);
     });
 
     it('should not allow removing the last member', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      // Remove all but one member
-      await waitFor(() => {
-        const removeButtons = screen.getAllByText('Remove');
-        fireEvent.click(removeButtons[0]);
-      });
+      await renderModal();
 
-      await waitFor(() => {
-        expect(screen.getByText('Team Members (1)')).toBeInTheDocument();
-        expect(screen.queryByText('Remove')).not.toBeInTheDocument();
-      });
+      await click(deleteButtons()[0]);
+      await click(deleteButtons()[0]);
+
+      expect(memberNames()).toEqual(['Fullstack Developer']);
     });
 
     it('should handle member name change', async () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      await waitFor(() => {
-        const nameInputs = screen.getAllByPlaceholderText('Member name');
-        expect(nameInputs).toHaveLength(2);
-      });
+      await renderModal();
 
-      const nameInputs = screen.getAllByPlaceholderText('Member name');
-      fireEvent.change(nameInputs[0], { target: { value: 'Updated Name' } });
-      
-      expect(nameInputs[0]).toHaveValue('Updated Name');
+      type(screen.getAllByLabelText('Agent Name')[0], 'Updated Name');
+
+      expect(memberNames()[0]).toBe('Updated Name');
     });
 
-    it('should handle member role change and update system prompt', async () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      await waitFor(() => {
-        const roleDropdowns = screen.getAllByTestId(/dropdown-/);
-        expect(roleDropdowns.length).toBeGreaterThan(0);
-      });
+    it('should update the system prompt when a member role changes', async () => {
+      const onSubmit = vi.fn();
+      await renderModal({ onSubmit });
 
-      // Find role dropdowns (not the project dropdown)
-      const roleDropdown = screen.getAllByTestId(/dropdown-/)[1]; // Skip project dropdown
-      const select = roleDropdown.querySelector('select');
-      
-      if (select) {
-        fireEvent.change(select, { target: { value: 'qa' } });
-        expect(select).toHaveValue('qa');
-      }
+      await act(async () => {
+        type(screen.getAllByLabelText('Role')[0], 'qa');
+      });
+      type(nameInput(), 'New Team');
+      await click(createButton());
+
+      expect(onSubmit.mock.calls[0][0].members[0]).toMatchObject({
+        role: 'qa',
+        systemPrompt: 'Load from qa-prompt.md',
+      });
     });
   });
 
   describe('Form Submission', () => {
-    it('should disable submit button when team name is empty', () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      const submitButton = screen.getByTestId('submit-button');
-      expect(submitButton).toBeDisabled();
+    it('should disable submit button when team name is empty', async () => {
+      await renderModal();
+
+      expect(createButton()).toBeDisabled();
     });
 
     it('should enable submit button when team name is provided', async () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      const nameInput = screen.getByLabelText('Team Name *');
-      fireEvent.change(nameInput, { target: { value: 'New Team' } });
+      await renderModal();
 
-      await waitFor(() => {
-        const submitButton = screen.getByTestId('submit-button');
-        expect(submitButton).not.toBeDisabled();
-      });
+      type(nameInput(), 'New Team');
+
+      expect(createButton()).toBeEnabled();
+    });
+
+    it('should keep submit disabled while roles are loading', async () => {
+      mocks.rolesLoading = true;
+      await renderModal();
+
+      type(nameInput(), 'New Team');
+
+      expect(createButton()).toBeDisabled();
     });
 
     it('should handle form submission for new team', async () => {
-      render(<TeamModal {...defaultProps} />);
-      
-      const nameInput = screen.getByLabelText('Team Name *');
-      fireEvent.change(nameInput, { target: { value: 'New Team' } });
-      
-      const descriptionInput = screen.getByLabelText('Description');
-      fireEvent.change(descriptionInput, { target: { value: 'Team description' } });
+      const onSubmit = vi.fn();
+      await renderModal({ onSubmit });
 
-      await waitFor(() => {
-        const submitButton = screen.getByTestId('submit-button');
-        expect(submitButton).not.toBeDisabled();
-      });
+      type(nameInput(), 'New Team');
+      await click(createButton());
 
-      const submitButton = screen.getByTestId('submit-button');
-      fireEvent.click(submitButton);
-
-      await waitFor(() => {
-        expect(defaultProps.onSubmit).toHaveBeenCalledWith(
-          expect.objectContaining({
-            name: 'New Team',
-            description: 'Team description',
-            members: expect.any(Array)
-          })
-        );
-      });
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'New Team',
+          members: [
+            expect.objectContaining({ role: 'tpm' }),
+            expect.objectContaining({ role: 'fullstack-dev' }),
+          ],
+        })
+      );
     });
 
     it('should handle form submission for team edit', async () => {
       const onSubmit = vi.fn();
-      render(<TeamModal {...defaultProps} team={mockTeam} onSubmit={onSubmit} />);
-      
-      await waitFor(() => {
-        const submitButton = screen.getByTestId('submit-button');
-        expect(submitButton).not.toBeDisabled();
-      });
+      await renderModal({ team: mockTeam, onSubmit });
 
-      const submitButton = screen.getByTestId('submit-button');
-      fireEvent.click(submitButton);
+      await click(saveButton());
 
-      await waitFor(() => {
-        expect(onSubmit).toHaveBeenCalledWith(
-          expect.objectContaining({
-            name: 'Development Team',
-            description: 'Frontend development team',
-            members: expect.any(Array)
-          })
-        );
-      });
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Development Team',
+          projectIds: ['project-1'],
+          issueRepo: '',
+          members: [
+            expect.objectContaining({ name: 'John Doe' }),
+            expect.objectContaining({ name: 'Jane Smith' }),
+          ],
+        })
+      );
     });
 
     it('should validate member names before submission', async () => {
-      const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
-      
+      const onSubmit = vi.fn();
+      await renderModal({ onSubmit });
+
+      type(nameInput(), 'New Team');
+      type(screen.getAllByLabelText('Agent Name')[0], '   ');
       await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      const nameInput = screen.getByLabelText('Team Name *');
-      fireEvent.change(nameInput, { target: { value: 'New Team' } });
-
-      // Clear member names
-      await waitFor(() => {
-        const memberNameInputs = screen.getAllByPlaceholderText('Member name');
-        memberNameInputs.forEach(input => {
-          fireEvent.change(input, { target: { value: '' } });
-        });
+        fireEvent.submit(nameInput().closest('form')!);
       });
 
-      const submitButton = screen.getByTestId('submit-button');
-      fireEvent.click(submitButton);
-
-      await waitFor(() => {
-        expect(alertSpy).toHaveBeenCalledWith('All team members must have a name');
-        expect(defaultProps.onSubmit).not.toHaveBeenCalled();
-      });
-
-      alertSpy.mockRestore();
+      expect(mocks.showWarning).toHaveBeenCalledWith('All team members must have a name');
+      expect(onSubmit).not.toHaveBeenCalled();
     });
 
     it('should handle submission error', async () => {
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
       const onSubmit = vi.fn().mockRejectedValue(new Error('Submission failed'));
-      
-      await act(async () => {
-        render(<TeamModal {...defaultProps} onSubmit={onSubmit} />);
-      });
-      
-      const nameInput = screen.getByLabelText('Team Name *');
-      fireEvent.change(nameInput, { target: { value: 'New Team' } });
+      await renderModal({ onSubmit });
 
-      await waitFor(() => {
-        const submitButton = screen.getByTestId('submit-button');
-        expect(submitButton).not.toBeDisabled();
-      });
+      type(nameInput(), 'New Team');
+      await click(createButton());
 
-      const submitButton = screen.getByTestId('submit-button');
-      fireEvent.click(submitButton);
-
-      await waitFor(() => {
-        expect(consoleSpy).toHaveBeenCalledWith('Error submitting team:', expect.any(Error));
-      });
-
-      consoleSpy.mockRestore();
+      expect(consoleSpy).toHaveBeenCalledWith('Error submitting team:', expect.any(Error));
+      expect(createButton()).toBeEnabled();
     });
   });
 
   describe('Loading States', () => {
-    it('should show loading state on submit button during submission', async () => {
-      const onSubmit = vi.fn().mockImplementation(() => new Promise(resolve => setTimeout(resolve, 100)));
-      
+    it('should mark the submit button busy during submission', async () => {
+      let finish!: () => void;
+      const onSubmit = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+      await renderModal({ onSubmit });
+
+      type(nameInput(), 'New Team');
+      await click(createButton());
+
+      expect(createButton()).toBeDisabled();
+
       await act(async () => {
-        render(<TeamModal {...defaultProps} onSubmit={onSubmit} />);
+        finish();
       });
-      
-      const nameInput = screen.getByLabelText('Team Name *');
-      fireEvent.change(nameInput, { target: { value: 'New Team' } });
-
-      await waitFor(() => {
-        const submitButton = screen.getByTestId('submit-button');
-        expect(submitButton).not.toBeDisabled();
-      });
-
-      const submitButton = screen.getByTestId('submit-button');
-      fireEvent.click(submitButton);
-
-      // Should show loading state briefly
-      await waitFor(() => {
-        expect(screen.getByText('Loading...')).toBeInTheDocument();
-      });
+      expect(createButton()).toBeEnabled();
     });
   });
 
   describe('Modal Controls', () => {
-    it('should handle close button click', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      const closeButton = screen.getByTestId('close-button');
-      fireEvent.click(closeButton);
-      
+    it('should close from the header button', async () => {
+      await renderModal();
+
+      await click(screen.getByRole('button', { name: 'Close modal' }));
+
+      expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('should close from the Cancel button', async () => {
+      await renderModal();
+
+      await click(screen.getByRole('button', { name: 'Cancel' }));
+
       expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
     });
   });
 
-  describe('Submit Button Text', () => {
-    it('should show "Create Team" for new team', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      expect(screen.getByText('Create Team')).toBeInTheDocument();
-    });
-
-    it('should show "Update Team" for existing team', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} team={mockTeam} />);
-      });
-      
-      expect(screen.getByText('Update Team')).toBeInTheDocument();
-    });
-  });
-
   describe('Data Processing', () => {
-    it('should process project data correctly', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      const nameInput = screen.getByLabelText('Team Name *');
-      fireEvent.change(nameInput, { target: { value: 'New Team' } });
+    it('should send the selected project id and path', async () => {
+      const onSubmit = vi.fn();
+      await renderModal({ onSubmit });
 
-      // Select a project
-      await waitFor(() => {
-        const dropdown = screen.getByTestId('dropdown-projectPath');
-        const select = dropdown.querySelector('select');
-        fireEvent.change(select!, { target: { value: 'project-1' } });
-      });
+      type(nameInput(), 'New Team');
+      type(projectSelect(), 'project-1');
+      await click(createButton());
 
-      const submitButton = screen.getByTestId('submit-button');
-      fireEvent.click(submitButton);
-
-      await waitFor(() => {
-        expect(defaultProps.onSubmit).toHaveBeenCalledWith(
-          expect.objectContaining({
-            projectIds: ['project-1'],
-            projectPath: '/path/to/frontend'
-          })
-        );
-      });
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ projectIds: ['project-1'], projectPath: '/path/to/frontend' })
+      );
     });
 
     it('should handle no project selection', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      const nameInput = screen.getByLabelText('Team Name *');
-      fireEvent.change(nameInput, { target: { value: 'New Team' } });
+      const onSubmit = vi.fn();
+      await renderModal({ onSubmit });
 
-      const submitButton = screen.getByTestId('submit-button');
-      fireEvent.click(submitButton);
+      type(nameInput(), 'New Team');
+      await click(createButton());
 
-      await waitFor(() => {
-        expect(defaultProps.onSubmit).toHaveBeenCalledWith(
-          expect.objectContaining({
-            projectIds: [],
-            projectPath: undefined
-          })
-        );
-      });
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ projectIds: [], projectPath: undefined })
+      );
     });
   });
 
   describe('Edge Cases', () => {
-    it('should handle empty members array in team data', async () => {
-      const teamWithNoMembers = { ...mockTeam, members: [] };
-      await act(async () => {
-        render(<TeamModal {...defaultProps} team={teamWithNoMembers} />);
-      });
-      
-      // Should still initialize with default members since members is empty
+    it('should not fill in default members for an existing team with none', async () => {
+      await renderModal({ team: { ...mockTeam, members: [] } });
+
       expect(screen.getByText('Team Members')).toBeInTheDocument();
+      expect(memberNames()).toEqual([]);
+      expect(saveButton()).toBeDisabled();
     });
 
-    it('should handle invalid roles data', async () => {
-      (global.fetch as any).mockImplementation((url: string) => {
-        if (url.includes('/api/config/available_team_roles.json')) {
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve({ invalid: 'data' })
-          });
-        }
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: mockProjects }) });
-      });
-
-      await act(async () => {
-        render(<TeamModal {...defaultProps} />);
-      });
-      
-      // Should handle gracefully
-      await waitFor(() => {
-        expect(screen.getByText('Team Members')).toBeInTheDocument();
-      });
-    });
-
-    it('should handle missing team data gracefully', async () => {
-      await act(async () => {
-        render(<TeamModal {...defaultProps} team={undefined} />);
-      });
+    it('should show an empty form without a team', async () => {
+      await renderModal({ team: undefined });
 
       expect(screen.getByText('Create New Team')).toBeInTheDocument();
-      expect(screen.getByLabelText('Team Name *')).toHaveValue('');
+      expect(nameInput()).toHaveValue('');
     });
   });
 
@@ -892,18 +584,15 @@ describe('TeamModal Component', () => {
     });
   });
 
-  // Runs last on purpose: it is the only test in this file that successfully
-  // adds a member (the rest of the suite predates the current modal markup),
-  // and the role-details effect it triggers must not bleed into other tests.
   describe('Runtime selector (#306)', () => {
     it('should offer OpenCode CLI in the member runtime selector (#306)', async () => {
       // Adding a member fetches its role details; resolve to a real role so the
       // details cache short-circuits instead of re-fetching on every render.
       const { rolesService } = await import('../../services/roles.service');
       vi.mocked(rolesService.getRole).mockResolvedValue({
-        ...mockRoles.roles[1],
+        name: 'fullstack-dev',
         prompt: 'Fullstack developer prompt',
-        skills: [],
+        assignedSkills: [],
       } as any);
 
       let view: ReturnType<typeof render> | undefined;
@@ -938,9 +627,9 @@ describe('TeamModal Component', () => {
     it('does not offer a local model without tool support and warns when one is typed', async () => {
       const { rolesService } = await import('../../services/roles.service');
       vi.mocked(rolesService.getRole).mockResolvedValue({
-        ...mockRoles.roles[1],
+        name: 'fullstack-dev',
         prompt: 'Fullstack developer prompt',
-        skills: [],
+        assignedSkills: [],
       } as any);
       const { settingsService } = await import('../../services/settings.service');
       vi.spyOn(settingsService, 'getOllamaModels').mockResolvedValue({
