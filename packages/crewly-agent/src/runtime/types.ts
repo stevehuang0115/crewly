@@ -734,7 +734,6 @@ export const SUPPORTED_MODELS: Array<{ id: string; label: string; provider: Mode
   { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini', provider: 'openai' },
   { id: 'deepseek/deepseek-chat', label: 'DeepSeek V3', provider: 'deepseek' },
   { id: 'deepseek/deepseek-reasoner', label: 'DeepSeek R1', provider: 'deepseek' },
-  { id: 'ollama/llama3', label: 'Llama 3 (Ollama)', provider: 'ollama' },
 ];
 
 /**

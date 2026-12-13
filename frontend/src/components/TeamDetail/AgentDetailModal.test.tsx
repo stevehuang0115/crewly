@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { AgentDetailModal } from './AgentDetailModal';
 import { rolesService } from '../../services/roles.service';
+import { settingsService } from '../../services/settings.service';
 import type { TeamMember } from '../../types';
 import type { RoleWithPrompt } from '../../types/role.types';
 
@@ -69,6 +70,27 @@ describe('AgentDetailModal', () => {
     expect(await screen.findByText('Developer')).toBeInTheDocument();
     expect(await screen.findByText('Code Review')).toBeInTheDocument();
     expect(screen.getByText('Codex CLI')).toBeInTheDocument();
+  });
+
+  it('does not offer a model without tool support and warns when one is typed', async () => {
+    const spy = vi.spyOn(settingsService, 'getOllamaModels').mockResolvedValue({
+      reachable: true,
+      models: [
+        { id: 'ollama/llama3:latest', name: 'llama3:latest', capabilities: ['completion'] },
+        { id: 'ollama/qwen2.5:7b', name: 'qwen2.5:7b', capabilities: ['completion', 'tools'] },
+      ],
+    });
+    render(<AgentDetailModal member={{ ...member, runtimeType: 'crewly-agent' }} onClose={vi.fn()} isEditable onSave={vi.fn()} />);
+
+    const options = () =>
+      Array.from(document.querySelectorAll('#crewly-agent-models-detail option')).map((o) => o.getAttribute('value'));
+    await waitFor(() => expect(options()).toContain('ollama/qwen2.5:7b'));
+    expect(options()).not.toContain('ollama/llama3:latest');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('AI Model'), { target: { value: 'ollama/llama3' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('cannot run an agent');
+    spy.mockRestore();
   });
 
   it('closes from the Close button in read-only mode', () => {
