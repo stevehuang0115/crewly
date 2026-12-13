@@ -6514,6 +6514,23 @@ describe('AgentRegistrationService', () => {
 			expect(registry.startupBlockOf('crewly-orc')).not.toBeNull();
 		});
 
+		it('an automatic forceRecreate joins a start in flight instead of killing it and starting again', async () => {
+			let endFirst: () => void = () => undefined;
+			impl.mockImplementationOnce(
+				() => new Promise((resolve) => { endFirst = () => resolve({ success: true, sessionName: 'crewly-orc', message: 'boot' }); }),
+			);
+			impl.mockResolvedValue({ success: true, sessionName: 'crewly-orc', message: 'second' });
+
+			const boot = service.createAgentSession({ sessionName: 'crewly-orc', role: 'orchestrator', forceRecreate: true });
+			await Promise.resolve();
+			const followUp = service.createAgentSession({ sessionName: 'crewly-orc', role: 'orchestrator', forceRecreate: true, automatic: true });
+			endFirst();
+
+			expect((await boot).message).toBe('boot');
+			expect((await followUp).message).toBe('boot');
+			expect(impl).toHaveBeenCalledTimes(1);
+		});
+
 		it('a forceRecreate that was asked for, queued behind a start that ends blocked, still runs', async () => {
 			let endFirst: () => void = () => undefined;
 			impl.mockImplementationOnce(
