@@ -2101,6 +2101,7 @@ export async function updateTeamMember(this: ApiContext, req: Request, res: Resp
     const updatedMember: MutableTeamMember = { ...team.members[memberIndex], ...updates, ...modelUpdates, updatedAt: new Date().toISOString() } as MutableTeamMember;
     if (updates.modelId === '') delete updatedMember.modelId;
     if (updates.reasoningEffort === '') delete updatedMember.reasoningEffort;
+    if (updates.expertId === '') delete updatedMember.expertId;
     if ('dedicatedTo' in updates && !updates.dedicatedTo) delete updatedMember.dedicatedTo;
     if ('tier' in updates && !updates.tier) delete updatedMember.tier;
     if ('temporary' in updates && !(updates as { temporary?: unknown }).temporary) delete updatedMember.temporary;
