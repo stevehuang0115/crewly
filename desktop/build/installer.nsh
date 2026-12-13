@@ -26,25 +26,10 @@
     crewly_rm_done:
     ; The window's own cache and settings (Electron userData); nothing the user made lives here.
     RMDir /r "$APPDATA\crewly"
+    ; By now the install folder is empty, but the uninstaller itself still works
+    ; from inside it, and Windows keeps a folder that is someone's working
+    ; directory. Step out, then remove it.
+    SetOutPath $TEMP
+    RMDir "$INSTDIR"
   ${endIf}
-!macroend
-
-; Runs after the install folder was emptied. A process that Crewly started may
-; still have that folder as its working directory for a moment, which makes
-; Windows refuse to remove it; try again until it lets go.
-!macro customUnInstallSection
-  Section "un.CrewlyInstallFolder"
-    ${ifNot} ${isUpdated}
-      SetOutPath $TEMP
-      StrCpy $R0 0
-      crewly_dir_again:
-        RMDir "$INSTDIR"
-        IfFileExists "$INSTDIR\*.*" 0 crewly_dir_done
-        IntOp $R0 $R0 + 1
-        IntCmp $R0 10 crewly_dir_done
-        Sleep 1000
-        Goto crewly_dir_again
-      crewly_dir_done:
-    ${endIf}
-  SectionEnd
 !macroend
