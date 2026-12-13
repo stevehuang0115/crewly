@@ -9,7 +9,7 @@
  */
 
 import { streamText, generateText, stepCountIs, type ModelMessage, type LanguageModel } from 'ai';
-import { toToolsUnsupportedError } from './model-errors.js';
+import { toProviderError, toToolsUnsupportedError } from './model-errors.js';
 import { ModelManager } from './model-manager.js';
 import { CrewlyApiClient } from './api-client.js';
 import { createTools } from './tool-registry.js';
@@ -1739,7 +1739,13 @@ export class AgentRunnerService {
         reasoning,
       };
     } catch (err) {
-      throw toToolsUnsupportedError(streamError, this.config.model) ?? err;
+      const explained = toToolsUnsupportedError(streamError, this.config.model);
+      if (explained) throw explained;
+      const providerError = toProviderError(streamError, this.config.model);
+      if (!providerError) throw err;
+      // Providers can echo the key back; this message reaches the user.
+      providerError.message = this.outputFilter.scan(providerError.message).redactedText;
+      throw providerError;
     } finally {
       // Cleanup-drain — if try block threw before the success-path consume,
       // this prevents the parser handle array from leaking across runs.
