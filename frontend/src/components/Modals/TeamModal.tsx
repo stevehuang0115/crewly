@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ChevronDown, ChevronRight, Plus, Check, X, Trash2 } from 'lucide-react';
 import { FormLabel, FormInput, FormSelect, Button } from '@crewly/ui';
 import { LoadingSpinner } from '@crewly/ui/LoadingSpinner';
@@ -187,8 +187,18 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose, onSubmit,
     return allSkills.find(s => s.id === skillId);
   };
 
+  // Id of the team the form was loaded from. The effect below also re-runs when
+  // the role cache or the `team` object changes (live status updates), and
+  // reloading then would drop unsaved edits.
+  const loadedTeamId = useRef<string | null>(null);
+
   useEffect(() => {
-    if (team) {
+    if (!isOpen) {
+      loadedTeamId.current = null;
+      return;
+    }
+    if (team && loadedTeamId.current !== team.id) {
+      loadedTeamId.current = team.id;
       setFormData({
         name: team.name || '',
         projectPath: team.projectIds?.[0] || team.projectPath || '',
@@ -218,7 +228,7 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose, onSubmit,
         });
       }
     }
-  }, [team, fetchRoleDetails]);
+  }, [isOpen, team, fetchRoleDetails]);
 
   // Initialize default members when roles are loaded and no existing team
   useEffect(() => {

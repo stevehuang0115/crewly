@@ -259,6 +259,45 @@ describe('TeamModal Component', () => {
     });
   });
 
+  describe('Unsaved edits in edit mode', () => {
+    const roleSelect = () => screen.getAllByLabelText('Role')[0] as HTMLSelectElement;
+
+    it('keeps them when a member switches to a role that is not loaded yet', async () => {
+      const { rolesService } = await import('../../services/roles.service');
+      await renderModal({ team: mockTeam });
+      type(nameInput(), 'Renamed Team');
+      await act(async () => {
+        type(roleSelect(), 'qa');
+      });
+
+      expect(rolesService.getRole).toHaveBeenCalledWith('qa');
+      expect(nameInput()).toHaveValue('Renamed Team');
+      expect(roleSelect().value).toBe('qa');
+    });
+
+    it('keeps them when the same team is passed again with new data', async () => {
+      const { rerender } = await renderModal({ team: mockTeam });
+      type(nameInput(), 'Renamed Team');
+      await act(async () => {
+        rerender(<TeamModal isOpen onClose={vi.fn()} onSubmit={vi.fn()} team={{ ...mockTeam }} />);
+      });
+
+      expect(nameInput()).toHaveValue('Renamed Team');
+    });
+
+    it('loads the form again when a different team is passed', async () => {
+      const { rerender } = await renderModal({ team: mockTeam });
+      type(nameInput(), 'Renamed Team');
+      await act(async () => {
+        rerender(
+          <TeamModal isOpen onClose={vi.fn()} onSubmit={vi.fn()} team={{ ...mockTeam, id: 'team-2', name: 'Other Team' }} />,
+        );
+      });
+
+      expect(nameInput()).toHaveValue('Other Team');
+    });
+  });
+
   describe('Form Submission', () => {
     it('should disable submit button when team name is empty', async () => {
       await renderModal();
