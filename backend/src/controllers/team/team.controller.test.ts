@@ -446,6 +446,24 @@ describe('Teams Handlers', () => {
       expect(responseMock.status).toHaveBeenCalledWith(400);
     });
 
+    it('updateTeamMember saves runtime, model and expert together, and removes the expert on an empty string', async () => {
+      const team: Team = {
+        id: 'team-1', name: 'T', members: [{
+          id: 'm1', name: 'Max', sessionName: 'max', role: 'developer', systemPrompt: 'p', runtimeType: 'claude-code',
+          agentStatus: 'inactive', workingStatus: 'idle', expertId: 'architect',
+          createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+        }], projectIds: [], createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      };
+      mockStorageService.getTeams.mockResolvedValue([team]);
+      mockRequest.params = { teamId: 'team-1', memberId: 'm1' };
+
+      mockRequest.body = { runtimeType: 'crewly-agent', modelId: 'ollama/qwen3', expertId: '' };
+      await teamsHandlers.updateTeamMember.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+      const saved = (mockStorageService.saveTeam as jest.Mock).mock.calls.at(-1)![0] as Team;
+      expect(saved.members[0]).toMatchObject({ runtimeType: 'crewly-agent', modelId: 'ollama/qwen3' });
+      expect(saved.members[0].expertId).toBeUndefined();
+    });
+
     it('updateTeamMember writes who changed which fields to the activity log (crewly#881)', async () => {
       mockRecordActivity.mockClear();
       const team: Team = {

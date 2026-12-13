@@ -163,7 +163,8 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({ member, onCl
     if (onSave) {
       const updates: Partial<TeamMember> = {
         runtimeType: editedRuntime as TeamMember['runtimeType'],
-        expertId: editedExpertId,
+        // '' (not undefined, which JSON drops) so that removing the expert is saved.
+        expertId: editedExpertId || '',
       };
       // '' clears the override server-side (PUT /members/:id treats '' as "unset").
       updates.modelId = editedModelId || '';

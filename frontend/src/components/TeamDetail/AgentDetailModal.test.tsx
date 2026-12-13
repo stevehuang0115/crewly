@@ -27,7 +27,9 @@ vi.mock('../../hooks/usePeople', () => ({
   }),
 }));
 vi.mock('../TeamBuilder/ExpertSelector', () => ({
-  ExpertSelector: () => <div data-testid="expert-selector" />,
+  ExpertSelector: ({ onChange }: { onChange: (id: string | undefined) => void }) => (
+    <button type="button" data-testid="expert-selector" onClick={() => onChange(undefined)}>No expert</button>
+  ),
 }));
 
 const member: TeamMember = {
@@ -111,6 +113,14 @@ describe('AgentDetailModal', () => {
       expect(onSave).toHaveBeenCalledWith('m1', expect.objectContaining({ runtimeType: 'claude-code', modelId: 'opus' })),
     );
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('sends an empty expertId when the expert is removed, so the removal is saved', async () => {
+    const onSave = vi.fn();
+    render(<AgentDetailModal member={{ ...member, expertId: 'architect' }} onClose={vi.fn()} isEditable onSave={onSave} />);
+    fireEvent.click(screen.getByTestId('expert-selector'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('m1', expect.objectContaining({ expertId: '' })));
   });
 
   it('offers Antigravity CLI and hides the retired Gemini CLI for a member not on it', () => {

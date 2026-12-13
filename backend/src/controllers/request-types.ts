@@ -185,6 +185,8 @@ export interface UpdateTeamMemberRequestBody {
   modelId?: string;
   /** Per-agent reasoning effort; `''` clears the override */
   reasoningEffort?: string;
+  /** Expert profile id; `''` removes the expert */
+  expertId?: string;
   /**
    * Advanced agent-capability fields (config/roles/orchestrator/prompt.md
    * "Advanced Agent Capabilities"). Declared here so `updateTeamMember`'s
