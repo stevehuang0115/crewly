@@ -7,7 +7,7 @@
  * @module pty-session
  */
 
-import { hasNonShellDescendant, killWindowsProcessTree, readWindowsProcessesSync } from '../../../utils/windows-process.utils.js';
+import { killWindowsProcessTree, readWindowsProcessTableSync, windowsRuntimeAlive } from '../../../utils/windows-process.utils.js';
 import { windowsPathsToShell } from '../../../utils/shell-path.utils.js';
 import * as pty from 'node-pty';
 import { execSync } from 'child_process';
@@ -701,7 +701,8 @@ export class PtySession implements ISession {
 			const pid = this.ptyProcess.pid;
 			// Windows: no pgrep, and the Git Bash launcher always has a child (the
 			// real bash) — look for a non-shell process anywhere under the session.
-			if (process.platform === 'win32') return hasNonShellDescendant(readWindowsProcessesSync(), pid);
+			// A process table that could not be read counts as alive, not dead.
+			if (process.platform === 'win32') return windowsRuntimeAlive(readWindowsProcessTableSync(), pid);
 			// pgrep -P <pid> lists child PIDs; exits 0 if found, 1 if none
 			execSync(`pgrep -P ${pid}`, { stdio: 'pipe', timeout: 3000 });
 			return true;

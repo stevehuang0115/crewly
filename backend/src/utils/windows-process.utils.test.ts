@@ -1,4 +1,14 @@
-import { killWindowsProcessTree, hasNonShellDescendant, parseNetstatPeer, parseWindowsProcessRows, WINDOWS_PROCESS_QUERY_ARGS } from './windows-process.utils.js';
+import {
+	_resetWindowsProcessSnapshotForTesting,
+	killWindowsProcessTree,
+	hasNonShellDescendant,
+	parseNetstatPeer,
+	parseWindowsProcessRows,
+	readWindowsProcessTableSync,
+	windowsRuntimeAlive,
+	WINDOWS_PROCESS_CONSTANTS,
+	WINDOWS_PROCESS_QUERY_ARGS,
+} from './windows-process.utils.js';
 
 const TABLE = [
 	'4 0 System',
@@ -66,6 +76,62 @@ describe('WINDOWS_PROCESS_QUERY_ARGS', () => {
 	it('runs PowerShell without a profile and prints pid, ppid, command line', () => {
 		expect(WINDOWS_PROCESS_QUERY_ARGS.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
 		expect(WINDOWS_PROCESS_QUERY_ARGS[3]).toContain('Win32_Process');
+	});
+});
+
+describe('readWindowsProcessTableSync', () => {
+	beforeEach(() => _resetWindowsProcessSnapshotForTesting());
+
+	it('returns the rows and reuses them within the snapshot window', () => {
+		const run = jest.fn(() => TABLE);
+		expect(readWindowsProcessTableSync(1_000, run)).toHaveLength(8);
+		expect(readWindowsProcessTableSync(1_000 + WINDOWS_PROCESS_CONSTANTS.SNAPSHOT_TTL_MS - 1, run)).toHaveLength(8);
+		expect(run).toHaveBeenCalledTimes(1);
+	});
+
+	it('gives null, not an empty table, when PowerShell times out or prints nothing', () => {
+		expect(
+			readWindowsProcessTableSync(1_000, () => {
+				throw new Error('ETIMEDOUT');
+			}),
+		).toBeNull();
+		_resetWindowsProcessSnapshotForTesting();
+		expect(readWindowsProcessTableSync(1_000, () => '')).toBeNull();
+	});
+
+	it('does not run PowerShell again for 30 s after a failure, then recovers', () => {
+		const run = jest.fn((): string => {
+			throw new Error('ETIMEDOUT');
+		});
+		expect(readWindowsProcessTableSync(1_000, run)).toBeNull();
+		expect(readWindowsProcessTableSync(1_000 + WINDOWS_PROCESS_CONSTANTS.FAILURE_RETRY_MS - 1, run)).toBeNull();
+		expect(run).toHaveBeenCalledTimes(1);
+		const ok = jest.fn(() => TABLE);
+		expect(readWindowsProcessTableSync(1_000 + WINDOWS_PROCESS_CONSTANTS.FAILURE_RETRY_MS, ok)).toHaveLength(8);
+		expect(ok).toHaveBeenCalledTimes(1);
+	});
+
+	it('a failure after a good snapshot expired is still null (never the stale rows as fresh)', () => {
+		expect(readWindowsProcessTableSync(1_000, () => TABLE)).toHaveLength(8);
+		expect(
+			readWindowsProcessTableSync(1_000 + WINDOWS_PROCESS_CONSTANTS.SNAPSHOT_TTL_MS, () => {
+				throw new Error('ETIMEDOUT');
+			}),
+		).toBeNull();
+	});
+});
+
+describe('windowsRuntimeAlive', () => {
+	const rows = parseWindowsProcessRows(TABLE);
+
+	it('follows the process table when it was read', () => {
+		expect(windowsRuntimeAlive(rows, 4628)).toBe(true);
+		expect(windowsRuntimeAlive(rows, 3412)).toBe(false);
+	});
+
+	it('is alive when the table could not be read: a busy machine must not get its agents restarted', () => {
+		expect(windowsRuntimeAlive(null, 4628)).toBe(true);
+		expect(windowsRuntimeAlive(null, 3412)).toBe(true);
 	});
 });
 
