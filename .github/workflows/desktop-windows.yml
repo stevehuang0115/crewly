@@ -82,8 +82,14 @@ jobs:
         run: |
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
           $setup = (Get-ChildItem desktop/release/Crewly-Setup-*.exe | Select-Object -First 1).FullName
-          $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
-          "installer exit code: $($p.ExitCode)"
+          for ($try = 1; $try -le 3; $try++) {
+            $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+            "installer exit code: $($p.ExitCode) (try $try)"
+            if ($p.ExitCode -eq 0) { break }
+            # Say what crashed: the installer has been seen to die at start on this runner.
+            Start-Sleep -Seconds 5
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1001, 1005 } -MaxEvents 4 -ErrorAction SilentlyContinue | ForEach-Object { "--- $($_.TimeCreated) $($_.ProviderName) $($_.Id)"; $_.Message } | Out-String -Width 300
+          }
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\crewly\Crewly.exe'
           if (-not (Test-Path -LiteralPath $exe)) { 'Crewly.exe was not installed'; exit 1 }
           # Start it ourselves so it takes a picture of the first screen (a silent install does not launch the app).
