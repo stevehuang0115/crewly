@@ -189,7 +189,18 @@ jobs:
               Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction SilentlyContinue | Select-Object -First 15 -ExpandProperty FullName
             }
           }
-          if ($left.Count) { Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'node|wscript|Crewly|bash|conhost|cmd|powershell|Un_|Au_' } | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-List | Out-String -Width 300 }
+          if ($left.Count) {
+            '===== what is left, folders included'
+            foreach ($d in @((Join-Path $env:LOCALAPPDATA 'Crewly'), (Join-Path $env:APPDATA 'crewly'), (Join-Path $env:LOCALAPPDATA 'Programs\crewly'))) {
+              if (Test-Path -LiteralPath $d) {
+                try { Get-ChildItem -LiteralPath $d -Recurse -Force -ErrorAction Stop | Select-Object -First 30 -ExpandProperty FullName } catch { "cannot list ${d}: $($_.Exception.Message)" }
+                try { [System.IO.Directory]::Delete($d, $false); "deleting $d by hand worked" } catch { "deleting $d by hand failed: $($_.Exception.Message)" }
+                "still there right after: $(Test-Path -LiteralPath $d)"
+              }
+            }
+            '===== every process'
+            Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize | Out-String -Width 260
+          }
           if ($left.Count) { "left behind after uninstall: $($left -join '; ')"; exit 1 }
           if (Get-Process Crewly -ErrorAction SilentlyContinue) { 'the app still runs after uninstall'; exit 1 }
           if (-not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.crewly'))) { 'the user data was removed'; exit 1 }
