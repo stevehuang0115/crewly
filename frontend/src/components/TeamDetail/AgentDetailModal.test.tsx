@@ -15,8 +15,11 @@ import type { RoleWithPrompt } from '../../types/role.types';
 vi.mock('../../services/roles.service', () => ({
   rolesService: { getRole: vi.fn() },
 }));
+// The array is stable, as the real hook's state is: a new one per render makes the
+// modal's skill effect loop once the role has loaded.
+const skillsMock = vi.hoisted(() => ({ skills: [{ id: 'code-review', name: 'Code Review' }] }));
 vi.mock('../../hooks/useSkills', () => ({
-  useSkills: () => ({ skills: [{ id: 'code-review', name: 'Code Review' }] }),
+  useSkills: () => skillsMock,
 }));
 vi.mock('../../hooks/usePeople', () => ({
   usePeople: () => ({
