@@ -165,6 +165,7 @@ User-visible changes. Newest first.
 
 ### Fixed
 
+- **A failed model call now says why.** The `crewly-agent` runtime showed "No output generated" for a bad API key, an unknown model or a rate limit; it now shows the provider's error with its HTTP status. Rate limits and provider server errors are now retried with backoff, as intended.
 - **Editing an agent in the dashboard now keeps what you changed.** Saving from the agent details window stored only the runtime and silently dropped the AI model, reasoning effort and expert. All edited fields are saved now, and removing an expert sticks.
 - **The marketplace Gmail skill's `send` saves a draft instead of sending (crewly#894).** It had sent mail directly through a credential from Settings › Credentials, outside the rule that an agent's send is always a draft the owner releases (#999). Output now says `draft: true` with the draft id; nothing changes for list, read, search and labels.
 

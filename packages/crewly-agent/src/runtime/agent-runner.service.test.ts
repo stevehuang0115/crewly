@@ -2758,16 +2758,19 @@ describe('AgentRunnerService run wall-clock budget', () => {
     });
 });
 
-describe('AgentRunnerService streaming against a model without tool support', () => {
+describe('AgentRunnerService streaming against an API that rejects the call', () => {
   let server: Server;
   let baseURL = '';
   let requests = 0;
   let reply = '';
+  let status = 400;
+  let stderr: string[] = [];
 
   beforeAll(async () => {
     server = createServer((_req, res) => {
       requests++;
-      res.writeHead(400, { 'Content-Type': 'application/json' });
+      // `retry-after-ms` keeps the SDK's own retries of a 429 instant.
+      res.writeHead(status, { 'Content-Type': 'application/json', 'retry-after-ms': '1' });
       res.end(JSON.stringify({ error: { message: reply, type: 'invalid_request_error' } }));
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -2779,8 +2782,9 @@ describe('AgentRunnerService streaming against a model without tool support', ()
   });
 
   /** Run one turn through the real streamText path against the mock server. */
-  const runTurn = async (serverMessage: string): Promise<unknown> => {
+  const runTurn = async (serverMessage: string, serverStatus = 400): Promise<unknown> => {
     reply = serverMessage;
+    status = serverStatus;
     requests = 0;
     const model = createOpenAI({ baseURL, apiKey: 'ollama' }).chat('llama3');
     const modelManager = {
@@ -2801,10 +2805,13 @@ describe('AgentRunnerService streaming against a model without tool support', ()
       {} as any,
     );
     await runner.initialize();
+    // The runner's backoff between its retries.
+    vi.spyOn(runner as any, 'sleep').mockResolvedValue(undefined);
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       return await runner.run('hello').then(() => undefined, (error: unknown) => error);
     } finally {
+      stderr = logged.mock.calls.map(([first]) => String((first as Error)?.message ?? first));
       logged.mockRestore();
     }
   };
@@ -2817,8 +2824,25 @@ describe('AgentRunnerService streaming against a model without tool support', ()
     expect(requests).toBe(1);
   });
 
-  it('leaves other API errors as they were', async () => {
-    const error = await runTurn('bad request');
-    expect((error as Error).message).toMatch(/no output generated/i);
+  it.each([
+    [400, 'bad request', 1],
+    [401, 'Incorrect API key provided', 1],
+    [404, 'The model `llama3` does not exist', 1],
+    // Recoverable: 4 runner attempts of 3 SDK requests each.
+    [429, 'Rate limit reached for requests', 12],
+  ])('fails with the provider message on HTTP %i', async (httpStatus, message, expectedRequests) => {
+    const error = await runTurn(message, httpStatus);
+    expect((error as Error).message).toBe(`Model ollama/llama3 request failed (HTTP ${httpStatus}): ${message}`);
+    expect((error as Error).cause).toBeDefined();
+    expect(requests).toBe(expectedRequests);
+    // The backend reads usage limits off stderr.
+    expect(stderr.join('\n')).toContain(message);
+  });
+
+  it('redacts an API key the provider echoes back', async () => {
+    const key = `sk-proj-${'a1B2'.repeat(12)}`;
+    const error = await runTurn(`Incorrect API key provided: ${key}`, 401);
+    expect((error as Error).message).toContain('HTTP 401');
+    expect((error as Error).message).not.toContain(key);
   });
 });
