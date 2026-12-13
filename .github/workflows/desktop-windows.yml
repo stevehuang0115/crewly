@@ -165,11 +165,11 @@ jobs:
             if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Tail 80 } else { '(missing)' }
           }
 
-      - name: Uninstall stops Crewly and removes the runtime, keeps the data
+      - name: Uninstall with the app running leaves only the user data
         shell: pwsh
         run: |
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
-          Get-Process Crewly -ErrorAction SilentlyContinue | Stop-Process -Force
+          # The app is left running in the tray, as it is on a user's PC: the uninstaller has to end it itself.
           $un = Join-Path $env:LOCALAPPDATA 'Programs\crewly\Uninstall Crewly.exe'
           $p = Start-Process -FilePath $un -ArgumentList '/S' -PassThru -Wait
           "uninstaller exit code: $($p.ExitCode)"
@@ -179,7 +179,16 @@ jobs:
             if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port 8787 -InformationLevel Quiet -WarningAction SilentlyContinue)) { $free = $true; break }
           }
           if (-not $free) { 'Crewly still listens after uninstall'; exit 1 }
-          if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'Crewly\rt\node\node.exe')) { 'the runtime was not removed'; exit 1 }
+          $left = @()
+          foreach ($d in @((Join-Path $env:LOCALAPPDATA 'Crewly'), (Join-Path $env:APPDATA 'crewly'), (Join-Path $env:LOCALAPPDATA 'Programs\crewly'))) {
+            if (Test-Path -LiteralPath $d) {
+              $size = [Math]::Round(((Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum) / 1MB)
+              $left += "$d ($size MB)"
+              Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction SilentlyContinue | Select-Object -First 15 -ExpandProperty FullName
+            }
+          }
+          if ($left.Count) { "left behind after uninstall: $($left -join '; ')"; exit 1 }
+          if (Get-Process Crewly -ErrorAction SilentlyContinue) { 'the app still runs after uninstall'; exit 1 }
           if (-not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.crewly'))) { 'the user data was removed'; exit 1 }
           'uninstall is clean'
 
