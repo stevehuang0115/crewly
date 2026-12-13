@@ -7605,6 +7605,13 @@ export const HARNESS_CONSTANTS = {
 		REMIND_BACKOFF_BASE_MS: 3 * 60 * 60 * 1000,
 		/** Longest gap between re-reminders */
 		REMIND_BACKOFF_MAX_MS: 24 * 60 * 60 * 1000,
+		/**
+		 * A notice that could not be delivered (no Slack on this machine) is
+		 * tried again after this long; the wait doubles each time it fails.
+		 */
+		UNDELIVERED_RETRY_BASE_MS: 10 * 60 * 1000,
+		/** Longest wait before an undelivered notice is tried again */
+		UNDELIVERED_RETRY_MAX_MS: 60 * 60 * 1000,
 		/** A live sign-in probe result is reused this long */
 		PROBE_CACHE_MS: 10 * 60 * 1000,
 		/** A harness in use that looks signed in is probed for real this often */

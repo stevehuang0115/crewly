@@ -456,6 +456,62 @@ describe('backoff', () => {
 		expect(ctx.state.get('claude-code').noticeCount).toBe(3);
 	});
 
+	it('a notice that cannot be delivered (no Slack) is retried at 10, 20, 40, 60 min, not on every pass', async () => {
+		const tries: string[] = [];
+		let reachable = false;
+		const ctx = setup({
+			notifier: {
+				sendToOwner: async (text: string) => {
+					tries.push(text);
+					return reachable ? ORC_DM : false;
+				},
+				isAvailable: () => true,
+			},
+		});
+		await signOutClaude(ctx);
+		expect(tries).toHaveLength(1);
+		const probesAfterFirst = ctx.verifyLogin.mock.calls.length;
+
+		// Passes every 30 s for 9 minutes: no new try, and no new sign-in probe.
+		for (let i = 0; i < 18; i++) {
+			jest.advanceTimersByTime(30 * 1000);
+			await ctx.service.checkHarnesses();
+			await flush();
+		}
+		expect(tries).toHaveLength(1);
+		expect(ctx.verifyLogin.mock.calls.length).toBe(probesAfterFirst);
+
+		const passFor = async (minutes: number): Promise<void> => {
+			for (let i = 0; i < minutes; i++) {
+				jest.advanceTimersByTime(60 * 1000);
+				await ctx.service.checkHarnesses();
+				await flush();
+			}
+		};
+		await passFor(1); // 10 min after the first try
+		expect(tries).toHaveLength(2);
+		await passFor(19);
+		expect(tries).toHaveLength(2);
+		await passFor(1); // 20 min after the second
+		expect(tries).toHaveLength(3);
+		await passFor(40);
+		expect(tries).toHaveLength(4);
+		await passFor(59);
+		expect(tries).toHaveLength(4);
+		await passFor(1); // capped at 60 min
+		expect(tries).toHaveLength(5);
+		expect(ctx.state.get('claude-code').noticeCount).toBeUndefined();
+
+		// Slack is connected: the next try lands, and from there the normal 3 h backoff applies.
+		reachable = true;
+		await passFor(60);
+		expect(tries).toHaveLength(6);
+		expect(tries[5]).not.toMatch(/^Reminder/);
+		expect(ctx.state.get('claude-code').noticeCount).toBe(1);
+		await passFor(120);
+		expect(tries).toHaveLength(6);
+	});
+
 	it('survives a backend restart: no second notice inside the backoff, a reminder after it', async () => {
 		const state = new MemoryReloginStateStore();
 		const first = setup({ state });

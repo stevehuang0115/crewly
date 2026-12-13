@@ -894,6 +894,12 @@ export class HarnessReloginService {
 	private readonly confirming = new Map<HarnessId, Set<string>>();
 	/** Harnesses whose re-reminder is being prepared */
 	private readonly reminding = new Set<HarnessId>();
+	/**
+	 * Notices that did not reach the owner: when the last try was and how many
+	 * failed in a row. Without it a machine with no Slack would probe the
+	 * harness and try the same DM on every pass, forever.
+	 */
+	private readonly undelivered = new Map<HarnessId, { at: number; count: number }>();
 	/** Expiry reports are ignored until then (resumed transcripts repeat old errors) */
 	private readonly quietUntil = new Map<HarnessId, number>();
 	/** Last silent API-key recovery per harness */
@@ -2100,6 +2106,12 @@ export class HarnessReloginService {
 	 * @returns True when no notice was sent yet, or the backoff elapsed
 	 */
 	private noticeDue(harnessId: HarnessId): boolean {
+		const failed = this.undelivered.get(harnessId);
+		if (failed) {
+			const { UNDELIVERED_RETRY_BASE_MS, UNDELIVERED_RETRY_MAX_MS } = HARNESS_CONSTANTS.RELOGIN;
+			const wait = Math.min(UNDELIVERED_RETRY_BASE_MS * 2 ** (failed.count - 1), UNDELIVERED_RETRY_MAX_MS);
+			if (this.now() - failed.at < wait) return false;
+		}
 		const record = this.state.get(harnessId);
 		if (record.lastNoticeAt === undefined) return true;
 		const count = Math.max(1, record.noticeCount ?? 1);
@@ -2124,7 +2136,11 @@ export class HarnessReloginService {
 		// A restart forgets the flow but not the notice: the next one is a reminder.
 		const text = formatSignedOutDm(harnessId, this.machineName(), this.agentNamesOn(flow), kind === 'notice' && record.lastNoticeAt ? 'reminder' : kind);
 		const delivered = await this.dm(flow, text);
-		if (!delivered) return;
+		if (!delivered) {
+			this.undelivered.set(harnessId, { at: this.now(), count: (this.undelivered.get(harnessId)?.count ?? 0) + 1 });
+			return;
+		}
+		this.undelivered.delete(harnessId);
 		this.state.update(harnessId, { lastNoticeAt: this.now(), noticeCount: (record.noticeCount ?? 0) + 1 });
 	}
 
@@ -2414,6 +2430,7 @@ export class HarnessReloginService {
 		if (this.flows.get(this.keyOf(flow)) === flow) this.flows.delete(this.keyOf(flow));
 		this.quietUntil.set(harnessId, this.now() + HARNESS_CONSTANTS.RELOGIN.POST_SUCCESS_QUIET_MS);
 		this.probeCache.set(harnessId, { at: this.now(), state: 'logged_in' });
+		this.undelivered.delete(harnessId);
 		this.state.update(harnessId, { signedOutSince: undefined, lastNoticeAt: undefined, noticeCount: undefined, seenLoggedInAt: this.now() });
 
 		const sessions = this.sessionsToRestart(flow);
