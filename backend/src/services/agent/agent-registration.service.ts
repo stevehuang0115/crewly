@@ -35,6 +35,7 @@ import {
 } from './antigravity-stream-runtime.service.js';
 import { StorageService } from '../core/storage.service.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
+import { resolveMemberCwd } from '../../utils/agent-cwd.utils.js';
 import {
 	CREWLY_CONSTANTS,
 	ENV_CONSTANTS,
@@ -3889,31 +3890,39 @@ Loop until done, blocked, or explicitly reassigned:
 		// in flight joins it (same result, one PTY, one kickoff flow) — team
 		// start, reconciler wake and activateAgentBySession all land here.
 		const existingLock = this.sessionCreationLocks.get(config.sessionName);
-		if (existingLock && !config.forceRecreate) {
-			this.logger.info('Joining in-flight session creation (single-flight)', { sessionName: config.sessionName });
+		// An automatic forceRecreate joins too. Nobody asked for it, and the
+		// session being created right now is as fresh as the one it would
+		// build: killing it only starts the agent twice. This was the second
+		// orchestrator start after every backend restart — `crewly start` and
+		// the reconciler call /orchestrator/setup while the boot auto-start is
+		// still in flight (Windows host 2026-12-13: 1–2 min longer each time).
+		const joins = !config.forceRecreate || config.automatic === true;
+		if (existingLock && joins) {
+			this.logger.info('Joining in-flight session creation (single-flight)', { sessionName: config.sessionName, forceRecreate: config.forceRecreate === true });
 			try {
 				return await existingLock;
 			} catch {
 				// Previous creation failed, proceed with our own attempt
 				this.logger.info('Previous session creation failed, proceeding with new attempt', { sessionName: config.sessionName });
+				if (config.automatic) {
+					const refused = this.refuseBlockedAutomaticStart(config.sessionName);
+					if (refused) return refused;
+				}
 			}
 		}
 
-		// forceRecreate does not join: it waits for the in-flight creation to
-		// settle, then kills that session (aborting its registration flow) and
-		// builds its own. Chaining through the lock — set synchronously below —
-		// keeps it single-flight: later callers join the forceRecreate run, and
-		// two creations for one name never run at the same time.
-		const predecessor = existingLock && config.forceRecreate ? existingLock : undefined;
+		// A forceRecreate someone asked for does not join: it waits for the
+		// in-flight creation to settle, then kills that session (aborting its
+		// registration flow) and builds its own. Chaining through the lock —
+		// set synchronously below — keeps it single-flight: later callers join
+		// the forceRecreate run, and two creations for one name never run at
+		// the same time.
+		const predecessor = existingLock && !joins ? existingLock : undefined;
 		if (predecessor) {
 			this.logger.info('forceRecreate queued behind in-flight session creation', { sessionName: config.sessionName });
 		}
-		// An automatic forceRecreate queued behind a start that then ended blocked
-		// must not run: this was the second orchestrator start at boot (`crewly
-		// start` calls /orchestrator/setup while the boot auto-start is in flight).
 		const creationPromise = predecessor
-			? predecessor.catch(() => undefined).then(() =>
-				(config.automatic ? this.refuseBlockedAutomaticStart(config.sessionName) : null) ?? this._createAgentSessionImpl(config))
+			? predecessor.catch(() => undefined).then(() => this._createAgentSessionImpl(config))
 			: this._createAgentSessionImpl(config);
 		this.sessionCreationLocks.set(config.sessionName, creationPromise);
 		try {
@@ -3976,10 +3985,11 @@ Loop until done, blocked, or explicitly reassigned:
 		// The orchestrator's cwd is resolved deterministically (env > first
 		// project > CREWLY_HOME) regardless of which boot path called us — the
 		// boot path, /orchestrator/setup and the restart service used to pass
-		// three different directories (server-install finding 4).
+		// three different directories (server-install finding 4). A member
+		// never starts inside Crewly's own install folder (resolveMemberCwd).
 		const projectPath = role === ORCHESTRATOR_ROLE
 			? await this.resolveOrchestratorCwd()
-			: (config.projectPath ?? this.lastKnownCwd(sessionName) ?? process.cwd());
+			: resolveMemberCwd(sessionName, [config.projectPath, this.lastKnownCwd(sessionName)], getCrewlyHomePath());
 		const forceRecreate = config.forceRecreate ?? false;
 
 		// Get runtime type from config or default to claude-code

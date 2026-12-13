@@ -324,22 +324,56 @@ describe('LogRotationService', () => {
 		});
 	});
 
-	describe('atomic truncation', () => {
-		it('should use temp file for atomic write', async () => {
+	describe('in-place truncation', () => {
+		it('keeps the same file, so a session that has it open keeps logging', async () => {
 			const size = LOG_ROTATION_CONSTANTS.MAX_LOG_SIZE_BYTES + 2048;
-			const filePath = await createLogFile('atomic.log', size);
+			const filePath = await createLogFile('live.log', size);
+			const inodeBefore = (await fs.stat(filePath)).ino;
 
-			const service = LogRotationService.getInstance();
-			await service.runRotation();
+			// The session's own handle, opened before the rotation.
+			const writer = await fs.open(filePath, 'a');
+			try {
+				const service = LogRotationService.getInstance();
+				const result = await service.runRotation();
+				expect(result.errors).toHaveLength(0);
+				expect(result.bytesFreed).toBe(2048);
 
-			// After rotation, no .tmp file should remain
-			const files = await fs.readdir(sessionsDir);
-			const tmpFiles = files.filter(f => f.endsWith('.tmp'));
-			expect(tmpFiles).toHaveLength(0);
+				await writer.write('AFTER_ROTATION');
+			} finally {
+				await writer.close();
+			}
 
-			// Original file should still exist
 			const stat = await fs.stat(filePath);
-			expect(stat.size).toBe(LOG_ROTATION_CONSTANTS.MAX_LOG_SIZE_BYTES);
+			expect(stat.ino).toBe(inodeBefore);
+			expect(stat.size).toBe(LOG_ROTATION_CONSTANTS.MAX_LOG_SIZE_BYTES + 'AFTER_ROTATION'.length);
+			const content = await fs.readFile(filePath, 'utf-8');
+			expect(content.endsWith('AFTER_ROTATION')).toBe(true);
+		});
+
+		it('removes a .tmp file left by the old rename-based rotation', async () => {
+			await createLogFile('stale.log', 100);
+			await fs.writeFile(path.join(sessionsDir, 'stale.log.tmp'), 'x');
+
+			await LogRotationService.getInstance().runRotation();
+
+			const files = await fs.readdir(sessionsDir);
+			expect(files).toEqual(['stale.log']);
+		});
+
+		it('archives only the part that is dropped', async () => {
+			const extra = 4096;
+			const size = LOG_ROTATION_CONSTANTS.MAX_LOG_SIZE_BYTES + extra;
+			const content = Buffer.alloc(size, 'T');
+			content.fill('H', 0, extra);
+			await fs.writeFile(path.join(sessionsDir, 'head.log'), content);
+
+			await LogRotationService.getInstance().runRotation();
+
+			const [archive] = await fs.readdir(archiveDir);
+			const { gunzipSync } = await import('zlib');
+			const archived = gunzipSync(await fs.readFile(path.join(archiveDir, archive)));
+			expect(archived.length).toBe(extra);
+			expect(archived.every(b => b === 'H'.charCodeAt(0))).toBe(true);
 		});
 	});
 
