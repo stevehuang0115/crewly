@@ -20,6 +20,12 @@ export const WINDOWS_PROCESS_CONSTANTS = {
 	NETSTAT_TIMEOUT_MS: 5_000,
 	/** How long a synchronous snapshot is reused */
 	SNAPSHOT_TTL_MS: 3_000,
+	/**
+	 * After a failed query, how long before PowerShell is tried again. The
+	 * synchronous query blocks the whole backend for up to QUERY_TIMEOUT_MS, so
+	 * a machine too busy to answer must not be asked again by every caller.
+	 */
+	FAILURE_RETRY_MS: 30_000,
 	/** Output cap (a busy machine lists a few hundred KB) */
 	MAX_BUFFER_BYTES: 16 * 1024 * 1024,
 	/** Longest parent chain walked */
@@ -76,36 +82,91 @@ export function queryWindowsProcesses(timeoutMs: number = WINDOWS_PROCESS_CONSTA
 }
 
 let snapshot: { at: number; rows: WindowsProcessRow[] } | null = null;
+let failedAt: number | null = null;
+
+/** Runs the process query and returns its output; throws when it fails or times out. */
+export type WindowsProcessQueryRunner = () => string;
+
+const runQuerySync: WindowsProcessQueryRunner = () =>
+	execFileSync('powershell.exe', [...WINDOWS_PROCESS_QUERY_ARGS], {
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'ignore'],
+		timeout: WINDOWS_PROCESS_CONSTANTS.QUERY_TIMEOUT_MS,
+		maxBuffer: WINDOWS_PROCESS_CONSTANTS.MAX_BUFFER_BYTES,
+		windowsHide: true,
+	});
 
 /**
- * Read the Windows process table synchronously, reusing a snapshot younger
- * than {@link WINDOWS_PROCESS_CONSTANTS.SNAPSHOT_TTL_MS}.
+ * Read the Windows process table synchronously, telling "the query failed"
+ * apart from "nothing is running".
+ *
+ * A snapshot younger than {@link WINDOWS_PROCESS_CONSTANTS.SNAPSHOT_TTL_MS} is
+ * reused. A query that fails, times out (a machine under memory pressure can
+ * take longer than the budget to start PowerShell) or prints no rows at all
+ * gives `null`, and is not tried again for
+ * {@link WINDOWS_PROCESS_CONSTANTS.FAILURE_RETRY_MS}.
+ *
+ * @param now - Clock (tests)
+ * @param run - Query runner (tests)
+ * @returns Rows, or null when the table could not be read
+ *
+ * @example
+ * ```typescript
+ * const rows = readWindowsProcessTableSync();
+ * if (rows === null) return true; // cannot tell: do not call a live runtime dead
+ * ```
+ */
+export function readWindowsProcessTableSync(now: number = Date.now(), run: WindowsProcessQueryRunner = runQuerySync): WindowsProcessRow[] | null {
+	if (snapshot && now - snapshot.at < WINDOWS_PROCESS_CONSTANTS.SNAPSHOT_TTL_MS) return snapshot.rows;
+	if (failedAt !== null && now - failedAt < WINDOWS_PROCESS_CONSTANTS.FAILURE_RETRY_MS) return null;
+	let rows: WindowsProcessRow[] = [];
+	try {
+		rows = parseWindowsProcessRows(run());
+	} catch {
+		rows = [];
+	}
+	// A real table always lists at least this backend: no rows means no answer.
+	if (rows.length === 0) {
+		snapshot = null;
+		failedAt = now;
+		return null;
+	}
+	failedAt = null;
+	snapshot = { at: now, rows };
+	return rows;
+}
+
+/**
+ * Read the Windows process table synchronously; empty when it could not be
+ * read. Callers that act on "the process is gone" must use
+ * {@link readWindowsProcessTableSync} instead.
  *
  * @param now - Clock (tests)
  * @returns Rows; empty when the query fails
  */
 export function readWindowsProcessesSync(now: number = Date.now()): WindowsProcessRow[] {
-	if (snapshot && now - snapshot.at < WINDOWS_PROCESS_CONSTANTS.SNAPSHOT_TTL_MS) return snapshot.rows;
-	let rows: WindowsProcessRow[] = [];
-	try {
-		const out = execFileSync('powershell.exe', [...WINDOWS_PROCESS_QUERY_ARGS], {
-			encoding: 'utf8',
-			stdio: ['ignore', 'pipe', 'ignore'],
-			timeout: WINDOWS_PROCESS_CONSTANTS.QUERY_TIMEOUT_MS,
-			maxBuffer: WINDOWS_PROCESS_CONSTANTS.MAX_BUFFER_BYTES,
-			windowsHide: true,
-		});
-		rows = parseWindowsProcessRows(out);
-	} catch {
-		rows = [];
-	}
-	snapshot = { at: now, rows };
-	return rows;
+	return readWindowsProcessTableSync(now) ?? [];
+}
+
+/**
+ * Whether a runtime runs inside a session's shell, for liveness checks.
+ *
+ * When the process table could not be read the answer is `true`: a busy
+ * machine must not get its healthy agents restarted (on a Windows PC under
+ * memory pressure every timed-out query read as "the orchestrator died").
+ *
+ * @param rows - Process table, or null when it could not be read
+ * @param rootPid - The session's shell pid
+ * @returns True when a runtime is running, or when that cannot be told
+ */
+export function windowsRuntimeAlive(rows: readonly WindowsProcessRow[] | null, rootPid: number): boolean {
+	return rows === null ? true : hasNonShellDescendant(rows, rootPid);
 }
 
 /** Drop the cached snapshot — test affordance. */
 export function _resetWindowsProcessSnapshotForTesting(): void {
 	snapshot = null;
+	failedAt = null;
 }
 
 /** Image name of a shell or its console host: these do not mean "something is running in the session". */
