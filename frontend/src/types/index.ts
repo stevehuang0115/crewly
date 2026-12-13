@@ -163,7 +163,6 @@ export const SUPPORTED_MODELS = [
   { id: 'anthropic/claude-haiku-4-20250514', label: 'Claude Haiku 4' },
   { id: 'openai/gpt-4o', label: 'GPT-4o' },
   { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini' },
-  { id: 'ollama/llama3', label: 'Llama 3 (Ollama)' },
 ] as const;
 
 export interface Team {

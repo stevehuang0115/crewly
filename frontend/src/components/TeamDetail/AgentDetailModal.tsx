@@ -15,6 +15,7 @@ import { Popup } from '@crewly/ui/Popup';
 import { TeamMember, SUPPORTED_MODELS, RUNTIME_MODEL_PRESETS, RUNTIME_EFFORT_LEVELS, RUNTIME_MODEL_HINTS } from '../../types';
 import { rolesService } from '../../services/roles.service';
 import { settingsService, type OllamaModelInfo } from '../../services/settings.service';
+import { isUnusableModelId, lacksToolSupport, NO_TOOL_SUPPORT_HINT } from '../../utils/ollama-models';
 import { RoleWithPrompt, ROLE_CATEGORY_DISPLAY_NAMES } from '../../types/role.types';
 import { useSkills } from '../../hooks/useSkills';
 import { usePeople } from '../../hooks/usePeople';
@@ -390,13 +391,16 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({ member, onCl
                   onChange={(e) => setEditedModelId(e.target.value.trim())}
                 />
                 <datalist id="crewly-agent-models-detail">
-                  {ollamaModels.map(m => (
+                  {ollamaModels.filter(m => !lacksToolSupport(m)).map(m => (
                     <option key={m.id} value={m.id}>{`${m.name} (Ollama)`}</option>
                   ))}
                   {SUPPORTED_MODELS.filter(m => !ollamaModels.some(o => o.id === m.id)).map(m => (
                     <option key={m.id} value={m.id}>{m.label}</option>
                   ))}
                 </datalist>
+                {isUnusableModelId(editedModelId, ollamaModels) && (
+                  <p role="alert" className="mt-1 text-xs text-amber-400">{NO_TOOL_SUPPORT_HINT}</p>
+                )}
                 <p className="mt-1 text-xs text-text-secondary-dark">{RUNTIME_MODEL_HINTS['crewly-agent']}</p>
               </>
             ) : (

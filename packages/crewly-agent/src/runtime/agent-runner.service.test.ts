@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach, vi, type Mocked, type MockInstance } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type Mocked, type MockInstance, beforeAll, afterAll } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createOpenAI } from '@ai-sdk/openai';
 import { AgentRunnerService, AgentRunTimeoutError, ToolCallLoopDetector } from './agent-runner.service.js';
 import { ModelManager } from './model-manager.js';
 import { CrewlyApiClient } from './api-client.js';
@@ -2753,4 +2756,69 @@ describe('AgentRunnerService run wall-clock budget', () => {
 
       await expect(runner.run('quick')).resolves.toMatchObject({ text: 'fast enough' });
     });
+});
+
+describe('AgentRunnerService streaming against a model without tool support', () => {
+  let server: Server;
+  let baseURL = '';
+  let requests = 0;
+  let reply = '';
+
+  beforeAll(async () => {
+    server = createServer((_req, res) => {
+      requests++;
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: reply, type: 'invalid_request_error' } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    baseURL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  /** Run one turn through the real streamText path against the mock server. */
+  const runTurn = async (serverMessage: string): Promise<unknown> => {
+    reply = serverMessage;
+    requests = 0;
+    const model = createOpenAI({ baseURL, apiKey: 'ollama' }).chat('llama3');
+    const modelManager = {
+      getModel: vi.fn<any>().mockResolvedValue(model),
+      consumeDeepseekReasoning: vi.fn<any>().mockResolvedValue(null),
+    } as any;
+    const runner = new AgentRunnerService(
+      {
+        model: { provider: 'ollama', modelId: 'llama3' },
+        maxSteps: 2,
+        sessionName: 'test-session',
+        apiBaseUrl: 'http://localhost:8787',
+        systemPrompt: 'You are a test agent.',
+        maxHistoryMessages: 20,
+        compactionThreshold: 0.8,
+      },
+      modelManager,
+      {} as any,
+    );
+    await runner.initialize();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      return await runner.run('hello').then(() => undefined, (error: unknown) => error);
+    } finally {
+      logged.mockRestore();
+    }
+  };
+
+  it('fails with the reason instead of "No output generated", after one request', async () => {
+    const error = await runTurn('registry.ollama.ai/library/llama3:latest does not support tools');
+    expect((error as Error).message).toBe(
+      'Model ollama/llama3 does not support tools, so it cannot run an agent. Choose a model with tool support.',
+    );
+    expect(requests).toBe(1);
+  });
+
+  it('leaves other API errors as they were', async () => {
+    const error = await runTurn('bad request');
+    expect((error as Error).message).toMatch(/no output generated/i);
+  });
 });

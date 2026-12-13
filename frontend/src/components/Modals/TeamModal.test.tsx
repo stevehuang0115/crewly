@@ -934,5 +934,54 @@ describe('TeamModal Component', () => {
       });
       vi.mocked(rolesService.getRole).mockReset();
     });
+
+    it('does not offer a local model without tool support and warns when one is typed', async () => {
+      const { rolesService } = await import('../../services/roles.service');
+      vi.mocked(rolesService.getRole).mockResolvedValue({
+        ...mockRoles.roles[1],
+        prompt: 'Fullstack developer prompt',
+        skills: [],
+      } as any);
+      const { settingsService } = await import('../../services/settings.service');
+      vi.spyOn(settingsService, 'getOllamaModels').mockResolvedValue({
+        reachable: true,
+        models: [
+          { id: 'ollama/llama3:latest', name: 'llama3:latest', capabilities: ['completion'] },
+          { id: 'ollama/qwen2.5:7b', name: 'qwen2.5:7b', capabilities: ['completion', 'tools'] },
+        ],
+      });
+
+      let view: ReturnType<typeof render> | undefined;
+      await act(async () => {
+        view = render(<TeamModal {...defaultProps} />);
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByText('Add Team Member'));
+      });
+      const runtimeSelect = await waitFor(() => {
+        const el = document.getElementById('runtime-type-0') as HTMLSelectElement | null;
+        expect(el).not.toBeNull();
+        return el as HTMLSelectElement;
+      });
+      await act(async () => {
+        fireEvent.change(runtimeSelect, { target: { value: 'crewly-agent' } });
+      });
+
+      const list = document.getElementById('crewly-agent-models-0') as HTMLElement;
+      const values = Array.from(list.querySelectorAll('option')).map((o) => o.getAttribute('value'));
+      expect(values).toContain('ollama/qwen2.5:7b');
+      expect(values).not.toContain('ollama/llama3:latest');
+
+      const input = document.querySelector(`input[list="crewly-agent-models-0"]`) as HTMLInputElement;
+      await act(async () => {
+        fireEvent.change(input, { target: { value: 'ollama/llama3' } });
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent('cannot run an agent');
+
+      await act(async () => {
+        view?.unmount();
+      });
+      vi.mocked(rolesService.getRole).mockReset();
+    });
   });
 });

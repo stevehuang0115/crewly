@@ -10,6 +10,7 @@ import { useTeams } from '../../hooks/useTeams';
 import { useSkills } from '../../hooks/useSkills';
 import { rolesService } from '../../services/roles.service';
 import { settingsService, type OllamaModelInfo } from '../../services/settings.service';
+import { isUnusableModelId, lacksToolSupport, NO_TOOL_SUPPORT_HINT } from '../../utils/ollama-models';
 import { SUPPORTED_MODELS, RUNTIME_MODEL_PRESETS, RUNTIME_EFFORT_LEVELS, RUNTIME_MODEL_HINTS, type Project, type TeamMember as AppTeamMember } from '../../types';
 import type { RoleWithPrompt } from '../../types/role.types';
 import type { SkillSummary } from '../../types/skill.types';
@@ -552,13 +553,16 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose, onSubmit,
                         onChange={(e) => handleMemberChange(member.id, 'modelId', e.target.value.trim())}
                       />
                       <datalist id={`crewly-agent-models-${index}`}>
-                        {ollamaModels.map(m => (
+                        {ollamaModels.filter(m => !lacksToolSupport(m)).map(m => (
                           <option key={m.id} value={m.id}>{`${m.name} (Ollama)`}</option>
                         ))}
                         {SUPPORTED_MODELS.filter(m => !ollamaModels.some(o => o.id === m.id)).map(m => (
                           <option key={m.id} value={m.id}>{m.label}</option>
                         ))}
                       </datalist>
+                      {isUnusableModelId(member.modelId, ollamaModels) && (
+                        <p role="alert" className="mt-1 text-xs text-amber-400">{NO_TOOL_SUPPORT_HINT}</p>
+                      )}
                       <p className="mt-1 text-xs text-text-secondary-dark">{RUNTIME_MODEL_HINTS['crewly-agent']}</p>
                     </div>
                   ) : (

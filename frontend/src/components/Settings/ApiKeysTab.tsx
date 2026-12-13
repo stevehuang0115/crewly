@@ -10,6 +10,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Save, Check, AlertCircle, Eye, EyeOff, ChevronDown, ChevronRight, Zap, Key } from 'lucide-react';
 import { useSettings } from '../../hooks/useSettings';
+import { lacksToolSupport, NO_TOOL_SUPPORT_HINT } from '../../utils/ollama-models';
 import { settingsService, type OllamaModelInfo } from '../../services/settings.service';
 import {
   ApiKeysSettings,
@@ -524,17 +525,27 @@ export const ApiKeysTab: React.FC = () => {
               </div>
               {ollamaModels.length > 0 ? (
                 <div className="flex flex-wrap gap-1.5">
-                  {ollamaModels.map((m) => (
-                    <code
-                      key={m.id}
-                      className="px-2 py-0.5 rounded bg-surface-dark border border-border-dark text-text-primary-dark"
-                    >
-                      {m.id}
-                    </code>
-                  ))}
+                  {ollamaModels.map((m) => {
+                    const unusable = lacksToolSupport(m);
+                    return (
+                      <code
+                        key={m.id}
+                        title={unusable ? NO_TOOL_SUPPORT_HINT : undefined}
+                        className={`px-2 py-0.5 rounded bg-surface-dark border ${
+                          unusable ? 'border-amber-500/50 text-amber-400' : 'border-border-dark text-text-primary-dark'
+                        }`}
+                      >
+                        {m.id}
+                        {unusable && ' (no tool support)'}
+                      </code>
+                    );
+                  })}
                 </div>
               ) : (
                 <p className="text-text-secondary-dark">No models pulled yet. Run `ollama pull ...` on the host.</p>
+              )}
+              {ollamaModels.some(lacksToolSupport) && (
+                <p className="mt-1.5 text-amber-400">Models marked "no tool support" cannot run an agent.</p>
               )}
             </div>
           )}

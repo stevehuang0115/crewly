@@ -9,6 +9,7 @@
  */
 
 import { streamText, generateText, stepCountIs, type ModelMessage, type LanguageModel } from 'ai';
+import { toToolsUnsupportedError } from './model-errors.js';
 import { ModelManager } from './model-manager.js';
 import { CrewlyApiClient } from './api-client.js';
 import { createTools } from './tool-registry.js';
@@ -1563,6 +1564,9 @@ export class AgentRunnerService {
     // Local abort controller so we can abort on loop detection
     const loopAbort = new AbortController();
     const mergedSignal = AbortSignal.any([abortSignal, loopAbort.signal]);
+    // streamText delivers an API error (e.g. HTTP 400) only to onError; what
+    // the awaits below throw is a generic "No output generated".
+    let streamError: unknown;
 
     const streamResult = streamText({
       model: this.model!,
@@ -1574,6 +1578,11 @@ export class AgentRunnerService {
       temperature: this.config.model.temperature,
       maxOutputTokens: resolveMaxOutputTokens(this.config.model),
       abortSignal: mergedSignal,
+      onError: ({ error }: { error: unknown }) => {
+        streamError = error;
+        // Same output as the SDK default: the backend reads usage limits off stderr.
+        console.error(error);
+      },
       onChunk: ({ chunk }: { chunk: { type: string; text?: string } }) => {
         // Emit text chunks in real-time
         if (chunk.type === 'text-delta' && chunk.text) {
@@ -1729,6 +1738,8 @@ export class AgentRunnerService {
         budgetWarning,
         reasoning,
       };
+    } catch (err) {
+      throw toToolsUnsupportedError(streamError, this.config.model) ?? err;
     } finally {
       // Cleanup-drain — if try block threw before the success-path consume,
       // this prevents the parser handle array from leaking across runs.

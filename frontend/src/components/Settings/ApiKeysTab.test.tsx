@@ -34,6 +34,13 @@ vi.mock('../../hooks/useSettings', () => ({
 vi.mock('../../services/settings.service', () => ({
   settingsService: {
     testApiKey: vi.fn().mockResolvedValue({ valid: true }),
+    getOllamaModels: vi.fn().mockResolvedValue({
+      reachable: true,
+      models: [
+        { id: 'ollama/llama3:latest', name: 'llama3:latest', capabilities: ['completion'] },
+        { id: 'ollama/qwen2.5:7b', name: 'qwen2.5:7b', capabilities: ['completion', 'tools'] },
+      ],
+    }),
   },
 }));
 
@@ -216,6 +223,17 @@ describe('ApiKeysTab', () => {
     expect(screen.getByText(/1 with their own key/)).toBeInTheDocument();
     expect(screen.getByText('Own key: Anthropic')).toBeInTheDocument();
   });
+  it('marks discovered models without tool support after Test & Discover', async () => {
+    render(<ApiKeysTab />);
+    fireEvent.click(screen.getByText('Local Models (Ollama)'));
+    fireEvent.click(screen.getByRole('button', { name: /Test & Discover/ }));
+
+    const noTools = await screen.findByText(/ollama\/llama3:latest/);
+    expect(noTools).toHaveTextContent('(no tool support)');
+    expect(screen.getByText('ollama/qwen2.5:7b')).not.toHaveTextContent('no tool support');
+    expect(screen.getByText(/cannot run an agent/)).toBeInTheDocument();
+  });
+
   describe('editing a saved (masked) key (#1024)', () => {
     beforeEach(() => {
       mockUseSettings.mockReturnValue({
