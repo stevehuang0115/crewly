@@ -28,6 +28,16 @@ interface SplashState {
 	error?: string;
 }
 
+// Windows starts the app inside its install folder, and every process Crewly
+// starts inherits that as its working directory. A folder that is some
+// process's working directory cannot be deleted, so the uninstaller would
+// leave it behind. Work from the user's home folder instead.
+try {
+	process.chdir(app.getPath('home'));
+} catch {
+	// Keep the folder Windows chose.
+}
+
 const localAppData = process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local');
 const paths = runtimePaths(process.resourcesPath, localAppData, app.getPath('home'));
 const splashFile = path.join(__dirname, '..', '..', 'static', 'splash.html');

@@ -179,6 +179,8 @@ jobs:
             if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port 8787 -InformationLevel Quiet -WarningAction SilentlyContinue)) { $free = $true; break }
           }
           if (-not $free) { 'Crewly still listens after uninstall'; exit 1 }
+          # The uninstaller hands over to a copy of itself and returns early; wait for that copy to finish.
+          for ($i = 0; $i -lt 24; $i++) { if (-not (Get-Process 'Un_*', 'Au_*' -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 5 }
           $left = @()
           foreach ($d in @((Join-Path $env:LOCALAPPDATA 'Crewly'), (Join-Path $env:APPDATA 'crewly'), (Join-Path $env:LOCALAPPDATA 'Programs\crewly'))) {
             if (Test-Path -LiteralPath $d) {
@@ -187,6 +189,7 @@ jobs:
               Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction SilentlyContinue | Select-Object -First 15 -ExpandProperty FullName
             }
           }
+          if ($left.Count) { Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'node|wscript|Crewly|bash|conhost|cmd|powershell|Un_|Au_' } | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-List | Out-String -Width 300 }
           if ($left.Count) { "left behind after uninstall: $($left -join '; ')"; exit 1 }
           if (Get-Process Crewly -ErrorAction SilentlyContinue) { 'the app still runs after uninstall'; exit 1 }
           if (-not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.crewly'))) { 'the user data was removed'; exit 1 }
