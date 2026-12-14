@@ -30,6 +30,8 @@ import { BROWSER_BRIDGE_CONSTANTS } from '../../constants.js';
 // Static import keeps sync method signatures AND fixes the resolution.
 import { BrowserRelayAdapter } from './browser-relay-adapter.service.js';
 import { getRegisteredProxy, registerBridgeAccessor } from './browser-services.registry.js';
+import { handleBrowserStreamEvent } from './browser-stream-events.js';
+import { getBrowserSessions } from './browser-session.service.js';
 
 /** Represents a connected Chrome Extension client */
 export interface BrowserClient {
@@ -326,6 +328,8 @@ export class BrowserBridgeService {
 
 			ws.on('close', (code, reason) => {
 				this.clients.delete(clientId);
+				// Any screencast it was sending is gone with it.
+				getBrowserSessions().resetStreams();
 				this.logger.info('Chrome Extension disconnected', {
 					clientId,
 					code,
@@ -376,6 +380,9 @@ export class BrowserBridgeService {
 				}
 				return;
 			}
+
+			// Screencast frames for the live view, sent unasked while one runs.
+			if (handleBrowserStreamEvent(msg)) return;
 
 			// Handle tab-removed event from the Extension (per-tab dispatch §4.3).
 			// User manually closed a Crewly tab, or Chrome reaped it — clear the binding.
@@ -1157,6 +1164,16 @@ export class BrowserBridgeService {
 		// `drivable` computed from the very same proxy. It only ever worked under
 		// jest (CJS) and tsx-from-source.
 		return getRegisteredProxy();
+	}
+
+	/**
+	 * Whether an extension is connected on the direct (LAN) socket. Unlike
+	 * {@link isConnected}, the relay proxy does not count.
+	 *
+	 * @returns True when a direct client is open
+	 */
+	hasDirectClient(): boolean {
+		return this.getActiveClient() !== null;
 	}
 
 	/**

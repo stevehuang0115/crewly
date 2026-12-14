@@ -269,10 +269,12 @@ describe('BrowserSessionService', () => {
 			const first = service.captureFrame('pia');
 			// A slow page must not accumulate a capture per tick.
 			expect(service.shouldCapture('pia')).toBe(false);
-			await expect(service.captureFrame('pia')).resolves.toBe(false);
+			// A second caller waits for the capture in flight and gets its answer.
+			const second = service.captureFrame('pia');
 
 			release!();
-			await first;
+			await expect(first).resolves.toBe(true);
+			await expect(second).resolves.toBe(true);
 			expect(slow).toHaveBeenCalledTimes(1);
 		});
 	});

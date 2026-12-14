@@ -499,6 +499,7 @@ describe('Browser Controller', () => {
  */
 function markBridgeConnected(bridge: BrowserBridgeService): void {
 	jest.spyOn(bridge, 'isConnected').mockReturnValue(true);
+	jest.spyOn(bridge, 'hasDirectClient').mockReturnValue(true);
 }
 
 describe('Browser Controller — per-tab dispatch (M2)', () => {
@@ -1538,9 +1539,60 @@ describe('POST /api/browser/sessions/:id/input (owner drives)', () => {
 		expect(res.headers['cache-control']).toContain('no-store');
 	});
 
+	it('does not send a tap twice when only the relay proxy is connected', async () => {
+		// `isConnected()` is true for the proxy alone, and `bridge.sendCommand`
+		// then goes through that proxy: the fallback sent the tap again.
+		const { BrowserProxyService } = await import('../../services/browser/browser-proxy.service.js');
+		const bridge = BrowserBridgeService.getInstance();
+		jest.spyOn(bridge, 'hasDirectClient').mockReturnValue(false);
+		const proxy = BrowserProxyService.getInstance();
+		jest.spyOn(proxy, 'isAvailable').mockReturnValue(true);
+		const viaProxy = jest.spyOn(proxy, 'sendCommand').mockRejectedValue(new Error("Browser command 'executeJs' timed out after 15000ms"));
+		sessions.takeControl('pia');
+
+		const res = await post({ kind: 'back' });
+
+		expect(res.status).toBe(503);
+		expect(viaProxy).toHaveBeenCalledTimes(1);
+		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
+	it('for the live channel, answers as soon as the input is delivered and pictures it afterwards', async () => {
+		const { driveOwnerInput } = await import('./browser.controller.js');
+		sessions.takeControl('pia');
+		const pictured = jest.spyOn(sessions, 'frameAfter').mockReturnValue(new Promise(() => undefined));
+
+		const outcome = await driveOwnerInput('pia', { kind: 'key', key: 'Enter' }, { waitForFrame: false });
+
+		expect(outcome).toEqual({ status: 200, body: { success: true } });
+		expect(pictured).toHaveBeenCalledWith('pia', expect.any(Number), expect.any(Number));
+	});
+
+	it('the live channel is refused like the REST route when the owner does not hold the session', async () => {
+		const { driveOwnerInput, applyOwnerControl } = await import('./browser.controller.js');
+
+		await expect(driveOwnerInput('pia', { kind: 'back' }, { waitForFrame: false })).resolves.toMatchObject({ status: 409, body: { code: 'not_owner_control' } });
+		await expect(driveOwnerInput('nobody', { kind: 'back' }, { waitForFrame: false })).resolves.toMatchObject({ status: 404 });
+		await expect(applyOwnerControl('nobody', 'take')).resolves.toMatchObject({ status: 404 });
+
+		await expect(applyOwnerControl('pia', 'take')).resolves.toMatchObject({ status: 200 });
+		expect(sessions.getSession('pia')!.control).toBe('owner');
+		await expect(applyOwnerControl('pia', 'stop')).resolves.toMatchObject({ status: 200 });
+		expect(sessions.getSession('pia')!.status).toBe('stopped');
+	});
+
+	it('tells the portal where to open the live channel', async () => {
+		const res = await request(app).get('/api/browser/sessions/live-endpoint');
+
+		expect(res.status).toBe(200);
+		expect(res.body.data).toMatchObject({ v: 1, relayConnected: expect.any(Boolean) });
+		expect(res.body.data).toHaveProperty('deviceId');
+	});
+
 	it('is a 503 when no browser is connected', async () => {
 		sessions.takeControl('pia');
 		jest.spyOn(BrowserBridgeService.getInstance(), 'isConnected').mockReturnValue(false);
+		jest.spyOn(BrowserBridgeService.getInstance(), 'hasDirectClient').mockReturnValue(false);
 
 		const res = await post({ kind: 'back' });
 
