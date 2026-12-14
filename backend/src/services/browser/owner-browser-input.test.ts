@@ -220,6 +220,7 @@ describe('planOwnerInput', () => {
 				// The owner is looking at the page: no 2 s wait for it to go idle.
 				reactIdleQuietMs: BROWSER_OWNER_INPUT_CONSTANTS.TAP_IDLE_QUIET_MS,
 				reactIdleMaxWaitMs: BROWSER_OWNER_INPUT_CONSTANTS.TAP_IDLE_MAX_WAIT_MS,
+				noCursor: true,
 			},
 		});
 	});

@@ -4583,16 +4583,41 @@ export const BROWSER_APPROVAL_CONSTANTS = {
 export const BROWSER_SESSION_CONSTANTS = {
 	/** How long a writing action waits to read its tab's current URL (ms) */
 	TAB_URL_LOOKUP_TIMEOUT_MS: 3000,
-	/** How often the capture loop wakes up (ms) */
-	TICK_INTERVAL_MS: 1_500,
+	/**
+	 * How often the capture loop wakes up (ms). Well under the frame gaps
+	 * below: with a tick as long as the watched gap, the tick after a capture
+	 * always found the frame a few milliseconds too young and skipped, so a
+	 * watched page got a picture every 3 s, not every 1.5 s.
+	 */
+	TICK_INTERVAL_MS: 250,
 	/**
 	 * A session counts as watched for this long after someone fetched its
 	 * frame. Interest expires on its own, so there is no subscribe call to
 	 * leak and a closed tab stops costing captures within seconds.
 	 */
 	WATCH_WINDOW_MS: 5_000,
-	/** Minimum gap between frames while someone is watching (ms) */
-	WATCHED_FRAME_INTERVAL_MS: 1_500,
+	/**
+	 * Minimum gap between screenshot captures while someone is watching (ms).
+	 * With a screencast running these only fill in when Chrome sends nothing.
+	 */
+	WATCHED_FRAME_INTERVAL_MS: 1_000,
+	/**
+	 * Gap between the screenshots that check on a running screencast (ms).
+	 * Chrome sends screencast frames only when the page changes, and none for
+	 * a tab it is not drawing; the check tells the two apart.
+	 */
+	STREAM_STILL_CHECK_MS: 4_000,
+	/** Wait before starting a screencast again after it ended or failed to start (ms) */
+	STREAM_RETRY_MS: 2_000,
+	/** Same, when the extension's debugger was taken to another tab by another agent (ms) */
+	STREAM_RETRY_AFTER_SWITCH_MS: 5_000,
+	/** Wait before asking an extension without screencast support again (ms) */
+	STREAM_UNSUPPORTED_RETRY_MS: 10 * 60 * 1000,
+	/** Screencast encoding and size, see specs/2026-12-14-live-browser-stream.md */
+	STREAM_QUALITY: 50,
+	STREAM_MAX_WIDTH: 1024,
+	STREAM_MAX_HEIGHT: 1024,
+	STREAM_MAX_FPS: 8,
 	/**
 	 * Minimum gap between frames when nobody is watching (ms). Only refreshed
 	 * at all when the agent did something — a picture nobody looks at is pure
@@ -4611,6 +4636,26 @@ export const BROWSER_SESSION_CONSTANTS = {
 	FRAME_SCALE: 0.5,
 	/** How long a finished session stays listed before being pruned (ms) */
 	RETAIN_FINISHED_MS: 10 * 60 * 1000,
+} as const;
+
+/**
+ * The live channel of the browser view: frames pushed to the owner's portal
+ * and its input sent back, over the relay WebSocket
+ * (specs/2026-12-14-live-browser-stream.md).
+ */
+export const BROWSER_LIVE_CONSTANTS = {
+	/** Tag on every payload of the channel */
+	CHANNEL: 'live',
+	/** Protocol version answered to `hello` */
+	VERSION: 1,
+	/** Upkeep interval: viewer expiry, state changes, frame resend (ms) */
+	TICK_MS: 250,
+	/** A viewer silent for this long is dropped; a watching viewer acks or pings well inside it (ms) */
+	VIEWER_TIMEOUT_MS: 6_000,
+	/** A frame not acked after this long no longer holds back the next one (ms) */
+	ACK_TIMEOUT_MS: 1_000,
+	/** Viewers served at once; the owner has a handful of devices, not hundreds */
+	MAX_VIEWERS: 16,
 } as const;
 
 /**

@@ -645,6 +645,61 @@ describe('BrowserProxyService', () => {
       await expect(cmdPromise).rejects.toThrow("timed out after 5000ms");
     });
 
+    it('fails a command at once when the relay says it could not deliver it', async () => {
+      setupConnectedProxy();
+      const proxy = BrowserProxyService.getInstance();
+
+      const cmdPromise = proxy.sendCommand('click', { x: 1, y: 2 }, undefined, 90000);
+      const sent = latestMockWs!.send.mock.calls
+        .map(([raw]: [string]) => JSON.parse(raw))
+        .find((m: { type: string }) => m.type === 'relay_to');
+      // The command id travels as `ref`, which the relay echoes on the error.
+      expect(sent.ref).toBe(JSON.parse(sent.payload).id);
+      latestMockWs!._trigger(
+        'message',
+        JSON.stringify({ type: 'error', code: 'BROWSER_UNAVAILABLE', message: 'Browser instance is no longer connected', ref: sent.ref }),
+      );
+
+      await expect(cmdPromise).rejects.toThrow(/'click' could not be delivered: Browser instance is no longer connected/);
+    });
+
+    it('hands screencast events and live-channel messages on, instead of reading them as command responses', async () => {
+      setupConnectedProxy();
+      const proxy = BrowserProxyService.getInstance();
+      const { BrowserSessionService } = await import('./browser-session.service.js');
+      const { BrowserLiveService } = await import('./browser-live.service.js');
+      const ended = jest.spyOn(BrowserSessionService.getInstance(), 'noteStreamEnded');
+      const handle = jest.spyOn(BrowserLiveService.getInstance(), 'handle').mockImplementation(() => undefined);
+
+      latestMockWs!._trigger(
+        'message',
+        JSON.stringify({
+          type: 'relay',
+          senderSessionId: 'ext-session',
+          payload: JSON.stringify({ type: 'event', event: 'screencastEnded', tabId: 9, reason: 'detached' }),
+        }),
+      );
+      latestMockWs!._trigger(
+        'message',
+        JSON.stringify({
+          type: 'relay',
+          senderSessionId: 'viewer-session',
+          senderRole: 'viewer',
+          payload: JSON.stringify({ ch: 'live', op: 'watch', session: 'pia' }),
+        }),
+      );
+
+      expect(ended).toHaveBeenCalledWith(9, 'detached');
+      expect(handle).toHaveBeenCalledWith('viewer-session', expect.objectContaining({ op: 'watch', session: 'pia' }));
+
+      // And answers a viewer through relay_response.
+      expect(proxy.sendToSession('viewer-session', '{"ch":"live","op":"hello","v":1}')).toBe(true);
+      const last = JSON.parse(latestMockWs!.send.mock.calls.at(-1)[0]);
+      expect(last).toEqual({ type: 'relay_response', senderSessionId: 'viewer-session', payload: '{"ch":"live","op":"hello","v":1}' });
+      ended.mockRestore();
+      handle.mockRestore();
+    });
+
     it('fails a screenshot immediately when its extension disconnects, naming the size limit', async () => {
       setupConnectedProxy();
       const proxy = BrowserProxyService.getInstance();
@@ -940,12 +995,14 @@ describe('BrowserProxyService', () => {
 
     it('refuses to guess for an agent when several browsers are connected', async () => {
       const proxy = connectTwoBrowsers();
-      const sendsBefore = latestMockWs!.send.mock.calls.length;
+      const relayToSends = (): number => latestMockWs!.send.mock.calls.filter(([raw]: [string]) => JSON.parse(raw).type === 'relay_to').length;
+      const sendsBefore = relayToSends();
 
       await expect(
         proxy.sendCommand('navigate', { url: 'https://example.com' }, undefined, 5000, undefined, 'ce-owen'),
       ).rejects.toMatchObject({ code: 'BROWSER_AMBIGUOUS' });
-      expect(latestMockWs!.send.mock.calls.length).toBe(sendsBefore);
+      // Counted by kind: registering again once the device id is known is a send too.
+      expect(relayToSends()).toBe(sendsBefore);
     });
 
     it('sends an agent\'s commands to the browser that holds its bound tab', async () => {

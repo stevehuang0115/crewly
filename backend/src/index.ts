@@ -2987,7 +2987,7 @@ void (async () => {
 				// The capturer is injected rather than imported by the session
 				// service so transport selection (direct WS vs relay) stays in
 				// one place — here and in the browser controller.
-				const { getBrowserSessions, createBoundTabCapturer } = await import('./services/browser/browser-session.service.js');
+				const { getBrowserSessions, createBoundTabCapturer, createBoundTabStreamer } = await import('./services/browser/browser-session.service.js');
 				const browserSessions = getBrowserSessions();
 				browserSessions.setCapturer(createBoundTabCapturer({
 					getBoundTabId: (agentSession) => browserBridge.getBinding(agentSession)?.tabId,
@@ -2999,6 +2999,29 @@ void (async () => {
 						return null;
 					},
 				}));
+				// While someone watches, the extension streams the tab instead of
+				// being asked for a screenshot every second, and the owner's portal
+				// gets frames pushed over the relay socket
+				// (specs/2026-12-14-live-browser-stream.md).
+				const sendBrowserCommand = async (tool: string, params: Record<string, unknown>): Promise<unknown> => {
+					const { BrowserProxyService } = await import('./services/browser/browser-proxy.service.js');
+					const proxy = BrowserProxyService.getInstance();
+					if (browserBridge.hasDirectClient()) return browserBridge.sendCommand(tool, params);
+					if (proxy.isAvailable()) return proxy.sendCommand(tool, params);
+					return null;
+				};
+				browserSessions.setStreamer(createBoundTabStreamer({
+					getBoundTabId: (agentSession) => browserBridge.getBinding(agentSession)?.tabId,
+					sendCommand: sendBrowserCommand,
+				}));
+				const { getBrowserLive } = await import('./services/browser/browser-live.service.js');
+				const { driveOwnerInput, applyOwnerControl } = await import('./controllers/browser/browser.controller.js');
+				const { BrowserProxyService: LiveProxy } = await import('./services/browser/browser-proxy.service.js');
+				getBrowserLive().start({
+					send: (viewerId, payload) => LiveProxy.getInstance().sendToSession(viewerId, payload),
+					input: (sessionId, input) => driveOwnerInput(sessionId, input, { waitForFrame: false }),
+					control: applyOwnerControl,
+				});
 				browserSessions.start();
 
 				// Automatic tab cleanup never closes a tab the owner is using: they
