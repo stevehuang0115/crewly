@@ -4659,6 +4659,65 @@ export const BROWSER_LIVE_CONSTANTS = {
 } as const;
 
 /**
+ * Browser scripts: owner-approved page scripts Crewly runs on a schedule in
+ * a tab of their own, with no agent involved
+ * (specs/2026-12-14-browser-scripts.md).
+ */
+export const BROWSER_SCRIPT_CONSTANTS = {
+	/** Folder under CREWLY_HOME */
+	DIR: 'browser-scripts',
+	/** The library */
+	SCRIPTS_FILE: 'scripts.json',
+	/** The owner's approvals, kept apart from what agents submit */
+	APPROVALS_FILE: 'approvals.json',
+	/** Stop-all switch and tabs still open from a run */
+	STATE_FILE: 'state.json',
+	/** Run records, one JSONL file per script and month */
+	RUNS_DIR: 'runs',
+	/** How often the schedule is looked at (ms) */
+	TICK_MS: 30_000,
+	/** A slot missed for longer than this is not made up (ms) */
+	CATCH_UP_MS: 12 * 60 * 60_000,
+	/** With no Chrome connected, a due run waits this long for one before it reports the failure (ms) */
+	NO_BROWSER_WAIT_MS: 2 * 60 * 60_000,
+	/** Run records and results older than this are deleted (ms) */
+	RETENTION_MS: 90 * 24 * 60 * 60_000,
+	/** Longest script body (characters) */
+	MAX_CODE_CHARS: 40_000,
+	MAX_TIMES_PER_DAY: 24,
+	DEFAULT_MAX_RUNS_PER_DAY: 6,
+	MAX_RUNS_PER_DAY: 48,
+	/** Longest one step of a script may take (ms) */
+	DEFAULT_TIMEOUT_MS: 30_000,
+	MAX_TIMEOUT_MS: 120_000,
+	/** How long a page gets to show what the script waits for (ms) */
+	DEFAULT_WAIT_MS: 45_000,
+	MAX_WAIT_MS: 180_000,
+	/** Gap between looks at a loading page (ms) */
+	WAIT_POLL_MS: 1_500,
+	/** Pages one run may open (`next`) */
+	MAX_STEPS: 5,
+	/** Result checks may fail this many runs in a row before the script is paused */
+	CHECK_FAILURES_BEFORE_PAUSE: 2,
+	/** Largest result kept (JSON characters) */
+	MAX_RESULT_CHARS: 2_000_000,
+	MAX_LOG_LINES: 200,
+	MAX_LOG_LINE_CHARS: 500,
+	/** Console lines of the page kept with a failed run */
+	MAX_CONSOLE_LINES: 50,
+	/** Runs returned by one list call */
+	RUN_LIST_LIMIT: 50,
+	/** Extra time a command gets beyond the step it carries (ms) */
+	COMMAND_GRACE_MS: 10_000,
+	/** How long the owner has to answer an approval card before it lapses (ms) */
+	APPROVAL_DEADLINE_MS: 3 * 24 * 60 * 60_000,
+	/** A script never runs on a page whose address has one of these words */
+	BILLING_WORDS: ['billing', 'checkout', 'payment', 'payments', 'pay', 'purchase', 'subscribe', 'subscription', 'upgrade', 'pricing', 'plans', 'topup', 'recharge', 'cart', 'order'],
+	/** Page titles of a "checking you are human" interstitial */
+	BOT_CHECK_TITLES: [/just a moment/i, /请稍候/, /attention required/i, /verify(ing)? you are human/i, /checking your browser/i],
+} as const;
+
+/**
  * Owner input into a browser session the owner has taken over
  * (`POST /api/browser/sessions/:id/input`). The owner is usually on a phone,
  * tapping a picture of the page, so every limit here is about keeping one tap

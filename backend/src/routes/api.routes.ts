@@ -35,6 +35,7 @@ import { createCloudRouter } from '../controllers/cloud/index.js';
 import { createPrReviewRouter } from '../controllers/pr-review/pr-review.routes.js';
 import { createApprovalsRouter } from '../controllers/approvals/approvals.routes.js';
 import { createAgentHooksRouter } from '../controllers/agent-hooks/agent-hooks.routes.js';
+import { createBrowserScriptsRouter } from '../controllers/browser-scripts/browser-scripts.routes.js';
 import { createBrowserRouter } from '../controllers/browser/browser.routes.js';
 import { createCrossMachineRouter } from '../controllers/cross-machine/index.js';
 import { createColleagueRouter } from '../controllers/colleague/index.js';
@@ -204,6 +205,8 @@ export function createApiRoutes(apiController: ApiController): Router {
 
   // Crewly in Chrome routes for browser control
   router.use('/browser', createBrowserRouter());
+  // Owner-approved page scripts run on a schedule (specs/2026-12-14-browser-scripts.md)
+  router.use('/browser-scripts', createBrowserScriptsRouter());
 
   // Cross-machine communication routes for Slack-based inter-machine messaging
   router.use('/cross-machine', createCrossMachineRouter());

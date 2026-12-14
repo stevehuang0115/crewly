@@ -11,6 +11,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Globe } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { Button, EmptyState, PageHeader } from '@crewly/ui';
 import { BrowserSessionCard } from '../components/Browser/BrowserSessionCard';
 import {
@@ -83,11 +84,17 @@ export const BrowserView: React.FC = () => {
 				title="Browser"
 				subtitle="What your agents are doing in Chrome right now. Open one to watch the page live."
 				actions={
-					loaded && sessions.length > 0 ? (
-						<span className="text-[13px] text-text-2" data-testid="browser-live-count">
-							{liveCount === 1 ? '1 live session' : `${liveCount} live sessions`}
-						</span>
-					) : undefined
+					<div className="flex items-center gap-3">
+						{loaded && sessions.length > 0 && (
+							<span className="text-[13px] text-text-2" data-testid="browser-live-count">
+								{liveCount === 1 ? '1 live session' : `${liveCount} live sessions`}
+							</span>
+						)}
+						{/* Fixed scripts the owner approved, run on a schedule with no agent. */}
+						<Link to="/browser/scripts" className="text-[13px] font-semibold text-primary hover:underline" data-testid="browser-scripts-link">
+							Scripts
+						</Link>
+					</div>
 				}
 			/>
 

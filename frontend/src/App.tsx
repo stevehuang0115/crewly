@@ -11,7 +11,8 @@ import { Factory } from './pages/Factory';
 import { Settings } from './pages/Settings';
 import { TeamChatRoute } from './components/Chat-team/TeamChatRoute';
 import Connections from './pages/Connections';
-import BrowserView from './pages/BrowserView';
+import BrowserView from './pages/BrowserView'
+import BrowserScripts from './pages/BrowserScripts'
 import MarketplaceDetail from './pages/MarketplaceDetail';
 import { Wiki } from './pages/Wiki';
 import { Usage } from './pages/Usage';
@@ -71,6 +72,7 @@ function App() {
               <Route path="factory" element={<Factory />} />
               <Route path="connections" element={<Connections />} />
               <Route path="browser" element={<BrowserView />} />
+              <Route path="browser/scripts" element={<BrowserScripts />} />
               {/* Marketplace: Browse + Installed (former Settings › Skills) */}
               <Route path="marketplace" element={<MarketplaceHub />} />
               <Route path="marketplace/:id" element={<MarketplaceDetail />} />

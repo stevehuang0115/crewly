@@ -7,6 +7,7 @@
 import React from 'react';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
 import { BrowserView } from './BrowserView';
 
 const mockFetch = vi.fn();
@@ -46,7 +47,7 @@ describe('BrowserView', () => {
 
   it('explains the empty state instead of showing a blank page', async () => {
     routeSessions([]);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText('No agent is using the browser.')).toBeInTheDocument());
   });
@@ -54,7 +55,7 @@ describe('BrowserView', () => {
   it('offers a one-click install of Crewly in Chrome in the empty state, in a new tab, tagged browser-empty', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     routeSessions([]);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
 
     const button = await screen.findByTestId('browser-install-extension');
     expect(button).toHaveTextContent('Install Crewly in Chrome');
@@ -72,7 +73,7 @@ describe('BrowserView', () => {
     ['a browser through the Cloud relay', { clientCount: 0, drivable: true }],
   ])('connected (%s) and no sessions: no install button, the empty state stays', async (_label, status) => {
     routeSessions([], status);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText('No agent is using the browser.')).toBeInTheDocument());
     expect(screen.queryByTestId('browser-install-extension')).not.toBeInTheDocument();
@@ -80,7 +81,7 @@ describe('BrowserView', () => {
 
   it('status unreadable: does not guess, so no install button', async () => {
     routeSessions([], null);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText('No agent is using the browser.')).toBeInTheDocument());
     expect(screen.queryByTestId('browser-install-extension')).not.toBeInTheDocument();
@@ -88,7 +89,7 @@ describe('BrowserView', () => {
 
   it('does not show the install button once agents have browser sessions', async () => {
     routeSessions([session()]);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText('Pia')).toBeInTheDocument());
     expect(screen.queryByTestId('browser-install-extension')).not.toBeInTheDocument();
@@ -96,7 +97,7 @@ describe('BrowserView', () => {
 
   it('lists the sessions the backend reports', async () => {
     routeSessions([session(), session({ id: 'atlas', agentSession: 'atlas', agentName: 'Atlas' })]);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText('Pia')).toBeInTheDocument());
     expect(screen.getByText('Atlas')).toBeInTheDocument();
@@ -105,14 +106,14 @@ describe('BrowserView', () => {
   it('opens the most recent session without making you click', async () => {
     // A page that shows nothing until you click is a page you stop opening.
     routeSessions([session()]);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByRole('img')).toBeInTheDocument());
   });
 
   it('keeps your choice once you pick a card yourself', async () => {
     routeSessions([session(), session({ id: 'atlas', agentSession: 'atlas', agentName: 'Atlas' })]);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
 
     await waitFor(() => expect(screen.getByText('Pia')).toBeInTheDocument());
     // Collapse the auto-opened one.
@@ -128,7 +129,7 @@ describe('BrowserView', () => {
 
   it('stops a session and refreshes the list', async () => {
     routeSessions([session()]);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
     await waitFor(() => expect(screen.getByText('Pia')).toBeInTheDocument());
 
     fireEvent.click(screen.getByText('Stop'));
@@ -140,7 +141,7 @@ describe('BrowserView', () => {
 
   it('says how many sessions are live in the header, leaving finished ones out', async () => {
     routeSessions([session(), session({ id: 'atlas', agentSession: 'atlas', agentName: 'Atlas', status: 'done' })]);
-    render(<BrowserView />);
+    render(<MemoryRouter><BrowserView /></MemoryRouter>);
     await waitFor(() => expect(screen.getByTestId('browser-live-count')).toHaveTextContent('1 live session'));
     expect(screen.getByRole('heading', { name: 'Browser' })).toBeInTheDocument();
   });
