@@ -87,6 +87,11 @@ describe('reviewFlags', () => {
 		expect(flags[0].source).toBe('await fetch("/x");');
 	});
 
+	it('does not flag reading where the page is', () => {
+		expect(reviewFlags('const url = location.href;\nif (location.href === "https://x") return { result: url };')).toEqual([]);
+		expect(reviewFlags('location.assign("/x");').map((f) => f.kind)).toEqual(['navigate']);
+	});
+
 	it('finds nothing in a script that only reads', () => {
 		expect(reviewFlags('const rows = Array.from(document.querySelectorAll("tr")).map((r) => r.textContent);\nreturn { result: rows };')).toEqual([]);
 	});

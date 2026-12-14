@@ -147,7 +147,7 @@ const FLAG_PATTERNS: Array<{ kind: string; note: string; re: RegExp }> = [
 	{ kind: 'cookie', note: 'reads or writes cookies', re: /\bdocument\s*\.\s*cookie\b|\bcookieStore\b/ },
 	{ kind: 'storage', note: 'reads or writes site storage', re: /\b(localStorage|sessionStorage|indexedDB)\b/ },
 	{ kind: 'click', note: 'clicks, submits or types', re: /\.\s*(click|submit|requestSubmit|dispatchEvent|focus)\s*\(|\.value\s*=[^=]/ },
-	{ kind: 'navigate', note: 'moves the page somewhere', re: /\blocation\s*(\.\s*(href|assign|replace)\b|=[^=])|\bwindow\s*\.\s*open\b|\bhistory\s*\.\s*(pushState|replaceState)\b/ },
+	{ kind: 'navigate', note: 'moves the page somewhere', re: /\blocation\s*(\.\s*href\s*=[^=]|\.\s*(assign|replace|reload)\s*\(|=[^=])|\bwindow\s*\.\s*open\b|\bhistory\s*\.\s*(pushState|replaceState|back|forward|go)\b/ },
 	{ kind: 'dynamic-code', note: 'builds code at run time, which this review cannot read', re: /\beval\s*\(|\bnew\s+Function\b|\bimport\s*\(|\bsetTimeout\s*\(\s*["'`]/ },
 	{ kind: 'secret', note: 'looks like a password or key written into the script', re: /(password|passwd|secret|api[_-]?key|token)\s*[:=]\s*["'`][^"'`]{6,}/i },
 ];
