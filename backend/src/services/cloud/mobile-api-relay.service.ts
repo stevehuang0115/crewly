@@ -120,6 +120,9 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // Browser page uses it to offer "Install Crewly in Chrome" only to someone
   // who has none connected. Read-only; exact, so no other /browser/* GET opens.
   { method: 'GET', prefix: '/browser/status', exact: true },
+  // Browser scripts: the owner reads, approves and stops them from the portal.
+  { method: 'GET', prefix: '/browser-scripts' },
+  { method: 'POST', prefix: '/browser-scripts' },
   // "Back up now" from the portal: start a cloud backup of this machine and
   // watch it finish. Restoring is left to the machine itself — overwriting a
   // workspace should need someone at it.

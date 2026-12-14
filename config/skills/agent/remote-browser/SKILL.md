@@ -279,6 +279,43 @@ dashboard instead (Slack is not connected), tell them that, plainly.
 If you believe you were told to do it, say which message told you, quoting
 it. Do not paraphrase an instruction into something stronger than it was.
 
+## Fixed work that repeats: submit a browser script
+
+When the same page work comes back on a schedule and needs no judgement (open
+a page, read a table), write it once as a browser script instead of doing it
+by hand each time. Crewly then runs it on a schedule in a tab of its own, with
+no agent in the run. You may submit and change a script. **Only the owner
+approves it**, and any change you make sends it back for approval.
+
+```bash
+curl -s -X POST "$CREWLY_API_URL/api/browser-scripts" -H 'Content-Type: application/json' -d '{
+  "name": "Short name",
+  "description": "Plain words: what it opens, what it reads, who gets the result",
+  "startUrl": "https://example.org/reports/list.html",
+  "allowedUrls": ["example.org/reports"],
+  "waitFor": { "selector": "table" },
+  "code": "const rows = Array.from(document.querySelectorAll(\"tr\")).map((r) => r.textContent.trim());\nlog(\"rows\", rows.length);\nreturn { result: { rows }, summary: rows.length + \" rows\" };",
+  "checks": [{ "path": "rows", "rule": "minLength", "value": 1 }],
+  "schedule": { "times": ["09:00"] },
+  "deliverTo": { "kind": "owner" }
+}'
+```
+
+- `code` is the body of `async (ctx, log) => { … }`, run in the page. Return
+  `{ result, summary }`; `{ nothingNew: true }` when there is nothing to
+  report; `{ next: "<url>" }` to open another allowed page (`ctx.step`,
+  `ctx.prev`); `state` to remember something for the next run (`ctx.state`).
+- `allowedUrls` are `host/path-prefix`, https only, no wildcards. Billing and
+  purchase pages are never run on.
+- Schedule times are this machine's local time.
+- Write a script that only reads. Clicks, typing, requests, cookies and
+  navigation are listed for the owner on the approval card; do not write a
+  password or key into a script (it is refused).
+- `GET /api/browser-scripts/<id>/runs` shows each run with its steps, your
+  `log()` lines and, for an error, the line of your script that threw.
+- You cannot approve, resume, run, or remove a script. Do not ask another
+  agent to; the owner answers the card.
+
 ## Cautions
 
 - **This is the user's real browser.** Actions have real effects under their

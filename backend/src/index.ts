@@ -3082,6 +3082,40 @@ void (async () => {
 					});
 				}
 
+				// Browser scripts: fixed page scripts the owner approved, run on a
+				// schedule in a tab of their own with no agent involved
+				// (specs/2026-12-14-browser-scripts.md).
+				try {
+					const { BrowserScriptService } = await import('./services/browser-scripts/browser-script.service.js');
+					const { BrowserScriptStore } = await import('./services/browser-scripts/browser-script-store.js');
+					const { BrowserProxyService } = await import('./services/browser/browser-proxy.service.js');
+					const { DecisionService } = await import('./services/decisions/decision.service.js');
+					const scripts = new BrowserScriptService({
+						store: BrowserScriptStore.inHome(this.config.crewlyHome),
+						send: async (tool, params, opts) => {
+							const proxy = BrowserProxyService.getInstance();
+							if (browserBridge.hasDirectClient()) {
+								return browserBridge.sendCommand(tool, params, opts.timeoutMs, undefined, undefined, opts.instance ? { instance: opts.instance } : {});
+							}
+							if (proxy.isAvailable()) return proxy.sendCommand(tool, params, opts.instance, opts.timeoutMs);
+							throw new Error('No Chrome is connected (Crewly in Chrome)');
+						},
+						browserReady: () => browserBridge.hasDirectClient() || BrowserProxyService.getInstance().getInstances().length > 0,
+						notifyOwner: slackOwnerAlertNotifier,
+						tellAgent: (sessionName, message) =>
+							this.apiController.agentRegistrationService.sendMessageToAgent(sessionName, message),
+						decisions: () => DecisionService.getInstance(),
+						logger: LoggerService.getInstance().createComponentLogger('BrowserScripts'),
+					});
+					BrowserScriptService.setInstance(scripts);
+					DecisionService.registerKindHandler('browser_script', scripts);
+					scripts.start();
+				} catch (error) {
+					this.logger.warn('Browser scripts not started', {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+
 				this.logger.info('Live browser view started');
 			} catch (error) {
 				this.logger.warn('Failed to start Crewly in Chrome bridge (non-critical)', {
@@ -9092,6 +9126,14 @@ void (async () => {
 				BrowserBridgeService.getInstance().stop();
 			} catch {
 				// May not have been initialized
+			}
+
+			// Stop the browser-script schedule; a run in progress closes its tab.
+			try {
+				const { BrowserScriptService } = await import('./services/browser-scripts/browser-script.service.js');
+				BrowserScriptService.getInstance()?.stop();
+			} catch {
+				// Never block shutdown on the scheduler.
 			}
 
 			// Stop the live browser view capture loop
