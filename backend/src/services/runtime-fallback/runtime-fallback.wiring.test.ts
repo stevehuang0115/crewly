@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { carryClaudeConversation, claudeHomeOfTarget, crewlyAgentModelsInUse, writeRuntimeHandover } from './runtime-fallback.wiring.js';
+import { buildCrewlyAgentTargets, carryClaudeConversation, claudeHomeOfTarget, crewlyAgentModelsInUse, writeRuntimeHandover } from './runtime-fallback.wiring.js';
 
 describe('writeRuntimeHandover', () => {
 	let home: string;
@@ -172,5 +172,32 @@ describe('crewlyAgentModelsInUse', () => {
 			{ provider: 'deepseek', model: 'deepseek-chat' },
 			{ provider: 'google' },
 		]);
+	});
+});
+
+describe('buildCrewlyAgentTargets (probe targets carry the base URL the agent runs with)', () => {
+	const getApiKey = async (p: string) => (p === 'kimi' || p === 'qwen' ? 'sk-x' : undefined);
+
+	it('prefers the Settings base URL, then the env var, and omits it when neither is set', async () => {
+		const targets = await buildCrewlyAgentTargets({
+			models: [
+				{ provider: 'kimi', model: 'kimi-k2' },
+				{ provider: 'qwen', model: 'qwen-plus' },
+			],
+			savedBaseUrls: { kimi: ' https://my.kimi.test/v1 ' },
+			getApiKey: getApiKey as never,
+			env: { QWEN_BASE_URL: 'https://qwen.env.test/v1', KIMI_BASE_URL: 'https://ignored.test' },
+		});
+		expect(targets).toEqual([
+			{ provider: 'kimi', apiKey: 'sk-x', model: 'kimi-k2', baseUrl: 'https://my.kimi.test/v1' },
+			{ provider: 'qwen', apiKey: 'sk-x', model: 'qwen-plus', baseUrl: 'https://qwen.env.test/v1' },
+		]);
+		const none = await buildCrewlyAgentTargets({ models: [{ provider: 'kimi', model: 'm' }], savedBaseUrls: {}, getApiKey: getApiKey as never, env: {} });
+		expect('baseUrl' in none[0]).toBe(false);
+	});
+
+	it('skips a provider with no saved key', async () => {
+		const targets = await buildCrewlyAgentTargets({ models: [{ provider: 'glm', model: 'm' }], savedBaseUrls: {}, getApiKey: getApiKey as never, env: {} });
+		expect(targets).toEqual([]);
 	});
 });
