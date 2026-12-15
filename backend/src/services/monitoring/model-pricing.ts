@@ -125,11 +125,13 @@ const EXACT_RATES: Record<string, ModelRate> = {
 	'deepseek/deepseek-chat': perMillion(0.27, 1.1, 0.07, 0.27),
 	'deepseek-chat': perMillion(0.27, 1.1, 0.07, 0.27),
 	// Hosted open models. Only prices the vendors' pricing pages state (read
-	// 2026-12-15): docs.z.ai/guides/overview/pricing.md and
-	// platform.minimax.io/docs/pricing/overview.md. Others fall back to the default.
-	'glm/glm-5.4': perMillion(1.4, 4.4, 0, 0),
-	'glm/glm-4.7': perMillion(0.6, 2.2, 0, 0),
-	'minimax/minimax-m4': perMillion(0.8, 3.1, 0, 0),
+	// 2026-12-15): https://docs.z.ai/guides/overview/pricing (GLM cached input
+	// $0.26 / $0.11 per 1M; cache storage is free for now, so cacheWrite is 0) and
+	// https://platform.minimax.io/docs/guides/pricing-paygo (MiniMax-M4 cached
+	// input $0.05 per 1M; no cache-write price stated). Others fall back to the default.
+	'glm/glm-5.4': perMillion(1.4, 4.4, 0.26, 0),
+	'glm/glm-4.7': perMillion(0.6, 2.2, 0.11, 0),
+	'minimax/minimax-m4': perMillion(0.8, 3.1, 0.05, 0),
 };
 
 /** Substring → tier, tried in order when no exact id matches. */

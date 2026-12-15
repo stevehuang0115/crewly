@@ -125,5 +125,15 @@ describe('hosted open-model prices (docs read 2026-12-15)', () => {
 		expect(rate.input).toBeCloseTo(input / 1_000_000, 12);
 		expect(rate.output).toBeCloseTo(output / 1_000_000, 12);
 	});
+
+	it.each([
+		['glm/glm-5.4', 0.26],
+		['glm/glm-4.7', 0.11],
+		['minimax/MiniMax-M4', 0.05],
+	])('charges cached input of %s at the stated price', (id, cachePerMillion) => {
+		const { cost, estimated } = calculateCost({ input: 0, output: 0, cacheRead: 1_000_000, cacheWrite: 0 }, id);
+		expect(estimated).toBe(false);
+		expect(cost).toBeCloseTo(cachePerMillion, 9);
+	});
 });
 

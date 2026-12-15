@@ -93,6 +93,12 @@ export function normalizeOllamaBaseUrl(rawUrl?: string): string {
 }
 
 /**
+ * A mistake in the user's configuration (missing key or base URL), as opposed to a
+ * failure to load a provider package. Shown to the user exactly as written.
+ */
+class ProviderConfigError extends Error {}
+
+/**
  * Factory for creating AI SDK language model instances from configuration.
  *
  * Uses dynamic imports to avoid loading provider SDKs that aren't needed,
@@ -228,11 +234,17 @@ export class ModelManager {
           const preset = OPENAI_COMPATIBLE_PRESETS[provider];
           const apiKey = process.env[preset.apiKeyEnvVar];
           if (!apiKey) {
-            throw new Error(`${preset.label} API key is not set. Add it in Settings > API keys (${preset.apiKeyEnvVar}).`);
+            throw new ProviderConfigError(`${preset.label} API key is not set. Add it in Settings > API keys (${preset.apiKeyEnvVar}).`);
+          }
+          let baseURL: string;
+          try {
+            baseURL = resolveCompatibleBaseUrl(provider);
+          } catch (cause) {
+            throw new ProviderConfigError(cause instanceof Error ? cause.message : String(cause));
           }
           const { createOpenAI } = await import('@ai-sdk/openai');
           const compat = createOpenAI({
-            baseURL: resolveCompatibleBaseUrl(provider),
+            baseURL,
             apiKey,
             fetch: makeReasoningPassbackFetch(this.reasoningStore),
           });
@@ -240,6 +252,9 @@ export class ModelManager {
         }
       }
     } catch (error) {
+      if (error instanceof ProviderConfigError) {
+        throw new Error(error.message);
+      }
       if (error instanceof Error && error.message.startsWith('Unknown model provider:')) {
         throw error;
       }

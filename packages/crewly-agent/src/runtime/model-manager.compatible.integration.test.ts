@@ -102,12 +102,12 @@ describe('ModelManager with OpenAI-compatible vendors (mocked endpoint)', () => 
   });
 
   it('fails clearly when the API key is missing', async () => {
-    await expect(manager.getModel({ provider: 'kimi', modelId: 'kimi-k3.1-pro' })).rejects.toThrow(/KIMI_API_KEY/);
+    await expect(manager.getModel({ provider: 'kimi', modelId: 'kimi-k3.1-pro' })).rejects.toThrow(/^Kimi \(Moonshot\) API key is not set.*KIMI_API_KEY/);
   });
 
   it('fails clearly when Qwen has no base URL', async () => {
     process.env.QWEN_API_KEY = 'k';
-    await expect(manager.getModel({ provider: 'qwen', modelId: 'qwen-plus' })).rejects.toThrow(/QWEN_BASE_URL/);
+    await expect(manager.getModel({ provider: 'qwen', modelId: 'qwen-plus' })).rejects.toThrow(/^Qwen[^\n]* needs a base URL.*QWEN_BASE_URL/);
   });
 
   it('rejects an unknown provider instead of falling back to the default model', () => {

@@ -8,24 +8,69 @@
  * @module services/agent/crewly-agent/reasoning-passback-fetch
  */
 
+/** Reasoning fields vendors return on an assistant message and want sent back. */
+export const REASONING_FIELDS = ['reasoning_content', 'reasoning', 'reasoning_details'] as const;
+
+/** Reasoning fields of one assistant turn, by field name. */
+export type ReasoningFields = Record<string, string | unknown[]>;
+
 /** Records reasoning by tool call id across requests of one session. */
-export type ReasoningStore = Map<string, string>;
+export type ReasoningStore = Map<string, ReasoningFields>;
+
+/** Most tool call ids kept in a store; the oldest are dropped first. */
+export const MAX_REASONING_ENTRIES = 500;
+
+interface MessageLike {
+  reasoning_content?: unknown;
+  reasoning?: unknown;
+  reasoning_details?: unknown;
+  tool_calls?: Array<{ id?: string; index?: number }>;
+}
 
 interface ChoiceLike {
-  message?: { reasoning_content?: string; tool_calls?: Array<{ id?: string }> };
-  delta?: { reasoning_content?: string; tool_calls?: Array<{ index?: number; id?: string }> };
+  message?: MessageLike;
+  delta?: MessageLike;
 }
 
 /**
- * Store reasoning for each tool call id found in one parsed choice.
+ * Merge one message or delta into the reasoning collected for a turn.
+ * Strings are concatenated (streamed deltas); arrays are appended.
+ *
+ * @param acc - Reasoning collected so far
+ * @param part - A message or delta from a response
+ */
+function collect(acc: ReasoningFields, part: MessageLike | undefined): void {
+  if (!part) return;
+  for (const field of REASONING_FIELDS) {
+    const value = part[field];
+    if (typeof value === 'string' && value) {
+      const prev = acc[field];
+      acc[field] = (typeof prev === 'string' ? prev : '') + value;
+    } else if (Array.isArray(value) && value.length > 0) {
+      const prev = acc[field];
+      acc[field] = [...(Array.isArray(prev) ? prev : []), ...value];
+    }
+  }
+}
+
+/**
+ * Store reasoning for each tool call id of one assistant turn.
  *
  * @param store - Reasoning store
- * @param reasoning - Accumulated reasoning text
+ * @param reasoning - Reasoning fields collected for the turn
  * @param ids - Tool call ids of the same assistant turn
  */
-function remember(store: ReasoningStore, reasoning: string, ids: string[]): void {
-  if (!reasoning) return;
-  for (const id of ids) store.set(id, reasoning);
+function remember(store: ReasoningStore, reasoning: ReasoningFields, ids: string[]): void {
+  if (Object.keys(reasoning).length === 0) return;
+  for (const id of ids) {
+    store.delete(id);
+    store.set(id, reasoning);
+  }
+  while (store.size > MAX_REASONING_ENTRIES) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
 }
 
 /**
@@ -35,7 +80,7 @@ function remember(store: ReasoningStore, reasoning: string, ids: string[]): void
  * @param store - Reasoning store
  */
 export function recordFromSse(text: string, store: ReasoningStore): void {
-  let reasoning = '';
+  const reasoning: ReasoningFields = {};
   const ids: string[] = [];
   for (const line of text.split('\n')) {
     if (!line.startsWith('data:')) continue;
@@ -43,7 +88,7 @@ export function recordFromSse(text: string, store: ReasoningStore): void {
     if (!payload || payload === '[DONE]') continue;
     try {
       const choice = (JSON.parse(payload) as { choices?: ChoiceLike[] }).choices?.[0];
-      if (typeof choice?.delta?.reasoning_content === 'string') reasoning += choice.delta.reasoning_content;
+      collect(reasoning, choice?.delta);
       for (const call of choice?.delta?.tool_calls ?? []) if (call.id) ids.push(call.id);
     } catch {
       // Ignore malformed chunks; the AI SDK reports real parse errors itself.
@@ -54,6 +99,7 @@ export function recordFromSse(text: string, store: ReasoningStore): void {
 
 /**
  * Re-attach stored reasoning to assistant messages in a request body.
+ * Fields are sent back exactly as the vendor returned them.
  *
  * @param body - Raw JSON request body
  * @param store - Reasoning store
@@ -70,7 +116,7 @@ export function attachReasoning(body: string, store: ReasoningStore): string {
       for (const call of msg.tool_calls as Array<{ id?: string }>) {
         const reasoning = call.id ? store.get(call.id) : undefined;
         if (reasoning) {
-          msg.reasoning_content = reasoning;
+          Object.assign(msg, reasoning);
           changed = true;
           break;
         }
@@ -83,7 +129,7 @@ export function attachReasoning(body: string, store: ReasoningStore): string {
 }
 
 /**
- * Build a fetch that passes reasoning_content back to the vendor.
+ * Build a fetch that passes reasoning back to the vendor.
  *
  * @param store - Per-session reasoning store
  * @param baseFetch - Underlying fetch (defaults to globalThis.fetch)
@@ -93,7 +139,10 @@ export function makeReasoningPassbackFetch(
   store: ReasoningStore,
   baseFetch: typeof fetch = (...args) => globalThis.fetch(...args),
 ): typeof fetch {
+  let pending: Promise<void> = Promise.resolve();
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    // A stream recorded in the background must be finished before the next request reads the store.
+    await pending;
     const nextInit = init && typeof init.body === 'string'
       ? { ...init, body: attachReasoning(init.body, store) }
       : init;
@@ -102,7 +151,7 @@ export function makeReasoningPassbackFetch(
     const type = response.headers.get('content-type') ?? '';
     if (type.includes('text/event-stream')) {
       const [consumer, parser] = response.body.tee();
-      void new Response(parser).text().then((t) => recordFromSse(t, store)).catch(() => undefined);
+      pending = new Response(parser).text().then((t) => recordFromSse(t, store)).catch(() => undefined);
       return new Response(consumer, { status: response.status, statusText: response.statusText, headers: response.headers });
     }
     if (type.includes('application/json')) {
@@ -110,7 +159,9 @@ export function makeReasoningPassbackFetch(
       try {
         const choice = (JSON.parse(text) as { choices?: ChoiceLike[] }).choices?.[0];
         const ids = (choice?.message?.tool_calls ?? []).map((c) => c.id).filter((x): x is string => !!x);
-        remember(store, choice?.message?.reasoning_content ?? '', ids);
+        const reasoning: ReasoningFields = {};
+        collect(reasoning, choice?.message);
+        remember(store, reasoning, ids);
       } catch {
         // Not JSON we understand; leave the response alone.
       }
