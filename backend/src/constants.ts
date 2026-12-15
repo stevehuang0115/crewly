@@ -9316,6 +9316,25 @@ export const SKILL_USAGE_CONSTANTS = {
 } as const;
 
 /**
+ * The ledger of a team's changes to its own SOPs and norms. The agent tools
+ * (`update-sop`, `update-team-norm`, `team-changes`) write it; the nightly
+ * team retro reads it and asks for a verdict on each change after a week.
+ * The file names are repeated in `config/skills/_common/team-change.sh`.
+ */
+export const TEAM_CHANGE_CONSTANTS = {
+	/** Folder under the team's home */
+	DIR: 'changes',
+	/** One JSON line per change */
+	LEDGER_FILE: 'ledger.jsonl',
+	/** A change this old with no verdict is due for one (days) */
+	VERDICT_AFTER_DAYS: 7,
+	/** A file with no record that changed within this long is listed as changed without a record (days) */
+	UNRECORDED_WINDOW_DAYS: 14,
+	/** More norms than this and the team is asked to merge or retire (the tool's own limit: CREWLY_TEAM_NORM_LIMIT) */
+	NORM_LIMIT: 30,
+} as const;
+
+/**
  * Nightly team retro for team leads: once a night, the lead of every team on
  * this machine that worked in the last 24 hours gets a `[TEAM RETRO]` message
  * with a digest file (built without a model). A cheap helper drafts from the

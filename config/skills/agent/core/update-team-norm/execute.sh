@@ -4,6 +4,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../../_common/lib.sh"
+source "${SCRIPT_DIR}/../../../_common/team-change.sh"
 
 CREWLY_HOME="${HOME}/.crewly"
 
@@ -18,9 +19,16 @@ APPEND=$(printf '%s' "$INPUT" | jq -r '.append // "false"')
 TEAM_ID=$(printf '%s' "$INPUT" | jq -r '.teamId // empty')
 SESSION_NAME=$(printf '%s' "$INPUT" | jq -r '.sessionName // empty')
 UPDATED_BY=$(printf '%s' "$INPUT" | jq -r '.updatedBy // empty')
+REASON=$(printf '%s' "$INPUT" | jq -r '.reason // empty')
+WATCH=$(printf '%s' "$INPUT" | jq -r '.watch // empty')
 
 require_param "normId" "$NORM_ID"
 require_param "content" "$CONTENT"
+team_change_require "$REASON" "$WATCH"
+
+# The id is a file name: no path separators, no traversal.
+NORM_ID=$(printf '%s' "$NORM_ID" | sed 's/[^A-Za-z0-9._-]/-/g; s/^[-.]*//; s/-*$//')
+[ -z "$NORM_ID" ] && error_exit "normId resolved to empty after sanitization"
 
 # Resolve teamId: explicit param > lookup by sessionName > CREWLY_SESSION_NAME env
 resolve_team_id() {
@@ -92,7 +100,16 @@ ${CONTENT}"
 else
   # New file: title is required
   [ -z "$TITLE" ] && error_exit "title is required when creating a new norm"
+  NORM_COUNT=$(find "$NORMS_DIR" -maxdepth 1 -name '*.md' -type f | wc -l | tr -d ' ')
+  if [ "$NORM_COUNT" -ge "$TEAM_NORM_LIMIT" ]; then
+    error_exit "This team already has ${NORM_COUNT} norms (limit ${TEAM_NORM_LIMIT}). Nobody follows a list that long. Merge this rule into an existing norm (update it), or retire one first: team-changes '{\"action\":\"retire\",\"kind\":\"norm\",\"id\":\"<normId>\",\"reason\":\"...\"}'."
+  fi
 fi
+
+TEAM_HOME="${CREWLY_HOME}/teams/${TEAM_ID}"
+REL_FILE="norms/${NORM_ID}.md"
+BY="${UPDATED_BY:-${SESSION_NAME:-${CREWLY_SESSION_NAME:-unknown}}}"
+team_change_begin "$TEAM_HOME" "$REL_FILE"
 
 # Build the norm file
 {
@@ -106,10 +123,13 @@ fi
   echo "$CONTENT"
 } > "$NORM_FILE"
 
+team_change_commit "$TEAM_HOME" "norm" "$NORM_ID" "$REL_FILE" "$ACTION" "$BY" "$REASON" "$WATCH"
+
 jq -n \
   --arg normId "$NORM_ID" \
   --arg title "$TITLE" \
   --arg trigger "$TRIGGER" \
   --arg action "$ACTION" \
   --arg path "$NORM_FILE" \
-  '{success: true, action: $action, normId: $normId, title: $title, trigger: $trigger, path: $path}'
+  --arg changeId "$TC_ID" \
+  '{success: true, changeId: $changeId, action: $action, normId: $normId, title: $title, trigger: $trigger, path: $path}'

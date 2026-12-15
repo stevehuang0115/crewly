@@ -99,6 +99,7 @@ export const WRITING_SKILLS: Record<string, string> = {
 	'content-repurposer': 'a document',
 	'update-sop': 'an SOP',
 	'update-team-norm': 'team norms',
+	'team-changes': 'team norms and SOPs',
 };
 
 /** A chat / channel name as it may be shown: `#name`-like, short, no tokens. */

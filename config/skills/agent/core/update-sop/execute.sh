@@ -5,6 +5,7 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/../../_common/lib.sh"
+source "${SCRIPT_DIR}/../../../_common/team-change.sh"
 
 CREWLY_HOME="${HOME}/.crewly"
 
@@ -19,9 +20,12 @@ APPEND=$(printf '%s' "$INPUT" | jq -r '.append // "false"')
 TEAM_ID=$(printf '%s' "$INPUT" | jq -r '.teamId // empty')
 SESSION_NAME=$(printf '%s' "$INPUT" | jq -r '.sessionName // empty')
 UPDATED_BY=$(printf '%s' "$INPUT" | jq -r '.updatedBy // empty')
+REASON=$(printf '%s' "$INPUT" | jq -r '.reason // empty')
+WATCH=$(printf '%s' "$INPUT" | jq -r '.watch // empty')
 
 require_param "sopId" "$SOP_ID"
 require_param "content" "$CONTENT"
+team_change_require "$REASON" "$WATCH"
 
 # Sanitize id/category to safe path segments (no traversal, no slashes).
 SOP_ID=$(printf '%s' "$SOP_ID" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g; s/^-*//; s/-*$//')
@@ -94,6 +98,11 @@ else
   [ -z "$TITLE" ] && error_exit "title is required when creating a new SOP"
 fi
 
+TEAM_HOME="${CREWLY_HOME}/teams/${TEAM_ID}"
+REL_FILE="sops/${CATEGORY:+${CATEGORY}/}${SOP_ID}.md"
+BY="${UPDATED_BY:-${SESSION_NAME:-${CREWLY_SESSION_NAME:-unknown}}}"
+team_change_begin "$TEAM_HOME" "$REL_FILE"
+
 {
   echo "---"
   echo "title: ${TITLE}"
@@ -105,6 +114,8 @@ fi
   echo "$CONTENT"
 } > "$SOP_FILE"
 
+team_change_commit "$TEAM_HOME" "sop" "${CATEGORY:+${CATEGORY}/}${SOP_ID}" "$REL_FILE" "$ACTION" "$BY" "$REASON" "$WATCH"
+
 jq -n \
   --arg sopId "$SOP_ID" \
   --arg title "$TITLE" \
@@ -112,4 +123,5 @@ jq -n \
   --arg action "$ACTION" \
   --arg path "$SOP_FILE" \
   --arg relativePath "$REL_PATH" \
-  '{success: true, action: $action, sopId: $sopId, title: $title, category: $category, path: $path, relativePath: $relativePath}'
+  --arg changeId "$TC_ID" \
+  '{success: true, changeId: $changeId, action: $action, sopId: $sopId, title: $title, category: $category, path: $path, relativePath: $relativePath}'
