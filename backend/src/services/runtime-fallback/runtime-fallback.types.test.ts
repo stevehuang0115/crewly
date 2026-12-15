@@ -19,7 +19,7 @@ describe('runtime fallback settings', () => {
 			chain: ['claude-code', 'crewly-agent', 'antigravity-cli'],
 			memberChains: {},
 			orcFollows: true,
-			crewlyAgentModel: 'deepseek/deepseek-chat',
+			crewlyAgentModel: 'deepseek/deepseek-flash',
 			probeIntervalMinutes: 15,
 		});
 	});

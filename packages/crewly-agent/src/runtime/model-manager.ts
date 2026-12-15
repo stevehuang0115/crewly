@@ -65,6 +65,7 @@ import {
 } from './openai-compatible-presets.js';
 import { makeReasoningPassbackFetch, type ReasoningStore } from './reasoning-passback-fetch.js';
 import { teeAndParse, type ParsedDeepseekSse } from './deepseek-sse-transform.js';
+import { deepseekTurnKey, prepareDeepseekRequestBody } from './deepseek-models.js';
 
 /**
  * Base URL for DeepSeek's OpenAI-compatible chat completions endpoint.
@@ -73,6 +74,9 @@ import { teeAndParse, type ParsedDeepseekSse } from './deepseek-sse-transform.js
  * createOpenAI() return value. Extracted per CLAUDE.md no-hardcoded-values rule.
  */
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1';
+
+/** Most DeepSeek turns whose reasoning is kept for pass-back; older ones are dropped. */
+export const MAX_DEEPSEEK_REASONING_TURNS = 500;
 
 /**
  * Normalize a user-supplied Ollama URL to its OpenAI-compatible `/v1` base URL.
@@ -131,6 +135,12 @@ export class ModelManager {
 
   /** Reasoning to send back to OpenAI-compatible vendors, keyed by tool call id. */
   private reasoningStore: ReasoningStore = new Map();
+
+  /** Reasoning captured from finished responses, keyed by assistant turn (see deepseekTurnKey). */
+  private deepseekReasoningByTurn = new Map<string, string>();
+
+  /** Responses whose turn has not been stored yet; settled before the next request is built. */
+  private deepseekPendingTurns: ParsedDeepseekSse[] = [];
 
   /** Tracks in-flight parsed-SSE handles so we can wait for drain on consume. */
   private deepseekParsedHandles: ParsedDeepseekSse[] = [];
@@ -217,7 +227,7 @@ export class ModelManager {
           // `this.deepseekReasoningBuffer`, which agent-runner consumes after
           // streamResult drains. See deepseek-sse-transform.ts for the parser.
           const { createOpenAI } = await import('@ai-sdk/openai');
-          const customFetch = this.makeDeepseekFetch();
+          const customFetch = this.makeDeepseekFetch(true);
           const deepseekProvider = createOpenAI({
             baseURL: DEEPSEEK_BASE_URL,
             apiKey: process.env.DEEPSEEK_API_KEY,
@@ -361,6 +371,8 @@ export class ModelManager {
     this.deepseekReasoningBuffer = '';
     this.deepseekParsedHandles = [];
     this.reasoningStore.clear();
+    this.deepseekPendingTurns = [];
+    this.deepseekReasoningByTurn.clear();
   }
 
   /**
@@ -380,8 +392,11 @@ export class ModelManager {
    * append to the per-instance reasoning buffer. Each ModelManager instance
    * has its own buffer (one per AgentRunner per session).
    */
-  private makeDeepseekFetch(): (input: unknown, init?: unknown) => Promise<Response> {
+  private makeDeepseekFetch(rewriteRequests = false): (input: unknown, init?: unknown) => Promise<Response> {
     return async (input: unknown, init?: unknown): Promise<Response> => {
+      if (rewriteRequests) {
+        init = await this.prepareDeepseekInit(init);
+      }
       // Cast through `any` because @ai-sdk/openai's fetch type is the standard
       // global fetch shape; we re-export native fetch behavior identically.
       const response: Response = await (globalThis.fetch as any)(input, init);
@@ -394,6 +409,7 @@ export class ModelManager {
 
       const parsed = teeAndParse(response.body);
       this.deepseekParsedHandles.push(parsed);
+      this.deepseekPendingTurns.push(parsed);
 
       // Wrap into a new Response with the passthrough branch as body.
       // Headers, status, and statusText are copied so AI SDK sees an identical
@@ -404,6 +420,37 @@ export class ModelManager {
         headers: response.headers,
       });
     };
+  }
+
+  /**
+   * Rewrite an outgoing DeepSeek request: legacy model names, thinking mode and
+   * the reasoning pass-back required for tool calls. Non-JSON bodies pass through.
+   *
+   * @param init - The fetch init the AI SDK built
+   * @returns The same init with a rewritten body when it was a JSON string
+   */
+  private async prepareDeepseekInit(init: unknown): Promise<unknown> {
+    const i = init as { body?: unknown } | undefined;
+    if (!i || typeof i.body !== 'string') return init;
+    const pending = this.deepseekPendingTurns;
+    this.deepseekPendingTurns = [];
+    for (const h of pending) {
+      await h.whenDrained();
+      const turn = h.getTurn();
+      this.deepseekReasoningByTurn.set(deepseekTurnKey(turn.toolCallIds, turn.content), turn.reasoning);
+      // Bounded: a missing entry falls back to thinking off, so dropping the oldest is safe.
+      while (this.deepseekReasoningByTurn.size > MAX_DEEPSEEK_REASONING_TURNS) {
+        const oldest = this.deepseekReasoningByTurn.keys().next().value;
+        if (oldest === undefined) break;
+        this.deepseekReasoningByTurn.delete(oldest);
+      }
+    }
+    try {
+      const body = JSON.parse(i.body) as Record<string, unknown>;
+      return { ...i, body: JSON.stringify(prepareDeepseekRequestBody(body, this.deepseekReasoningByTurn)) };
+    } catch {
+      return init;
+    }
   }
 
   /**

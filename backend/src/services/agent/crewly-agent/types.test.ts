@@ -372,29 +372,30 @@ describe('Crewly Agent Types', () => {
       expect(MODEL_CONTEXT_WINDOWS['gpt-4o']).toBe(128_000);
     });
 
-    it('should include DeepSeek models with the real 64k window (B3)', () => {
-      // Without these entries the lookup falls back to `default: 128_000`,
-      // which would let Crewly's compaction trigger (0.8 × budget) skip past
-      // DeepSeek's real 64k cap and let the API 4xx with context_length_exceeded.
-      expect(MODEL_CONTEXT_WINDOWS['deepseek-chat']).toBe(64_000);
-      expect(MODEL_CONTEXT_WINDOWS['deepseek-reasoner']).toBe(64_000);
+    it('should include DeepSeek models with the real 1M window', () => {
+      // Without these entries the lookup falls back to `default: 128_000`.
+      // The legacy names still resolve to deepseek-flash, so they share its window.
+      for (const id of ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner']) {
+        expect(MODEL_CONTEXT_WINDOWS[id]).toBe(1_000_000);
+      }
     });
   });
 
   describe('SUPPORTED_MODELS (B2)', () => {
-    it('should include both DeepSeek model variants for the model picker', () => {
+    it('should offer the current DeepSeek ids and no longer the retired names', () => {
       const ids = SUPPORTED_MODELS.map((m) => m.id);
-      expect(ids).toContain('deepseek/deepseek-chat');
-      expect(ids).toContain('deepseek/deepseek-reasoner');
+      expect(ids).toContain('deepseek/deepseek-flash');
+      expect(ids).toContain('deepseek/deepseek-v4-pro');
+      expect(ids).not.toContain('deepseek/deepseek-chat');
+      expect(ids).not.toContain('deepseek/deepseek-reasoner');
     });
 
     it('should tag DeepSeek entries with the deepseek provider', () => {
-      const chat = SUPPORTED_MODELS.find((m) => m.id === 'deepseek/deepseek-chat');
-      const reasoner = SUPPORTED_MODELS.find((m) => m.id === 'deepseek/deepseek-reasoner');
-      expect(chat?.provider).toBe('deepseek');
-      expect(reasoner?.provider).toBe('deepseek');
-      expect(chat?.label).toBeTruthy();
-      expect(reasoner?.label).toBeTruthy();
+      for (const id of ['deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro']) {
+        const entry = SUPPORTED_MODELS.find((m) => m.id === id);
+        expect(entry?.provider).toBe('deepseek');
+        expect(entry?.label).toBeTruthy();
+      }
     });
   });
 

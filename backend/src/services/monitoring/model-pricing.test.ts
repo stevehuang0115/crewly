@@ -137,3 +137,26 @@ describe('hosted open-model prices (docs read 2026-12-15)', () => {
 	});
 });
 
+describe('DeepSeek prices (api-docs.deepseek.com, peak hours)', () => {
+	const perM = (v: number) => Math.round(v * 1e9) / 1000;
+	it('prices the current ids at the documented rates', () => {
+		const flash = resolveRate('deepseek/deepseek-flash');
+		expect(flash.source).toBe('exact');
+		expect([flash.input, flash.output, flash.cacheRead].map(perM)).toEqual([0.3, 1.2, 0.006]);
+		const pro = resolveRate('deepseek-v4-pro');
+		expect(pro.source).toBe('exact');
+		expect([pro.input, pro.output, pro.cacheRead].map(perM)).toEqual([1.32, 3.96, 0.044]);
+	});
+
+	it('bills the legacy names as the flash model they resolve to', () => {
+		for (const id of ['deepseek/deepseek-chat', 'deepseek-chat', 'deepseek/deepseek-reasoner']) {
+			expect(resolveRate(id).input).toBe(resolveRate('deepseek-flash').input);
+		}
+	});
+
+	it('prices an unlisted DeepSeek model at the flash family rate', () => {
+		const r = resolveRate('deepseek-future-9');
+		expect(r.source).toBe('family');
+		expect(r.input).toBe(resolveRate('deepseek-flash').input);
+	});
+});

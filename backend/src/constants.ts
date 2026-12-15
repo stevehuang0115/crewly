@@ -9820,7 +9820,7 @@ export const RUNTIME_FALLBACK_CONSTANTS = {
 	/** Default global fallback chain */
 	DEFAULT_CHAIN: ['claude-code', 'crewly-agent', 'antigravity-cli'] as readonly string[],
 	/** Model a Crewly Agent fallback runs (provider/model) */
-	DEFAULT_CREWLY_AGENT_MODEL: 'deepseek/deepseek-chat',
+	DEFAULT_CREWLY_AGENT_MODEL: 'deepseek/deepseek-flash',
 	/** Default switch-back probe cadence */
 	DEFAULT_PROBE_INTERVAL_MINUTES: 15,
 	/** Bounds of the probe cadence setting */
