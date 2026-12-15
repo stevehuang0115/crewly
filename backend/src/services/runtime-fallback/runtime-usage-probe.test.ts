@@ -84,6 +84,17 @@ describe('createRuntimeUsageProbe — Crewly Agent (DeepSeek)', () => {
 		expect(JSON.parse(init.body)).toMatchObject({ model: 'deepseek-chat', max_tokens: 1 });
 	});
 
+	it('probes with the current default model when the target names none', async () => {
+		const fetch = fetchReturning(200, '{"choices":[]}');
+		const probe = createRuntimeUsageProbe({
+			fetch,
+			crewlyAgentTargets: async () => [{ provider: 'deepseek', apiKey: 'sk-test' }],
+		});
+		await probe('crewly-agent');
+		const [, init] = fetch.mock.calls[0] as [string, { body: string }];
+		expect(JSON.parse(init.body)).toMatchObject({ model: 'deepseek-flash' });
+	});
+
 	it('is available when DeepSeek answers', async () => {
 		const probe = createRuntimeUsageProbe({
 			fetch: fetchReturning(200, '{"choices":[]}'),

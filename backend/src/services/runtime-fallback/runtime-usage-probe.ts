@@ -127,7 +127,7 @@ function providerRequest(target: CrewlyAgentProbeTarget): ProviderRequest | null
 			return {
 				url: 'https://api.deepseek.com/chat/completions',
 				headers: { authorization: `Bearer ${target.apiKey}` },
-				body: { model: target.model || 'deepseek-chat', messages: prompt, max_tokens: 1 },
+				body: { model: target.model || 'deepseek-flash', messages: prompt, max_tokens: 1 },
 			};
 		case 'openai':
 			if (!target.model) return null;

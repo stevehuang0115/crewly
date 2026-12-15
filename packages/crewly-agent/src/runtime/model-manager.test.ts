@@ -234,6 +234,105 @@ describe('ModelManager', () => {
    * which is the unit boundary we own. Integration with @ai-sdk is exercised
    * by the Round 3 smoke test (live DeepSeek call).
    */
+  describe('DeepSeek request rewriting (V4 ids, thinking, reasoning pass-back)', () => {
+    let originalFetch: typeof globalThis.fetch;
+    const tools = [{ type: 'function', function: { name: 'lookup' } }];
+
+    beforeEach(() => {
+      originalFetch = globalThis.fetch;
+    });
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    const sse = (chunks: unknown[]) =>
+      new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join('') + 'data: [DONE]\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+
+    /** Mock endpoint: answers 400 when the thinking rule is broken, as the real API does. */
+    function mockDeepseek(seen: Array<Record<string, any>>) {
+      let call = 0;
+      globalThis.fetch = vi.fn<any>(async (_url: string, init: { body: string }) => {
+        const body = JSON.parse(init.body);
+        seen.push(body);
+        const thinking = body.thinking?.type !== 'disabled';
+        const earlier = (body.messages as any[]).filter((m) => m.role === 'assistant');
+        if (body.tools?.length && thinking && earlier.some((m) => typeof m.reasoning_content !== 'string')) {
+          return new Response(JSON.stringify({ error: { message: 'reasoning_content must be passed back' } }), {
+            status: 400,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        call++;
+        if (call === 1) {
+          return sse([
+            { choices: [{ delta: { reasoning_content: 'I should look it up' } }] },
+            { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'lookup', arguments: '{}' } }] } }] },
+          ]);
+        }
+        return sse([{ choices: [{ delta: { content: 'done' } }] }]);
+      }) as any;
+    }
+
+    async function send(fetcher: any, body: Record<string, unknown>): Promise<Response> {
+      const res: Response = await fetcher('https://api.deepseek.com/v1/chat/completions', { method: 'POST', body: JSON.stringify(body) });
+      if (res.body) await res.text();
+      return res;
+    }
+
+    it('completes a tool call across two turns in thinking mode', async () => {
+      const seen: Array<Record<string, any>> = [];
+      mockDeepseek(seen);
+      const fetcher = (manager as any).makeDeepseekFetch(true);
+      const first = await send(fetcher, { model: 'deepseek-flash', tools, messages: [{ role: 'user', content: 'go' }] });
+      expect(first.status).toBe(200);
+      const second = await send(fetcher, {
+        model: 'deepseek-flash',
+        tools,
+        messages: [
+          { role: 'user', content: 'go' },
+          { role: 'assistant', content: '', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
+          { role: 'tool', tool_call_id: 'call_1', content: 'ok' },
+        ],
+      });
+      expect(second.status).toBe(200);
+      expect(seen[1].messages[1].reasoning_content).toBe('I should look it up');
+      expect(seen[1].thinking).toBeUndefined();
+    });
+
+    it('does not fail when history was restored without captured reasoning', async () => {
+      const seen: Array<Record<string, any>> = [];
+      mockDeepseek(seen);
+      const fetcher = (manager as any).makeDeepseekFetch(true);
+      const res = await send(fetcher, {
+        model: 'deepseek-flash',
+        tools,
+        messages: [
+          { role: 'user', content: 'go' },
+          { role: 'assistant', content: '', tool_calls: [{ id: 'call_x', type: 'function', function: { name: 'lookup', arguments: '{}' } }] },
+          { role: 'tool', tool_call_id: 'call_x', content: 'ok' },
+        ],
+      });
+      expect(res.status).toBe(200);
+      expect(seen[0].thinking).toEqual({ type: 'disabled' });
+    });
+
+    it.each([
+      ['deepseek-chat', 'disabled'],
+      ['deepseek-reasoner', 'enabled'],
+    ])('saved name %s is sent as deepseek-flash with thinking %s', async (saved, mode) => {
+      const seen: Array<Record<string, any>> = [];
+      mockDeepseek(seen);
+      const fetcher = (manager as any).makeDeepseekFetch(true);
+      const res = await send(fetcher, { model: saved, messages: [{ role: 'user', content: 'hi' }] });
+      expect(res.status).toBe(200);
+      expect(seen[0].model).toBe('deepseek-flash');
+      expect(seen[0].thinking).toEqual({ type: mode });
+    });
+  });
+
   describe('DeepSeek custom fetch (I2 reasoning_content)', () => {
     let originalFetch: typeof globalThis.fetch;
 

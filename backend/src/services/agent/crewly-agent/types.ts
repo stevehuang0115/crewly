@@ -389,12 +389,13 @@ export const MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   'gpt-4o': 128_000,
   'gpt-4o-mini': 128_000,
   'gpt-4-turbo': 128_000,
-  // DeepSeek — V3 chat and R1 reasoner both ship with a 64k context window.
-  // Without these entries the manager falls back to `default: 128_000`, which
-  // would let Crewly's compaction trigger (0.8 × budget) skip past the real
-  // 64k cap and let DeepSeek 4xx with context_length_exceeded.
-  'deepseek-chat': 64_000,
-  'deepseek-reasoner': 64_000,
+  // DeepSeek — current ids (deepseek-flash, deepseek-v4-pro) have a 1M context
+  // window per api-docs.deepseek.com (2026-12). The legacy names resolve to
+  // deepseek-flash, so they get the same window.
+  'deepseek-flash': 1_000_000,
+  'deepseek-v4-pro': 1_000_000,
+  'deepseek-chat': 1_000_000,
+  'deepseek-reasoner': 1_000_000,
   // Fallback
   default: 128_000,
 } as const;
@@ -415,6 +416,10 @@ export const MODEL_CONTEXT_WINDOWS: Record<string, number> = {
  * `.crewly/specs/2026-05-03-crewly-agent-deepseek-gap-list.md` (finding N5).
  */
 export const MODEL_OUTPUT_TOKEN_FLOORS: Record<string, number> = {
+  // Thinking mode shares max_tokens between reasoning and answer, so every
+  // DeepSeek id that can think needs the floor (legacy reasoner name included).
+  'deepseek-flash': 1024,
+  'deepseek-v4-pro': 1024,
   'deepseek-reasoner': 1024,
 } as const;
 
@@ -589,7 +594,9 @@ export const CREWLY_AGENT_DEFAULTS = {
    * file (treat as a config table, not runtime state).
    */
   MODEL_TIMEOUT_MS: Object.freeze({
-    /** DeepSeek-R1: 2× default — reasoning chain-of-thought is slower per token. */
+    /** DeepSeek thinking models: 2× default — reasoning chain-of-thought is slower per token. */
+    'deepseek-flash': 600_000,
+    'deepseek-v4-pro': 600_000,
     'deepseek-reasoner': 600_000,
   }) as Readonly<Record<string, number>>,
   /** Default timeout for local Ollama models (cold loads + thinking models need extra headroom). */
@@ -652,8 +659,8 @@ export const SUPPORTED_MODELS: Array<{ id: string; label: string; provider: Mode
   { id: 'anthropic/claude-haiku-4-20250514', label: 'Claude Haiku 4', provider: 'anthropic' },
   { id: 'openai/gpt-4o', label: 'GPT-4o', provider: 'openai' },
   { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini', provider: 'openai' },
-  { id: 'deepseek/deepseek-chat', label: 'DeepSeek V3', provider: 'deepseek' },
-  { id: 'deepseek/deepseek-reasoner', label: 'DeepSeek R1', provider: 'deepseek' },
+  { id: 'deepseek/deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek' },
+  { id: 'deepseek/deepseek-v4-pro', label: 'DeepSeek V4 Pro', provider: 'deepseek' },
 ];
 
 /**

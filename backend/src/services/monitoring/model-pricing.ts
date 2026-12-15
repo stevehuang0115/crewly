@@ -69,6 +69,10 @@ function perMillion(input: number, output: number, cacheRead: number, cacheWrite
  * Opus-class list price (USD per 1M tokens) of the 4.6–5 generation; also
  * the rate for an unlisted opus model.
  */
+/** DeepSeek Flash, peak hours: $0.30 miss / $0.006 hit / $1.20 output per 1M tokens. */
+export const DEEPSEEK_FLASH_TIER = perMillion(0.3, 1.2, 0.006, 0.3);
+/** DeepSeek V4 Pro, peak hours: $1.32 miss / $0.044 hit / $3.96 output per 1M tokens. */
+export const DEEPSEEK_PRO_TIER = perMillion(1.32, 3.96, 0.044, 1.32);
 export const OPUS_TIER = perMillion(5, 25, 0.5, 6.25);
 /** Claude Opus 5.5: cheaper than Opus 5, and cache reads are 0.05x input. */
 export const OPUS_5_5_TIER = perMillion(4, 20, 0.2, 5);
@@ -122,8 +126,18 @@ const EXACT_RATES: Record<string, ModelRate> = {
 	// The 4.0 generation of Haiku was a quarter of the 4.5 price.
 	'claude-haiku-4-20250506': perMillion(0.25, 1.25, 0.025, 0.3125),
 	// DeepSeek, used by the in-process crewly-agent runtime.
-	'deepseek/deepseek-chat': perMillion(0.27, 1.1, 0.07, 0.27),
-	'deepseek-chat': perMillion(0.27, 1.1, 0.07, 0.27),
+	// Peak-hour list prices from api-docs.deepseek.com (off-peak is half). DeepSeek
+	// has no cache-write fee, so the write rate is the cache-miss input rate.
+	// Legacy names are billed as the Flash model they now resolve to.
+	'deepseek/deepseek-flash': DEEPSEEK_FLASH_TIER,
+	'deepseek-flash': DEEPSEEK_FLASH_TIER,
+	'deepseek/deepseek-v4-flash': DEEPSEEK_FLASH_TIER,
+	'deepseek/deepseek-v4-pro': DEEPSEEK_PRO_TIER,
+	'deepseek-v4-pro': DEEPSEEK_PRO_TIER,
+	'deepseek/deepseek-chat': DEEPSEEK_FLASH_TIER,
+	'deepseek-chat': DEEPSEEK_FLASH_TIER,
+	'deepseek/deepseek-reasoner': DEEPSEEK_FLASH_TIER,
+	'deepseek-reasoner': DEEPSEEK_FLASH_TIER,
 };
 
 /** Substring → tier, tried in order when no exact id matches. */
@@ -133,7 +147,7 @@ const FAMILY_RATES: ReadonlyArray<readonly [string, ModelRate]> = [
 	['mythos', FABLE_TIER],
 	['sonnet', SONNET_TIER],
 	['haiku', HAIKU_TIER],
-	['deepseek', perMillion(0.27, 1.1, 0.07, 0.27)],
+	['deepseek', DEEPSEEK_FLASH_TIER],
 	// OpenAI (Codex CLI) and Google (Antigravity / Gemini CLI) list prices,
 	// so the Usage page's "Estimated cost (API prices)" compares runtimes
 	// fairly instead of pricing them at the Sonnet default. Their transcripts

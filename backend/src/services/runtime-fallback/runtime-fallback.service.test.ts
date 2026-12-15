@@ -310,7 +310,7 @@ describe('RuntimeFallbackService — account-wide limit', () => {
 		h.service.reportOutput('dev-1', 'claude-code', CLAUDE_LIMIT, 'output');
 		await settle();
 		const decision = await h.service.resolveLaunch({ sessionName: 'dev-3', configured: 'claude-code', memberId: 'm3', isOrchestrator: false });
-		expect(decision).toEqual({ runtime: 'crewly-agent', overridden: true, crewlyAgentModel: 'deepseek/deepseek-chat' });
+		expect(decision).toEqual({ runtime: 'crewly-agent', overridden: true, crewlyAgentModel: 'deepseek/deepseek-flash' });
 		expect(h.store.load().exhausted['claude-code'].switched).toEqual(['dev-1', 'dev-3']);
 		// Its own runtime when nothing is exhausted / for another runtime.
 		await expect(h.service.resolveLaunch({ sessionName: 'nova-1', configured: 'codex-cli', isOrchestrator: false })).resolves.toEqual({

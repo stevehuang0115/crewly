@@ -173,7 +173,8 @@ export const TOKEN_COSTS: Record<string, { input: number; output: number; cached
   'deepseek/deepseek-flash': { input: 0.0000003, cachedInput: 0.000000006, output: 0.0000012 },
   'deepseek/deepseek-v4-flash': { input: 0.0000003, cachedInput: 0.000000006, output: 0.0000012 },
   'deepseek/deepseek-v4-pro': { input: 0.00000132, cachedInput: 0.000000044, output: 0.00000396 },
-  'deepseek/deepseek-reasoner': { input: 0.00000132, cachedInput: 0.000000044, output: 0.00000396 },
+  // The legacy reasoner name now resolves to deepseek-flash with thinking on.
+  'deepseek/deepseek-reasoner': { input: 0.0000003, cachedInput: 0.000000006, output: 0.0000012 },
   'claude-3-opus': { input: 0.000015, output: 0.000075 },
   'claude-3-5-sonnet': { input: 0.000003, output: 0.000015 },
   'claude-3-haiku': { input: 0.00000025, output: 0.00000125 },
