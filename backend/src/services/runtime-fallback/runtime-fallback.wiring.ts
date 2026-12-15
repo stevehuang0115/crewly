@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { ORC_CONVERSATION_CONSTANTS, ORCHESTRATOR_SESSION_NAME, RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
-import type { ApiKeyProvider } from '../../types/settings.types.js';
+import { COMPATIBLE_BASE_URL_ENV_VARS, type ApiKeyProvider } from '../../types/settings.types.js';
 import { withHandoverPointers } from '../agent/handover-pointers.js';
 import { buildHandoverSummary, chainedHandoverBlock, claudeTranscriptPath, copyClaudeConversation, defaultClaudeHome, latestHandoverFile } from '../agent/runtime-session-recovery.js';
 import { claudeAccountConfigDir, describeClaudeAccounts, listClaudeAccounts, parseRuntimeTarget } from '../harness/claude-accounts.js';
@@ -185,6 +185,37 @@ export function carryClaudeConversation(args: { sessionName: string; from: strin
 }
 
 /**
+ * Build the probe targets for the providers the Crewly Agent runtime uses.
+ *
+ * A provider without a saved key is skipped. The base URL is the one the agent
+ * runs with: Settings first, then the vendor's env var (as the runtime reads it).
+ *
+ * @param input.models - Provider and model per agent in use
+ * @param input.savedBaseUrls - `general.compatibleBaseUrls` from Settings
+ * @param input.getApiKey - Reads the saved key for a settings key provider
+ * @param input.env - Process environment
+ * @returns One target per provider with a key
+ */
+export async function buildCrewlyAgentTargets(input: {
+	models: Array<{ provider: string; model?: string }>;
+	savedBaseUrls: Record<string, string | undefined>;
+	getApiKey: (keyProvider: ApiKeyProvider) => Promise<string | undefined>;
+	env: NodeJS.ProcessEnv;
+}): Promise<CrewlyAgentProbeTarget[]> {
+	const targets: CrewlyAgentProbeTarget[] = [];
+	for (const { provider, model } of input.models) {
+		const keyProvider = KEY_PROVIDER[provider];
+		if (!keyProvider) continue;
+		const apiKey = await input.getApiKey(keyProvider);
+		if (!apiKey || !apiKey.trim()) continue;
+		const envVar = (COMPATIBLE_BASE_URL_ENV_VARS as Record<string, string | undefined>)[provider];
+		const baseUrl = (input.savedBaseUrls[provider] ?? '').trim() || (envVar ? (input.env[envVar] ?? '').trim() : '');
+		targets.push({ provider, apiKey: apiKey.trim(), ...(model ? { model } : {}), ...(baseUrl ? { baseUrl } : {}) });
+	}
+	return targets;
+}
+
+/**
  * Build the backend's runtime-fallback service, register its hooks and the
  * instance, and start its tick.
  *
@@ -195,14 +226,13 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 	const probe = createRuntimeUsageProbe({
 		crewlyAgentTargets: async (): Promise<CrewlyAgentProbeTarget[]> => {
 			const { getSettingsService } = await import('../settings/settings.service.js');
-			const targets: CrewlyAgentProbeTarget[] = [];
-			for (const { provider, model } of await crewlyAgentModelsInUse(ctx.storage)) {
-				const keyProvider = KEY_PROVIDER[provider];
-				if (!keyProvider) continue;
-				const apiKey = await getSettingsService().getApiKey(keyProvider, { runtime: RUNTIME_TYPES.CREWLY_AGENT }).catch(() => undefined);
-				if (apiKey && apiKey.trim()) targets.push({ provider, apiKey: apiKey.trim(), ...(model ? { model } : {}) });
-			}
-			return targets;
+			const settings = getSettingsService();
+			return buildCrewlyAgentTargets({
+				models: await crewlyAgentModelsInUse(ctx.storage),
+				savedBaseUrls: (await settings.getSettings().catch(() => null))?.general?.compatibleBaseUrls ?? {},
+				getApiKey: (keyProvider) => settings.getApiKey(keyProvider, { runtime: RUNTIME_TYPES.CREWLY_AGENT }).catch(() => undefined),
+				env: process.env,
+			});
 		},
 	});
 

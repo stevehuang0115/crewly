@@ -35,6 +35,7 @@ import { buildHarnessPath, resolveExecutable, runCommand } from '../harness/harn
 import type { RunCommand } from '../harness/harness.types.js';
 import { detectUsageLimit, isExhaustingKind } from './usage-limit-rules.js';
 import type { ProbeResult } from './runtime-fallback.service.js';
+import { COMPATIBLE_DEFAULT_BASE_URLS } from '../../types/settings.types.js';
 
 /** Model the probe asks DeepSeek for when a target names none (current default). */
 const PROBE_DEEPSEEK_DEFAULT_MODEL = 'deepseek-flash';
@@ -73,6 +74,12 @@ export interface CrewlyAgentProbeTarget {
 	apiKey: string;
 	/** Model id without the provider prefix, when an agent names one */
 	model?: string;
+	/**
+	 * Base URL the user set for an OpenAI-compatible vendor (Qwen, Kimi, GLM,
+	 * MiniMax, OpenRouter), if any. Used as is; without one the vendor's
+	 * default is used, and a vendor with no default (Qwen) reads as `unknown`.
+	 */
+	baseUrl?: string;
 }
 
 /** Minimal fetch. */
@@ -136,8 +143,149 @@ export function classifyProviderProbe(status: number, body: string): ProbeResult
 	return 'unknown';
 }
 
+/** Providers served through an OpenAI-compatible endpoint with a user-settable base URL. */
+const OPEN_VENDOR_PROVIDERS = ['qwen', 'kimi', 'glm', 'minimax', 'openrouter'] as const;
+
+/** One of {@link OPEN_VENDOR_PROVIDERS}. */
+type OpenVendor = (typeof OPEN_VENDOR_PROVIDERS)[number];
+
+/**
+ * Whether a provider id is one of the OpenAI-compatible open vendors.
+ *
+ * @param provider - Provider id
+ * @returns True for qwen, kimi, glm, minimax and openrouter
+ */
+function isOpenVendor(provider: string): provider is OpenVendor {
+	return (OPEN_VENDOR_PROVIDERS as readonly string[]).includes(provider);
+}
+
+/**
+ * How each vendor reports an account with no balance or quota left, from the
+ * vendors' official error docs (read 2026-12-15; only mock responses were
+ * used, no real call was made). Rate-limit codes are deliberately absent: a
+ * rate limit passes by itself and must not read as "billing blocked".
+ *
+ * - qwen: https://www.alibabacloud.com/help/en/model-studio/error-code
+ *   HTTP 429 `Throttling.AllocationQuota` / `insufficient_quota`; `Arrearage`
+ *   ("Access denied, please make sure your account is in good standing"),
+ *   `AllocationQuota.FreeTierOnly`, `PrepaidBillOverdue`, `PostpaidBillOverdue`.
+ *   The page's balance rows were only available to us in summarised form and
+ *   the HTTP status of `Arrearage` is not stated consistently (400 vs 403),
+ *   so Qwen is matched on the code or message, never on the status alone.
+ *   `Throttling.RateQuota` (429, "Requests rate limit exceeded") is a rate limit.
+ * - kimi: https://platform.kimi.ai/docs/api/errors.md
+ *   HTTP 429 with `error.type` `exceeded_current_quota_error` ("Account balance
+ *   is insufficient or the account has been disabled"). No 402 is documented.
+ *   `rate_limit_reached_error` (also 429) is a rate limit.
+ * - glm: https://docs.z.ai/api-reference/api-code.md
+ *   HTTP 429 with code `1113` ("Insufficient balance or no resource package"),
+ *   `1308` (usage limit reached), `1316`/`1317` (insufficient balance for extra
+ *   usage), `1318`-`1321` (monthly spend limit). `1302`/`1305` are rate/overload.
+ * - minimax: https://platform.minimax.io/docs/api-reference/errorcode.md
+ *   `base_resp.status_code` `1008` (insufficient balance), `2053` (insufficient
+ *   credit), `2056` (usage limit exceeded), `2067` (usage limit reached, credit
+ *   auto consumption off). The docs list no HTTP status for any code, so the
+ *   body is read on a 2xx as well. `1002` is a rate limit.
+ * - openrouter: https://openrouter.ai/docs/api-reference/errors
+ *   HTTP 402 `payment_required` ("insufficient credits"). Errors during
+ *   generation can arrive with HTTP 200 and an `error` object, so a 2xx body
+ *   is read too. `429` is a rate limit.
+ */
+const OPEN_VENDOR_BILLING_CODES: Readonly<Record<OpenVendor, readonly string[]>> = {
+	qwen: ['Arrearage', 'AllocationQuota.FreeTierOnly', 'PrepaidBillOverdue', 'PostpaidBillOverdue', 'Throttling.AllocationQuota', 'insufficient_quota'],
+	kimi: ['exceeded_current_quota_error'],
+	glm: ['1113', '1308', '1316', '1317', '1318', '1319', '1320', '1321'],
+	minimax: ['1008', '2053', '2056', '2067'],
+	openrouter: ['402', 'payment_required'],
+};
+
+/** Qwen message wording for an empty balance, used when the body carries no code. */
+const QWEN_BILLING_MESSAGE = /good standing|exceeded your current quota|free tier of the model has been exhausted|bill.{0,10}overdue/i;
+
+/**
+ * Pull every code-like field out of a vendor's JSON error or success body.
+ *
+ * @param parsed - Parsed JSON body
+ * @returns Codes found as strings (`error.type`, `error.code`, `code`, `base_resp.status_code`)
+ */
+function bodyCodes(parsed: Record<string, unknown>): string[] {
+	const out: string[] = [];
+	const add = (v: unknown): void => {
+		if (typeof v === 'string' || typeof v === 'number') out.push(String(v));
+	};
+	const err = parsed.error;
+	if (err && typeof err === 'object') {
+		add((err as Record<string, unknown>).type);
+		add((err as Record<string, unknown>).code);
+	}
+	add(parsed.code);
+	const resp = parsed.base_resp;
+	if (resp && typeof resp === 'object') add((resp as Record<string, unknown>).status_code);
+	return out;
+}
+
+/**
+ * Classify an open vendor's answer to a one-token request.
+ *
+ * `available` only for a 2xx whose JSON body has `choices` and no error;
+ * `limited` for a documented billing or quota code (see
+ * {@link OPEN_VENDOR_BILLING_CODES}) or HTTP 402; anything else (rate limit,
+ * 5xx, bad key, unreadable body) is `unknown` and never clears a block.
+ *
+ * @param provider - Open vendor id
+ * @param status - HTTP status
+ * @param body - Response body (never logged)
+ * @returns `available`, `limited` or `unknown`
+ *
+ * @example
+ * ```ts
+ * classifyOpenVendorProbe('minimax', 200, '{"base_resp":{"status_code":1008}}'); // 'limited'
+ * ```
+ */
+export function classifyOpenVendorProbe(provider: OpenVendor, status: number, body: string): ProbeResult {
+	if (status === 402) return 'limited';
+	let parsed: Record<string, unknown> | null = null;
+	try {
+		const value: unknown = JSON.parse(body);
+		if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+	} catch {
+		parsed = null;
+	}
+	const billing = OPEN_VENDOR_BILLING_CODES[provider];
+	if (parsed && bodyCodes(parsed).some((code) => billing.includes(code))) return 'limited';
+	if (provider === 'qwen' && status >= 400 && QWEN_BILLING_MESSAGE.test(body)) return 'limited';
+	if (status < 200 || status >= 300 || !parsed) return 'unknown';
+	// A 2xx can still carry an error (OpenRouter mid-generation, MiniMax base_resp).
+	if (parsed.error) return 'unknown';
+	const resp = parsed.base_resp;
+	if (resp && typeof resp === 'object' && Number((resp as Record<string, unknown>).status_code ?? 0) !== 0) return 'unknown';
+	return Array.isArray(parsed.choices) ? 'available' : 'unknown';
+}
+
+/**
+ * Resolve the chat-completions URL of an open vendor from the user's base URL
+ * (or the vendor's default). A user-set URL is never replaced by a default.
+ *
+ * @param provider - Open vendor id
+ * @param baseUrl - Base URL the user set, if any
+ * @returns The URL, or null when there is no usable base URL
+ */
+function openVendorUrl(provider: OpenVendor, baseUrl?: string): string | null {
+	const raw = (baseUrl ?? '').trim() || COMPATIBLE_DEFAULT_BASE_URLS[provider] || '';
+	if (!raw) return null;
+	try {
+		const parsed = new URL(raw);
+		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+	} catch {
+		return null;
+	}
+	return `${raw.replace(/\/+$/, '')}/chat/completions`;
+}
+
 /** How to send a one-token request to a provider. */
 interface ProviderRequest {
+	/** Set for an open vendor, whose answer is classified by its own rules */
+	vendor?: OpenVendor;
 	url: string;
 	headers: Record<string, string>;
 	body: Record<string, unknown>;
@@ -147,10 +295,22 @@ interface ProviderRequest {
  * The smallest request a provider bills (one output token).
  *
  * @param target - Provider, key, model
- * @returns The request, or null for a provider without a cheap probe
+ * @returns The request; null for a provider without a cheap probe; `unknown`
+ *   when an open vendor cannot be probed yet (no base URL, no model, no key)
  */
-function providerRequest(target: CrewlyAgentProbeTarget): ProviderRequest | null {
+function providerRequest(target: CrewlyAgentProbeTarget): ProviderRequest | null | 'unknown' {
 	const prompt = [{ role: 'user', content: 'ok' }];
+	if (isOpenVendor(target.provider)) {
+		const url = openVendorUrl(target.provider, target.baseUrl);
+		const model = (target.model ?? '').trim();
+		if (!url || !model || !target.apiKey?.trim()) return 'unknown';
+		return {
+			vendor: target.provider,
+			url,
+			headers: { authorization: `Bearer ${target.apiKey}` },
+			body: { model, messages: prompt, max_tokens: 1 },
+		};
+	}
 	switch (target.provider) {
 		case 'deepseek':
 			return {
@@ -193,6 +353,10 @@ async function probeCrewlyAgent(targets: CrewlyAgentProbeTarget[], fetchFn: Prob
 			results.push('unsupported');
 			continue;
 		}
+		if (req === 'unknown') {
+			results.push('unknown');
+			continue;
+		}
 		try {
 			const res = await fetchFn(req.url, {
 				method: 'POST',
@@ -200,7 +364,8 @@ async function probeCrewlyAgent(targets: CrewlyAgentProbeTarget[], fetchFn: Prob
 				body: JSON.stringify(req.body),
 				signal: AbortSignal.timeout(timeoutMs),
 			});
-			results.push(classifyProviderProbe(res.status, await res.text().catch(() => '')));
+			const text = await res.text().catch(() => '');
+			results.push(req.vendor ? classifyOpenVendorProbe(req.vendor, res.status, text) : classifyProviderProbe(res.status, text));
 		} catch {
 			results.push('unknown');
 		}
