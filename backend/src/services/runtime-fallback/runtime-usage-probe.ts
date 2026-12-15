@@ -36,6 +36,35 @@ import type { RunCommand } from '../harness/harness.types.js';
 import { detectUsageLimit, isExhaustingKind } from './usage-limit-rules.js';
 import type { ProbeResult } from './runtime-fallback.service.js';
 
+/** Model the probe asks DeepSeek for when a target names none (current default). */
+const PROBE_DEEPSEEK_DEFAULT_MODEL = 'deepseek-flash';
+
+/**
+ * Retired DeepSeek ids that saved settings may still carry. Backend twin of
+ * LEGACY_DEEPSEEK_MODELS in packages/crewly-agent/src/runtime/deepseek-models.ts
+ * (the backend does not import that package); a test keeps the two in step.
+ */
+export const PROBE_LEGACY_DEEPSEEK_MODELS: Readonly<Record<string, string>> = Object.freeze({
+	'deepseek-chat': 'deepseek-flash',
+	'deepseek-reasoner': 'deepseek-flash',
+	'deepseek-v4-flash': 'deepseek-flash',
+});
+
+/**
+ * Maps a saved DeepSeek model id to the id the API accepts, the same way the
+ * Crewly Agent request path does. Without it a saved retired name is probed raw,
+ * DeepSeek may reject it, the probe reads 'unknown', and the runtime never
+ * recovers after a top-up.
+ *
+ * @param model - Saved model id, with or without a `deepseek/` prefix; may be empty
+ * @returns The API model id; the default when none is given
+ */
+export function probeDeepseekModel(model?: string): string {
+	const bare = (model ?? '').trim().replace(/^deepseek\//, '');
+	if (!bare) return PROBE_DEEPSEEK_DEFAULT_MODEL;
+	return PROBE_LEGACY_DEEPSEEK_MODELS[bare] ?? bare;
+}
+
 /** One provider the in-process Crewly Agent uses, with its key. */
 export interface CrewlyAgentProbeTarget {
 	/** Provider id (`deepseek`, `openai`, `anthropic`, `google`, …) */
@@ -127,7 +156,7 @@ function providerRequest(target: CrewlyAgentProbeTarget): ProviderRequest | null
 			return {
 				url: 'https://api.deepseek.com/chat/completions',
 				headers: { authorization: `Bearer ${target.apiKey}` },
-				body: { model: target.model || 'deepseek-chat', messages: prompt, max_tokens: 1 },
+				body: { model: probeDeepseekModel(target.model), messages: prompt, max_tokens: 1 },
 			};
 		case 'openai':
 			if (!target.model) return null;

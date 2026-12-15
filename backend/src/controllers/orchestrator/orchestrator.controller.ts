@@ -713,7 +713,7 @@ export async function updateOrchestratorRuntime(
 			const validation = validateModelId(modelId!);
 			if (!validation.ok) {
 				const errorMessage = validation.reason === 'malformed'
-					? 'Invalid modelId format. Expected "provider/modelId" (e.g. "deepseek/deepseek-chat")'
+					? 'Invalid modelId format. Expected "provider/modelId" (e.g. "deepseek/deepseek-flash")'
 					: 'Invalid modelId. Provider not supported by Crewly Agent runtime.';
 				res.status(400).json({
 					success: false,
