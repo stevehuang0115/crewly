@@ -66,6 +66,9 @@ import { deepseekTurnKey, prepareDeepseekRequestBody } from './deepseek-models.j
  */
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1';
 
+/** Most DeepSeek turns whose reasoning is kept for pass-back; older ones are dropped. */
+export const MAX_DEEPSEEK_REASONING_TURNS = 500;
+
 /**
  * Normalize a user-supplied Ollama URL to its OpenAI-compatible `/v1` base URL.
  *
@@ -380,6 +383,12 @@ export class ModelManager {
       await h.whenDrained();
       const turn = h.getTurn();
       this.deepseekReasoningByTurn.set(deepseekTurnKey(turn.toolCallIds, turn.content), turn.reasoning);
+      // Bounded: a missing entry falls back to thinking off, so dropping the oldest is safe.
+      while (this.deepseekReasoningByTurn.size > MAX_DEEPSEEK_REASONING_TURNS) {
+        const oldest = this.deepseekReasoningByTurn.keys().next().value;
+        if (oldest === undefined) break;
+        this.deepseekReasoningByTurn.delete(oldest);
+      }
     }
     try {
       const body = JSON.parse(i.body) as Record<string, unknown>;

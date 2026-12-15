@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi, type Mocked, type MockInstance } from 'vitest';
 import { createOpenAI } from '@ai-sdk/openai';
-import { ModelManager, normalizeOllamaBaseUrl } from './model-manager.js';
+import { MAX_DEEPSEEK_REASONING_TURNS, ModelManager, normalizeOllamaBaseUrl } from './model-manager.js';
 
 // Mock provider SDKs so we don't make real API calls. vitest's vi.mock is
 // hoisted to the top of the file, so it intercepts ModelManager's imports.
@@ -281,6 +281,26 @@ describe('ModelManager', () => {
       if (res.body) await res.text();
       return res;
     }
+
+    it('keeps the saved reasoning bounded in a long-lived process', async () => {
+      const fetcher = (manager as any).makeDeepseekFetch(true);
+      const map = (manager as any).deepseekReasoningByTurn as Map<string, string>;
+      for (let i = 0; i < MAX_DEEPSEEK_REASONING_TURNS + 25; i++) {
+        globalThis.fetch = vi.fn<any>(async () =>
+          sse([
+            { choices: [{ delta: { reasoning_content: `r${i}` } }] },
+            { choices: [{ delta: { tool_calls: [{ index: 0, id: `call_${i}`, function: { name: 'lookup', arguments: '{}' } }] } }] },
+          ]),
+        ) as any;
+        await send(fetcher, { model: 'deepseek-flash', tools, messages: [{ role: 'user', content: 'go' }] });
+      }
+      // The next request drains the last pending turn into the map.
+      globalThis.fetch = vi.fn<any>(async () => sse([{ choices: [{ delta: { content: 'x' } }] }])) as any;
+      await send(fetcher, { model: 'deepseek-flash', tools, messages: [{ role: 'user', content: 'go' }] });
+      expect(map.size).toBe(MAX_DEEPSEEK_REASONING_TURNS);
+      expect([...map.values()]).not.toContain('r0');
+      expect([...map.values()]).toContain(`r${MAX_DEEPSEEK_REASONING_TURNS + 24}`);
+    });
 
     it('completes a tool call across two turns in thinking mode', async () => {
       const seen: Array<Record<string, any>> = [];

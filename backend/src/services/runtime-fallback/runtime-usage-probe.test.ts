@@ -3,7 +3,14 @@
  */
 
 import * as os from 'os';
-import { classifyClaudeUsageProbe, classifyProviderProbe, createRuntimeUsageProbe, type ProbeFetch } from './runtime-usage-probe.js';
+import {
+	classifyClaudeUsageProbe,
+	classifyProviderProbe,
+	createRuntimeUsageProbe,
+	PROBE_LEGACY_DEEPSEEK_MODELS,
+	probeDeepseekModel,
+	type ProbeFetch,
+} from './runtime-usage-probe.js';
 
 describe('classifyClaudeUsageProbe', () => {
 	it('reads a usage limit, a normal answer and anything else', () => {
@@ -81,7 +88,7 @@ describe('createRuntimeUsageProbe — Crewly Agent (DeepSeek)', () => {
 		const [url, init] = fetch.mock.calls[0] as [string, { headers: Record<string, string>; body: string }];
 		expect(url).toBe('https://api.deepseek.com/chat/completions');
 		expect(init.headers.authorization).toBe('Bearer sk-test');
-		expect(JSON.parse(init.body)).toMatchObject({ model: 'deepseek-chat', max_tokens: 1 });
+		expect(JSON.parse(init.body)).toMatchObject({ model: 'deepseek-flash', max_tokens: 1 });
 	});
 
 	it('probes with the current default model when the target names none', async () => {
@@ -93,6 +100,39 @@ describe('createRuntimeUsageProbe — Crewly Agent (DeepSeek)', () => {
 		await probe('crewly-agent');
 		const [, init] = fetch.mock.calls[0] as [string, { body: string }];
 		expect(JSON.parse(init.body)).toMatchObject({ model: 'deepseek-flash' });
+	});
+
+	it.each(['deepseek-chat', 'deepseek-reasoner', 'deepseek-v4-flash', 'deepseek/deepseek-chat'])(
+		'sends the saved retired name %s as deepseek-flash',
+		async (saved) => {
+			const fetch = fetchReturning(200, '{"choices":[]}');
+			const probe = createRuntimeUsageProbe({
+				fetch,
+				crewlyAgentTargets: async () => [{ provider: 'deepseek', apiKey: 'sk-test', model: saved }],
+			});
+			await probe('crewly-agent');
+			const [, init] = fetch.mock.calls[0] as [string, { body: string }];
+			expect(JSON.parse(init.body).model).toBe('deepseek-flash');
+		},
+	);
+
+	it.each(['deepseek-v4-pro', 'deepseek-flash'])('sends the current id %s unchanged', async (saved) => {
+		const fetch = fetchReturning(200, '{"choices":[]}');
+		const probe = createRuntimeUsageProbe({
+			fetch,
+			crewlyAgentTargets: async () => [{ provider: 'deepseek', apiKey: 'sk-test', model: saved }],
+		});
+		await probe('crewly-agent');
+		const [, init] = fetch.mock.calls[0] as [string, { body: string }];
+		expect(JSON.parse(init.body).model).toBe(saved);
+	});
+
+	it('agrees with the Crewly Agent request-path mapping', async () => {
+		const { resolveDeepseekModel } = await import('../../../../packages/crewly-agent/src/runtime/deepseek-models.js');
+		for (const id of ['deepseek-chat', 'deepseek-reasoner', 'deepseek-v4-flash', 'deepseek-flash', 'deepseek-v4-pro', 'deepseek/deepseek-reasoner']) {
+			expect(probeDeepseekModel(id)).toBe(resolveDeepseekModel(id).apiModel);
+		}
+		expect(Object.keys(PROBE_LEGACY_DEEPSEEK_MODELS).sort()).toEqual(['deepseek-chat', 'deepseek-reasoner', 'deepseek-v4-flash']);
 	});
 
 	it('is available when DeepSeek answers', async () => {

@@ -65,14 +65,14 @@ function perMillion(input: number, output: number, cacheRead: number, cacheWrite
 	};
 }
 
-/**
- * Opus-class list price (USD per 1M tokens) of the 4.6–5 generation; also
- * the rate for an unlisted opus model.
- */
 /** DeepSeek Flash, peak hours: $0.30 miss / $0.006 hit / $1.20 output per 1M tokens. */
 export const DEEPSEEK_FLASH_TIER = perMillion(0.3, 1.2, 0.006, 0.3);
 /** DeepSeek V4 Pro, peak hours: $1.32 miss / $0.044 hit / $3.96 output per 1M tokens. */
 export const DEEPSEEK_PRO_TIER = perMillion(1.32, 3.96, 0.044, 1.32);
+/**
+ * Opus-class list price (USD per 1M tokens) of the 4.6–5 generation; also
+ * the rate for an unlisted opus model.
+ */
 export const OPUS_TIER = perMillion(5, 25, 0.5, 6.25);
 /** Claude Opus 5.5: cheaper than Opus 5, and cache reads are 0.05x input. */
 export const OPUS_5_5_TIER = perMillion(4, 20, 0.2, 5);
