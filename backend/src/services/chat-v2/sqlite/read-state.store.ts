@@ -3,8 +3,14 @@
  *
  * One row per channel in `chat_read_state` holds `last_read_seq`: every message
  * with `seq <= last_read_seq` counts as read. Unread = messages that are not
- * the owner's own and not system notes with `seq > last_read_seq`. A channel
- * with no row has marker 0.
+ * the owner's own, not system notes and not copies of a reply already posted
+ * into a Slack thread, with `seq > last_read_seq`. A channel with no row has
+ * marker 0.
+ *
+ * Why Slack copies are left out: the owner asked in Slack and reads the answer
+ * there, and their own Slack messages are not filed in the thread's mirror
+ * channel, so nothing would ever move its marker. Every Slack thread would
+ * stay "unread" for good.
  *
  * Authorization lives in `ChatV2Service`; this store only does the SQL.
  *
@@ -12,6 +18,7 @@
  */
 
 import type { ChatDatabase } from './chat-db.js';
+import { SLACK_OUTBOUND_CLIENT_ID_PREFIX } from '../legacy-dto.utils.js';
 
 /** Read marker plus the unread count it implies, as sent on the wire. */
 export interface ChannelReadState {
@@ -21,7 +28,8 @@ export interface ChannelReadState {
 }
 
 /** SQL predicate selecting the messages that can be unread (aliased `m`). */
-const UNREAD_PREDICATE = `m.sender_type != 'user' AND m.content_type != 'system_note'`;
+const UNREAD_PREDICATE = `m.sender_type != 'user' AND m.content_type != 'system_note'
+  AND COALESCE(json_extract(m.metadata, '$.clientMessageId'), '') NOT LIKE '${SLACK_OUTBOUND_CLIENT_ID_PREFIX}%'`;
 
 /** SQLite-backed store for the owner's read markers. */
 export class ReadStateStore {
