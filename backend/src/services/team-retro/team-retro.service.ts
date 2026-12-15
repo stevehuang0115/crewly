@@ -16,8 +16,8 @@
  *    24 hours, repeated work with no SOP, the team's SOPs, and the paths of
  *    the failure logs.
  * 3. **Message.** The lead gets one `[TEAM RETRO]` message: have a helper on
- *    the cheapest model draft from the digest, then decide five things (wiki,
- *    lessons, tiers, SOPs, skills), write the decisions down, and tell the owner one
+ *    the cheapest model draft from the digest, then decide six things (wiki,
+ *    lessons, tiers, SOPs, skills, verdicts on its own earlier changes), write the decisions down, and tell the owner one
  *    line only when something changed.
  *
  * State is persisted, so a restart neither repeats nor skips a night. A
@@ -34,6 +34,7 @@ import { getTeamLeads } from '../../utils/team.utils.js';
 import { isSentBack, settledAtMs } from '../model-tiers/tier-quality.js';
 import { renderTierReport, type TeamTierReport } from '../model-tiers/tier-usage-report.js';
 import { memberLedgerKeys } from '../tl-delegation/lead-share.js';
+import { teamChangeLines, type TeamChangesInput } from './team-change-ledger.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -104,6 +105,8 @@ export interface RetroDigestInput {
 	learningFiles: readonly string[];
 	/** Skill use (absent when usage is not recorded) */
 	skills?: RetroSkillsInput;
+	/** The team's own changes to its SOPs and norms (absent when they could not be read) */
+	changes?: TeamChangesInput;
 }
 
 /** Collaborators (tests inject fakes). */
@@ -290,6 +293,8 @@ export function buildRetroDigest(input: RetroDigestInput): string {
 	lines.push(`## SOPs the team has (${input.sopsDir})`, '');
 	lines.push(...(input.sops.length ? [...input.sops].sort((a, b) => b.modifiedAt - a.modifiedAt).slice(0, C.MAX_LIST_ROWS * 2).map((s) => `- ${s.name} (changed ${nightLabel(s.modifiedAt)})`) : ['None yet.']), '');
 
+	if (input.changes) lines.push(...teamChangeLines(input.changes, C.MAX_LIST_ROWS, nightLabel));
+
 	if (input.skills) {
 		const { used, added } = input.skills;
 		lines.push(`## Skills your team ran in the last ${C.SKILL_USE_WINDOW_DAYS} days`, '');
@@ -337,10 +342,11 @@ export function retroMessage(team: Team, night: string, paths: RetroPaths, tlSki
 			`${paths.draft} with four short sections: (a) wiki pages to merge, correct or add; (b) lessons: for each thing that was sent back or failed, one line with what went wrong and the rule that would prevent it; (c) members whose tier looks too high or too low, with the evidence; (d) repeated work that has no SOP, and SOPs that no longer match how the work is done. It writes "none" for an empty section and invents nothing. If your runtime cannot start a subagent, read the digest yourself; do not read raw transcripts.`,
 		'2. Decide from the draft. Check any claim you act on against the digest first.',
 		`   - Wiki: bash ${tlSkillsPath}/wiki-review-proposals/execute.sh for pages your members proposed; fix or add only what the draft showed is wrong or missing.`,
-		`   - Lessons: a rule the whole team must follow from now on: bash ${agentSkillsPath}/update-team-norm/execute.sh. A one-off: bash ${agentSkillsPath}/record-learning/execute.sh. Skip a lesson that is already a norm or already recorded.`,
+		`   - Lessons: a rule the whole team must follow from now on: bash ${agentSkillsPath}/update-team-norm/execute.sh (it needs "reason", the evidence, and "watch", what to look at in a week). A one-off: bash ${agentSkillsPath}/record-learning/execute.sh. Skip a lesson that is already a norm or already recorded; when a norm exists and was not followed, find out why and change that norm instead of adding one.`,
 		tiers,
-		`   - SOPs: work done ${C.RECURRING_MIN_COUNT} times or more the same way with no SOP: write one with bash ${agentSkillsPath}/update-sop/execute.sh (the steps as they were really done, the checks, who does what). An SOP whose steps were skipped or kept failing: revise it. Do not write an SOP for work that happened once.`,
+		`   - SOPs: work done ${C.RECURRING_MIN_COUNT} times or more the same way with no SOP: write one with bash ${agentSkillsPath}/update-sop/execute.sh (the steps as they were really done, the checks, who does what; it needs "reason" and "watch" too). An SOP whose steps were skipped or kept failing: revise it. Do not write an SOP for work that happened once.`,
 		`   - Skills: fewer, better. For repeated work, first extend a skill the team already has; write a new one (bash ${agentSkillsPath}/create-skill/execute.sh) only when none can absorb it. A skill listed with no run in ${C.SKILL_IDLE_DAYS} days: fold what is still useful into another skill, and name it in your line to the owner as one to switch off (switching off and uninstalling are the owner's).`,
+		`   - Your own changes: the digest lists each change to SOPs and norms that has no verdict, with why it was made and what to watch. For each one marked DUE, look at its "watch" in the digest and the logs, then record a verdict: bash ${agentSkillsPath}/team-changes/execute.sh '{"action":"keep","changeId":"<id>","reason":"<the number, before and after>"}' when it worked, or "action":"revert" when it did not or you cannot tell that it helped. You do not need the owner for either. Leave a change that is not due yet.`,
 		`3. Write what you decided to ${paths.decisions}: one line per change, or "no change".`,
 		'4. If you changed anything, send the owner ONE short line with `reply` (what changed, in plain words). If nothing changed, send nothing.',
 	].join('\n');

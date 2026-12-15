@@ -33,6 +33,7 @@ import { eventTokens } from '../monitoring/token-usage.service.js';
 import { getSkillUsageService } from '../skill/skill-usage.service.js';
 import { loadManifest } from '../marketplace/marketplace.service.js';
 import { TeamRetroService, type RetroPaths, type RetroSkillRow, type RetroSkillsInput, type RetroSopFile, type RetroState } from './team-retro.service.js';
+import { readTeamChanges } from './team-change-ledger.js';
 
 /**
  * Whether the retro is on: the env switch (`0` / `false` / `off`) wins, then
@@ -212,6 +213,7 @@ export function startTeamRetro(input: TeamRetroWiringInput): TeamRetroService {
 				...(skills ? { skills } : {}),
 				report: buildTierReport({ team, forEachEvent: (visit, since) => usage.forEachEvent(visit, since), workItems, now: new Date(nowMs), windowDays: C.USAGE_WINDOW_DAYS }),
 				workItems,
+				changes: await readTeamChanges(teamHome(team), nowMs).catch(() => undefined),
 				sops: await listSopFiles(sopsDir),
 				sopsDir,
 				learningFiles,

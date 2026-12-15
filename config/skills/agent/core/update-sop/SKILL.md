@@ -61,13 +61,22 @@ author a custom SOP only when the team needs something the catalog lacks.
 | `teamId` | No | Team to write to. Defaults to the team resolved from `sessionName`. |
 | `sessionName` | No | Your session name, used to resolve the team when `teamId` is omitted. |
 | `updatedBy` | No | Who authored the change (your agent/session name). |
+| `reason` | Yes | The evidence for this change: what went wrong or kept repeating, with the task or date. |
+| `watch` | Yes | What to look at in a week to know it worked, with today's number when there is one, e.g. `"tasks sent back with no reason: 2 this week, expect 0"`. |
 
 ## Example
 
 ```bash
-bash config/skills/agent/core/update-sop/execute.sh '{"sopId":"xhs-posting","title":"XHS Posting Checklist","category":"marketing","content":"1. Draft hook.\n2. Add 3-5 tags.\n3. Post 7-9pm."}'
+bash config/skills/agent/core/update-sop/execute.sh '{"sopId":"xhs-posting","title":"XHS Posting Checklist","category":"marketing","content":"1. Draft hook.\n2. Add 3-5 tags.\n3. Post 7-9pm.","reason":"Posted four times this month, each time worked out from scratch.","watch":"XHS posts that needed a redo: 2 of 4 this month, expect 0"}'
 ```
 
 ## Output
 
 JSON `{ success, action: "created" | "updated", sopId, title, category, path, relativePath }`.
+
+## Changes are recorded and checked
+
+You do not need the owner's approval to change this. Instead every change is recorded
+with its `reason` and `watch`, the version it replaced is kept, and the nightly team
+retro asks for a verdict after a week: `team-changes` with action `keep` when it worked,
+`revert` when it did not. The output carries the `changeId`.

@@ -293,6 +293,24 @@ describe('digest: skills, while recording is younger than the idle window', () =
 	});
 });
 
+describe('digest: the team\'s own changes', () => {
+	it('lists changes with no verdict when the ledger was read, and nothing about them otherwise', () => {
+		const base = { team: team('a'), night: '2026-12-08', nowMs: NOON, report: report(team('a')), workItems: [], sops: [], sopsDir: '/s', learningFiles: [] };
+		expect(buildRetroDigest(base)).not.toContain('no verdict yet');
+		const md = buildRetroDigest({
+			...base,
+			changes: {
+				open: [{ ageDays: 8, due: true, change: { id: 'c-9', at: new Date(NOON - 8 * DAY).toISOString(), kind: 'norm', target: 'handoff', path: 'norms/handoff.md', action: 'created', by: 'lead', reason: 'two send-backs', watch: 'send-backs: 2, expect 0', afterHash: 'h' } }],
+				unrecorded: [],
+				normCount: 3,
+			},
+		});
+		expect(md).toContain('- DUE c-9: created norm "handoff"');
+		expect(md).toContain('Watch: send-backs: 2, expect 0');
+		expect(md).toContain('## Norms: 3 of');
+	});
+});
+
 describe('retro message', () => {
 	it('names the files, asks for a cheap drafter, and covers wiki, lessons, tiers and SOPs', () => {
 		const text = retroMessage(team('a', { optimizeUsage: true } as Partial<Team>), '2026-12-08', paths, '/tl', '/core');
@@ -303,6 +321,9 @@ describe('retro message', () => {
 		expect(text).toContain('/core/update-team-norm/execute.sh');
 		expect(text).toContain('/core/update-sop/execute.sh');
 		expect(text).toContain('/core/create-skill/execute.sh');
+		expect(text).toContain('/core/team-changes/execute.sh');
+		expect(text).toContain('For each one marked DUE');
+		expect(text).toContain('You do not need the owner for either');
 		expect(text).toContain('switching off and uninstalling are the owner');
 		expect(text).toContain('/tl/propose-tier-change/execute.sh --submit');
 		expect(text).toContain('If nothing changed, send nothing.');

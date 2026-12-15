@@ -160,7 +160,7 @@ export function weeklyMessage(team: string, weekTokens: number, tlSkillsPath: st
 	return [
 		`${C.MESSAGE_PREFIX} Weekly usage audit for team ${team} (${formatTokens(weekTokens)} tokens in the last 7 days). Do this now, in a few minutes:`,
 		`1. Run: ${audit} --since 7d --text`,
-		'2. Act per the usage-audit skill. For each "You can change" proposal you agree with: write it as a team norm (update-team-norm with its normId), tell the team once, then record it: ' +
+		'2. Act per the usage-audit skill. For each "You can change" proposal you agree with: write it as a team norm (update-team-norm with its normId; "reason": the evidence of the proposal, "watch": the number it should move), tell the team once, then record it: ' +
 			`${audit} --adopt <proposal id>. Ask the owner (ask-owner) only about changing which stages exist; how stages hand off is yours.`,
 		`3. Read "Adopted changes": revert or revise a norm marked WORSE, then ${audit} --unadopt <id>.`,
 		'4. If you changed or adopted anything, send the owner ONE short line with `reply` (what you changed and its measured effect from "Adopted changes", in plain words). If nothing changed, send nothing.',
