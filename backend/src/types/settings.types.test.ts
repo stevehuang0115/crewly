@@ -387,6 +387,27 @@ describe('Settings Types', () => {
   });
 
   describe('validateSettings', () => {
+    describe('compatibleBaseUrls', () => {
+      const withUrls = (urls: unknown) => {
+        const settings = getDefaultSettings();
+        (settings.general as any).compatibleBaseUrls = urls;
+        return validateSettings(settings);
+      };
+
+      it('accepts http(s) URLs for known providers', () => {
+        expect(withUrls({ qwen: 'https://x.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' }).valid).toBe(true);
+      });
+      it('rejects an unknown provider', () => {
+        expect(withUrls({ nope: 'https://x.com' }).errors.some(e => e.includes("unknown provider 'nope'"))).toBe(true);
+      });
+      it('rejects non-string, non-http and invalid URLs, and non-objects', () => {
+        expect(withUrls({ kimi: 5 }).valid).toBe(false);
+        expect(withUrls({ kimi: 'ftp://x' }).valid).toBe(false);
+        expect(withUrls({ kimi: 'not a url' }).valid).toBe(false);
+        expect(withUrls('x').valid).toBe(false);
+      });
+    });
+
     it('should validate correct settings', () => {
       const settings = getDefaultSettings();
       const result = validateSettings(settings);
@@ -776,7 +797,10 @@ describe('API Key Management Types', () => {
       expect(API_KEY_PROVIDERS).toContain('anthropic');
       expect(API_KEY_PROVIDERS).toContain('openai');
       expect(API_KEY_PROVIDERS).toContain('deepseek');
-      expect(API_KEY_PROVIDERS).toHaveLength(4);
+      for (const p of ['qwen', 'kimi', 'glm', 'minimax', 'openrouter']) {
+        expect(API_KEY_PROVIDERS).toContain(p);
+      }
+      expect(API_KEY_PROVIDERS).toHaveLength(9);
     });
 
     /**

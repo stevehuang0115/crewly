@@ -95,14 +95,16 @@ describe('Settings Types', () => {
       expect(API_KEY_PROVIDERS).toContain('deepseek');
     });
 
-    it('should have exactly 4 providers (mirrors backend ApiKeyProvider union)', () => {
-      expect(API_KEY_PROVIDERS).toHaveLength(4);
+    it('should have exactly 9 providers (mirrors backend ApiKeyProvider union)', () => {
+      expect(API_KEY_PROVIDERS).toHaveLength(9);
     });
 
     it('should match the backend provider order so UI rows render consistently', () => {
       // Order is part of the contract — UI iterates this array to render
       // global key inputs and per-runtime override inputs.
-      expect([...API_KEY_PROVIDERS]).toEqual(['gemini', 'anthropic', 'openai', 'deepseek']);
+      expect([...API_KEY_PROVIDERS]).toEqual([
+        'gemini', 'anthropic', 'openai', 'deepseek', 'qwen', 'kimi', 'glm', 'minimax', 'openrouter',
+      ]);
     });
 
     it('should accept deepseek as a valid ApiKeyProvider value', () => {

@@ -36,6 +36,11 @@ const PROVIDER_DISPLAY_NAMES: Record<ApiKeyProvider, string> = {
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   deepseek: 'DeepSeek',
+  qwen: 'Qwen (Alibaba Cloud)',
+  kimi: 'Kimi (Moonshot)',
+  glm: 'GLM (Z.ai)',
+  minimax: 'MiniMax',
+  openrouter: 'OpenRouter',
 };
 
 /**
@@ -46,6 +51,24 @@ const PROVIDER_ENV_HINTS: Record<ApiKeyProvider, string> = {
   anthropic: 'ANTHROPIC_API_KEY',
   openai: 'OPENAI_API_KEY',
   deepseek: 'DEEPSEEK_API_KEY',
+  qwen: 'QWEN_API_KEY',
+  kimi: 'KIMI_API_KEY',
+  glm: 'GLM_API_KEY',
+  minimax: 'MINIMAX_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+};
+
+/**
+ * Providers served through an OpenAI-compatible endpoint, with the default base
+ * URL shown as the placeholder. Qwen has no default: its URL contains the
+ * user's workspace id (Alibaba Cloud Model Studio docs).
+ */
+const COMPATIBLE_BASE_URL_PLACEHOLDERS: Partial<Record<ApiKeyProvider, string>> = {
+  qwen: 'https://<WorkspaceId>.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+  kimi: 'https://api.moonshot.ai/v1',
+  glm: 'https://api.z.ai/api/paas/v4',
+  minimax: 'https://api.minimax.io/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
 };
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
@@ -101,6 +124,8 @@ export const ApiKeysTab: React.FC = () => {
   const [testStatus, setTestStatus] = useState<TestStatus>({});
   const [testErrors, setTestErrors] = useState<Record<string, string>>({});
   const [expandedRuntimes, setExpandedRuntimes] = useState<Record<string, boolean>>({});
+  const [compatBaseUrls, setCompatBaseUrls] = useState<Record<string, string>>({});
+  const [compatUrlsChanged, setCompatUrlsChanged] = useState(false);
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState<string>('');
   const [ollamaUrlChanged, setOllamaUrlChanged] = useState(false);
   const [ollamaStatus, setOllamaStatus] = useState<'idle' | 'testing' | 'reachable' | 'unreachable'>('idle');
@@ -115,6 +140,8 @@ export const ApiKeysTab: React.FC = () => {
     }
     if (settings?.general) {
       setOllamaBaseUrl(settings.general.ollamaBaseUrl ?? '');
+      setCompatBaseUrls(settings.general.compatibleBaseUrls ?? {});
+      setCompatUrlsChanged(false);
       setOllamaUrlChanged(false);
     }
   }, [settings]);
@@ -168,13 +195,22 @@ export const ApiKeysTab: React.FC = () => {
     setSaveError(null);
     try {
       const payload: Parameters<typeof updateSettings>[0] = { apiKeys: localApiKeys };
-      if (ollamaUrlChanged) {
-        payload.general = { ollamaBaseUrl: ollamaBaseUrl.trim() };
+      if (ollamaUrlChanged || compatUrlsChanged) {
+        payload.general = {};
+        if (ollamaUrlChanged) payload.general.ollamaBaseUrl = ollamaBaseUrl.trim();
+        if (compatUrlsChanged) {
+          const cleaned: Record<string, string> = {};
+          for (const [name, url] of Object.entries(compatBaseUrls)) {
+            if (url.trim()) cleaned[name] = url.trim();
+          }
+          payload.general.compatibleBaseUrls = cleaned;
+        }
       }
       await updateSettings(payload);
       setSaveStatus('saved');
       setHasChanges(false);
       setOllamaUrlChanged(false);
+      setCompatUrlsChanged(false);
       setTimeout(() => setSaveStatus('idle'), SAVE_STATUS_RESET_DELAY_MS);
     } catch (err) {
       setSaveStatus('error');
@@ -214,7 +250,7 @@ export const ApiKeysTab: React.FC = () => {
     setTestErrors(prev => ({ ...prev, [statusKey]: '' }));
 
     try {
-      const result = await settingsService.testApiKey(provider, key);
+      const result = await settingsService.testApiKey(provider, key, compatBaseUrls[provider]?.trim() || undefined);
       setTestStatus(prev => ({ ...prev, [statusKey]: result.valid ? 'valid' : 'invalid' }));
       if (!result.valid && result.error) {
         setTestErrors(prev => ({ ...prev, [statusKey]: result.error! }));
@@ -333,6 +369,27 @@ export const ApiKeysTab: React.FC = () => {
                   </div>
                   {getKeyStatus(globalKey, statusKey)}
                 </div>
+                {COMPATIBLE_BASE_URL_PLACEHOLDERS[provider] !== undefined && (
+                  <div>
+                    <label htmlFor={`base-url-${provider}`} className="block text-xs font-medium text-text-secondary-dark mb-1">
+                      Base URL
+                    </label>
+                    <FormInput
+                      id={`base-url-${provider}`}
+                      type="text"
+                      value={compatBaseUrls[provider] ?? ''}
+                      onChange={(e) => {
+                        setCompatBaseUrls(prev => ({ ...prev, [provider]: e.target.value }));
+                        setCompatUrlsChanged(true);
+                        setHasChanges(true);
+                        setSaveStatus('idle');
+                        setTestStatus(prev => ({ ...prev, [statusKey]: 'idle' }));
+                      }}
+                      placeholder={COMPATIBLE_BASE_URL_PLACEHOLDERS[provider]}
+                      className="font-mono text-sm"
+                    />
+                  </div>
+                )}
                 <div className="flex gap-2">
                   <div className="relative flex-1">
                     <FormInput

@@ -18,6 +18,8 @@ import {
   isValidApiKeyProvider,
   ApiKeyProvider,
   API_KEY_PROVIDERS,
+  COMPATIBLE_BASE_URL_ENV_VARS,
+  COMPATIBLE_DEFAULT_BASE_URLS,
 } from '../../types/settings.types.js';
 import {
   getCallerIdentity,
@@ -428,7 +430,7 @@ router.get('/api-key/:provider', async (req: Request, res: Response, next: NextF
  */
 router.post('/test-api-key', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { provider, key } = req.body as { provider?: string; key?: string };
+    const { provider, key, baseUrl } = req.body as { provider?: string; key?: string; baseUrl?: string };
 
     if (!provider || !isValidApiKeyProvider(provider)) {
       return res.status(400).json({
@@ -444,7 +446,15 @@ router.post('/test-api-key', async (req: Request, res: Response, next: NextFunct
       });
     }
 
-    const result = await testApiKey(provider as ApiKeyProvider, key.trim());
+    // A hosted open-model provider is tested against the URL typed in Settings
+    // (before saving) or, failing that, the saved one.
+    let compatibleBaseUrl: string | undefined;
+    if (provider in COMPATIBLE_BASE_URL_ENV_VARS) {
+      const saved = (await getSettingsService().getSettings()).general?.compatibleBaseUrls?.[provider];
+      compatibleBaseUrl = (typeof baseUrl === 'string' && baseUrl.trim()) || saved?.trim() || undefined;
+    }
+
+    const result = await testApiKey(provider as ApiKeyProvider, key.trim(), compatibleBaseUrl);
 
     res.json({
       success: true,
@@ -563,6 +573,55 @@ async function discoverOllamaModels(
 }
 
 /**
+ * Test a key for a hosted open-model provider with one authenticated GET.
+ *
+ * OpenRouter lists its models without a key, so it is tested with its key
+ * endpoint (`/key`); the others use the OpenAI-style `/models` list. A 401 or
+ * 403 means a bad key; a 404 means the base URL does not point at an
+ * OpenAI-compatible API; a network error is reported with the URL tried.
+ *
+ * @param provider - The hosted open-model provider
+ * @param key - The API key to test
+ * @param baseUrl - Base URL typed in Settings; the preset default when omitted
+ * @returns Test result with valid flag and optional error
+ */
+export async function testCompatibleKey(
+  provider: ApiKeyProvider,
+  key: string,
+  baseUrl?: string
+): Promise<{ valid: boolean; error?: string }> {
+  const base = (baseUrl?.trim() || COMPATIBLE_DEFAULT_BASE_URLS[provider] || '').replace(/\/+$/, '');
+  if (!base) {
+    return { valid: false, error: `Enter the ${provider} base URL first (it has no default).` };
+  }
+  try {
+    const parsed = new URL(base);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { valid: false, error: 'Base URL must use http:// or https://' };
+    }
+  } catch {
+    return { valid: false, error: 'Base URL is not a valid URL' };
+  }
+  const url = `${base}${provider === 'openrouter' ? '/key' : '/models'}`;
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(API_KEY_TEST_TIMEOUT_MS),
+    });
+    if (response.ok) return { valid: true };
+    if (response.status === 401 || response.status === 403) return { valid: false, error: 'Invalid API key' };
+    if (response.status === 404) {
+      return { valid: false, error: `Nothing answered at ${url}. Check the base URL.` };
+    }
+    return { valid: false, error: `HTTP ${response.status} from ${url}` };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    return { valid: false, error: `Could not reach ${url}: ${message}` };
+  }
+}
+
+/**
  * Test an API key by making a minimal request to the provider
  *
  * @param provider - The API key provider
@@ -571,7 +630,8 @@ async function discoverOllamaModels(
  */
 async function testApiKey(
   provider: ApiKeyProvider,
-  key: string
+  key: string,
+  baseUrl?: string
 ): Promise<{ valid: boolean; error?: string }> {
   try {
     switch (provider) {
@@ -630,6 +690,12 @@ async function testApiKey(
         if (response.status === 401) return { valid: false, error: 'Invalid API key' };
         return { valid: false, error: `HTTP ${response.status}` };
       }
+      case 'qwen':
+      case 'kimi':
+      case 'glm':
+      case 'minimax':
+      case 'openrouter':
+        return testCompatibleKey(provider, key, baseUrl);
       default:
         return { valid: false, error: `Unknown provider: ${provider}` };
     }

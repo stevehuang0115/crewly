@@ -31,7 +31,7 @@ import { type ModelConfig, type ModelProvider, CREWLY_AGENT_DEFAULTS } from './t
  * subprocess, which gives users the same "configure key in UI" experience
  * without coupling the runtime to OSS internals.
  */
-type ApiKeyProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek';
+type ApiKeyProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek' | ProviderId;
 
 interface SettingsServiceLike {
   getApiKey(provider: ApiKeyProvider, context: { runtime: string }): Promise<string | null>;
@@ -50,11 +50,20 @@ function getSettingsService(): SettingsServiceLike {
         case 'deepseek':
           return process.env.DEEPSEEK_API_KEY ?? null;
         default:
-          return null;
+          return isOpenAiCompatibleProvider(provider)
+            ? process.env[OPENAI_COMPATIBLE_PRESETS[provider].apiKeyEnvVar] ?? null
+            : null;
       }
     },
   };
 }
+import {
+  OPENAI_COMPATIBLE_PRESETS,
+  isOpenAiCompatibleProvider,
+  resolveCompatibleBaseUrl,
+  type ProviderId,
+} from './openai-compatible-presets.js';
+import { makeReasoningPassbackFetch, type ReasoningStore } from './reasoning-passback-fetch.js';
 import { teeAndParse, type ParsedDeepseekSse } from './deepseek-sse-transform.js';
 import { deepseekTurnKey, prepareDeepseekRequestBody } from './deepseek-models.js';
 
@@ -88,6 +97,12 @@ export function normalizeOllamaBaseUrl(rawUrl?: string): string {
 }
 
 /**
+ * A mistake in the user's configuration (missing key or base URL), as opposed to a
+ * failure to load a provider package. Shown to the user exactly as written.
+ */
+class ProviderConfigError extends Error {}
+
+/**
  * Factory for creating AI SDK language model instances from configuration.
  *
  * Uses dynamic imports to avoid loading provider SDKs that aren't needed,
@@ -117,6 +132,9 @@ export class ModelManager {
    * its own ModelManager via `new ModelManager()` in the constructor.
    */
   private deepseekReasoningBuffer = '';
+
+  /** Reasoning to send back to OpenAI-compatible vendors, keyed by tool call id. */
+  private reasoningStore: ReasoningStore = new Map();
 
   /** Reasoning captured from finished responses, keyed by assistant turn (see deepseekTurnKey). */
   private deepseekReasoningByTurn = new Map<string, string>();
@@ -152,8 +170,9 @@ export class ModelManager {
    * @returns Function that creates a model from a model ID string
    */
   private async getProviderFunction(provider: ModelProvider): Promise<(modelId: string) => LanguageModel> {
-    const cacheKey =
-      provider === 'ollama'
+    const cacheKey = isOpenAiCompatibleProvider(provider)
+      ? `${provider}:${process.env[OPENAI_COMPATIBLE_PRESETS[provider].baseUrlEnvVar] ?? ''}:${process.env[OPENAI_COMPATIBLE_PRESETS[provider].apiKeyEnvVar] ?? ''}`
+      : provider === 'ollama'
         ? `ollama:${normalizeOllamaBaseUrl(process.env.OLLAMA_BASE_URL)}:${process.env.OLLAMA_API_KEY ?? ''}`
         : provider;
     const cached = this.providerCache.get(cacheKey);
@@ -217,10 +236,35 @@ export class ModelManager {
           providerFn = (modelId: string) => deepseekProvider.chat(modelId);
           break;
         }
-        default:
-          throw new Error(`Unknown model provider: ${provider}`);
+        default: {
+          if (!isOpenAiCompatibleProvider(provider)) {
+            throw new Error(`Unknown model provider: ${provider}`);
+          }
+          // Generic OpenAI-compatible vendor (Qwen, Kimi, GLM, MiniMax, OpenRouter).
+          const preset = OPENAI_COMPATIBLE_PRESETS[provider];
+          const apiKey = process.env[preset.apiKeyEnvVar];
+          if (!apiKey) {
+            throw new ProviderConfigError(`${preset.label} API key is not set. Add it in Settings > API keys (${preset.apiKeyEnvVar}).`);
+          }
+          let baseURL: string;
+          try {
+            baseURL = resolveCompatibleBaseUrl(provider);
+          } catch (cause) {
+            throw new ProviderConfigError(cause instanceof Error ? cause.message : String(cause));
+          }
+          const { createOpenAI } = await import('@ai-sdk/openai');
+          const compat = createOpenAI({
+            baseURL,
+            apiKey,
+            fetch: makeReasoningPassbackFetch(this.reasoningStore),
+          });
+          providerFn = (modelId: string) => compat.chat(modelId);
+        }
       }
     } catch (error) {
+      if (error instanceof ProviderConfigError) {
+        throw new Error(error.message);
+      }
       if (error instanceof Error && error.message.startsWith('Unknown model provider:')) {
         throw error;
       }
@@ -243,6 +287,11 @@ export class ModelManager {
     const settingsService = getSettingsService();
     const context = { runtime: 'crewly-agent' };
 
+    const compatKeys = await Promise.all(
+      (Object.keys(OPENAI_COMPATIBLE_PRESETS) as ProviderId[]).map(
+        async (p) => [p, !!(await settingsService.getApiKey(p, context))] as const,
+      ),
+    );
     const [geminiKey, anthropicKey, openaiKey, deepseekKey] = await Promise.all([
       settingsService.getApiKey('gemini', context),
       settingsService.getApiKey('anthropic', context),
@@ -256,6 +305,7 @@ export class ModelManager {
       google: !!geminiKey,
       ollama: true, // Ollama runs locally, always "available" if installed
       deepseek: !!deepseekKey,
+      ...(Object.fromEntries(compatKeys) as Record<ProviderId, boolean>),
     };
   }
 
@@ -305,6 +355,10 @@ export class ModelManager {
       case 'deepseek':
         process.env.DEEPSEEK_API_KEY = key;
         break;
+      default:
+        if (isOpenAiCompatibleProvider(provider)) {
+          process.env[OPENAI_COMPATIBLE_PRESETS[provider].apiKeyEnvVar] = key;
+        }
     }
   }
 
@@ -316,6 +370,7 @@ export class ModelManager {
     this.providerCache.clear();
     this.deepseekReasoningBuffer = '';
     this.deepseekParsedHandles = [];
+    this.reasoningStore.clear();
     this.deepseekPendingTurns = [];
     this.deepseekReasoningByTurn.clear();
   }

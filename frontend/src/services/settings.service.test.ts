@@ -197,4 +197,16 @@ describe('SettingsService', () => {
       await expect(settingsService.importSettings(mockSettings)).rejects.toThrow('Invalid format');
     });
   });
+
+  describe('testApiKey', () => {
+    it('posts the base URL only when one is given', async () => {
+      mockedAxios.post.mockResolvedValue({ data: { success: true, data: { valid: true } } });
+      await settingsService.testApiKey('kimi', 'k', 'https://api.moonshot.ai/v1');
+      expect(mockedAxios.post).toHaveBeenLastCalledWith('/api/settings/test-api-key', {
+        provider: 'kimi', key: 'k', baseUrl: 'https://api.moonshot.ai/v1',
+      });
+      await settingsService.testApiKey('openai', 'k');
+      expect(mockedAxios.post).toHaveBeenLastCalledWith('/api/settings/test-api-key', { provider: 'openai', key: 'k' });
+    });
+  });
 });

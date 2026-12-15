@@ -114,6 +114,29 @@ describe('calculateCost', () => {
 	});
 });
 
+describe('hosted open-model prices (docs read 2026-12-15)', () => {
+	it.each([
+		['glm/glm-5.4', 1.4, 4.4],
+		['glm/glm-4.7', 0.6, 2.2],
+		['minimax/MiniMax-M4', 0.8, 3.1],
+	])('prices %s from the vendor price page', (id, input, output) => {
+		const rate = resolveRate(id);
+		expect(rate.source).toBe('exact');
+		expect(rate.input).toBeCloseTo(input / 1_000_000, 12);
+		expect(rate.output).toBeCloseTo(output / 1_000_000, 12);
+	});
+
+	it.each([
+		['glm/glm-5.4', 0.26],
+		['glm/glm-4.7', 0.11],
+		['minimax/MiniMax-M4', 0.05],
+	])('charges cached input of %s at the stated price', (id, cachePerMillion) => {
+		const { cost, estimated } = calculateCost({ input: 0, output: 0, cacheRead: 1_000_000, cacheWrite: 0 }, id);
+		expect(estimated).toBe(false);
+		expect(cost).toBeCloseTo(cachePerMillion, 9);
+	});
+});
+
 describe('DeepSeek prices (api-docs.deepseek.com, peak hours)', () => {
 	const perM = (v: number) => Math.round(v * 1e9) / 1000;
 	it('prices the current ids at the documented rates', () => {

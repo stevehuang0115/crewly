@@ -4412,7 +4412,8 @@ Loop until done, blocked, or explicitly reassigned:
 				// the model the fallback settings name (DeepSeek by default).
 				if (fallbackCrewlyAgentModel) memberModelId = fallbackCrewlyAgentModel;
 
-				// Parse modelId into model config (falls back to DEFAULT_MODEL)
+				// Parse modelId into model config (empty/malformed falls back to DEFAULT_MODEL;
+				// an unknown provider throws, so the start fails with a clear message)
 				const { parseModelId } = await import('./crewly-agent/types.js');
 				const modelConfig = memberModelId ? { model: parseModelId(memberModelId) } : {};
 
