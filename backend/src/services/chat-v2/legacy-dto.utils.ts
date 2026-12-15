@@ -165,6 +165,14 @@ export function synthesizeSlackConversationId(
 }
 
 /**
+ * Prefix of the `clientMessageId` of a chat row that is the copy of a reply
+ * already posted into a Slack thread (see {@link slackOutboundClientMessageId}).
+ * The read marker uses it: the owner reads such a reply in Slack, so its copy
+ * does not count as unread.
+ */
+export const SLACK_OUTBOUND_CLIENT_ID_PREFIX = 'slack-out-';
+
+/**
  * Deterministic idempotency key for an OUTBOUND Slack reply mirrored into
  * chat-v2.
  *
@@ -199,5 +207,5 @@ export function slackOutboundClientMessageId(
   for (let i = 0; i < s.length; i += 1) {
     hash = ((hash * 33) ^ s.charCodeAt(i)) >>> 0;
   }
-  return `slack-out-${slackChannelId}-${slackThreadTs}-${hash.toString(36)}`;
+  return `${SLACK_OUTBOUND_CLIENT_ID_PREFIX}${slackChannelId}-${slackThreadTs}-${hash.toString(36)}`;
 }
