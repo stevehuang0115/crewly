@@ -28,7 +28,17 @@ export type McpSensitivityOverrides = Record<string, 'safe' | 'sensitive' | 'des
  * read from the environment, not from the settings service — see
  * model-manager.ts for details.
  */
-export type ModelProvider = 'anthropic' | 'openai' | 'google' | 'ollama' | 'deepseek';
+export type ModelProvider =
+  | 'anthropic'
+  | 'openai'
+  | 'google'
+  | 'ollama'
+  | 'deepseek'
+  | 'qwen'
+  | 'kimi'
+  | 'glm'
+  | 'minimax'
+  | 'openrouter';
 
 /**
  * All valid model providers
@@ -39,6 +49,11 @@ export const MODEL_PROVIDERS: readonly ModelProvider[] = [
   'google',
   'ollama',
   'deepseek',
+  'qwen',
+  'kimi',
+  'glm',
+  'minimax',
+  'openrouter',
 ] as const;
 
 /**
@@ -654,14 +669,26 @@ export const SUPPORTED_MODELS: Array<{ id: string; label: string; provider: Mode
   { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini', provider: 'openai' },
   { id: 'deepseek/deepseek-chat', label: 'DeepSeek V3', provider: 'deepseek' },
   { id: 'deepseek/deepseek-reasoner', label: 'DeepSeek R1', provider: 'deepseek' },
+  // Hosted open models over OpenAI-compatible endpoints. Only models whose
+  // vendor docs confirm tool calling are listed (see the runtime preset table).
+  { id: 'qwen/qwen4-max', label: 'Qwen4 Max', provider: 'qwen' },
+  { id: 'qwen/qwen3.7-plus', label: 'Qwen3.7 Plus', provider: 'qwen' },
+  { id: 'qwen/qwen-plus', label: 'Qwen Plus', provider: 'qwen' },
+  { id: 'qwen/qwen-flash', label: 'Qwen Flash', provider: 'qwen' },
+  { id: 'kimi/kimi-k3.1-pro', label: 'Kimi K3.1 Pro', provider: 'kimi' },
+  { id: 'glm/glm-5.4', label: 'GLM-5.4', provider: 'glm' },
+  { id: 'glm/glm-4.7', label: 'GLM-4.7', provider: 'glm' },
+  { id: 'minimax/MiniMax-M4', label: 'MiniMax M4', provider: 'minimax' },
 ];
 
 /**
  * Parse a modelId string (provider/modelId) into a ModelConfig.
- * Falls back to DEFAULT_MODEL if the input is invalid.
+ * Falls back to DEFAULT_MODEL when the input is empty or malformed, but throws
+ * for an unknown provider so a typo is never silently run on another model.
  *
  * @param modelId - Format: "provider/modelId" (e.g. "google/gemini-3-flash-preview")
  * @returns Parsed ModelConfig
+ * @throws Error when the provider is not a supported provider
  */
 export function parseModelId(modelId: string | undefined): ModelConfig {
   if (!modelId || !modelId.includes('/')) {
@@ -672,8 +699,14 @@ export function parseModelId(modelId: string | undefined): ModelConfig {
   const provider = modelId.substring(0, slashIdx);
   const model = modelId.substring(slashIdx + 1);
 
-  if (!isModelProvider(provider) || !model) {
+  if (!provider || !model) {
     return CREWLY_AGENT_DEFAULTS.DEFAULT_MODEL;
+  }
+  if (!isModelProvider(provider)) {
+    throw new Error(
+      `Unknown model provider '${provider}' in model id '${modelId}'. ` +
+      `Supported providers: ${MODEL_PROVIDERS.join(', ')}.`,
+    );
   }
 
   return {

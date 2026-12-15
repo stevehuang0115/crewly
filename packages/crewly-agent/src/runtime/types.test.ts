@@ -31,7 +31,10 @@ describe('Crewly Agent Types', () => {
       expect(MODEL_PROVIDERS).toContain('google');
       expect(MODEL_PROVIDERS).toContain('ollama');
       expect(MODEL_PROVIDERS).toContain('deepseek');
-      expect(MODEL_PROVIDERS).toHaveLength(5);
+      for (const p of ['qwen', 'kimi', 'glm', 'minimax', 'openrouter']) {
+        expect(MODEL_PROVIDERS).toContain(p);
+      }
+      expect(MODEL_PROVIDERS).toHaveLength(10);
     });
   });
 

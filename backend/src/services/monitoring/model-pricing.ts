@@ -124,6 +124,12 @@ const EXACT_RATES: Record<string, ModelRate> = {
 	// DeepSeek, used by the in-process crewly-agent runtime.
 	'deepseek/deepseek-chat': perMillion(0.27, 1.1, 0.07, 0.27),
 	'deepseek-chat': perMillion(0.27, 1.1, 0.07, 0.27),
+	// Hosted open models. Only prices the vendors' pricing pages state (read
+	// 2026-12-15): docs.z.ai/guides/overview/pricing.md and
+	// platform.minimax.io/docs/pricing/overview.md. Others fall back to the default.
+	'glm/glm-5.4': perMillion(1.4, 4.4, 0, 0),
+	'glm/glm-4.7': perMillion(0.6, 2.2, 0, 0),
+	'minimax/minimax-m4': perMillion(0.8, 3.1, 0, 0),
 };
 
 /** Substring → tier, tried in order when no exact id matches. */

@@ -97,6 +97,11 @@ const KEY_PROVIDER: Readonly<Record<string, ApiKeyProvider>> = {
 	google: 'gemini',
 	anthropic: 'anthropic',
 	openai: 'openai',
+	qwen: 'qwen',
+	kimi: 'kimi',
+	glm: 'glm',
+	minimax: 'minimax',
+	openrouter: 'openrouter',
 };
 
 /**

@@ -142,10 +142,10 @@ class SettingsService {
    * @param key - API key to test
    * @returns Promise resolving to test result
    */
-  async testApiKey(provider: string, key: string): Promise<{ valid: boolean; error?: string }> {
+  async testApiKey(provider: string, key: string, baseUrl?: string): Promise<{ valid: boolean; error?: string }> {
     const response = await axios.post<ApiResponse<{ valid: boolean; error?: string }>>(
       `${SETTINGS_API_BASE}/test-api-key`,
-      { provider, key }
+      baseUrl ? { provider, key, baseUrl } : { provider, key }
     );
     if (!response.data.success || !response.data.data) {
       throw new Error(response.data.error || 'Failed to test API key');

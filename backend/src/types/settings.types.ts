@@ -162,6 +162,13 @@ export interface GeneralSettings {
    * Optional; defaults to `OLLAMA_BASE_URL` env var or `http://localhost:11434`.
    */
   ollamaBaseUrl?: string;
+
+  /**
+   * Base URL overrides for the hosted open-model providers (qwen, kimi, glm,
+   * minimax, openrouter), keyed by provider id. Empty or missing means the
+   * preset default (Qwen has none: the user must enter theirs).
+   */
+  compatibleBaseUrls?: Record<string, string>;
 }
 
 /**
@@ -221,7 +228,16 @@ export interface SkillsSettings {
  * so users can save a separate API key in Settings. See
  * services/agent/crewly-agent/model-manager.ts for the runtime wiring.
  */
-export type ApiKeyProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek';
+export type ApiKeyProvider =
+  | 'gemini'
+  | 'anthropic'
+  | 'openai'
+  | 'deepseek'
+  | 'qwen'
+  | 'kimi'
+  | 'glm'
+  | 'minimax'
+  | 'openrouter';
 
 /**
  * Array of all valid API key providers
@@ -231,6 +247,11 @@ export const API_KEY_PROVIDERS: readonly ApiKeyProvider[] = [
   'anthropic',
   'openai',
   'deepseek',
+  'qwen',
+  'kimi',
+  'glm',
+  'minimax',
+  'openrouter',
 ] as const;
 
 /**
@@ -241,7 +262,39 @@ export const API_KEY_ENV_VARS: Record<ApiKeyProvider, string[]> = {
   anthropic: ['ANTHROPIC_API_KEY'],
   openai: ['OPENAI_API_KEY'],
   deepseek: ['DEEPSEEK_API_KEY'],
+  qwen: ['QWEN_API_KEY'],
+  kimi: ['KIMI_API_KEY'],
+  glm: ['GLM_API_KEY'],
+  minimax: ['MINIMAX_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEY'],
 } as const;
+
+/**
+ * Hosted open-model providers served through an OpenAI-compatible endpoint.
+ * Each one has a base URL the user may override in Settings (regions differ;
+ * Qwen has no default because its URL contains the account's workspace id).
+ * Must stay in step with packages/crewly-agent/src/runtime/openai-compatible-presets.ts
+ * (a test compares the two).
+ */
+export const COMPATIBLE_BASE_URL_ENV_VARS: Readonly<Record<string, string>> = {
+  qwen: 'QWEN_BASE_URL',
+  kimi: 'KIMI_BASE_URL',
+  glm: 'GLM_BASE_URL',
+  minimax: 'MINIMAX_BASE_URL',
+  openrouter: 'OPENROUTER_BASE_URL',
+};
+
+/**
+ * Default base URL per hosted open-model provider (null: the user must enter
+ * one). Mirrors the runtime preset table; a test compares the two.
+ */
+export const COMPATIBLE_DEFAULT_BASE_URLS: Readonly<Record<string, string | null>> = {
+  qwen: null,
+  kimi: 'https://api.moonshot.ai/v1',
+  glm: 'https://api.z.ai/api/paas/v4',
+  minimax: 'https://api.minimax.io/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+};
 
 /**
  * Configuration for an API key override at runtime or skill level
@@ -275,6 +328,11 @@ export interface ApiKeysSettings {
     anthropic?: string;
     openai?: string;
     deepseek?: string;
+    qwen?: string;
+    kimi?: string;
+    glm?: string;
+    minimax?: string;
+    openrouter?: string;
   };
 
   /** Per-runtime API key overrides (e.g. "gemini-cli", "crewly-agent") */
@@ -284,6 +342,11 @@ export interface ApiKeysSettings {
       anthropic?: ApiKeyConfig;
       openai?: ApiKeyConfig;
       deepseek?: ApiKeyConfig;
+      qwen?: ApiKeyConfig;
+      kimi?: ApiKeyConfig;
+      glm?: ApiKeyConfig;
+      minimax?: ApiKeyConfig;
+      openrouter?: ApiKeyConfig;
     };
   };
 
@@ -294,6 +357,11 @@ export interface ApiKeysSettings {
       anthropic?: ApiKeyConfig;
       openai?: ApiKeyConfig;
       deepseek?: ApiKeyConfig;
+      qwen?: ApiKeyConfig;
+      kimi?: ApiKeyConfig;
+      glm?: ApiKeyConfig;
+      minimax?: ApiKeyConfig;
+      openrouter?: ApiKeyConfig;
     };
   };
 }
@@ -535,6 +603,32 @@ export function validateSettings(settings: CrewlySettings): SettingsValidationRe
         }
       } catch {
         errors.push('ollamaBaseUrl must be a valid URL');
+      }
+    }
+  }
+  if (settings.general.compatibleBaseUrls !== undefined) {
+    const urls = settings.general.compatibleBaseUrls;
+    if (typeof urls !== 'object' || urls === null || Array.isArray(urls)) {
+      errors.push('compatibleBaseUrls must be an object');
+    } else {
+      for (const [provider, value] of Object.entries(urls)) {
+        if (!(provider in COMPATIBLE_BASE_URL_ENV_VARS)) {
+          errors.push(`compatibleBaseUrls has an unknown provider '${provider}'`);
+          continue;
+        }
+        if (value === '' || value === undefined) continue;
+        if (typeof value !== 'string') {
+          errors.push(`compatibleBaseUrls.${provider} must be a string`);
+          continue;
+        }
+        try {
+          const parsed = new URL(value.trim());
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            errors.push(`compatibleBaseUrls.${provider} must use http:// or https://`);
+          }
+        } catch {
+          errors.push(`compatibleBaseUrls.${provider} must be a valid URL`);
+        }
       }
     }
   }

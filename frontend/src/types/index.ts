@@ -163,6 +163,14 @@ export const SUPPORTED_MODELS = [
   { id: 'anthropic/claude-haiku-4-20250514', label: 'Claude Haiku 4' },
   { id: 'openai/gpt-4o', label: 'GPT-4o' },
   { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini' },
+  { id: 'qwen/qwen4-max', label: 'Qwen 4 Max' },
+  { id: 'qwen/qwen3.7-plus', label: 'Qwen 3.7 Plus' },
+  { id: 'qwen/qwen-plus', label: 'Qwen Plus' },
+  { id: 'qwen/qwen-flash', label: 'Qwen Flash' },
+  { id: 'kimi/kimi-k3.1-pro', label: 'Kimi K3.1 Pro' },
+  { id: 'glm/glm-5.4', label: 'GLM 5.4' },
+  { id: 'glm/glm-4.7', label: 'GLM 4.7' },
+  { id: 'minimax/MiniMax-M4', label: 'MiniMax M4' },
 ] as const;
 
 export interface Team {

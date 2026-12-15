@@ -24,7 +24,7 @@ import { updateAgentHeartbeat } from '../agent-heartbeat.service.js';
 import { PtyActivityTrackerService } from '../pty-activity-tracker.service.js';
 import { TokenUsageService } from '../../monitoring/token-usage.service.js';
 import { getSettingsService } from '../../settings/settings.service.js';
-import { API_KEY_ENV_VARS, API_KEY_PROVIDERS } from '../../../types/settings.types.js';
+import { API_KEY_ENV_VARS, API_KEY_PROVIDERS, COMPATIBLE_BASE_URL_ENV_VARS } from '../../../types/settings.types.js';
 import { LoggerService } from '../../core/logger.service.js';
 import {
   ADDON_CONSTANTS,
@@ -549,6 +549,11 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
       const ollamaBaseUrl = fullSettings.general?.ollamaBaseUrl?.trim();
       if (ollamaBaseUrl) {
         env.OLLAMA_BASE_URL = ollamaBaseUrl;
+      }
+      // Base URLs of the hosted open-model providers (Qwen has no default).
+      for (const [provider, value] of Object.entries(fullSettings.general?.compatibleBaseUrls ?? {})) {
+        const envVar = COMPATIBLE_BASE_URL_ENV_VARS[provider];
+        if (envVar && typeof value === 'string' && value.trim()) env[envVar] = value.trim();
       }
     } catch {
       // Non-fatal: fall back to inherited OLLAMA_BASE_URL or localhost default.
