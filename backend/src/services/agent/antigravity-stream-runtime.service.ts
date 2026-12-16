@@ -42,6 +42,7 @@ import { TokenUsageService } from '../monitoring/token-usage.service.js';
 import { reportRuntimeOutput, reportRuntimeWorking } from '../runtime-fallback/effective-runtime.js';
 import { detectUsageLimit } from '../runtime-fallback/usage-limit-rules.js';
 import { reportRuntimeTermsScreen } from '../runtime-terms/runtime-terms-consent.service.js';
+import { clearedDirs, getAutorunGate } from '../autorun/autorun.wiring.js';
 import { updateAgentHeartbeat } from './agent-heartbeat.service.js';
 import {
   detectAntigravityStartupBlocker,
@@ -838,7 +839,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
     const addDirs = [
       this.crewlyHome(),
       this.tmpDir(),
-      ...(config.additionalAllowlistPaths ?? []),
+      ...clearedDirs(config.additionalAllowlistPaths ?? []),
     ];
     const args = buildAntigravityStreamArgs({
       addDirs,
@@ -1249,6 +1250,9 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
         ...config,
         resumeSessionId: this.conversationId ?? config.resumeSessionId,
       };
+      // A restart is a launch: the project's auto-run commands may have changed
+      // since the first one (specs/2026-12-16-autorun-precheck.md).
+      await getAutorunGate().assertApproved(session, resumeConfig.projectPath || this.projectRoot);
       await this.spawnWithFallbacks(resumeConfig);
       this.initialized = true;
       this.ready = true;

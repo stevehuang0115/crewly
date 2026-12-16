@@ -131,6 +131,13 @@ describe('writeBack', () => {
     expect(h.posts).toHaveLength(0);
   });
 
+  it('an auto-run approval card is never settled by meeting words', async () => {
+    const h = harness({ decisions: async () => [{ ...card, kind: 'autorun_command' }] });
+    const out = await h.service.writeBack({ sessionId: SID, agentSession: 'ella', text: 'Thursday', writeBack: { kind: 'decision', topic: 'Post day', threadRef: 'slack:C0MKT:1760953333.000400' } });
+    expect(out.via).toBe('slack');
+    expect(h.answered).toEqual([]);
+  });
+
   it('a card the words do not settle, or a task on it: posted in its room thread', async () => {
     const h = harness({ answerDecision: async () => false });
     const out = await h.service.writeBack({ sessionId: SID, agentSession: 'ella', text: 'Ask Owen first', writeBack: { kind: 'task', topic: 'Post day', threadRef: 'slack:C0MKT:1760953333.000400' } });

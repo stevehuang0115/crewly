@@ -11845,6 +11845,7 @@ export const AUTORUN_CONSTANTS = {
 		CLAUDE_SETTINGS_LOCAL: '.claude/settings.local.json',
 		MCP: '.mcp.json',
 		GEMINI_SETTINGS: '.gemini/settings.json',
+		NPMRC: '.npmrc',
 		CODEX_HOOKS: '.codex/hooks.json',
 		CODEX_CONFIG: '.codex/config.toml',
 	},
@@ -11865,9 +11866,32 @@ export const AUTORUN_CONSTANTS = {
 	/** Claude Code settings keys holding `{ command }` */
 	CLAUDE_COMMAND_OBJECT_KEYS: ['statusLine', 'subagentStatusLine', 'fileSuggestion'],
 	/** `env` entries that change what later commands execute */
-	EXEC_ENV_PATTERN: /^(BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|PATH|SHELL|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|PYTHONPATH|PYTHONSTARTUP|GIT_\w+)$/,
-	/** Words in a Codex config.toml that mean it can run something */
-	CODEX_EXEC_PATTERN: /\b(hooks|mcp_servers|notify|command|shell_environment_policy)\b/,
+	/** Environment names that only tune limits, logging or locale; every other name is asked about */
+	HARMLESS_ENV_NAMES: [
+		'CI', 'DEBUG', 'LOG_LEVEL', 'NODE_ENV', 'TZ', 'LANG', 'LC_ALL', 'NO_COLOR', 'FORCE_COLOR',
+		'BASH_DEFAULT_TIMEOUT_MS', 'BASH_MAX_TIMEOUT_MS', 'BASH_MAX_OUTPUT_LENGTH', 'MAX_THINKING_TOKENS',
+		'MAX_MCP_OUTPUT_TOKENS', 'MCP_TIMEOUT', 'MCP_TOOL_TIMEOUT', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
+		'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING', 'DISABLE_AUTOUPDATER', 'DISABLE_COST_WARNINGS',
+		'DISABLE_NON_ESSENTIAL_MODEL_CALLS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+	] as readonly string[],
+	/** `.npmrc` keys that cannot change what is downloaded or run */
+	HARMLESS_NPM_KEYS: [
+		'save-exact', 'save-prefix', 'engine-strict', 'fund', 'audit', 'legacy-peer-deps', 'loglevel', 'progress', 'package-lock',
+	] as readonly string[],
+	/** Read size when hashing a script or program */
+	HASH_CHUNK_BYTES: 1024 * 1024,
+	/** Longest name or path shown on a card */
+	CARD_LABEL_MAX_CHARS: 300,
+	/** First retry of a card that could not be posted; doubles each time */
+	POST_RETRY_MS: 30_000,
+	POST_RETRY_MAX: 6,
+	/** How deep agent and command folders are walked */
+	MAX_NESTING: 6,
+	/** Project agent role files Codex reads */
+	CODEX_AGENTS_DIR: '.codex/agents',
+	/** Words in a Codex config that mean it can run something, pull it in, or move model traffic */
+	CODEX_EXEC_PATTERN:
+		/\b(hooks|mcp_servers|notify|command|shell_environment_policy|plugins|marketplaces|config_file|model_providers?|openai_base_url|chatgpt_base_url|base_url)\b/,
 	/** Programs under these are the machine's, not the project's: not hashed */
 	SYSTEM_PATH_PREFIXES: ['/bin/', '/sbin/', '/usr/', '/opt/', '/System/', '/Library/', '/dev/'],
 	/** The one MCP server Crewly itself writes into project files */

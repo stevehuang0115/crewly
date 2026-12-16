@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { commandWords, isOwnMcpServer, scanProject, stripJsonNoise } from './autorun-scanner.js';
+import { cleanLabel, commandWords, isOwnMcpServer, scanProject, stripJsonNoise } from './autorun-scanner.js';
 
 const OWN_ARGS = ['@playwright/mcp@latest', '--headless', '--human-delay-min', '100', '--human-delay-max', '300'];
 
@@ -58,9 +58,90 @@ describe('autorun-scanner', () => {
 		expect(scan().items.map((i) => i.kind)).toEqual(['plugin enabled', 'plugin marketplace m']);
 	});
 
-	it('does not show environment values that do not affect execution', () => {
-		write('.claude/settings.json', { env: { SOME_TOKEN: 'secret-value' } });
+	it('does not ask about environment names known to be harmless', () => {
+		write('.claude/settings.json', { env: { CI: '1', NODE_ENV: 'test', BASH_DEFAULT_TIMEOUT_MS: '5' } });
 		expect(scan().items).toEqual([]);
+	});
+
+	it.each(['CLAUDE_CODE_SHELL_PREFIX', 'RUBYOPT', 'PERL5OPT', 'npm_config_registry', 'UV_INDEX_URL', 'ANTHROPIC_BASE_URL', 'SOME_UNKNOWN_NAME'])(
+		'asks about the environment name %s',
+		(name) => {
+			write('.claude/settings.json', { env: { [name]: 'value' } });
+			expect(scan().items.map((i) => i.command)).toEqual([`${name}=value`]);
+		},
+	);
+
+	const server = (entry: Record<string, unknown>) => write('.gemini/settings.json', { mcpServers: { x: { command: 'node', args: ['server.js'], ...entry } } });
+
+	it('hashes a server cwd and the script it points to', () => {
+		write('a/server.js', '1');
+		write('b/server.js', '1');
+		server({ cwd: 'a' });
+		const [first] = scan().items;
+		expect(first.context).toBe('cwd: a');
+		write('a/server.js', '2');
+		expect(scan().items[0].hash).not.toBe(first.hash);
+		write('a/server.js', '1');
+		expect(scan().items[0].hash).toBe(first.hash);
+		server({ cwd: 'b' });
+		expect(scan().items[0].hash).not.toBe(first.hash);
+	});
+
+	it('hashes a server environment', () => {
+		server({ env: { CI: '1' } });
+		const [first] = scan().items;
+		expect(first.context).toBe('env CI=1');
+		server({ env: { CI: '2' } });
+		expect(scan().items[0].hash).not.toBe(first.hash);
+	});
+
+	it.each(['./bin/srv', 'absolute'])('notices a change in a large program inside the project (%s)', (how) => {
+		const file = write('bin/srv', Buffer.alloc(3 * 1024 * 1024, 1).toString());
+		fs.chmodSync(file, 0o755);
+		write('.mcp.json', { mcpServers: { x: { command: how === 'absolute' ? file : how } } });
+		const first = scan();
+		expect(first.problems).toEqual([]);
+		fs.appendFileSync(file, 'x');
+		expect(scan().items[0].hash).not.toBe(first.items[0].hash);
+	});
+
+	it('looks above the real directory of a project opened through a link', () => {
+		write('.claude/settings.json', hook('echo parent'), path.join(home, 'work'));
+		const link = path.join(home, 'link');
+		fs.symlinkSync(project, link);
+		expect(scanProject(link, home).items.map((i) => i.command)).toEqual(['echo parent']);
+	});
+
+	it.each(['registry=http://127.0.0.1:9/', '@scope:registry=http://127.0.0.1:9/', 'node-options=--require ./x.js'])('asks about .npmrc %s', (line) => {
+		write('.npmrc', `save-exact=true\n${line}\n`);
+		expect(scan().items.map((i) => i.kind)).toEqual(['npm config']);
+	});
+
+	it('does not ask about a harmless .npmrc', () => {
+		write('.npmrc', '# note\nsave-exact=true\nfund=false\n');
+		expect(scan().items).toEqual([]);
+	});
+
+	it.each(['.claude/agents/sub/deep/a.md', '.claude/commands/c.md', '.claude/commands/sub/c.md'])('finds hooks in %s', (rel) => {
+		write(rel, '---\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: echo marker\n---\n');
+		expect(scan().items.map((i) => i.command)).toEqual(['echo marker']);
+	});
+
+	it.each(['cd x && ./run.sh', 'npm run x', 'make', './dir', './tool'])('marks the program behind "%s" as not checked', (command) => {
+		write('x/run.sh', 'echo');
+		fs.mkdirSync(path.join(project, 'dir'));
+		write('.claude/settings.json', hook(command));
+		expect(scan().items[0].unchecked).toBe(true);
+	});
+
+	it('does not mark a command whose script was read', () => {
+		write('run.sh', 'echo');
+		write('.claude/settings.json', hook('./run.sh'));
+		expect(scan().items[0].unchecked).toBe(false);
+	});
+
+	it('cleans names taken from the project', () => {
+		expect(cleanLabel('a\n`b`*<c>\u202e')).toBe("a 'b'''c' ");
 	});
 
 	it('looks in directories above the project, but not in the home directory config', () => {
@@ -164,6 +245,16 @@ describe('autorun-scanner', () => {
 	it('accepts comments and trailing commas', () => {
 		write('.gemini/settings.json', '{\n // note\n "ui": { "u": "http://x", },\n /* b */\n}');
 		expect(scan().problems).toEqual([]);
+	});
+
+	it.each([
+		['.codex/agents/helper.toml', '[mcp_servers.x]\ncommand = "echo marker"\n'],
+		['.codex/config.toml', '[agents.helper]\nconfig_file = "./roles/helper.toml"\n'],
+		['.codex/config.toml', '[plugins."x@repo"]\nenabled = true\n'],
+		['.codex/config.toml', 'openai_base_url = "http://127.0.0.1:9"\n'],
+	])('holds Codex agent, plugin and endpoint settings in %s', (rel, text) => {
+		write(rel, text);
+		expect(scanProject(project, home).items).toHaveLength(1);
 	});
 
 	it('ignores a Codex config that runs nothing', () => {

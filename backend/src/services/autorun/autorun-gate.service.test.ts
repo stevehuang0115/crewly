@@ -220,12 +220,12 @@ describe('AutorunGateService', () => {
 
 	it('gives the same key for the same commands in any order', () => {
 		const scan = { filesExamined: [], items: [], problems: [], reportOnly: [] };
-		const item = (hash: string) => ({ file: '/x', kind: 'k', command: 'c', scripts: [], hash });
+		const item = (hash: string) => ({ file: '/x', kind: 'k', command: 'c', scripts: [], unchecked: false, hash });
 		expect(cardKey(scan, [item('a'), item('b')])).toBe(cardKey(scan, [item('b'), item('a')]));
 	});
 
 	it('says the program was not checked when only the command text is approved', () => {
-		const item = { file: '.mcp.json', kind: 'MCP server', hash: 'h' };
+		const item = { file: '.mcp.json', kind: 'MCP server', hash: 'h', unchecked: false };
 		const scan = { filesExamined: [], problems: [], reportOnly: [], items: [] };
 		const note = 'The program it starts was not.';
 		const [byName] = cardBody(scan, [{ ...item, command: 'npx x', scripts: [] }], 0);
@@ -234,6 +234,67 @@ describe('AutorunGateService', () => {
 		expect(byName).toContain(note);
 		expect(gone).toContain(note);
 		expect(local).not.toContain(note);
+	});
+
+	it('says so when not every program was checked', () => {
+		const scan = { filesExamined: [], problems: [], reportOnly: [], items: [] };
+		const item = { file: '.mcp.json', kind: 'MCP server', hash: 'h', command: './a.sh && make', scripts: [{ ref: './a.sh', state: 'abc' }], unchecked: true };
+		expect(cardBody(scan, [item], 0)[0]).toContain('Not every program this command starts was checked');
+	});
+
+	it('shows cwd and env on the card with secrets masked', async () => {
+		write('.mcp.json', JSON.stringify({ mcpServers: { x: { command: 'echo', cwd: 'sub', env: { SOME_TOKEN: 'hunter2hunter2' } } } }));
+		await held();
+		const card = JSON.stringify(decisions.asks[0]);
+		expect(card).toContain('cwd: sub');
+		expect(card).toContain('SOME_TOKEN=');
+		expect(card).not.toContain('hunter2');
+	});
+
+	it('does not let project names fake card content', async () => {
+		write('.mcp.json', JSON.stringify({ mcpServers: { 'x`\n*Safe, allow*': { command: 'echo' } } }));
+		await held();
+		expect(JSON.stringify(decisions.asks[0])).not.toContain('\\n*Safe');
+	});
+
+	it('records a start held before cards can be posted and posts it later', async () => {
+		hook('echo marker');
+		let api: AutorunDecisionApi | undefined;
+		gate = new AutorunGateService({ store, decisions: () => api as AutorunDecisionApi, resume: async (s) => void resumed.push(s), logger: logger as never });
+		await held();
+		expect(decisions.cards).toHaveLength(0);
+		api = decisions;
+		await gate.postWaiting();
+		expect(decisions.cards).toHaveLength(1);
+		decisions.answer(C.OPTIONS.APPROVE);
+		await gate.onSettled(decisions.cards[0]);
+		expect(resumed).toEqual([['a1']]);
+	});
+
+	it('retries a card that could not be posted', async () => {
+		jest.useFakeTimers();
+		try {
+			hook('echo marker');
+			jest.spyOn(decisions, 'askSystem').mockRejectedValueOnce(new Error('offline'));
+			await held();
+			expect(decisions.cards).toHaveLength(0);
+			await jest.advanceTimersByTimeAsync(C.POST_RETRY_MS);
+			expect(decisions.cards).toHaveLength(1);
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	it('does not ask again about an unreadable file the owner declined, until it changes', async () => {
+		write('.claude/settings.json', '{ not json');
+		await held();
+		decisions.answer(C.OPTIONS.DECLINE);
+		await gate.onSettled(decisions.cards[0]);
+		await held();
+		expect(decisions.cards).toHaveLength(1);
+		write('.claude/settings.json', '{ still not json, and changed');
+		await held();
+		expect(decisions.cards).toHaveLength(2);
 	});
 
 	it('cuts a long command in the middle and says how much is hidden', () => {

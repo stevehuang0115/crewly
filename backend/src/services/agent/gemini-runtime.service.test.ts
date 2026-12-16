@@ -12,6 +12,7 @@ import { getDefaultSettings } from '../../types/settings.types.js';
 import { ensureGeminiApiKeyAuthSelected } from '../../utils/gemini-auth-settings.js';
 import { addGeminiTrustedFolders } from '../../utils/gemini-trusted-folders.js';
 import { RuntimeAgentService } from './runtime-agent.service.abstract.js';
+import * as autorunWiring from '../autorun/autorun.wiring.js';
 
 jest.mock('fs', () => ({
 	...jest.requireActual('fs'),
@@ -269,6 +270,14 @@ describe('GeminiRuntimeService', () => {
 	});
 
 	describe('addProjectToAllowlist', () => {
+		it('does not add a folder with unapproved auto-run commands', async () => {
+			const spy = jest.spyOn(autorunWiring, 'clearedDirs').mockReturnValue([]);
+			const result = await service.addProjectToAllowlist('test-session', '/test/held');
+			expect(result.success).toBe(false);
+			expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+			spy.mockRestore();
+		});
+
 		it('should successfully add a project when output changes on first attempt', async () => {
 			const sessionName = 'test-session';
 			const projectPath = '/path/to/project';

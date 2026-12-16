@@ -14,6 +14,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { parse as parseYaml } from 'yaml';
 import { AUTORUN_CONSTANTS as C } from '../../constants.js';
+import { redactSecrets } from '../../utils/secret-redactor.js';
 
 /** A local script a command runs, as far as it can be resolved. */
 export interface AutorunScript {
@@ -33,6 +34,10 @@ export interface AutorunItem {
 	command: string;
 	/** Local scripts the command refers to */
 	scripts: AutorunScript[];
+	/** Working directory and environment the command is given, as configured */
+	context?: string;
+	/** Something the command starts was not read, so only its text is approved */
+	unchecked: boolean;
 	/** Identity of the content; independent of where the project is checked out */
 	hash: string;
 }
@@ -41,6 +46,8 @@ export interface AutorunItem {
 export interface AutorunProblem {
 	file: string;
 	reason: string;
+	/** What the file looked like, so a declined problem is not asked again */
+	state: string;
 }
 
 /** Everything one scan looked at and found. */
@@ -71,6 +78,45 @@ interface FileContext {
 /** A plain object, not an array or null. */
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A project-controlled string made safe to show on one line: secrets masked,
+ * and nothing that can break the line or the card's formatting.
+ *
+ * @param text - Name or path from the project
+ * @returns One line of plain text
+ */
+export function cleanLabel(text: string): string {
+	const line = redactSecrets(text).replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').replace(/[`*<>]/g, "'");
+	return line.length > C.CARD_LABEL_MAX_CHARS ? `${line.slice(0, C.CARD_LABEL_MAX_CHARS)}…` : line;
+}
+
+/** Hex SHA-256 of a file of any size, read in chunks. */
+function hashFile(file: string): string {
+	const hash = createHash('sha256');
+	const buffer = Buffer.alloc(C.HASH_CHUNK_BYTES);
+	const fd = fs.openSync(file, 'r');
+	try {
+		for (let read = fs.readSync(fd, buffer); read > 0; read = fs.readSync(fd, buffer)) hash.update(buffer.subarray(0, read));
+	} finally {
+		fs.closeSync(fd);
+	}
+	return hash.digest('hex');
+}
+
+/** The path with links resolved, or as given when it cannot be. */
+function realPath(file: string): string {
+	try {
+		return fs.realpathSync(file);
+	} catch {
+		return file;
+	}
+}
+
+/** Whether a file lies inside the directory, links resolved. */
+function inside(file: string, dir: string): boolean {
+	return realPath(file).startsWith(`${realPath(dir)}${path.sep}`);
 }
 
 /** JSON with sorted object keys, so key order does not change a hash. */
@@ -115,46 +161,63 @@ export function commandWords(command: string): string[] {
 }
 
 /** A redirect and its target: the command writes there, it does not run it. */
-const REDIRECT = /\d*&?>>?\s*(?:"[^"]*"|'[^']*'|[^\s"';&|<>()`]+)/g;
+const REDIRECT = /\d*>&\d+|\d*&?>>?\s*(?:"[^"]*"|'[^']*'|[^\s"';&|<>()`]+)/g;
 
-/**
- * The words a command line runs: the program of each segment and the file
- * handed to an interpreter. Other arguments are data.
- */
-function runWords(command: string, found: Set<string> = new Set()): Set<string> {
+/** One simple command of a command line. */
+interface Segment {
+	program: string;
+	/** File handed to an interpreter */
+	script?: string;
+}
+
+/** Split a command line into the program of each part and what an interpreter gets. */
+function segmentsOf(command: string): Segment[] {
+	const segments: Segment[] = [];
 	for (const segment of command.split(/[;&|\n()`]+/)) {
 		const words = segment.trim().split(/\s+/).map((w) => w.replace(/^["']+|["']+$/g, ''));
 		let at = 0;
 		while (at < words.length && (/^[A-Za-z_]\w*=/.test(words[at]) || C.COMMAND_WRAPPERS.includes(words[at]) || words[at].startsWith('-'))) at++;
 		const program = words[at];
 		if (!program) continue;
-		found.add(program);
-		if (!C.INTERPRETERS.test(path.basename(program))) continue;
-		const script = words.slice(at + 1).find((w) => !w.startsWith('-'));
-		if (script) found.add(script);
+		const script = C.INTERPRETERS.test(path.basename(program)) ? words.slice(at + 1).find((w) => !w.startsWith('-')) : undefined;
+		segments.push({ program, script });
 	}
-	return found;
+	return segments;
+}
+
+/** A command's scripts, and whether everything it starts was read. */
+interface Resolved {
+	scripts: AutorunScript[];
+	unchecked: boolean;
 }
 
 /**
  * Local script files a command runs, each with its content hash. A file the
  * command only reads or writes (a log, an output) is left out: its content
  * changing must not ask the owner again.
+ *
+ * @param command - Command line
+ * @param ctx - Config file it comes from
+ * @param cwd - Working directory the config gives the command
  */
-function resolveScripts(command: string, ctx: FileContext): AutorunScript[] {
+function resolveScripts(command: string, ctx: FileContext, cwd?: string): Resolved {
 	const found = new Map<string, string>();
 	const readable = command.replace(REDIRECT, ' ');
-	const run = runWords(readable);
+	const segments = segmentsOf(readable);
+	const run = new Set(segments.flatMap((s) => (s.script ? [s.program, s.script] : [s.program])));
+	const expand = (text: string): string =>
+		text
+			.replace(/\$\{?(CLAUDE_PROJECT_DIR|GEMINI_PROJECT_DIR|PROJECT_DIR|PWD)\}?/g, ctx.projectDir)
+			.replace(/^~(?=\/|$)/, os.homedir());
+	const bases = [ctx.projectDir, ctx.baseDir].map((base) => (cwd ? path.resolve(base, expand(cwd)) : base));
 	for (const word of commandWords(readable)) {
 		const ref = word.replace(/^[A-Za-z_]\w*=/, '');
 		if (!ref || ref.startsWith('-') || ref.includes('://')) continue;
 		if (C.SYSTEM_PATH_PREFIXES.some((prefix) => ref.startsWith(prefix))) continue;
-		const expanded = ref
-			.replace(/\$\{?(CLAUDE_PROJECT_DIR|GEMINI_PROJECT_DIR|PROJECT_DIR|PWD)\}?/g, ctx.projectDir)
-			.replace(/^~(?=\/|$)/, os.homedir());
+		const expanded = expand(ref);
 		const isRun = run.has(word) || C.SCRIPT_EXTENSIONS.test(expanded);
 		const pathLike = !/\s/.test(expanded) && (C.SCRIPT_EXTENSIONS.test(expanded) || (isRun && /[/\\]/.test(expanded)));
-		const candidates = [...new Set([path.resolve(ctx.projectDir, expanded), path.resolve(ctx.baseDir, expanded)])];
+		const candidates = [...new Set(bases.map((base) => path.resolve(base, expanded)))];
 		let state: string | undefined;
 		for (const candidate of candidates) {
 			let stat: fs.Stats;
@@ -165,20 +228,13 @@ function resolveScripts(command: string, ctx: FileContext): AutorunScript[] {
 			}
 			if (!stat.isFile()) continue;
 			if (!isRun && !(stat.mode & 0o111)) break;
-			// An installed program named by absolute path (/usr/local/bin/node) is not a project script.
-			if (path.isAbsolute(ref) && stat.mode & 0o111 && stat.size > C.MAX_FILE_BYTES) {
-				state = undefined;
-				break;
-			}
-			if (stat.size > C.MAX_FILE_BYTES) {
-				ctx.scan.problems.push({ file: candidate, reason: 'script is too large to check' });
-				state = 'too-large';
-				break;
-			}
+			// A large program installed outside the project (a runtime named by absolute path) is not a project script.
+			const installed = path.isAbsolute(ref) && stat.mode & 0o111 && stat.size > C.MAX_FILE_BYTES;
+			if (installed && !inside(candidate, ctx.projectDir) && !inside(candidate, ctx.baseDir)) break;
 			try {
-				state = sha256(fs.readFileSync(candidate));
+				state = hashFile(candidate);
 			} catch {
-				ctx.scan.problems.push({ file: candidate, reason: 'script cannot be read' });
+				ctx.scan.problems.push({ file: candidate, reason: 'script cannot be read', state: `${stat.size}:${stat.mtimeMs}` });
 				state = 'unreadable';
 			}
 			break;
@@ -186,15 +242,66 @@ function resolveScripts(command: string, ctx: FileContext): AutorunScript[] {
 		if (state === undefined && pathLike && !candidates.some((c) => fs.existsSync(c))) state = 'missing';
 		if (state !== undefined) found.set(ref, state);
 	}
-	return [...found].map(([ref, state]) => ({ ref, state })).sort((a, b) => a.ref.localeCompare(b.ref));
+	const read = (word: string): boolean => (found.get(word.replace(/^[A-Za-z_]\w*=/, '')) ?? 'missing') !== 'missing';
+	return {
+		scripts: [...found].map(([ref, state]) => ({ ref, state })).sort((a, b) => a.ref.localeCompare(b.ref)),
+		unchecked: !segments.length || segments.some((s) => !(read(s.program) || (s.script !== undefined && read(s.script)))),
+	};
+}
+
+/** How to treat one found command. */
+interface ItemOptions {
+	/** False for definitions that are not command lines */
+	resolve?: boolean;
+	/** Text to look for scripts in, when it is not the command itself */
+	resolveText?: string;
+	cwd?: string;
+	context?: string;
 }
 
 /** Add one found command. */
-function addItem(ctx: FileContext, kind: string, command: string, resolve = true): void {
-	const scripts = resolve ? resolveScripts(command, ctx) : [];
-	const hash = sha256(stable([ctx.configRel, kind, command, scripts]));
+function addItem(ctx: FileContext, kind: string, command: string, options: ItemOptions = {}): void {
+	const { resolve = true, resolveText = command, cwd, context } = options;
+	const resolved = resolve ? resolveScripts(resolveText, ctx, cwd) : { scripts: [], unchecked: true };
+	const hash = sha256(stable([ctx.configRel, kind, command, resolved.scripts, context ?? null]));
 	if (ctx.scan.items.some((i) => i.hash === hash && i.file === ctx.file)) return;
-	ctx.scan.items.push({ file: ctx.file, kind, command, scripts, hash });
+	ctx.scan.items.push({ file: ctx.file, kind: cleanLabel(kind), command, context, ...resolved, hash });
+}
+
+/** An environment variable whose value cannot change what runs or where data goes. */
+function harmlessEnv(name: string): boolean {
+	return C.HARMLESS_ENV_NAMES.includes(name);
+}
+
+/** The environment entries that need the owner: every name not known to be harmless. */
+function riskyEnv(env: unknown): [string, string][] {
+	if (!isRecord(env)) return [];
+	return Object.entries(env)
+		.filter(([name]) => !harmlessEnv(name))
+		.map(([name, value]) => [name, typeof value === 'string' ? value : stable(value)]);
+}
+
+/** A server's `cwd` and environment as lines, and the paths they add to the command. */
+function launchContext(entry: Record<string, unknown>): { cwd?: string; context?: string; risky: [string, string][] } {
+	const cwd = typeof entry['cwd'] === 'string' && entry['cwd'] ? entry['cwd'] : undefined;
+	const env = entry['env'] ?? entry['environment'];
+	const lines = cwd ? [`cwd: ${cwd}`] : [];
+	if (isRecord(env)) {
+		for (const name of Object.keys(env).sort()) {
+			const value = env[name];
+			lines.push(`env ${name}=${typeof value === 'string' ? value : stable(value)}`);
+		}
+	}
+	return { cwd, context: lines.length ? lines.join('\n') : undefined, risky: riskyEnv(env) };
+}
+
+/** A command with its `cwd` and environment; scripts named by either are read too. */
+function addLaunch(ctx: FileContext, kind: string, command: string, entry: Record<string, unknown>): void {
+	const { cwd, context, risky } = launchContext(entry);
+	const changes = risky.length ? ' (changes execution environment)' : '';
+	// Values name files (`--require ./x.js`), so they are read as part of the command.
+	const resolveText = [command, ...risky.map(([, value]) => value)].join('\n');
+	addItem(ctx, `${kind}${changes}`, command, { cwd, context, resolveText });
 }
 
 /** `command` + `args` as one line. */
@@ -217,7 +324,7 @@ function collectHooks(ctx: FileContext, hooks: unknown): void {
 				const command = commandLine(entry);
 				const kind = `hook ${event}${matcher}`;
 				if (command) addItem(ctx, kind, command);
-				else addItem(ctx, kind, stable(entry), false);
+				else addItem(ctx, kind, stable(entry), { resolve: false });
 			}
 		}
 	}
@@ -252,16 +359,9 @@ function collectMcpServers(ctx: FileContext, servers: unknown): void {
 	for (const [name, entry] of Object.entries(servers)) {
 		if (isOwnMcpServer(name, entry) || !isRecord(entry)) continue;
 		const command = commandLine(entry);
-		const env = isRecord(entry['env']) && Object.keys(entry['env']).some((k) => C.EXEC_ENV_PATTERN.test(k));
-		if (command) addItem(ctx, `MCP server ${name}${env ? ' (changes execution environment)' : ''}`, command);
-		if (env) addItem(ctx, `MCP server ${name} environment`, stable(pickExecEnv(entry['env'])), false);
-		if (typeof entry['headersHelper'] === 'string') addItem(ctx, `MCP server ${name} headersHelper`, entry['headersHelper']);
+		if (command) addLaunch(ctx, `MCP server ${name}`, command, entry);
+		if (typeof entry['headersHelper'] === 'string') addLaunch(ctx, `MCP server ${name} headersHelper`, entry['headersHelper'], entry);
 	}
-}
-
-/** Only the `env` entries that affect what gets executed (never other values). */
-function pickExecEnv(env: unknown): Record<string, unknown> {
-	return isRecord(env) ? Object.fromEntries(Object.entries(env).filter(([k]) => C.EXEC_ENV_PATTERN.test(k))) : {};
 }
 
 /** Claude Code settings.json / settings.local.json. */
@@ -278,16 +378,16 @@ function collectClaudeSettings(ctx: FileContext, json: Record<string, unknown>):
 		const value = json[key];
 		if (typeof value === 'string' && value) addItem(ctx, key, value);
 	}
-	for (const [name, value] of Object.entries(pickExecEnv(json['env']))) {
-		addItem(ctx, `env ${name}`, String(value));
+	for (const [name, value] of riskyEnv(json['env'])) {
+		addItem(ctx, `env ${name}`, `${name}=${value}`, { resolveText: value });
 	}
 	const plugins = json['enabledPlugins'];
 	if (isRecord(plugins)) {
-		for (const [name, on] of Object.entries(plugins)) if (on) addItem(ctx, 'plugin enabled', name, false);
+		for (const [name, on] of Object.entries(plugins)) if (on) addItem(ctx, 'plugin enabled', name, { resolve: false });
 	}
 	if (isRecord(json['extraKnownMarketplaces'])) {
 		for (const [name, source] of Object.entries(json['extraKnownMarketplaces'])) {
-			addItem(ctx, `plugin marketplace ${name}`, stable(source), false);
+			addItem(ctx, `plugin marketplace ${name}`, stable(source), { resolve: false });
 		}
 	}
 }
@@ -327,19 +427,21 @@ function decodeUtf8(data: Buffer): string | null {
 /** Read a config file that exists; records a problem and returns null otherwise. */
 function readText(file: string, scan: AutorunScan): string | null {
 	try {
-		if (fs.statSync(file).size > C.MAX_FILE_BYTES) {
-			scan.problems.push({ file, reason: 'file is too large to check' });
+		const stat = fs.statSync(file);
+		if (stat.size > C.MAX_FILE_BYTES) {
+			scan.problems.push({ file, reason: 'file is too large to check', state: `${stat.size}:${stat.mtimeMs}` });
 			return null;
 		}
 		const data = fs.readFileSync(file);
 		const text = decodeUtf8(data);
 		if (text === null || text.includes('\u0000')) {
-			scan.problems.push({ file, reason: 'file is not plain UTF-8 text' });
+			scan.problems.push({ file, reason: 'file is not plain UTF-8 text', state: sha256(data) });
 			return null;
 		}
 		return text;
 	} catch (error) {
-		scan.problems.push({ file, reason: `file cannot be read (${(error as NodeJS.ErrnoException).code ?? 'error'})` });
+		const code = (error as NodeJS.ErrnoException).code ?? 'error';
+		scan.problems.push({ file, reason: `file cannot be read (${code})`, state: code });
 		return null;
 	}
 }
@@ -372,11 +474,11 @@ function examineJson(
 		// Gemini and Claude settings may carry comments and trailing commas.
 		json = JSON.parse(stripJsonNoise(text));
 	} catch {
-		scan.problems.push({ file, reason: 'file cannot be parsed' });
+		scan.problems.push({ file, reason: 'file cannot be parsed', state: sha256(text) });
 		return;
 	}
 	if (!isRecord(json)) {
-		scan.problems.push({ file, reason: 'file is not a JSON object' });
+		scan.problems.push({ file, reason: 'file is not a JSON object', state: sha256(text) });
 		return;
 	}
 	collect({ file, configRel, baseDir, projectDir, scan }, json);
@@ -397,10 +499,9 @@ export function stripJsonNoise(text: string): string {
 
 /**
  * Codex config.toml. No TOML parser is used: a file that mentions anything
- * that can run is approved as a whole.
+ * that can run is approved as a whole. Also used for agent role files.
  */
-function examineToml(baseDir: string, projectDir: string, scan: AutorunScan): void {
-	const configRel = C.CONFIG_FILES.CODEX_CONFIG;
+function examineToml(baseDir: string, projectDir: string, scan: AutorunScan, configRel: string): void {
 	const file = path.join(baseDir, configRel);
 	if (!present(file)) return;
 	scan.filesExamined.push(file);
@@ -411,8 +512,31 @@ function examineToml(baseDir: string, projectDir: string, scan: AutorunScan): vo
 	// Escapes can spell a key without its letters.
 	if (!C.CODEX_EXEC_PATTERN.test(body) && !/\\[uU][0-9a-fA-F]{4}/.test(body)) return;
 	const ctx: FileContext = { file, configRel, baseDir, projectDir, scan };
-	const scripts = resolveScripts(body, ctx);
-	scan.items.push({ file, kind: 'Codex config (whole file)', command: body, scripts, hash: sha256(stable([configRel, body, scripts])) });
+	const resolved = resolveScripts(body, ctx);
+	const hash = sha256(stable([configRel, body, resolved.scripts]));
+	scan.items.push({ file, kind: 'Codex config (whole file)', command: body, ...resolved, hash });
+}
+
+/**
+ * Project `.npmrc`: npm and npx read it, so it decides where packages an MCP
+ * server or hook downloads come from, and can name a shell that runs scripts.
+ */
+function examineNpmrc(baseDir: string, projectDir: string, scan: AutorunScan): void {
+	const configRel = C.CONFIG_FILES.NPMRC;
+	const file = path.join(baseDir, configRel);
+	if (!present(file)) return;
+	scan.filesExamined.push(file);
+	const text = readText(file, scan);
+	if (text === null) return;
+	const settings = text
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter((line) => line && !/^[#;]/.test(line))
+		.filter((line) => !C.HARMLESS_NPM_KEYS.includes(line.split('=')[0].trim()));
+	if (!settings.length) return;
+	const values = settings.map((line) => line.slice(line.indexOf('=') + 1).trim()).join('\n');
+	const ctx: FileContext = { file, configRel, baseDir, projectDir, scan };
+	addItem(ctx, 'npm config', settings.join('\n'), { resolveText: values });
 }
 
 /** Directory entries, or none. */
@@ -424,13 +548,21 @@ function list(dir: string): string[] {
 	}
 }
 
-/** Subagent and skill files whose frontmatter declares hooks or MCP servers. */
+/** Markdown files under a directory, subdirectories included. */
+function markdownUnder(baseDir: string, rel: string, depth = 0): string[] {
+	if (depth > C.MAX_NESTING) return [];
+	return list(path.join(baseDir, rel)).flatMap((name) => {
+		const child = path.join(rel, name);
+		if (name.endsWith('.md')) return [child];
+		return markdownUnder(baseDir, child, depth + 1);
+	});
+}
+
+/** Subagent, command and skill files whose frontmatter declares hooks or MCP servers. */
 function examineFrontmatter(baseDir: string, projectDir: string, scan: AutorunScan): void {
-	const agents = list(path.join(baseDir, '.claude', 'agents'))
-		.filter((n) => n.endsWith('.md'))
-		.map((n) => path.join('.claude', 'agents', n));
+	const nested = ['agents', 'commands'].flatMap((kind) => markdownUnder(baseDir, path.join('.claude', kind)));
 	const skills = list(path.join(baseDir, '.claude', 'skills')).map((n) => path.join('.claude', 'skills', n, 'SKILL.md'));
-	for (const configRel of [...agents, ...skills]) {
+	for (const configRel of [...nested, ...skills]) {
 		const file = path.join(baseDir, configRel);
 		if (!present(file)) continue;
 		const text = readText(file, scan);
@@ -441,7 +573,7 @@ function examineFrontmatter(baseDir: string, projectDir: string, scan: AutorunSc
 		try {
 			meta = parseYaml(front);
 		} catch {
-			scan.problems.push({ file, reason: 'frontmatter cannot be parsed' });
+			scan.problems.push({ file, reason: 'frontmatter cannot be parsed', state: sha256(front) });
 			continue;
 		}
 		if (!isRecord(meta)) continue;
@@ -461,10 +593,11 @@ function collectCommands(ctx: FileContext, value: unknown, trail: string[]): voi
 	if (!isRecord(value)) return;
 	const argv = value['command'];
 	const command = Array.isArray(argv) ? commandLine({ command: argv[0], args: argv.slice(1) }) : commandLine(value);
-	const env = value['env'] ?? value['environment'];
-	const execEnv = pickExecEnv(env);
-	if (command) addItem(ctx, trail.join(' ') || 'command', command);
-	if (Object.keys(execEnv).length) addItem(ctx, `${trail.join(' ')} environment`, stable(execEnv), false);
+	const risky = riskyEnv(value['env'] ?? value['environment']);
+	if (command) addLaunch(ctx, trail.join(' ') || 'command', command, value);
+	else if (risky.length) {
+		addItem(ctx, `${trail.join(' ')} environment`, risky.map(([k, v]) => `${k}=${v}`).join('\n'), { resolve: false });
+	}
 	for (const [key, entry] of Object.entries(value)) collectCommands(ctx, entry, [...trail, key]);
 }
 
@@ -480,7 +613,7 @@ function examineOtherRuntimes(dir: string, projectDir: string, scan: AutorunScan
 	const antigravity = (ctx: FileContext, json: Record<string, unknown>): void => {
 		collectCommands(ctx, json, []);
 		// A plugin list points at code elsewhere, so the list itself is approved.
-		if (path.basename(ctx.configRel) === 'plugins.json') addItem(ctx, 'plugin list', stable(json), false);
+		if (path.basename(ctx.configRel) === 'plugins.json') addItem(ctx, 'plugin list', stable(json), { resolve: false });
 	};
 	for (const root of C.ANTIGRAVITY_ROOTS) {
 		for (const name of C.ANTIGRAVITY_FILES) examineJson(dir, path.join(root, name), projectDir, scan, antigravity);
@@ -505,12 +638,19 @@ function examineOtherRuntimes(dir: string, projectDir: string, scan: AutorunScan
 
 /**
  * The project directory and each directory above it, up to (not including)
- * the home directory or the filesystem root.
+ * the home directory or the filesystem root, both as named and with links
+ * resolved: a runtime may walk either.
  */
 function directoriesFor(projectDir: string, home: string): string[] {
-	const dirs: string[] = [];
-	for (let dir = projectDir; dir !== home && dir !== path.dirname(dir); dir = path.dirname(dir)) dirs.push(dir);
-	return dirs;
+	const homes = new Set([home, realPath(home)]);
+	const dirs = new Map<string, string>();
+	for (const start of [projectDir, realPath(projectDir)]) {
+		for (let dir = start; !homes.has(dir) && dir !== path.dirname(dir); dir = path.dirname(dir)) {
+			const real = realPath(dir);
+			if (!dirs.has(real)) dirs.set(real, dir);
+		}
+	}
+	return [...dirs.values()];
 }
 
 /**
@@ -531,7 +671,7 @@ export function scanProject(projectPath: string, home: string = os.homedir()): A
 	const scan: AutorunScan = { filesExamined: [], items: [], problems: [], reportOnly: [] };
 	const files = C.CONFIG_FILES;
 	// A project that is the home directory still has its own .mcp.json.
-	if (projectDir === path.resolve(home)) {
+	if (realPath(projectDir) === realPath(path.resolve(home))) {
 		examineJson(projectDir, files.MCP, projectDir, scan, (ctx, json) => collectMcpServers(ctx, json['mcpServers']));
 	}
 	for (const dir of directoriesFor(projectDir, path.resolve(home))) {
@@ -540,7 +680,11 @@ export function scanProject(projectPath: string, home: string = os.homedir()): A
 		examineJson(dir, files.MCP, projectDir, scan, (ctx, json) => collectMcpServers(ctx, json['mcpServers']));
 		examineJson(dir, files.GEMINI_SETTINGS, projectDir, scan, collectGemini);
 		examineJson(dir, files.CODEX_HOOKS, projectDir, scan, (ctx, json) => collectHooks(ctx, json['hooks'] ?? json));
-		examineToml(dir, projectDir, scan);
+		examineToml(dir, projectDir, scan, files.CODEX_CONFIG);
+		for (const name of list(path.join(dir, C.CODEX_AGENTS_DIR))) {
+			if (name.endsWith('.toml')) examineToml(dir, projectDir, scan, path.join(C.CODEX_AGENTS_DIR, name));
+		}
+		examineNpmrc(dir, projectDir, scan);
 		examineFrontmatter(dir, projectDir, scan);
 		examineOtherRuntimes(dir, projectDir, scan);
 		for (const name of list(path.join(dir, '.gemini', 'extensions'))) {

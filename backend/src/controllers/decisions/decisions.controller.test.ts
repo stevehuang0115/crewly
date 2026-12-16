@@ -99,6 +99,14 @@ describe('decisions API', () => {
     expect((await request(a).post('/api/decisions/D-1/remind')).status).toBe(200);
   });
 
+  it('cancel: no agent can cancel the auto-run approval card, not even its asker', async () => {
+    const svc = fakeService();
+    (svc.get as jest.Mock).mockResolvedValueOnce({ id: 'D-1', asker: 'dev-ann', requestedBy: 'tl-sam', status: 'open', kind: 'autorun_command' });
+    const { app: a } = app(svc);
+    expect((await request(a).post('/api/decisions/D-1/cancel').set('X-Agent-Session', 'dev-ann')).status).toBe(403);
+    expect(svc.cancelWhere).not.toHaveBeenCalled();
+  });
+
   it('cancel: the asker yes, a stranger no', async () => {
     const svc = fakeService();
     const { app: a } = app(svc);

@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { DecisionService } from '../decisions/decision.service.js';
-import { getAutorunGate, resetAutorunGate, startAutorunGate } from './autorun.wiring.js';
+import { clearedDirs, getAutorunGate, resetAutorunGate, startAutorunGate } from './autorun.wiring.js';
 import type { AutorunDecisionApi } from './autorun-gate.service.js';
 
 describe('autorun wiring', () => {
@@ -35,5 +35,11 @@ describe('autorun wiring', () => {
 		expect(getAutorunGate()).toBe(gate);
 		expect(register).toHaveBeenCalledWith('autorun_command', gate);
 		register.mockRestore();
+	});
+
+	it('leaves a folder with unapproved commands out of a running agent\'s workspace', () => {
+		const clean = fs.mkdtempSync(path.join(os.tmpdir(), 'autorun-clean-'));
+		expect(clearedDirs([project, clean])).toEqual([clean]);
+		fs.rmSync(clean, { recursive: true, force: true });
 	});
 });

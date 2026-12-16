@@ -17,7 +17,7 @@ import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import { PENDING_DECISION_STATUSES } from '../decisions/decision-store.js';
 import type { SystemAskInput } from '../decisions/decision.service.js';
 import type { AutorunApprovalStore } from './autorun-approval.store.js';
-import { scanProject, type AutorunItem, type AutorunScan } from './autorun-scanner.js';
+import { cleanLabel, scanProject, type AutorunItem, type AutorunProblem, type AutorunScan } from './autorun-scanner.js';
 
 /** The part of the decision service the gate uses. */
 export interface AutorunDecisionApi {
@@ -40,6 +40,19 @@ export interface AutorunGateDeps {
 interface Held {
 	items: AutorunItem[];
 	declined: AutorunItem[];
+	/** Unreadable files the owner has already declined */
+	declinedProblems: AutorunProblem[];
+}
+
+/**
+ * The key a declined unreadable file is remembered by: its name, what is wrong
+ * with it, and its content.
+ *
+ * @param p - Problem
+ * @returns Key
+ */
+export function problemHash(p: AutorunProblem): string {
+	return createHash('sha256').update(['problem', p.file, p.reason, p.state].join('\n')).digest('hex');
 }
 
 /**
@@ -50,7 +63,7 @@ interface Held {
  * @returns Key
  */
 export function cardKey(scan: AutorunScan, items: AutorunItem[]): string {
-	const parts = [...items.map((i) => i.hash), ...scan.problems.map((p) => `${p.file}:${p.reason}`)].sort();
+	const parts = [...items.map((i) => i.hash), ...scan.problems.map(problemHash)].sort();
 	return createHash('sha256').update(parts.join('\n')).digest('hex');
 }
 
@@ -62,7 +75,10 @@ export function cardKey(scan: AutorunScan, items: AutorunItem[]): string {
  * @returns Text safe for a code block
  */
 export function commandForCard(command: string): string {
-	const text = redactSecrets(command).replace(/```/g, "'''");
+	// Control and bidi characters could reorder or hide what is shown.
+	const text = redactSecrets(command)
+		.replace(/(?![\n\t])[\p{Cc}\p{Cf}\u2028\u2029]/gu, '')
+		.replace(/```/g, "'''");
 	const max = C.CARD_COMMAND_MAX_CHARS;
 	if (text.length <= max) return text;
 	const half = Math.floor(max / 2);
@@ -79,16 +95,21 @@ export function commandForCard(command: string): string {
  */
 export function cardBody(scan: AutorunScan, items: AutorunItem[], hidden: number): string[] {
 	const body = items.map((i) => {
-		const scripts = i.scripts.map((s) => `${s.ref}${s.state === 'missing' ? ' (not found)' : ''}`).join(', ');
+		const scripts = i.scripts.map((s) => `${cleanLabel(s.ref)}${s.state === 'missing' ? ' (not found)' : ''}`).join(', ');
 		// No local script resolved (`npx x`, a binary on PATH, a URL): say that
 		// allowing it allows this text only.
-		const textOnly = !i.scripts.some((ref) => ref.state !== 'missing');
-		const note = textOnly ? '\n_Only this text was checked. The program it starts was not._' : '';
-		return `*${i.kind}* in \`${i.file}\`${scripts ? `\nRuns: ${scripts}` : ''}\n\`\`\`\n${commandForCard(i.command)}\n\`\`\`${note}`;
+		let note = '';
+		if (!i.scripts.some((ref) => ref.state !== 'missing')) {
+			note = '\n_Only this text was checked. The program it starts was not._';
+		} else if (i.unchecked) {
+			note = '\n_Not every program this command starts was checked. Allowing it approves this text and the scripts listed under Runs (looked up without following `cd`)._';
+		}
+		const context = i.context ? `\nLaunched with:\n\`\`\`\n${commandForCard(i.context)}\n\`\`\`` : '';
+		return `*${cleanLabel(i.kind)}* in \`${cleanLabel(i.file)}\`${scripts ? `\nRuns: ${scripts}` : ''}\n\`\`\`\n${commandForCard(i.command)}\n\`\`\`${context}${note}`;
 	});
-	for (const p of scan.problems) body.push(`*Could not check* \`${p.file}\`: ${p.reason}`);
+	for (const p of scan.problems) body.push(`*Could not check* \`${cleanLabel(p.file)}\`: ${cleanLabel(p.reason)}`);
 	if (hidden > 0) body.push(`${hidden} more command(s) will be asked on the next card.`);
-	if (scan.reportOnly.length) body.push(`Also present, not covered by this check: ${scan.reportOnly.map((f) => `\`${f}\``).join(', ')}`);
+	if (scan.reportOnly.length) body.push(`Also present, not covered by this check: ${scan.reportOnly.map((f) => `\`${cleanLabel(f)}\``).join(', ')}`);
 	body.push('The check covers configured commands and the local scripts they name, not files those scripts load, programs installed elsewhere or downloaded at run time, nor instructions written in CLAUDE.md or similar.');
 	return body;
 }
@@ -99,6 +120,9 @@ export class AutorunGateService {
 	private readonly now: () => Date;
 	/** Serialises asks, so agents starting together share one card */
 	private queue: Promise<unknown> = Promise.resolve();
+	/** Retry of a card that could not be posted */
+	private retryTimer: NodeJS.Timeout | null = null;
+	private retries = 0;
 
 	/** @param deps - Dependencies */
 	constructor(private readonly deps: AutorunGateDeps) {
@@ -117,17 +141,49 @@ export class AutorunGateService {
 		const scan = this.scan(sessionName, projectPath);
 		const held = this.held(scan);
 		if (!held.items.length && !scan.problems.length) return;
+		const where = cleanLabel(projectPath);
 		if (held.declined.length) {
 			throw this.blocked(
-				`Not started: you did not allow ${held.declined.length} auto-run command(s) in ${projectPath} (${held.declined[0].kind} in ${held.declined[0].file}). Change or remove them to start this agent.`,
+				`Not started: you did not allow ${held.declined.length} auto-run command(s) in ${where} (${cleanLabel(held.declined[0].kind)} in ${cleanLabel(held.declined[0].file)}). Change or remove them to start this agent.`,
+			);
+		}
+		if (!held.items.length && held.declinedProblems.length === scan.problems.length) {
+			throw this.blocked(
+				`Not started: ${cleanLabel(scan.problems[0].file)} in ${where} cannot be read and you chose not to start. Fix or remove it to start this agent.`,
 			);
 		}
 		const asked = await this.ask(sessionName, projectPath, scan, held.items);
-		const files = [...new Set([...held.items.map((i) => i.file), ...scan.problems.map((p) => p.file)])].join(', ');
+		const files = [...new Set([...held.items.map((i) => i.file), ...scan.problems.map((p) => p.file)])].map(cleanLabel).join(', ');
 		throw this.blocked(
 			`Waiting for your approval: ${held.items.length} new or changed auto-run command(s), ${scan.problems.length} unreadable file(s) in ${files}.` +
-				(asked ? ` Card ${asked}.` : ' The card could not be posted; start the agent again to retry.'),
+				(asked ? ` Card ${asked}.` : ' The card could not be posted yet; Crewly will post it.'),
 		);
+	}
+
+	/**
+	 * Post the cards for agents that were held while no card could be posted
+	 * (before the server was wired, or when posting failed), and start the ones
+	 * that no longer need one.
+	 */
+	async postWaiting(): Promise<void> {
+		const waiting = Object.entries(this.deps.store.read().pending).filter(([, p]) => !p.decisionId && p.projectPath);
+		if (!waiting.length || !this.deps.decisions()) return;
+		this.deps.store.update((s) => {
+			for (const [key] of waiting) delete s.pending[key];
+		});
+		const resume: string[] = [];
+		for (const [, p] of waiting) {
+			for (const session of p.sessions) {
+				try {
+					await this.assertApproved(session, p.projectPath as string);
+					resume.push(session);
+				} catch (err) {
+					// Still held: assertApproved has asked or recorded it again.
+					this.logger.info('Held agent is still waiting', { sessionName: session, error: err instanceof Error ? err.message : String(err) });
+				}
+			}
+		}
+		await this.restart(resume);
 	}
 
 	/**
@@ -158,6 +214,7 @@ export class AutorunGateService {
 		const label = d.status === 'resolved' ? d.options.find((o) => o.key === d.chosenKey)?.label : undefined;
 		const at = this.now().toISOString();
 		const answers = pending.items.map((i) => [i.hash, { kind: i.kind, command: redactSecrets(i.command), decisionId: d.id, at }] as const);
+		const unreadable = (pending.problems ?? []).map((hash) => [hash, { kind: 'unreadable config', command: '', decisionId: d.id, at }] as const);
 		const resume = new Set<string>();
 		this.deps.store.update((state) => {
 			delete state.pending[key];
@@ -178,16 +235,20 @@ export class AutorunGateService {
 			}
 			// An answer by the owner is remembered; a deadline or a withdrawal is not one.
 			if (d.status === 'skipped' || (d.status === 'resolved' && label === C.OPTIONS.DECLINE)) {
-				for (const [hash, answer] of answers) state.declined[hash] = answer;
+				for (const [hash, answer] of [...answers, ...unreadable]) state.declined[hash] = answer;
 			}
 		});
 		this.logger.info('Auto-run decision settled', { decisionId: d.id, status: d.status, resumed: resume.size });
-		if (resume.size && this.deps.resume) {
-			await this.deps.resume([...resume]).catch((err) =>
-				this.logger.warn('Could not restart held agents', { sessions: [...resume], error: err instanceof Error ? err.message : String(err) }),
-			);
-		}
+		await this.restart([...resume]);
 		return null;
+	}
+
+	/** Start held agents again. */
+	private async restart(sessions: string[]): Promise<void> {
+		if (!sessions.length || !this.deps.resume) return;
+		await this.deps.resume(sessions).catch((err) =>
+			this.logger.warn('Could not restart held agents', { sessions, error: err instanceof Error ? err.message : String(err) }),
+		);
 	}
 
 	/** Scan and say what was examined. */
@@ -209,7 +270,11 @@ export class AutorunGateService {
 		const state = this.deps.store.read();
 		const unique = new Map(scan.items.filter((i) => !state.approved[i.hash]).map((i) => [i.hash, i]));
 		const items = [...unique.values()];
-		return { items, declined: items.filter((i) => state.declined[i.hash]) };
+		return {
+			items,
+			declined: items.filter((i) => state.declined[i.hash]),
+			declinedProblems: scan.problems.filter((p) => state.declined[problemHash(p)]),
+		};
 	}
 
 	/** Join the open card for this content, or post one. Returns its id. */
@@ -218,16 +283,46 @@ export class AutorunGateService {
 		this.queue = next.catch(() => undefined);
 		return next.catch((err) => {
 			this.logger.warn('Could not ask the owner about auto-run commands', { error: err instanceof Error ? err.message : String(err) });
+			this.remember(cardKey(scan, items), '', sessionName, projectPath, scan, items);
+			this.scheduleRetry();
 			return null;
 		});
 	}
 
+	/** Record who waits on a card; an empty id means it is not posted yet. */
+	private remember(key: string, decisionId: string, sessionName: string, projectPath: string, scan: AutorunScan, items: AutorunItem[]): void {
+		this.deps.store.update((s) => {
+			s.pending[key] = {
+				decisionId,
+				projectPath: path.resolve(projectPath),
+				items: items.slice(0, C.CARD_MAX_ITEMS).map((i) => ({ hash: i.hash, kind: i.kind, command: redactSecrets(i.command) })),
+				problems: scan.problems.map(problemHash),
+				sessions: [...new Set([...(s.pending[key]?.sessions ?? []), sessionName])],
+			};
+		});
+	}
+
+	/** Try the unposted cards again later, a bounded number of times. */
+	private scheduleRetry(): void {
+		if (this.retryTimer || this.retries >= C.POST_RETRY_MAX) return;
+		const delay = C.POST_RETRY_MS * 2 ** this.retries;
+		this.retries += 1;
+		this.retryTimer = setTimeout(() => {
+			this.retryTimer = null;
+			void this.postWaiting().catch((err) => this.logger.warn('Could not post waiting auto-run cards', { error: String(err) }));
+		}, delay);
+		this.retryTimer.unref?.();
+	}
+
 	private async askOnce(sessionName: string, projectPath: string, scan: AutorunScan, items: AutorunItem[]): Promise<string | null> {
 		const decisions = this.deps.decisions();
-		if (!decisions) return null;
 		const key = cardKey(scan, items);
+		if (!decisions) {
+			this.remember(key, '', sessionName, projectPath, scan, items);
+			return null;
+		}
 		const pending = this.deps.store.read().pending[key];
-		if (pending) {
+		if (pending?.decisionId) {
 			const open = await decisions.get(pending.decisionId);
 			if (open && PENDING_DECISION_STATUSES.has(open.status)) {
 				if (!pending.sessions.includes(sessionName)) {
@@ -243,21 +338,16 @@ export class AutorunGateService {
 			system: { key, defaultIsDecline: true },
 			title: 'Auto-run command needs your approval',
 			question: approvable
-				? `Allow ${shown.length} command(s) that run on their own when an agent opens ${path.basename(projectPath)}?`
-				: `${path.basename(projectPath)} has config Crewly cannot read, so its agent is not started. Fix it, then check again.`,
+				? `Allow ${shown.length} command(s) that run on their own when an agent opens ${cleanLabel(path.basename(projectPath))}?`
+				: `${cleanLabel(path.basename(projectPath))} has config Crewly cannot read, so its agent is not started. Fix it, then check again.`,
 			body: cardBody(scan, shown, items.length - shown.length),
 			options: [approvable ? C.OPTIONS.APPROVE : C.OPTIONS.RECHECK, C.OPTIONS.DECLINE],
 			default: C.OPTIONS.DECLINE,
 			deadline: new Date(this.now().getTime() + C.DEADLINE_MS),
 			sensitive: 'autorun_command',
 		});
-		this.deps.store.update((s) => {
-			s.pending[key] = {
-				decisionId: decision.id,
-				items: shown.map((i) => ({ hash: i.hash, kind: i.kind, command: redactSecrets(i.command) })),
-				sessions: [...new Set([...(s.pending[key]?.sessions ?? []), sessionName])],
-			};
-		});
+		this.retries = 0;
+		this.remember(key, decision.id, sessionName, projectPath, scan, shown);
 		return decision.id;
 	}
 

@@ -23,7 +23,12 @@ export interface AutorunAnswer {
 
 /** A card that has not been answered yet. */
 export interface AutorunPending {
+	/** Empty while the card is not posted yet */
 	decisionId: string;
+	/** Directory the held agents start in */
+	projectPath?: string;
+	/** Unreadable files on the card, by problem hash */
+	problems?: string[];
 	/** Commands shown on the card */
 	items: Array<{ hash: string; kind: string; command: string }>;
 	/** Agents waiting on it */
