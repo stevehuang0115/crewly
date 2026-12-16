@@ -30,24 +30,37 @@ every PTY runtime and every caller (first start, restart, resume, relogin,
 suspend/resume, health and context recovery, runtime fallback). The Gemini and
 Antigravity overrides call it themselves, and the Antigravity stream start in
 `agent-registration.service.ts` calls it before opening the stream. Adding a
-project pre-trusts it for Gemini only when the check is already clear.
+project pre-trusts it for Gemini only when the check is already clear. The
+Antigravity stream respawns after an interrupted turn and checks again first.
 
-The in-process `crewly-agent` runtime does not read project config and is not
-gated.
+Folders given to a session besides its own project (all project folders for the
+orchestrator, `addWorkspaceDir`, Gemini `/directory add`) are left out while they
+hold unapproved commands. This is precautionary: whether each runtime loads
+hooks from an added folder was not measured.
+
+The gate is wired (`startDecisionCards`) before the HTTP server, orchestrator
+auto-start and session restore. A start held while no card can be posted is
+remembered, and posting is retried.
+
+The `crewly-agent` runtime is not gated. It loads no hooks, `.mcp.json`,
+settings or `.env` from the project; its MCP servers come only from the
+configuration Crewly passes it.
 
 ## What is examined
 
-In the project directory and every directory above it, up to the home directory
-(the user's own config in the home directory is not examined):
+In the project directory and every directory above it, up to the home directory,
+both as the path was given and after resolving symlinks (the user's own config
+in the home directory is not examined):
 
 | File | What counts |
 |---|---|
-| `.claude/settings.json`, `settings.local.json` | hooks, `statusLine`, `subagentStatusLine`, `fileSuggestion`, `apiKeyHelper` and other helper keys, `env` entries that change what executes, enabled plugins, extra marketplaces |
-| `.claude/agents/*.md`, `.claude/skills/*/SKILL.md` | hooks and MCP servers in frontmatter |
-| `.mcp.json` | server commands |
+| `.claude/settings.json`, `settings.local.json` | hooks, `statusLine`, `subagentStatusLine`, `fileSuggestion`, `apiKeyHelper` and other helper keys, every `env` entry not on a short list of harmless names, enabled plugins, extra marketplaces |
+| `.claude/agents/**/*.md`, `.claude/commands/**/*.md`, `.claude/skills/*/SKILL.md` | hooks and MCP servers in frontmatter |
+| `.mcp.json` | server commands, with their `cwd` and `env` |
+| `.npmrc` | any setting not on a short harmless list (registry, script shell and so on) |
 | `.gemini/settings.json`, `.gemini/extensions/*` | hooks, MCP servers, tool discovery and call commands |
 | `.codex/hooks.json` | hooks |
-| `.codex/config.toml` | approved as a whole file when it mentions anything that can run |
+| `.codex/config.toml`, `.codex/agents/*.toml` | approved as a whole file when it mentions anything that can run, pull in other config or plugins, or move model traffic |
 | `.agents/`, `_agents/`, `.agent/`, `_agent/` (Antigravity) | every `command` in hooks, MCP, sidecar and plugin files; the plugin list |
 | `opencode.json(c)`, `.opencode/` | every `command`, plugin names, plugin and tool scripts |
 
@@ -78,11 +91,15 @@ Gemini CLI and OpenCode were not installed, so their reload behaviour is unteste
   the project, in a directory the agent guard rules protect. Only the owner
   decision API settles the card.
 - Keyed by content: config file path relative to its directory, the command,
-  and the content hash of each local script the command names. The same content
+  its `cwd` and `env`, and the content hash of each local script or program the
+  command names, resolved against that `cwd` (any size). The same content
   in a worktree or a second agent reuses the answer and shares one card.
-- A command that runs no local script (a package runner, a binary on PATH, a
-  URL) is approved by its text, and the card says the program it starts was not
-  checked.
+- When the program behind a command was not checked (a package runner, a
+  program on PATH, a URL, a directory, `npm run x`, `make`, `cd x && ./run.sh`),
+  only the text is approved and the card says so.
+- Names, paths and commands from the project are flattened to one line and
+  secrets are masked before they go on the card.
+- A refusal of an unreadable file is remembered by its content or error.
 - Card answers: **Allow these commands** (held agents restart), **Keep held**
   (default; an explicit answer is remembered, an expired card is not), or
   **Check again** when there are only unreadable files.
@@ -99,7 +116,8 @@ agents.
 ## Limits
 
 - Only files the command executes (the program, or the script handed to an
-  interpreter) are hashed, not what those scripts load. Data arguments and
+  interpreter) are hashed, not what those scripts load (including packages in a
+  committed `node_modules`, which `npx x@latest` may prefer). Data arguments and
   redirect targets are left out, so a hook that writes a log does not ask again
   after every run.
   A command whose program cannot be resolved to a local file is approved by its
@@ -117,6 +135,9 @@ agents.
   typing into the session, or forced writes and key presses.
 - The approval file is protected by guard rules and the decision API, not by
   operating system permissions.
-- Directories added to a running session after launch are not examined.
+- A folder added to a running session by a person typing the command is not
+  examined.
+- Nested agent and command files are examined whether or not a runtime loads
+  them; that was not verified live.
 - To allow something once refused, change it, or remove it from the approval
   file's `declined` list.
