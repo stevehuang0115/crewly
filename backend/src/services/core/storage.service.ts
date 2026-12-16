@@ -14,6 +14,7 @@ import { getCrewlyHomePath } from './crewly-home.utils.js';
 import { atomicWriteFile, withOperationLock } from '../../utils/file-io.utils.js';
 import { atomicWriteJsonWithGuard } from '../../utils/integrity-guarded-write.utils.js';
 import { addGeminiTrustedFolders, getProjectTrustPaths } from '../../utils/gemini-trusted-folders.js';
+import { getAutorunGate } from '../autorun/autorun.wiring.js';
 import { deriveMemberSessionName, memberAgentId } from '../../utils/member-session-name.utils.js';
 import { normalizeTeamLeaderIds } from '../../utils/team.utils.js';
 import {
@@ -966,7 +967,11 @@ export class StorageService {
       // Pre-trust the project path (and its parent directory) for Gemini CLI
       // so that agent sessions launched in this project do not hit the
       // interactive trust prompt. This is fire-and-forget (non-fatal).
-      await addGeminiTrustedFolders(getProjectTrustPaths(resolvedProjectPath), this.logger);
+      // Not while the folder carries unapproved auto-run commands: trust is
+      // given at launch instead, after the owner's approval.
+      if (getAutorunGate().isClear(resolvedProjectPath)) {
+        await addGeminiTrustedFolders(getProjectTrustPaths(resolvedProjectPath), this.logger);
+      }
 
       return project.toJSON();
     } catch (error) {

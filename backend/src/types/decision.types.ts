@@ -11,7 +11,7 @@
  */
 
 /** Sensitive asks are never auto-applied at the deadline. */
-export type DecisionSensitiveKind = 'email' | 'publish' | 'deploy' | 'spend' | 'browser_action' | 'runtime_terms' | 'app_access';
+export type DecisionSensitiveKind = 'email' | 'publish' | 'deploy' | 'spend' | 'browser_action' | 'runtime_terms' | 'app_access' | 'autorun_command';
 
 /**
  * Decisions Crewly asks itself (not through ask-owner). The kind's handler
@@ -41,10 +41,13 @@ export type DecisionSensitiveKind = 'email' | 'publish' | 'deploy' | 'spend' | '
  *   specs/2026-11-10-shared-channel-send.md)
  * - `team_lead`: a team of two or more members has no lead — who should lead
  *   it, or not now (specs/2026-10-04-tl-delegation.md §6)
+ * - `autorun_command`: a project's config runs a command on its own that has
+ *   not been approved; agent starts in that project are held until the owner
+ *   allows it (specs/2026-12-16-autorun-precheck.md)
  * - `team_seat`: a team lead asks for a permanent member of a role — approve,
  *   or not now (specs/2026-11-26-temp-members-seat-requests.md)
  */
-export type DecisionKind = 'browser_action' | 'browser_script' | 'runtime_terms' | 'reply_question' | 'spend_cap' | 'owner_receipt_format' | 'retro_harness_gaps' | 'app_collaborator' | 'app_template' | 'model_tier_change' | 'gmail_send' | 'private_share' | 'shared_send' | 'team_lead' | 'team_seat';
+export type DecisionKind = 'browser_action' | 'browser_script' | 'runtime_terms' | 'reply_question' | 'spend_cap' | 'owner_receipt_format' | 'retro_harness_gaps' | 'app_collaborator' | 'app_template' | 'model_tier_change' | 'gmail_send' | 'private_share' | 'shared_send' | 'team_lead' | 'team_seat' | 'autorun_command';
 
 /** How a decision came to be: asked live, or carded by the open-items backfill. */
 export type DecisionSource = 'live' | 'backfill';

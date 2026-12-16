@@ -328,6 +328,7 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 		_agentName?: string,
 		resumeSessionId?: string,
 	): Promise<void> {
+		await this.assertAutorunApproved(sessionName, targetPath);
 		await this.prepareLaunch(targetPath);
 		const addDirs = this.getLaunchWorkspaceDirs().map((dir) => `${ANTIGRAVITY_CONSTANTS.ADD_DIR_FLAG}=${shellQuote(dir)}`);
 		const flags = [...(runtimeFlags ?? []), ...addDirs];

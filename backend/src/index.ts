@@ -2820,20 +2820,7 @@ void (async () => {
 					(agentSession) => getSlackAgentIdentityService()?.getInstalled(agentSession)?.botToken ?? null,
 				);
 				relogin.setNotifier(reloginDm);
-				const agentResumer = new ReloginAgentResumerService({
-					getBackend: () => getSessionBackendSync(),
-					getPersistence: () => getSessionStatePersistence(),
-					getAgentRegistration: () => this.apiController.agentRegistrationService,
-					restartOrchestrator: () => OrchestratorRestartService.getInstance().attemptRestart(),
-					stopExitMonitoring: (sessionName) => RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName),
-					clearActivity: (sessionName) => PtyActivityTrackerService.getInstance().clearSession(sessionName),
-					// The owner signed in / gave the consent: a start-up block and
-					// a stopped auto-restart must not keep the agent down.
-					ownerApproved: true,
-					beforeOwnerApprovedRestart: (sessionName) => {
-						if (sessionName === ORCHESTRATOR_SESSION_NAME) OrchestratorRestartService.getInstance().clearGiveUp();
-					},
-				});
+				const agentResumer = this.createOwnerApprovedResumer();
 				relogin.setResumer(agentResumer);
 				OAuthReloginMonitorService.getInstance().setHarnessExpiryHandler((report) => relogin.reportExpiry(report));
 				// Agent-free re-login: every configured agent (running or not)
@@ -7594,6 +7581,29 @@ void (async () => {
 	 * @param chatV2 - The chat-v2 service (turn events, system notes)
 	 */
 	/**
+	 * Restarts agents after the owner removed what kept them down (signed in,
+	 * gave a consent, allowed a project's auto-run commands).
+	 *
+	 * @returns A resumer that goes through start-up blocks and stopped auto-restarts
+	 */
+	private createOwnerApprovedResumer(): ReloginAgentResumerService {
+		return new ReloginAgentResumerService({
+			getBackend: () => getSessionBackendSync(),
+			getPersistence: () => getSessionStatePersistence(),
+			getAgentRegistration: () => this.apiController.agentRegistrationService,
+			restartOrchestrator: () => OrchestratorRestartService.getInstance().attemptRestart(),
+			stopExitMonitoring: (sessionName) => RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName),
+			clearActivity: (sessionName) => PtyActivityTrackerService.getInstance().clearSession(sessionName),
+			// The owner signed in / gave the consent: a start-up block and
+			// a stopped auto-restart must not keep the agent down.
+			ownerApproved: true,
+			beforeOwnerApprovedRestart: (sessionName) => {
+				if (sessionName === ORCHESTRATOR_SESSION_NAME) OrchestratorRestartService.getInstance().clearGiveUp();
+			},
+		});
+	}
+
+	/**
 	 * Start decision cards: the service, its Slack listeners and its deadline tick.
 	 */
 	/**
@@ -7832,6 +7842,12 @@ void (async () => {
 			// owner agrees to a runtime's first-run Terms from a Slack card.
 			const { startRuntimeTerms } = await import('./services/runtime-terms/runtime-terms.wiring.js');
 			startRuntimeTerms({ crewlyHome: this.config.crewlyHome, decisions, machineName: () => os.hostname().replace(/\.local$/, '') });
+			// Pre-start check (specs/2026-12-16-autorun-precheck.md): an agent is
+			// held while its project has auto-run commands the owner has not
+			// allowed; allowing them on the card starts the held agents.
+			const { startAutorunGate } = await import('./services/autorun/autorun.wiring.js');
+			const autorunResumer = this.createOwnerApprovedResumer();
+			startAutorunGate({ crewlyHome: this.config.crewlyHome, decisions, resume: async (sessions) => { await autorunResumer.resume(sessions); } });
 			// A team must have a lead (specs/2026-10-04-tl-delegation.md §6): a team
 			// of two or more with no lead gets one owner card asking who leads it.
 			await import('./services/team-lead-required/team-lead-required.wiring.js')

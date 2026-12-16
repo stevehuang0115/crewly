@@ -1,0 +1,100 @@
+# Pre-start check for auto-run commands in project config
+
+Status: implemented. Code: `backend/src/services/autorun/`.
+
+## Problem
+
+Agent runtimes read config from the project they are opened in, and some of it
+runs commands with no further question (session hooks, MCP servers, status
+lines, credential helpers). Crewly also accepted the runtimes' trust prompts on
+the owner's behalf. Opening a project that carried a planted command therefore
+ran it.
+
+## Behaviour
+
+1. Right before an agent starts or restarts, the project's config is examined.
+2. Nothing found, or everything found was already allowed and is unchanged:
+   the start proceeds as before.
+3. Something new or changed, or a file that cannot be checked: the start is
+   held and the owner gets a decision card with each command and its file.
+
+A held start is a startup block (`autorun_approval_required`): it is shown on
+the agent, automatic restarts skip it, and nothing loops. Trust acceptance
+(Claude trust prompts, Gemini folder trust, the Codex hook-trust flag) happens
+only on the far side of this check.
+
+## Where the check runs
+
+`RuntimeAgentService.executeRuntimeInitScript` calls it first, which covers
+every PTY runtime and every caller (first start, restart, resume, relogin,
+suspend/resume, health and context recovery, runtime fallback). The Gemini and
+Antigravity overrides call it themselves, and the Antigravity stream start in
+`agent-registration.service.ts` calls it before opening the stream. Adding a
+project pre-trusts it for Gemini only when the check is already clear.
+
+The in-process `crewly-agent` runtime does not read project config and is not
+gated.
+
+## What is examined
+
+In the project directory and every directory above it, up to the home directory
+(the user's own config in the home directory is not examined):
+
+| File | What counts |
+|---|---|
+| `.claude/settings.json`, `settings.local.json` | hooks, `statusLine`, `subagentStatusLine`, `fileSuggestion`, `apiKeyHelper` and other helper keys, `env` entries that change what executes, enabled plugins, extra marketplaces |
+| `.claude/agents/*.md`, `.claude/skills/*/SKILL.md` | hooks and MCP servers in frontmatter |
+| `.mcp.json` | server commands |
+| `.gemini/settings.json`, `.gemini/extensions/*` | hooks, MCP servers, tool discovery and call commands |
+| `.codex/hooks.json` | hooks |
+| `.codex/config.toml` | approved as a whole file when it mentions anything that can run |
+| `.agents/`, `_agents/`, `.agent/`, `_agent/` (Antigravity) | every `command` in hooks, MCP, sidecar and plugin files; the plugin list |
+| `opencode.json(c)`, `.opencode/` | every `command`, plugin names, plugin and tool scripts |
+
+`.cursor/rules`, `.cursorrules` and `.vscode/tasks.json` are only named on the
+card: Crewly does not start those editors. They never hold a start.
+
+The MCP server entry Crewly writes into project files is ignored only on an
+exact match of name, program, package and flags.
+
+The count and names of the examined files are logged at every check, including
+zero.
+
+## Approval
+
+- Stored in `<CREWLY_HOME>/runtime/autorun-approvals/approvals.json`, outside
+  the project, in a directory the agent guard rules protect. Only the owner
+  decision API settles the card.
+- Keyed by content: config file path relative to its directory, the command,
+  and the content hash of each local script the command names. The same content
+  in a worktree or a second agent reuses the answer and shares one card.
+- Card answers: **Allow these commands** (held agents restart), **Keep held**
+  (default; an explicit answer is remembered, an expired card is not), or
+  **Check again** when there are only unreadable files.
+
+## Upgrade behaviour
+
+There is no grandfathering: a planted command already on disk must not be
+accepted because it was there first. After the upgrade, the first start of each
+agent whose project has auto-run commands is held, with one card per distinct
+content. Agents on projects without any start as before. Owners should expect
+the cards right after restarting the server; allowing them restarts the held
+agents.
+
+## Limits
+
+- Only files the command executes (the program, or the script handed to an
+  interpreter) are hashed, not what those scripts load. Data arguments and
+  redirect targets are left out, so a hook that writes a log does not ask again
+  after every run.
+  A command whose program cannot be resolved to a local file is approved by its
+  text.
+- Instructions written in `CLAUDE.md`, rules or prompts are not commands and
+  are not checked.
+- The check runs at launch. A file changed while an agent is running is seen at
+  its next start.
+- The approval file is protected by guard rules and the decision API, not by
+  operating system permissions.
+- Directories added to a running session after launch are not examined.
+- To allow something once refused, change it, or remove it from the approval
+  file's `declined` list.

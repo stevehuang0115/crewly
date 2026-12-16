@@ -47,6 +47,7 @@ export class GeminiRuntimeService extends RuntimeAgentService {
 		agentName?: string,
 		resumeSessionId?: string,
 	): Promise<void> {
+		await this.assertAutorunApproved(sessionName, targetPath);
 		await this.prepareGeminiLaunch(targetPath);
 		return super.executeRuntimeInitScript(sessionName, targetPath, runtimeFlags, promptFilePath, agentName, resumeSessionId);
 	}

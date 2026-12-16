@@ -730,7 +730,7 @@ export const CONTROL_PLANE_GUARD_CONSTANTS = {
 	 * narrower rule is built (one entry per existing team, resolved at
 	 * guard-prep time since the hook needs literal paths, not globs).
 	 */
-	CREWLY_HOME_DIRS: ['triggers', 'runtime/control-plane', 'runtime/credential-guard'],
+	CREWLY_HOME_DIRS: ['triggers', 'runtime/control-plane', 'runtime/credential-guard', 'runtime/autorun-approvals'],
 	/**
 	 * Directory under CREWLY_HOME holding one subdirectory per team, each
 	 * expected to contain a `config.json` (see TEAM_CONFIG_FILE_NAME).
@@ -11798,4 +11798,74 @@ export const TOOL_TIMING_CONSTANTS = {
 	NOT_COVERED_RUNTIMES: ['codex', 'gemini-cli', 'in-process agents (crewly-agent)'],
 	/** Most traces one ranking reads */
 	MAX_TRACES_PER_RANKING: 400,
+} as const;
+
+/**
+ * The check for commands a project's config runs on its own, made before an
+ * agent starts. specs/2026-12-16-autorun-precheck.md
+ */
+export const AUTORUN_CONSTANTS = {
+	/** Approval file, relative to CREWLY_HOME (write-protected for agents) */
+	APPROVALS_FILE: 'runtime/autorun-approvals/approvals.json',
+	/** Format of the approval file */
+	APPROVALS_VERSION: 1,
+	/** Largest config or referenced script that is read; larger ones hold the start */
+	MAX_FILE_BYTES: 2 * 1024 * 1024,
+	/** How long a card stays open; then the start stays held */
+	DEADLINE_MS: 24 * 60 * 60 * 1000,
+	/** A file name that is a script wherever it appears in a command */
+	SCRIPT_EXTENSIONS: /\.(sh|bash|zsh|js|cjs|mjs|ts|py|rb|pl|ps1|cmd|bat)$/i,
+	/** Programs whose first plain argument is the script they run */
+	INTERPRETERS: /^(sh|bash|zsh|dash|ksh|fish|source|\.|node|bun|deno|tsx|ts-node|python[\d.]*|ruby|perl|php|pwsh|powershell)$/,
+	/** Words before a program that do not change which program runs */
+	COMMAND_WRAPPERS: ['exec', 'command', 'env', 'nohup', 'sudo', 'time', 'then', 'do', 'else', 'if', '!', '{'] as readonly string[],
+	/** Longest command shown on a card before it is cut */
+	CARD_COMMAND_MAX_CHARS: 2500,
+	/** Most commands listed on one card */
+	CARD_MAX_ITEMS: 15,
+	/** Card buttons; the second is the default */
+	OPTIONS: {
+		APPROVE: 'Allow these commands',
+		RECHECK: 'Check again',
+		DECLINE: 'Keep held',
+	},
+	/** Config files read in the project and each directory above it */
+	CONFIG_FILES: {
+		CLAUDE_SETTINGS: '.claude/settings.json',
+		CLAUDE_SETTINGS_LOCAL: '.claude/settings.local.json',
+		MCP: '.mcp.json',
+		GEMINI_SETTINGS: '.gemini/settings.json',
+		CODEX_HOOKS: '.codex/hooks.json',
+		CODEX_CONFIG: '.codex/config.toml',
+	},
+	/** Antigravity customization directories in a workspace */
+	ANTIGRAVITY_ROOTS: ['.agents', '_agents', '.agent', '_agent'],
+	/** Files in such a directory that can name commands */
+	ANTIGRAVITY_FILES: ['hooks.json', 'mcp_config.json', 'sidecars.json', 'plugins.json'],
+	/** Files of one plugin under `<root>/plugins/<name>/` that can name commands */
+	ANTIGRAVITY_PLUGIN_FILES: ['plugin.json', 'hooks.json', 'hooks/hooks.json', 'mcp_config.json', 'sidecars.json'],
+	/** OpenCode project config files */
+	OPENCODE_FILES: ['opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'],
+	/** Directories whose script files OpenCode loads on start */
+	OPENCODE_PLUGIN_DIRS: ['.opencode/plugin', '.opencode/plugins', '.opencode/tool', '.opencode/tools'],
+	/** Files other editors run on their own; shown on the card, never hold a start */
+	REPORT_ONLY_PATHS: ['.cursor/rules', '.cursorrules', '.vscode/tasks.json'],
+	/** Claude Code settings keys whose value is a command */
+	CLAUDE_COMMAND_KEYS: ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper'],
+	/** Claude Code settings keys holding `{ command }` */
+	CLAUDE_COMMAND_OBJECT_KEYS: ['statusLine', 'subagentStatusLine', 'fileSuggestion'],
+	/** `env` entries that change what later commands execute */
+	EXEC_ENV_PATTERN: /^(BASH_ENV|ENV|NODE_OPTIONS|NODE_PATH|PATH|SHELL|LD_PRELOAD|LD_LIBRARY_PATH|DYLD_\w+|PYTHONPATH|PYTHONSTARTUP|GIT_\w+)$/,
+	/** Words in a Codex config.toml that mean it can run something */
+	CODEX_EXEC_PATTERN: /\b(hooks|mcp_servers|notify|command|shell_environment_policy)\b/,
+	/** Programs under these are the machine's, not the project's: not hashed */
+	SYSTEM_PATH_PREFIXES: ['/bin/', '/sbin/', '/usr/', '/opt/', '/System/', '/Library/', '/dev/'],
+	/** The one MCP server Crewly itself writes into project files */
+	OWN_MCP: {
+		NAME: 'playwright',
+		COMMAND: 'npx',
+		PACKAGES: ['@playwright/mcp@latest', '@mcp-world/playwright-mcp-world@latest'],
+		FLAGS: ['--headless', '--stealth'],
+		DELAY_FLAGS: ['--human-delay-min', '--human-delay-max'],
+	},
 } as const;

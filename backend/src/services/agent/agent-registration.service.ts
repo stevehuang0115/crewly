@@ -170,6 +170,7 @@ import {
 	syncAntigravityCredentialHook,
 } from './credential-guard.service.js';
 import { isDriveWarm } from '../drive/drive-keep-warm.js';
+import { getAutorunGate } from '../autorun/autorun.wiring.js';
 
 /**
  * Whether a file exists (readable).
@@ -4562,6 +4563,7 @@ Loop until done, blocked, or explicitly reassigned:
 
 				const agyRuntime = this.createAntigravityStreamRuntime();
 				try {
+					await getAutorunGate().assertApproved(sessionName, cwdToUse);
 					await agyRuntime.initializeStream({
 						sessionName,
 						role,
