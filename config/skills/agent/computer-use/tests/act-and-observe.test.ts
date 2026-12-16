@@ -11,7 +11,7 @@
  */
 
 import { spawnSync } from 'child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -39,6 +39,14 @@ case "$cmd" in
   press) echo '{"success":true,"action":"press","ref":"@e2"}' ;;
   set-value) echo '{"success":true,"action":"fill-ref","ref":"@e2"}' ;;
   snapshot)
+    [ -n "\${FAKE_STOP_ON_SNAPSHOT:-}" ] && touch "$CREWLY_HOME/desktop.stop"
+    if [ -n "$app" ] && grep -q -- '^snapshot --max 1$' "$CREWLY_HOME/perceive.log"; then
+      if [ -n "\${FAKE_SECOND_READ_FAIL:-}" ]; then
+        echo '{"success":false,"reason":"no_window","message":"gone"}'; exit 1
+      fi
+      [ -n "\${FAKE_SECOND_READ_APP:-}" ] && app="$FAKE_SECOND_READ_APP"
+    fi
+    [ -z "$app" ] && [ -f "$CREWLY_HOME/cred" ] && app="1Password"
     if [ -n "\${FAKE_SNAP_FAIL:-}" ]; then
       echo '{"success":false,"reason":"no_window","message":"The app has no window."}'; exit 1
     fi
@@ -71,6 +79,13 @@ esac
 /** Writes a new frame each call when the fake canvas is animating. */
 const SCREENCAPTURE_STUB = `#!/usr/bin/env bash
 out="\${@: -1}"
+echo "$out" >> "$CREWLY_HOME/caps.log"
+# Something happens during a settle frame ("wait") or the returned capture ("shot").
+kind=wait
+case "$out" in *observe-shot*) kind=shot ;; esac
+[ "\${FAKE_CRED_AT:-}" = "$kind" ] && touch "$CREWLY_HOME/cred"
+[ "\${FAKE_STOP_AT:-}" = "$kind" ] && touch "$CREWLY_HOME/desktop.stop"
+[ "\${FAKE_PAUSE_AT:-}" = "$kind" ] && touch "$CREWLY_HOME/desktop.pause"
 if [ -n "\${FAKE_ANIMATING:-}" ]; then echo "$RANDOM$RANDOM" > "$out"; else echo frame > "$out"; fi
 `;
 
@@ -260,6 +275,73 @@ describe('images', () => {
     expect(json.observation).toMatchObject({ status: 'withheld', reason: 'app_not_allowed' });
     expect(json.observation.image).toBeUndefined();
     expect(json.observation.elements).toBeUndefined();
+  });
+});
+
+describe('what changes while the screen is being read', () => {
+  /** Screenshot files still on disk. */
+  function leftovers(): string[] {
+    const dir = join(sandbox, 'tmp', 'crewly-computer-use');
+    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.png')) : [];
+  }
+  function captures(): string[] {
+    const log = join(crewlyHome, 'caps.log');
+    return existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n') : [];
+  }
+  function observe(input: Record<string, unknown>, env: Record<string, string>) {
+    mkdirSync(join(sandbox, 'tmp'), { recursive: true });
+    const { code, json } = run(input, { TMPDIR: join(sandbox, 'tmp'), ...env });
+    expect(code).toBe(0);
+    expect(json.status ?? json.success).toBeTruthy();
+    return json.observation;
+  }
+  function expectNothingReturned(o: any, status: string, reason: string) {
+    expect(o).toMatchObject({ status, reason });
+    expect(o.elements).toBeUndefined();
+    expect(o.image).toBeUndefined();
+    expect(leftovers()).toEqual([]);
+  }
+  const canvas = { FAKE_ELEMENTS: '[]' };
+  const click = { action: 'click', x: 1, y: 1 };
+
+  it('reports a failed second read as unreadable', () => {
+    writeFileSync(join(crewlyHome, 'desktop-refs.json'), '{"app":"Notes"}');
+    const o = observe({ action: 'click-ref', ref: '@e2', image: true }, { FAKE_SECOND_READ_FAIL: '1' });
+    expectNothingReturned(o, 'unreadable', 'no_window');
+  });
+
+  it('checks the app the second read returns', () => {
+    writeFileSync(join(crewlyHome, 'desktop-refs.json'), '{"app":"Notes"}');
+    const o = observe({ action: 'click-ref', ref: '@e2', image: true }, { FAKE_SECOND_READ_APP: '1Password' });
+    expectNothingReturned(o, 'withheld', 'app_not_allowed');
+  });
+
+  it.each(['wait', 'shot'])('withholds when a credential app comes to the front (%s)', (when) => {
+    const o = observe(click, { ...canvas, FAKE_CRED_AT: when });
+    expectNothingReturned(o, 'withheld', 'app_not_allowed');
+  });
+
+  it.each(['wait', 'shot'])('withholds when the owner stops (%s)', (when) => {
+    const o = observe(click, { ...canvas, FAKE_STOP_AT: when });
+    expectNothingReturned(o, 'withheld', 'stopped_by_user');
+  });
+
+  it('stops waiting and withholds when the owner pauses', () => {
+    const o = observe({ ...click, settleMs: 5000 }, { ...canvas, FAKE_ANIMATING: '1', FAKE_PAUSE_AT: 'wait' });
+    expectNothingReturned(o, 'withheld', 'paused');
+    expect(captures()).toHaveLength(1);
+  });
+
+  it('withholds the element list when the owner stops while it is being read', () => {
+    const o = observe(click, { FAKE_STOP_ON_SNAPSHOT: '1' });
+    expectNothingReturned(o, 'withheld', 'stopped_by_user');
+  });
+
+  it('keeps the refs of the list it returns after checking the front app', () => {
+    writeFileSync(join(crewlyHome, 'desktop-refs.json'), '{"app":"Notes"}');
+    const o = observe({ action: 'click-ref', ref: '@e2' }, { FAKE_APP: 'Finder' });
+    expect(o).toMatchObject({ status: 'ok', app: 'Notes' });
+    expect(JSON.parse(readFileSync(join(crewlyHome, 'desktop-refs.json'), 'utf-8')).app).toBe('Notes');
   });
 });
 

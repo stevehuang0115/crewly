@@ -1126,10 +1126,47 @@ observe_snapshot() {
   cu_perceive snapshot --max "$max" ${flags[@]+"${flags[@]}"} 2>/dev/null
 }
 
-# Waits until two screen captures match or the deadline passes. Prints true/false.
+# Prints the withheld observation and fails when a stop, pause or lock is on.
+observe_flags() {
+  local gate
+  gate=$( (require_not_stopped; require_not_paused; require_unlocked) 2>/dev/null ) && return 0
+  observation_problem withheld "$(printf '%s' "$gate" | jq -r '.reason // "refused"' 2>/dev/null)" \
+    "Screen content is withheld: $(printf '%s' "$gate" | jq -r '.message // "desktop control is not allowed right now"' 2>/dev/null)"
+  return 1
+}
+
+# Checks the front app and then stop / pause / lock. Run right before a capture
+# and again before anything is returned: the waits in between give the owner
+# time to stop, and another app time to come to the front.
+observe_gate() {
+  local refs="${CREWLY_HOME_DIR}/desktop-refs.json" saved="${TMPDIR_CU}/observe-refs-$$.json" front
+
+  # Reading the front app rewrites the refs, so the caller's refs are kept aside.
+  rm -f "$saved"
+  if [ -f "$refs" ]; then cp "$refs" "$saved"; fi
+  front=$(observe_snapshot "" 1 | jq -r '.app // empty' 2>/dev/null || true)
+  if [ -f "$saved" ]; then mv -f "$saved" "$refs"; else rm -f "$refs"; fi
+
+  if [ -z "$front" ] || is_denied_app "$front"; then
+    withhold_credential_app "${front:-an unknown app}"
+    return 1
+  fi
+  observe_flags
+}
+
+snapshot_ok() { [ "$(printf '%s' "$1" | jq -r '.success == true' 2>/dev/null)" = "true" ]; }
+
+snapshot_unreadable() {
+  observation_problem unreadable "$(printf '%s' "$1" | jq -r '.reason // "read_failed"' 2>/dev/null || echo read_failed)" \
+    "Reading the screen failed: $(printf '%s' "$1" | jq -r '.message // "the element list could not be read"' 2>/dev/null || echo 'the element list could not be read')"
+}
+
+# Waits until two screen captures match, the deadline passes, or the owner stops
+# or pauses. Prints true/false.
 settle_pixels() {
   local deadline="$1" prev="" cur frame="${TMPDIR_CU}/observe-$$.png"
   while :; do
+    if [ -f "$DESKTOP_STOP" ] || [ -f "$DESKTOP_PAUSE" ]; then break; fi
     screencapture -x "$frame" 2>/dev/null || break
     cur=$(shasum "$frame" | awk '{print $1}')
     if [ -n "$prev" ] && [ "$cur" = "$prev" ]; then rm -f "$frame"; echo true; return 0; fi
@@ -1143,14 +1180,10 @@ settle_pixels() {
 
 # observe <app or empty for frontmost>: prints one JSON object, always.
 cu_observe() {
-  local target="$1" gate max settle_ms want_image start deadline snap="" key prev="" app settled=false
+  local target="$1" gate withheld max settle_ms want_image start deadline snap="" key prev="" app settled=false
 
   # A stop, pause or lock set since the action started still hides the screen.
-  if ! gate=$( (require_not_stopped; require_not_paused; require_unlocked) 2>/dev/null ); then
-    observation_problem withheld "$(printf '%s' "$gate" | jq -r '.reason // "refused"' 2>/dev/null)" \
-      "Screen content is withheld: $(printf '%s' "$gate" | jq -r '.message // "desktop control is not allowed right now"' 2>/dev/null)"
-    return 0
-  fi
+  if ! withheld=$(observe_flags); then printf '%s\n' "$withheld"; return 0; fi
 
   max=$(input_number observeMax "$OBSERVE_DEFAULT_MAX" "$OBSERVE_HARD_MAX")
   settle_ms=$(input_number settleMs "$OBSERVE_DEFAULT_SETTLE_MS" "$OBSERVE_HARD_SETTLE_MS")
@@ -1161,11 +1194,7 @@ cu_observe() {
   sleep "$OBSERVE_FIRST_WAIT_SEC"
   while :; do
     snap=$(observe_snapshot "$target" "$max") || true
-    if [ "$(printf '%s' "$snap" | jq -r '.success == true' 2>/dev/null)" != "true" ]; then
-      observation_problem unreadable "$(printf '%s' "$snap" | jq -r '.reason // "read_failed"' 2>/dev/null || echo read_failed)" \
-        "Reading the screen failed: $(printf '%s' "$snap" | jq -r '.message // "the element list could not be read"' 2>/dev/null || echo 'the element list could not be read')"
-      return 0
-    fi
+    if ! snapshot_ok "$snap"; then snapshot_unreadable "$snap"; return 0; fi
     app=$(printf '%s' "$snap" | jq -r '.app // empty')
     if is_denied_app "$app"; then withhold_credential_app "$app"; return 0; fi
     key=$(printf '%s' "$snap" | jq -cS '[.app, (.elements | map(del(.path)))]')
@@ -1176,7 +1205,7 @@ cu_observe() {
   done
 
   # A list of bare windows tells the agent nothing: a canvas, a game.
-  local useful image="" image_error="" shot
+  local useful image="" image_error="" shot shot_file="${TMPDIR_CU}/observe-shot-$$.png"
   useful=$(printf '%s' "$snap" | jq '[.elements[] | select(.role != "AXWindow")] | length')
   [ "$useful" -eq 0 ] && want_image=true
 
@@ -1187,18 +1216,27 @@ cu_observe() {
       # A screenshot shows the whole display, so the front app matters even
       # when the list came from another one.
       if [ -n "$target" ]; then
-        local front
-        front=$(observe_snapshot "" 1 | jq -r '.app // empty' 2>/dev/null || true)
-        if [ -z "$front" ] || is_denied_app "$front"; then withhold_credential_app "${front:-an unknown app}"; return 0; fi
+        if ! withheld=$(observe_gate); then printf '%s\n' "$withheld"; return 0; fi
         snap=$(observe_snapshot "$target" "$max") || true
+        if ! snapshot_ok "$snap"; then snapshot_unreadable "$snap"; return 0; fi
+        app=$(printf '%s' "$snap" | jq -r '.app // empty')
+        if is_denied_app "$app"; then withhold_credential_app "$app"; return 0; fi
       fi
       # The element list cannot show that a canvas is still moving; pixels can.
       if [ "$useful" -eq 0 ]; then settled=$(settle_pixels "$deadline"); fi
-      # Only maxWidth is passed on, so the image matches the caller's scale.
-      shot=$( (INPUT=$(printf '%s' "$INPUT" | jq -c '{maxWidth} | with_entries(select(.value != null))'); do_screenshot) 2>/dev/null ) || true
+      if ! withheld=$(observe_gate); then printf '%s\n' "$withheld"; return 0; fi
+      # Only maxWidth is passed on, so the image matches the caller's scale. The
+      # path is ours, so the file can be removed if the image is withheld.
+      shot=$( (INPUT=$(printf '%s' "$INPUT" | jq -c --arg o "$shot_file" '({maxWidth} | with_entries(select(.value != null))) + {output:$o}'); do_screenshot) 2>/dev/null ) || true
       image=$(printf '%s' "$shot" | jq -c 'select(.path) | {path, width, height, note}' 2>/dev/null || true)
       [ -n "$image" ] || image_error="The screenshot failed."
     fi
+  fi
+
+  if ! withheld=$(observe_gate); then
+    rm -f "$shot_file"
+    printf '%s\n' "$withheld"
+    return 0
   fi
 
   printf '%s' "$snap" | jq -c \
