@@ -28,6 +28,8 @@ export interface FileRequestInboxItem {
   requestId: string;
   agentSession: string;
   purpose: string;
+  /** True when the owner sent the file on their own from the portal (nobody asked for it) */
+  ownerStarted?: boolean;
   handoffId: string;
   fileName: string;
   sizeBytes: number;
@@ -74,6 +76,17 @@ export function buildFileUploadedMessage(items: FileRequestInboxItem[], receiveC
   const first = items[0];
   const safeName = (n: string): string => JSON.stringify(n.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 120));
   const lines = items.map((i) => `- ${safeName(i.fileName)} (${formatSize(i.sizeBytes)}): ${receiveCommand(i.handoffId)}`);
+  const count = items.length === 1 ? 'a file' : `${items.length} files`;
+  if (first.ownerStarted) {
+    // Cloud writes the purpose of such a request itself; what the owner wrote follows this marker.
+    const note = first.purpose.split('Their message: ')[1]?.trim() ?? '';
+    return [
+      `[File from the owner] The owner sent you ${count} from the portal. You did not ask for ${items.length === 1 ? 'it' : 'them'}: ${items.length === 1 ? 'it goes' : 'they go'} with a message the owner wrote to you` +
+        (note ? ` (their words: ${JSON.stringify(note.slice(0, 300))}).` : '.'),
+      'Receive each one with the receive-file skill, read it, and act on the owner\'s message with it.',
+      ...lines,
+    ].join('\n');
+  }
   return [
     `[File from the owner] The owner uploaded ${items.length === 1 ? 'the file' : `${items.length} files`} you asked for with request-file` +
       ` (your request: ${JSON.stringify(first.purpose.slice(0, 200))}).`,

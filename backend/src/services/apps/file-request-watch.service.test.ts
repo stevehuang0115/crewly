@@ -36,6 +36,17 @@ describe('formatSize', () => {
 });
 
 describe('buildFileUploadedMessage', () => {
+  it('says nobody asked when the owner sent the file on their own, and quotes what they wrote', () => {
+    const sent = item({ ownerStarted: true, purpose: 'You did not ask for this: the owner attached it to a message in the portal. Their message: Use this chart.' });
+    const text = buildFileUploadedMessage([sent], (id) => `receive ${id}`);
+    expect(text).toContain('The owner sent you a file from the portal. You did not ask for it');
+    expect(text).toContain('(their words: "Use this chart.")');
+    expect(text).not.toContain('you asked for with request-file');
+    expect(text).toContain(`receive ${sent.handoffId}`);
+    const bare = buildFileUploadedMessage([item({ ownerStarted: true, purpose: 'You did not ask for this: the owner attached it to a message in the portal.' }), item({ ownerStarted: true, handoffId: 'hf_2' })], (id) => `receive ${id}`);
+    expect(bare).toContain('The owner sent you 2 files from the portal. You did not ask for them: they go with a message the owner wrote to you.');
+  });
+
   it('names the file, its size, the request and the receive command; quotes the owner-provided name', () => {
     const text = buildFileUploadedMessage([item({ fileName: 'a\nb"c.mov' })], (id) => `receive ${id}`);
     expect(text).toContain('raw footage for the launch video');
