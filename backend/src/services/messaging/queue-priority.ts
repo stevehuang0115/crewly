@@ -52,6 +52,8 @@ export interface QueueMessageMeta {
 	 * agent has answered in its thread.
 	 */
 	reminder?: boolean;
+	/** Held until the owner allows the project's auto-run config; retried again after a restart */
+	autorunHeld?: boolean;
 	/**
 	 * An URGENT message (a hold or a plan change) from the agent's lead or
 	 * delegator, or the orchestrator (CREW-844). A busy agent is handed it at its

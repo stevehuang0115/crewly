@@ -271,7 +271,8 @@ export class DriveMeetingService {
     if (!this.deps.answerDecision) return false;
     const decisions = await read(() => this.deps.decisions(), [] as MeetingDecisionSource[]);
     const card = decisions.find((d) => {
-      if (d.status !== 'open' || (d.asker !== agentSession && d.requestedBy !== agentSession)) return false;
+      // An auto-run approval is never taken from an agent's report of what was said.
+      if (d.kind === 'autorun_command' || d.status !== 'open' || (d.asker !== agentSession && d.requestedBy !== agentSession)) return false;
       const ch = d.card?.slackChannelId ?? d.place?.slackChannelId;
       const ts = d.card ? (d.card.threadTs ?? d.card.messageTs) : d.place?.threadTs;
       return !!ch && !!ts && `slack:${ch}:${ts}` === ref;

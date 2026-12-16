@@ -12,7 +12,7 @@ import { ApiResponse } from '../../types/index.js';
 import { getSessionBackendSync, getSessionBackend, createSessionCommandHelper } from '../../services/session/index.js';
 import { TuiInputGuardError, TuiPasteHoldError } from '../../services/session/tui-input-guard.js';
 import { LoggerService, ComponentLogger } from '../../services/core/logger.service.js';
-import { TERMINAL_CONTROLLER_CONSTANTS, ORCHESTRATOR_SESSION_NAME, CREWLY_CONSTANTS, EVENT_DELIVERY_CONSTANTS, AGENT_MESSAGE_DELIVERY_CONSTANTS, AGENT_FYI_CONSTANTS, RuntimeType, RUNTIME_TYPES, SPEND_CAP_CONSTANTS, TEAM_PAUSE_CONSTANTS } from '../../constants.js';
+import { TERMINAL_CONTROLLER_CONSTANTS, ORCHESTRATOR_SESSION_NAME, CREWLY_CONSTANTS, EVENT_DELIVERY_CONSTANTS, AGENT_MESSAGE_DELIVERY_CONSTANTS, AGENT_FYI_CONSTANTS, RuntimeType, RUNTIME_TYPES, SPEND_CAP_CONSTANTS, AUTORUN_CONSTANTS, TEAM_PAUSE_CONSTANTS } from '../../constants.js';
 import {
 	validateTerminalInput,
 	sanitizeTerminalInput,
@@ -287,6 +287,8 @@ interface WorkItemHandOver {
 	 * queued for it (HTTP 202: agent busy, capped, restart drain).
 	 */
 	delivered: (reached: boolean) => void;
+	/** The task waits for the owner before it may be written; do not write it */
+	held?: boolean;
 	/** Call after a failed write: the dispatcher may then deliver it */
 	failed: () => void;
 	/**
@@ -350,6 +352,12 @@ export async function prepareWorkItemHandOver(
 		const tookKey = dispatcher.claimDirectDelivery(id, sessionName);
 
 		const result = await FreshTaskConversationService.getInstance().prepareForTask(sessionName, wi);
+		if (result.held) {
+			// The clear waits for the owner: the dispatcher delivers this text later.
+			if (tookKey) dispatcher.releaseDirectDelivery(id, sessionName);
+			dispatcher.holdForClear({ ...wi, target: sessionName }, withWorkItemTraceMarker(message, wi));
+			return { ...noop, held: true };
+		}
 		if (result.cleared && result.handoverPath) pendingFreshNotes.set(key, freshConversationNote(result.handoverPath));
 
 		const note = pendingFreshNotes.get(key);
@@ -377,6 +385,19 @@ export async function prepareWorkItemHandOver(
 		});
 		return noop;
 	}
+}
+
+/**
+ * Answer to a hand-over that waits for the owner's auto-run approval.
+ *
+ * @returns The 202 body, carrying the queued marker
+ */
+function autorunHeldResponse(): ApiResponse & { queued: boolean; message: string } {
+	return {
+		success: true,
+		queued: true,
+		message: `${AUTORUN_CONSTANTS.QUEUED_MARKER} Held until the owner allows the auto-run config; delivered after the conversation is cleared.`,
+	};
 }
 
 /**
@@ -704,6 +725,10 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 		// A write that hands over a WorkItem (`workItemId` in the body) gets the
 		// fresh-conversation prepare and the dispatcher dedup; others do not.
 		handOver = await prepareWorkItemHandOver(sessionName, req.body?.workItemId, rawDataStr);
+		if (handOver.held) {
+			res.status(HTTP_STATUS_QUEUED).json(autorunHeldResponse());
+			return;
+		}
 		const dataStr = handOver.message;
 		endDelivery = await coordinateWithFreshConversation(sessionName);
 
@@ -1556,6 +1581,10 @@ export async function deliverMessage(this: ApiContext, req: Request, res: Respon
 		// key so the `workitem:queued` push does not deliver it again. Without
 		// a `workItemId` nothing is cleared.
 		handOver = await prepareWorkItemHandOver(sessionName, workItemId, message);
+		if (handOver.held) {
+			res.status(HTTP_STATUS_QUEUED).json(autorunHeldResponse());
+			return;
+		}
 		message = handOver.message;
 		endDelivery = await coordinateWithFreshConversation(sessionName);
 

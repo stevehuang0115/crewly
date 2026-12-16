@@ -14,6 +14,7 @@ import { setSpendCapGate, type SpendStop } from '../spend/spend-cap.gate.js';
 import { TaskPoolService } from '../task-pool/task-pool.service.js';
 import { createWorkItem } from '../../types/v2/index.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
+import { AUTORUN_CONSTANTS } from '../../constants.js';
 import { EventBusService } from '../event-bus/event-bus.service.js';
 import { FreshTaskConversationService } from '../agent/fresh-task-conversation.service.js';
 import { prepareWorkItemHandOver } from '../../controllers/monitoring/terminal.controller.js';
@@ -867,6 +868,50 @@ describe('WorkItemDispatchSubscriber', () => {
       await svc.dispatchTo(makeWorkItem({ id: 'wi-noeta' }));
       const body = mockedAxios.post.mock.calls[0][1] as { data: string };
       expect(body.data).not.toContain('task times');
+    });
+  });
+
+  describe('a clear held for auto-run approval', () => {
+    afterEach(() => {
+      WorkItemDispatchSubscriber.getInstance().stop();
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    it('does not deliver, retries on a timer, and delivers once after approval', async () => {
+      jest.useFakeTimers();
+      const wi = makeWorkItem({ id: 'wi-held', target: 'ce-wren' });
+      jest.spyOn(TaskPoolService, 'getInstance').mockReturnValue({ findWorkItem: jest.fn(async () => wi) } as unknown as TaskPoolService);
+      let held = true;
+      const svc = WorkItemDispatchSubscriber.getInstance();
+      svc.setTaskConversationPreparer({ prepareForTask: jest.fn(async () => (held ? { cleared: false, held: true } : { cleared: false })) });
+
+      expect((await svc.dispatchOutcome(wi)).status).toBe('held');
+      await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+
+      held = false;
+      await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS * 3);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('delivers the hand-over text of a held direct delivery, and drops a hold that is no longer queued', async () => {
+      jest.useFakeTimers();
+      const wi = makeWorkItem({ id: 'wi-hand', target: 'ce-wren' });
+      const gone = makeWorkItem({ id: 'wi-gone', target: 'ce-wren' });
+      jest.spyOn(TaskPoolService, 'getInstance').mockReturnValue({
+        findWorkItem: jest.fn(async (id: string) => (id === 'wi-hand' ? wi : { ...gone, status: 'cancelled' })),
+      } as unknown as TaskPoolService);
+      const svc = WorkItemDispatchSubscriber.getInstance();
+      svc.setTaskConversationPreparer({ prepareForTask: jest.fn(async () => ({ cleared: false })) });
+      svc.holdForClear(wi, 'WorkItem wi-hand: the wording of the hand-over');
+      svc.holdForClear(gone);
+
+      await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(mockedAxios.post.mock.calls[0][1])).toContain('the wording of the hand-over');
     });
   });
 

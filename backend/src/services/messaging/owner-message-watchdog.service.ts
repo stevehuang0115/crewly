@@ -84,7 +84,7 @@ export interface OwnerMessageEntry {
    * (FAILED_RETRY_BACKOFF_MS; never for credit / quota) and when a turn
    * succeeds ({@link OwnerMessageWatchdogService.resumeAfterRecovery}).
    */
-  stage: 'waiting' | 'nudged' | 'login_wait' | 'failed_wait';
+  stage: 'waiting' | 'nudged' | 'login_wait' | 'failed_wait' | 'approval_wait';
   /** Why the agent's turns fail, while `failed_wait` */
   failedDetail?: string;
   /** Timed re-deliveries made while `failed_wait` */
@@ -93,6 +93,8 @@ export interface OwnerMessageEntry {
   failedNeedsCredit?: boolean;
   /** When the owner was told the agent's turns fail (once per message) */
   failedNotedAt?: number;
+  /** When the owner was told the agent waits for an auto-run approval (once per message) */
+  approvalNotedAt?: number;
   /** Runtime word of the login it waits on ("claude"), while `login_wait` */
   loginRuntime?: string;
   nudgedAt?: number;
@@ -152,6 +154,8 @@ export interface OwnerMessageWatchdogDeps {
    * not write. A note never claims a reminder was sent while it is held.
    */
   inputHeld?: (agentSession: string) => 'unreadable' | 'foreign' | null;
+  /** Whether the agent is held until the owner answers an auto-run card */
+  autorunWaiting?: (agentSession: string) => boolean;
   /** Display name for notes ("Ella"); defaults to the session name. */
   displayNameOf?: (agentSession: string) => string;
   /** Persisted state; omitted in tests that do not exercise restarts. */
@@ -551,6 +555,25 @@ export class OwnerMessageWatchdogService {
       }
       return;
     }
+    const autorunWaiting = this.deps.autorunWaiting?.(entry.responsible) ?? false;
+    if (autorunWaiting) {
+      // The message is kept on the agent's queue; nudging would not help.
+      if (age > C.LOGIN_WAIT_DROP_MS) {
+        this.finish(entry, 'auto-run approval never given');
+        return;
+      }
+      entry.stage = 'approval_wait';
+      if (entry.approvalNotedAt === undefined) await this.postApprovalNote(entry);
+      return;
+    }
+    if (entry.stage === 'approval_wait') {
+      // Answered: the queued message is delivered now; the normal timeline restarts.
+      entry.stage = 'nudged';
+      entry.nudgedAt = now;
+      entry.nudgeQueued = true;
+      this.persist();
+      return;
+    }
     if (age > C.STALE_DROP_MS) {
       this.logger.warn('Owner message unanswered for hours (restored after downtime) — dropped without a note', {
         key: entry.key,
@@ -761,6 +784,24 @@ export class OwnerMessageWatchdogService {
   }
 
   /**
+   * Tell the owner, once, that the agent waits for their auto-run approval.
+   * The message stays tracked.
+   *
+   * @param entry - The message
+   */
+  private async postApprovalNote(entry: OwnerMessageEntry): Promise<void> {
+    const name = this.deps.displayNameOf?.(entry.responsible) || entry.responsible;
+    let posted = false;
+    try {
+      posted = await this.deps.postNote(entry, C.NOTE_AUTORUN_WAIT_TEXT.replaceAll('{name}', name));
+    } catch (err) {
+      this.logger.warn('Owner message note could not be posted', { key: entry.key, error: err instanceof Error ? err.message : String(err) });
+    }
+    if (posted) entry.approvalNotedAt = this.now();
+    this.persist();
+  }
+
+  /**
    * Post the "signed out" note for a message without finishing it.
    *
    * @param entry - The message
@@ -790,7 +831,7 @@ export class OwnerMessageWatchdogService {
     for (const entry of [...this.entries.values()]) {
       if (!this.entries.has(entry.key)) continue;
       const parked = entry.stage === 'login_wait' && match.runtimeCmd !== undefined && entry.loginRuntime === match.runtimeCmd;
-      const restarted = sessions.has(entry.responsible) && entry.stage !== 'nudged';
+      const restarted = sessions.has(entry.responsible) && entry.stage !== 'nudged' && entry.stage !== 'approval_wait';
       if (!parked && !restarted) continue;
       try {
         await this.runNudge(entry, this.now() - entry.receivedAt, true);
@@ -819,7 +860,7 @@ export class OwnerMessageWatchdogService {
     let n = 0;
     for (const entry of [...this.entries.values()]) {
       if (entry.responsible !== agentSession) continue;
-      if (entry.stage === 'login_wait') continue;
+      if (entry.stage === 'login_wait' || entry.stage === 'approval_wait') continue;
       if (!this.entries.has(entry.key)) continue;
       entry.stage = 'failed_wait';
       entry.failedDetail = detail;

@@ -66,6 +66,7 @@ import {
 	TUI_INPUT_GUARD,
 	INPUT_BLOCKED_RETRY_CONSTANTS,
 	USAGE_LIMIT_STATE_CONSTANTS,
+	AUTORUN_CONSTANTS,
 } from '../../constants.js';
 import { clearMemoryStop } from './memory-stop-hold.js';
 import { TuiInputGuardError, TuiPasteHoldError, screenShowsTurnInProgress, type TuiInputReading } from '../session/tui-input-guard.js';
@@ -89,6 +90,7 @@ import { clearPlannedStop, markPlannedStop } from './planned-relaunch.registry.j
 import { ContextWindowMonitorService } from './context-window-monitor.service.js';
 import { OAuthReloginMonitorService } from './oauth-relogin-monitor.service.js';
 import { SubAgentMessageQueue } from '../messaging/sub-agent-message-queue.service.js';
+import { currentQueueMeta } from '../messaging/queue-priority.js';
 import { formatFyiBlock, withFyiBlock } from '../messaging/fyi-message.js';
 import { InFlightTurnTracker } from '../restart/in-flight-turn-tracker.service.js';
 import { getInProcessTurnFailureService } from './in-process-turn-failure.service.js';
@@ -170,6 +172,7 @@ import {
 	syncAntigravityCredentialHook,
 } from './credential-guard.service.js';
 import { isDriveWarm } from '../drive/drive-keep-warm.js';
+import { getAutorunGate } from '../autorun/autorun.wiring.js';
 
 /**
  * Whether a file exists (readable).
@@ -325,6 +328,8 @@ export class AgentRegistrationService {
 	private busyHoldTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	/** Timers that write out messages held for a usage-limited agent */
 	private usageLimitFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	/** Sessions with a retry pending for messages held by the auto-run check */
+	private autorunHoldTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	/** Timers that deliver held colleague FYIs nothing else carried within the max hold */
 	private fyiReleaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	// Consecutive guard refusals per session, for escalation.
@@ -4562,6 +4567,7 @@ Loop until done, blocked, or explicitly reassigned:
 
 				const agyRuntime = this.createAntigravityStreamRuntime();
 				try {
+					await getAutorunGate().assertApproved(sessionName, cwdToUse);
 					await agyRuntime.initializeStream({
 						sessionName,
 						role,
@@ -5128,6 +5134,19 @@ Loop until done, blocked, or explicitly reassigned:
 					success: true,
 					queued: true,
 					message: `${USAGE_LIMIT_STATE_CONSTANTS.QUEUED_MARKER} ${usageLimitReason(sessionName, usageLimit)}; message queued`,
+				};
+			}
+
+			// Antigravity re-reads project hooks on its next prompt and has no
+			// hook that can refuse the change, so no new turn is started while the
+			// project has auto-run commands the owner has not allowed
+			// (specs/2026-12-16-autorun-precheck.md).
+			const heldRuntime = runtimeType ?? (await this.resolveSessionRuntimeType(sessionName));
+			if (heldRuntime === RUNTIME_TYPES.ANTIGRAVITY_CLI && (await this.holdForAutorun(sessionName, message))) {
+				return {
+					success: true,
+					queued: true,
+					message: `${AUTORUN_CONSTANTS.QUEUED_MARKER} project has auto-run commands waiting for approval; message queued`,
 				};
 			}
 
@@ -5902,6 +5921,84 @@ Loop until done, blocked, or explicitly reassigned:
 		// queue keeps it, and the queued-wake sweep brings the agent back.
 		if (!result.success) queue.enqueue(sessionName, text);
 		return true;
+	}
+
+	/**
+	 * Hold a message for a running agent whose project gained auto-run commands
+	 * the owner has not allowed. The first hold posts the approval card (and
+	 * allowing it restarts the agent); the message stays in the persistent queue
+	 * and is tried again on a timer.
+	 *
+	 * @param sessionName - The agent session
+	 * @param message - The message that would start a turn
+	 * @returns True when the message was queued instead of delivered
+	 */
+	private async holdForAutorun(sessionName: string, message: string): Promise<boolean> {
+		const cwd = this.lastKnownCwd(sessionName);
+		if (!cwd) {
+			this.logger.warn('No working directory known for this session — auto-run check skipped', { sessionName });
+			return false;
+		}
+		const queue = SubAgentMessageQueue.getInstance();
+		const hold = (): void =>
+			queue.enqueue(sessionName, message, { queueMeta: { ...currentQueueMeta(sessionName, message), autorunHeld: true } });
+		try {
+			await getAutorunGate().assertApproved(sessionName, cwd);
+			// Allowed by now, but earlier messages are still waiting: queue
+			// behind them so they arrive in order.
+			if (!queue.sessionsHeldForAutorun().includes(sessionName)) return false;
+			hold();
+			this.scheduleAutorunRecheck(sessionName);
+			return true;
+		} catch (error) {
+			hold();
+			this.scheduleAutorunRecheck(sessionName);
+			this.logger.warn('Message held: the project has auto-run commands not allowed by the owner', {
+				sessionName,
+				cwd,
+				reason: error instanceof Error ? error.message : String(error),
+			});
+			return true;
+		}
+	}
+
+	/**
+	 * After a backend restart: try the messages the auto-run check had held
+	 * before it again. They are still on the persistent queue.
+	 */
+	rearmAutorunHolds(): void {
+		for (const sessionName of SubAgentMessageQueue.getInstance().sessionsHeldForAutorun()) {
+			this.scheduleAutorunRecheck(sessionName);
+		}
+	}
+
+	/**
+	 * Try the messages held by {@link holdForAutorun} again later.
+	 *
+	 * @param sessionName - The agent session
+	 */
+	private scheduleAutorunRecheck(sessionName: string): void {
+		if (this.autorunHoldTimers.has(sessionName)) return;
+		const timer = setTimeout(() => {
+			this.autorunHoldTimers.delete(sessionName);
+			const queue = SubAgentMessageQueue.getInstance();
+			if (!queue.hasPending(sessionName)) return;
+			void this.getSessionHelper()
+				.then(async (helper) => {
+					// Not running (yet): a flush would only use up delivery attempts.
+					if (!helper.sessionExists(sessionName)) {
+						this.scheduleAutorunRecheck(sessionName);
+						return;
+					}
+					await queue.flush(sessionName, (data) => this.sendMessageToAgent(sessionName, data), SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY);
+				})
+				.catch((err) => this.logger.warn('Writing out messages held for the auto-run check failed', {
+					sessionName,
+					error: err instanceof Error ? err.message : String(err),
+				}));
+		}, AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+		timer.unref?.();
+		this.autorunHoldTimers.set(sessionName, timer);
 	}
 
 	/**

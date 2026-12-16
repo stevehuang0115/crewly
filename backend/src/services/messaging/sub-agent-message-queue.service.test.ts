@@ -969,4 +969,16 @@ describe('held colleague FYIs', () => {
 		expect(sent).toEqual(['pending message']);
 		expect(queue.oldestHeldFyiAt('agent-a')).toBe(100);
 	});
+
+	it('keeps the auto-run hold on disk, and marks an identical message already queued', () => {
+		queue.enqueue('agent-a', 'work');
+		expect(queue.sessionsHeldForAutorun()).toEqual([]);
+		queue.enqueue('agent-a', 'work', { queueMeta: { autorunHeld: true } });
+		expect(queue.peek('agent-a')).toHaveLength(1);
+
+		SubAgentMessageQueue.resetInstance();
+		const restarted = SubAgentMessageQueue.getInstance(storePath);
+		expect(restarted.sessionsHeldForAutorun()).toEqual(['agent-a']);
+		expect(restarted.peek('agent-a').map((m) => m.data)).toEqual(['work']);
+	});
 });

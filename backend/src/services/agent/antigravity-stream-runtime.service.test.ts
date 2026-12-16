@@ -18,6 +18,7 @@ import { InProcessLogBuffer } from './crewly-agent/in-process-log-buffer.js';
 import { TokenUsageService } from '../monitoring/token-usage.service.js';
 import { reportRuntimeOutput, reportRuntimeWorking } from '../runtime-fallback/effective-runtime.js';
 import { RUNTIME_TYPES } from '../../constants.js';
+import * as autorunWiring from '../autorun/autorun.wiring.js';
 
 jest.mock('../runtime-fallback/effective-runtime.js', () => ({
   reportRuntimeOutput: jest.fn(),
@@ -590,6 +591,32 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     expect(svc.isReady()).toBe(true);
     expect(svc.childPid).toBe(3002);
     svc.shutdown();
+  });
+
+  it('does not restart agy when the project has auto-run commands that are not approved', async () => {
+    const first = createFakeChild(3101);
+    const spawnMock = jest.fn().mockReturnValue(first.proc);
+    const check = jest.fn().mockRejectedValue(new Error('Waiting for your approval'));
+    const wiring = jest
+      .spyOn(autorunWiring, 'getAutorunGate')
+      .mockReturnValue({ assertApproved: check } as unknown as ReturnType<typeof autorunWiring.getAutorunGate>);
+
+    const svc = makeService(spawnMock);
+    const initPromise = svc.initializeStream({ sessionName: 'agy-ella', role: 'marketing', projectPath: '/project/app' });
+    await new Promise((r) => setImmediate(r));
+    first.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-1' }) + '\n');
+    await initPromise;
+
+    const pendingTurn = svc.handleMessage('Draft post');
+    first.emitExit(137, 'SIGKILL');
+    await expect(pendingTurn).rejects.toThrow(/exited/);
+    await new Promise((r) => setImmediate(r));
+
+    expect(check).toHaveBeenCalledWith('agy-ella', '/project/app');
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    expect(svc.isReady()).toBe(false);
+    svc.shutdown();
+    wiring.mockRestore();
   });
 
   it('uses per-step usage on resumed conversations instead of historical cumulative result.usage', async () => {

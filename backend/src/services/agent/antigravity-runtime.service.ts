@@ -24,6 +24,7 @@ import { getHarnessCredentialsStore } from '../harness/harness-credentials.store
 import { isUsableEnvValue } from '../harness/harness-status.service.js';
 import { getSettingsService } from '../settings/settings.service.js';
 import { reportRuntimeTermsScreen } from '../runtime-terms/runtime-terms-consent.service.js';
+import { clearedDirs } from '../autorun/autorun.wiring.js';
 
 /** Trailing screen lines inspected when deciding whether agy is running. */
 const ANTIGRAVITY_DETECTION_CAPTURE_LINES = 120;
@@ -328,6 +329,7 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 		_agentName?: string,
 		resumeSessionId?: string,
 	): Promise<void> {
+		await this.assertAutorunApproved(sessionName, targetPath);
 		await this.prepareLaunch(targetPath);
 		const addDirs = this.getLaunchWorkspaceDirs().map((dir) => `${ANTIGRAVITY_CONSTANTS.ADD_DIR_FLAG}=${shellQuote(dir)}`);
 		const flags = [...(runtimeFlags ?? []), ...addDirs];
@@ -539,10 +541,12 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 	async postInitialize(sessionName: string, targetProjectPath?: string, additionalAllowlistPaths?: string[]): Promise<void> {
 		const workspace = path.resolve(targetProjectPath || this.projectRoot);
 		const already = new Set([workspace, ...this.getLaunchWorkspaceDirs().map((dir) => path.resolve(dir))]);
-		const extra = (additionalAllowlistPaths ?? [])
-			.filter((p) => typeof p === 'string' && p.length > 0 && !/[\r\n]/.test(p))
-			.map((p) => path.resolve(p))
-			.filter((p, index, all) => !already.has(p) && all.indexOf(p) === index);
+		const extra = clearedDirs(
+			(additionalAllowlistPaths ?? [])
+				.filter((p) => typeof p === 'string' && p.length > 0 && !/[\r\n]/.test(p))
+				.map((p) => path.resolve(p))
+				.filter((p, index, all) => !already.has(p) && all.indexOf(p) === index),
+		);
 		if (extra.length === 0) return;
 
 		this.logger.info('Adding folders to the Antigravity workspace', { sessionName, count: extra.length });
@@ -563,7 +567,7 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 	 * @returns True when the command was sent, false when agy was busy or the path is unusable
 	 */
 	async addWorkspaceDir(sessionName: string, dir: string): Promise<boolean> {
-		if (!dir || /[\r\n]/.test(dir)) return false;
+		if (!dir || /[\r\n]/.test(dir) || !clearedDirs([path.resolve(dir)]).length) return false;
 		try {
 			if (!this.isReadyForInput(this.sessionHelper.capturePane(sessionName))) return false;
 			await this.sessionHelper.sendMessage(sessionName, `${ANTIGRAVITY_CONSTANTS.ADD_DIR_COMMAND} ${path.resolve(dir)}`);

@@ -85,6 +85,7 @@ export interface MeetingTimelineRow {
 /** An owner decision card (the fields used). */
 export interface MeetingDecisionSource {
   id: string;
+  kind?: string;
   question: string;
   status: string;
   asker: string;

@@ -53,7 +53,7 @@ import { TaskPoolService } from '../task-pool/task-pool.service.js';
 import type { TeamBudgetGateService } from '../budget/team-budget-gate.service.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
-import { DIRECT_DELIVERY_CONSTANTS, ORCHESTRATOR_SESSION_NAME, REDISPATCH_CONSTANTS, TUI_INPUT_GUARD } from '../../constants.js';
+import { AUTORUN_CONSTANTS, DIRECT_DELIVERY_CONSTANTS, ORCHESTRATOR_SESSION_NAME, REDISPATCH_CONSTANTS, TUI_INPUT_GUARD } from '../../constants.js';
 import { spendCapStopOf } from '../spend/spend-cap.gate.js';
 import { usageLimitOf } from '../runtime-fallback/usage-limit-state.js';
 import { SubAgentMessageQueue } from '../messaging/sub-agent-message-queue.service.js';
@@ -399,6 +399,13 @@ export class WorkItemDispatchSubscriber {
    */
   private readonly lastRepushAt = new Map<string, number>();
 
+  /**
+   * Briefs waiting to be delivered until the owner answers about auto-run
+   * config (the conversation cannot be cleared before that), keyed like
+   * {@link dispatched}. `text` is a hand-over's own wording, when there is one.
+   */
+  private readonly clearHolds = new Map<string, { timer: NodeJS.Timeout; text?: string }>();
+
   /** Pending direct-delivery grace timers, keyed like {@link dispatched} */
   private readonly graceTimers = new Map<string, NodeJS.Timeout>();
 
@@ -472,17 +479,58 @@ export class WorkItemDispatchSubscriber {
    * @param workItem - WI about to be written (target set)
    * @returns The note to put in front of the brief, or null
    */
-  private async prepareConversation(workItem: WorkItem): Promise<string | null> {
+  private async prepareConversation(workItem: WorkItem): Promise<{ note: string | null; held: boolean }> {
     try {
       const preparer = this.taskConversationPreparer ?? FreshTaskConversationService.getInstance();
       const result = await preparer.prepareForTask(workItem.target as string, workItem);
-      return result.cleared && result.handoverPath ? freshConversationNote(result.handoverPath) : null;
+      const note = result.cleared && result.handoverPath ? freshConversationNote(result.handoverPath) : null;
+      return { note, held: result.held === true };
     } catch (err) {
       this.logger.debug('Fresh-conversation prepare failed (non-fatal)', {
         workItemId: workItem.id,
         error: err instanceof Error ? err.message : String(err),
       });
-      return null;
+      return { note: null, held: false };
+    }
+  }
+
+  /**
+   * Keep a brief back while the clear it needs waits for the owner, and try
+   * again every {@link AUTORUN_CONSTANTS.HELD_RECHECK_MS}. It stops when the
+   * WorkItem is no longer queued. After a restart the startup backfill
+   * dispatches the WorkItem again.
+   *
+   * @param workItem - WorkItem to deliver later
+   * @param text - A hand-over's own wording, delivered instead of the built brief
+   */
+  holdForClear(workItem: WorkItem, text?: string): void {
+    const key = this.dispatchKey(workItem.id, workItem.target as string);
+    const held = this.clearHolds.get(key);
+    if (held) clearTimeout(held.timer);
+    const timer = setTimeout(() => void this.retryHeld(key, workItem.id), AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+    timer.unref?.();
+    this.clearHolds.set(key, { timer, text: text ?? held?.text });
+  }
+
+  /**
+   * Try a delivery again that was held because the conversation could not be
+   * cleared. Drops the hold when the WorkItem is no longer queued.
+   *
+   * @param key - Dispatch key of the hold
+   * @param workItemId - WorkItem to deliver
+   */
+  private async retryHeld(key: string, workItemId: string): Promise<void> {
+    try {
+      const current = await TaskPoolService.getInstance().findWorkItem(workItemId);
+      if (!current || current.status !== 'queued') {
+        this.clearHolds.delete(key);
+        return;
+      }
+      await this.redispatchOutcome(current);
+    } catch (err) {
+      this.logger.warn('Held brief retry failed', { workItemId, error: err instanceof Error ? err.message : String(err) });
+      const held = this.clearHolds.get(key);
+      if (held) held.timer.refresh();
     }
   }
 
@@ -666,9 +714,21 @@ export class WorkItemDispatchSubscriber {
 
     // A new task starts in a fresh conversation (old one saved first) so it
     // does not re-read the previous task's history on every turn.
-    const freshNote = await this.prepareConversation(workItem);
+    const { note: freshNote, held } = await this.prepareConversation(workItem);
+    if (held) {
+      this.dispatched.delete(key);
+      this.holdForClear(workItem);
+      return { status: 'held', reason: 'waiting for the owner to allow auto-run config before the conversation is cleared' };
+    }
+    const handOverText = this.clearHolds.get(key)?.text;
+    if (this.clearHolds.has(key)) {
+      clearTimeout(this.clearHolds.get(key)?.timer);
+      this.clearHolds.delete(key);
+    }
     const worktreeHint = await this.resolveWorktreeHint(workItem);
-    const message = this.buildDispatchMessage(workItem, freshNote, worktreeHint);
+    const message = handOverText
+      ? [freshNote, handOverText].filter(Boolean).join('\n')
+      : this.buildDispatchMessage(workItem, freshNote, worktreeHint);
 
     // The brief was prepared from a snapshot taken before the (slow) steps above.
     // An agent that finished the item meanwhile has nothing to be briefed on, and
@@ -947,6 +1007,8 @@ export class WorkItemDispatchSubscriber {
 
   /** Stop every pending direct-delivery grace timer (tests / shutdown). */
   stop(): void {
+    for (const h of this.clearHolds.values()) clearTimeout(h.timer);
+    this.clearHolds.clear();
     for (const t of this.graceTimers.values()) clearTimeout(t);
     this.graceTimers.clear();
   }
