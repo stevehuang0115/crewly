@@ -361,6 +361,8 @@ export interface FreshTaskDeps {
   getActiveItems: (sessionName: string) => Promise<WorkItem[]>;
   /** Raw PTY write; false when the session is gone */
   writeToSession: (sessionName: string, data: string) => boolean;
+  /** Whether nothing in the project waits for the owner's auto-run approval */
+  projectClear: (cwd: string) => Promise<boolean>;
   /** Store the concise handover through memory (mirrors into the wiki) */
   remember: (args: { agentId: string; projectPath?: string; content: string; title: string }) => Promise<unknown>;
   /** Crewly home (handover + state files) */
@@ -470,6 +472,10 @@ function defaultDeps(): FreshTaskDeps {
       if (!session) return false;
       session.write(data);
       return true;
+    },
+    projectClear: async (cwd) => {
+      const { getAutorunGate } = await import('../autorun/autorun.wiring.js');
+      return getAutorunGate().isClear(cwd);
     },
     remember: async ({ agentId, projectPath, content, title }) => {
       const { MemoryService } = await import('../memory/memory.service.js');
@@ -1024,7 +1030,8 @@ export class FreshTaskConversationService {
    * @param conv - Its cwd and current conversation id
    * @param handover - Task the old conversation was on, and why it closed
    * @returns The handover file and the time `/clear` was written, or null
-   *   when nothing was cleared (transcript missing, session gone)
+   *   when nothing was cleared (transcript missing, session gone, or the
+   *   project has unapproved auto-run config)
    */
   private async saveAndClear(
     sessionName: string,
@@ -1054,6 +1061,13 @@ export class FreshTaskConversationService {
           error: err instanceof Error ? err.message : String(err),
         });
       });
+
+    // `/clear` starts servers added to `.mcp.json` since launch, with no hook
+    // to stop it, so it is not written while something waits for approval.
+    if (!(await this.deps.projectClear(conv.cwd).catch(() => false))) {
+      this.logger.warn('Project has auto-run config the owner has not approved — not clearing', { sessionName, cwd: conv.cwd });
+      return null;
+    }
 
     // 2. Clear, exactly as context compaction writes its command.
     const clearAt = this.deps.now();

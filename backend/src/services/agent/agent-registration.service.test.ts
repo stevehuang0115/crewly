@@ -15,7 +15,7 @@ import { LoggerService } from '../core/logger.service.js';
 import * as sessionModule from '../session/index.js';
 import { getSessionStatePersistence } from '../session/index.js';
 import { RuntimeServiceFactory } from './runtime-service.factory.js';
-import { CREWLY_CONSTANTS, RUNTIME_TYPES, TUI_INPUT_GUARD, AGENT_FYI_CONSTANTS } from '../../constants.js';
+import { CREWLY_CONSTANTS, RUNTIME_TYPES, TUI_INPUT_GUARD, AGENT_FYI_CONSTANTS, AUTORUN_CONSTANTS } from '../../constants.js';
 import { isPlannedRelaunch } from './planned-relaunch.registry.js';
 
 // Mock dependencies
@@ -1738,6 +1738,56 @@ describe('AgentRegistrationService', () => {
 				resetUsageLimitState();
 			}
 		});
+
+		// specs/2026-12-16-autorun-precheck.md: Antigravity re-reads project
+		// hooks on its next prompt, so no turn is started while one is not allowed.
+		it('holds an Antigravity message while the project has auto-run commands not allowed', async () => {
+			const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+			const wiring = await import('../autorun/autorun.wiring.js');
+			const assertApproved = jest.fn().mockRejectedValue(new Error('Waiting for your approval'));
+			const gateSpy = jest.spyOn(wiring, 'getAutorunGate').mockReturnValue({ assertApproved } as never);
+			const cwdSpy = jest.spyOn(service as never, 'lastKnownCwd').mockReturnValue('/test/project' as never);
+			mockSessionHelper.sessionExists.mockReturnValue(true);
+			try {
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue({
+					team: { id: 't' },
+					member: { agentStatus: 'active', role: 'developer', runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI },
+				});
+				const result = await service.sendMessageToAgent('test-session', 'held for approval', RUNTIME_TYPES.ANTIGRAVITY_CLI);
+				expect(result).toMatchObject({ success: true, queued: true });
+				expect(result.message).toContain('[AUTORUN_HOLD]');
+				expect(assertApproved).toHaveBeenCalledWith('test-session', '/test/project');
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+				expect(SubAgentMessageQueue.getInstance().hasPending('test-session')).toBe(true);
+				// Tried again later, and still held while not allowed.
+				await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+				expect(assertApproved).toHaveBeenCalledTimes(2);
+				expect(SubAgentMessageQueue.getInstance().hasPending('test-session')).toBe(true);
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+			} finally {
+				SubAgentMessageQueue.getInstance().dequeueAll('test-session');
+				jest.clearAllTimers();
+				gateSpy.mockRestore();
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue(null);
+				cwdSpy.mockRestore();
+			}
+		});
+
+		it('does not run the auto-run check for runtimes that refuse the change themselves', async () => {
+			const wiring = await import('../autorun/autorun.wiring.js');
+			const assertApproved = jest.fn().mockRejectedValue(new Error('Waiting for your approval'));
+			const gateSpy = jest.spyOn(wiring, 'getAutorunGate').mockReturnValue({ assertApproved } as never);
+			mockSessionHelper.sessionExists.mockReturnValue(true);
+			mockSessionHelper.capturePane.mockReturnValue('⏺ Processing...\n');
+			try {
+				const resultPromise = service.sendMessageToAgent('test-session', 'go on', RUNTIME_TYPES.CLAUDE_CODE);
+				await jest.advanceTimersByTimeAsync(300000);
+				expect((await resultPromise).message ?? '').not.toContain('[AUTORUN_HOLD]');
+				expect(assertApproved).not.toHaveBeenCalled();
+			} finally {
+				gateSpy.mockRestore();
+			}
+		}, 120000);
 
 		it('records a successful PTY delivery as an in-flight turn', async () => {
 			const { InFlightTurnTracker } = await import('../restart/in-flight-turn-tracker.service.js');

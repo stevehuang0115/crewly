@@ -261,6 +261,32 @@ describe('control-plane-guard.service', () => {
 		});
 	});
 
+	describe('the auto-run re-check hook', () => {
+		const paths = resolveControlPlanePaths(roots, ['team-a']);
+
+		it('runs on project config changes only when a command is given', () => {
+			expect(buildControlPlaneSettings(paths, 'bash hook.sh paths').hooks.ConfigChange).toBeUndefined();
+			const s = buildControlPlaneSettings(paths, 'bash hook.sh paths', undefined, undefined, undefined, null, null, 'node recheck.js');
+			expect(s.hooks.ConfigChange).toEqual([
+				{ matcher: 'project_settings|local_settings|skills', hooks: [{ type: 'command', command: 'node recheck.js' }] },
+			]);
+		});
+
+		it('is written into the session settings, failing closed, when a project is given', async () => {
+			const home = mkdtempSync(path.join(tmpdir(), 'cpg-recheck-'));
+			try {
+				const r = await prepareControlPlaneGuard('rc1', { crewlyHome: home, installRoot: REPO_ROOT, projectPath: '/work/pro j' }, {});
+				const settings = JSON.parse(readFileSync((r as { settingsPath: string }).settingsPath, 'utf8'));
+				const command = settings.hooks.ConfigChange[0].hooks[0].command as string;
+				expect(command).toContain('autorun-recheck.js');
+				expect(command).toContain("'/work/pro j'");
+				expect(command.endsWith('|| exit 2')).toBe(true);
+			} finally {
+				rmSync(home, { recursive: true, force: true });
+			}
+		});
+	});
+
 	describe('prepareControlPlaneGuard', () => {
 		let home: string;
 

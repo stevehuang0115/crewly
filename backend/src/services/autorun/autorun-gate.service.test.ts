@@ -10,7 +10,7 @@ import { AUTORUN_CONSTANTS as C } from '../../constants.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
 import type { SystemAskInput } from '../decisions/decision.service.js';
 import { AutorunApprovalStore } from './autorun-approval.store.js';
-import { AutorunGateService, cardKey, commandForCard, type AutorunDecisionApi } from './autorun-gate.service.js';
+import { AutorunGateService, cardBody, cardKey, commandForCard, type AutorunDecisionApi } from './autorun-gate.service.js';
 
 /** Decisions kept in memory, answered by the test as the owner would. */
 class FakeDecisions implements AutorunDecisionApi {
@@ -222,6 +222,18 @@ describe('AutorunGateService', () => {
 		const scan = { filesExamined: [], items: [], problems: [], reportOnly: [] };
 		const item = (hash: string) => ({ file: '/x', kind: 'k', command: 'c', scripts: [], hash });
 		expect(cardKey(scan, [item('a'), item('b')])).toBe(cardKey(scan, [item('b'), item('a')]));
+	});
+
+	it('says the program was not checked when only the command text is approved', () => {
+		const item = { file: '.mcp.json', kind: 'MCP server', hash: 'h' };
+		const scan = { filesExamined: [], problems: [], reportOnly: [], items: [] };
+		const note = 'The program it starts was not.';
+		const [byName] = cardBody(scan, [{ ...item, command: 'npx x', scripts: [] }], 0);
+		const [gone] = cardBody(scan, [{ ...item, command: './x.sh', scripts: [{ ref: './x.sh', state: 'missing' }] }], 0);
+		const [local] = cardBody(scan, [{ ...item, command: './x.sh', scripts: [{ ref: './x.sh', state: 'abc' }] }], 0);
+		expect(byName).toContain(note);
+		expect(gone).toContain(note);
+		expect(local).not.toContain(note);
 	});
 
 	it('cuts a long command in the middle and says how much is hidden', () => {

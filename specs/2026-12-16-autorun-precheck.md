@@ -60,6 +60,18 @@ exact match of name, program, package and flags.
 The count and names of the examined files are logged at every check, including
 zero.
 
+## Changes while an agent runs
+
+Measured with harmless markers on the installed versions:
+
+| Runtime | A hook added or changed mid-session | What Crewly does |
+|---|---|---|
+| Claude Code 2.1.349 | hot reloads (also fires `SessionStart` on `/clear` and compaction) | a `ConfigChange` hook in Crewly's injected settings re-scans and refuses the change (exit 2) while anything is not allowed; skill and agent frontmatter hooks are covered; Crewly's own `/clear` is not sent then |
+| Antigravity 1.5.32 | runs on the next prompt | no hook can refuse it, so Crewly holds its own message delivery (queued, card posted, tried again every minute) |
+| Codex 0.177.1 | not run until `/new`, which Crewly never sends | nothing |
+
+Gemini CLI and OpenCode were not installed, so their reload behaviour is untested.
+
 ## Approval
 
 - Stored in `<CREWLY_HOME>/runtime/autorun-approvals/approvals.json`, outside
@@ -68,6 +80,9 @@ zero.
 - Keyed by content: config file path relative to its directory, the command,
   and the content hash of each local script the command names. The same content
   in a worktree or a second agent reuses the answer and shares one card.
+- A command that runs no local script (a package runner, a binary on PATH, a
+  URL) is approved by its text, and the card says the program it starts was not
+  checked.
 - Card answers: **Allow these commands** (held agents restart), **Keep held**
   (default; an explicit answer is remembered, an expired card is not), or
   **Check again** when there are only unreadable files.
@@ -91,8 +106,15 @@ agents.
   text.
 - Instructions written in `CLAUDE.md`, rules or prompts are not commands and
   are not checked.
-- The check runs at launch. A file changed while an agent is running is seen at
-  its next start.
+- Claude Code still starts a `.mcp.json` server added mid-session if a person
+  types `/clear`; no hook fires for it.
+- The `ConfigChange` hook is only there when Crewly injects its settings (not
+  with the control-plane guard switched off, a custom `--settings`, or without
+  `--dangerously-skip-permissions`).
+- An allowed hook whose script file changes runs the new script until the next
+  start.
+- The Antigravity hold does not cover a change in the middle of a turn, a person
+  typing into the session, or forced writes and key presses.
 - The approval file is protected by guard rules and the decision API, not by
   operating system permissions.
 - Directories added to a running session after launch are not examined.

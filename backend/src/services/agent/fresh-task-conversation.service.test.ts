@@ -231,6 +231,7 @@ describe('FreshTaskConversationService', () => {
         return true;
       }),
       remember: jest.fn(async () => { events.push('remember'); return 'id'; }),
+      projectClear: jest.fn(async () => true),
       crewlyHome: () => crewlyHome,
       claudeHome,
       now: () => clock,
@@ -255,6 +256,15 @@ describe('FreshTaskConversationService', () => {
     const svc = FreshTaskConversationService.createForTesting(deps);
     expect(await svc.prepareForTask(SESSION, wi('task-a'))).toEqual({ cleared: false });
     expect(svc.getLastRoot(SESSION)).toBe('task-a');
+    expect(deps.writeToSession).not.toHaveBeenCalled();
+  });
+
+  it('does not write /clear while the project has unapproved auto-run config', async () => {
+    (deps.projectClear as jest.Mock).mockResolvedValue(false);
+    const svc = FreshTaskConversationService.createForTesting(deps);
+    await svc.prepareForTask(SESSION, wi('task-a'));
+    expect((await svc.prepareForTask(SESSION, wi('task-b'))).cleared).toBe(false);
+    expect(deps.projectClear).toHaveBeenCalledWith(CWD);
     expect(deps.writeToSession).not.toHaveBeenCalled();
   });
 

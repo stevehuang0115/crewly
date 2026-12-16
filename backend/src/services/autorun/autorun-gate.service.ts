@@ -80,12 +80,16 @@ export function commandForCard(command: string): string {
 export function cardBody(scan: AutorunScan, items: AutorunItem[], hidden: number): string[] {
 	const body = items.map((i) => {
 		const scripts = i.scripts.map((s) => `${s.ref}${s.state === 'missing' ? ' (not found)' : ''}`).join(', ');
-		return `*${i.kind}* in \`${i.file}\`${scripts ? `\nRuns: ${scripts}` : ''}\n\`\`\`\n${commandForCard(i.command)}\n\`\`\``;
+		// No local script resolved (`npx x`, a binary on PATH, a URL): say that
+		// allowing it allows this text only.
+		const textOnly = !i.scripts.some((ref) => ref.state !== 'missing');
+		const note = textOnly ? '\n_Only this text was checked. The program it starts was not._' : '';
+		return `*${i.kind}* in \`${i.file}\`${scripts ? `\nRuns: ${scripts}` : ''}\n\`\`\`\n${commandForCard(i.command)}\n\`\`\`${note}`;
 	});
 	for (const p of scan.problems) body.push(`*Could not check* \`${p.file}\`: ${p.reason}`);
 	if (hidden > 0) body.push(`${hidden} more command(s) will be asked on the next card.`);
 	if (scan.reportOnly.length) body.push(`Also present, not covered by this check: ${scan.reportOnly.map((f) => `\`${f}\``).join(', ')}`);
-	body.push('The check covers configured commands and the local scripts they name, not files those scripts load, nor instructions written in CLAUDE.md or similar.');
+	body.push('The check covers configured commands and the local scripts they name, not files those scripts load, programs installed elsewhere or downloaded at run time, nor instructions written in CLAUDE.md or similar.');
 	return body;
 }
 

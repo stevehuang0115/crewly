@@ -309,6 +309,21 @@ function collectGemini(ctx: FileContext, json: Record<string, unknown>): void {
 	}
 }
 
+/**
+ * Strict UTF-8 decode (drops a leading BOM). A replacement character that is
+ * really in the file is ordinary text; only invalid bytes fail.
+ *
+ * @param data - File bytes
+ * @returns The text, or null when the bytes are not valid UTF-8
+ */
+function decodeUtf8(data: Buffer): string | null {
+	try {
+		return new TextDecoder('utf-8', { fatal: true }).decode(data);
+	} catch {
+		return null;
+	}
+}
+
 /** Read a config file that exists; records a problem and returns null otherwise. */
 function readText(file: string, scan: AutorunScan): string | null {
 	try {
@@ -317,12 +332,12 @@ function readText(file: string, scan: AutorunScan): string | null {
 			return null;
 		}
 		const data = fs.readFileSync(file);
-		const text = data.toString('utf8');
-		if (text.includes('\u0000') || text.includes('\uFFFD')) {
+		const text = decodeUtf8(data);
+		if (text === null || text.includes('\u0000')) {
 			scan.problems.push({ file, reason: 'file is not plain UTF-8 text' });
 			return null;
 		}
-		return text.replace(/^\uFEFF/, '');
+		return text;
 	} catch (error) {
 		scan.problems.push({ file, reason: `file cannot be read (${(error as NodeJS.ErrnoException).code ?? 'error'})` });
 		return null;

@@ -11805,6 +11805,16 @@ export const TOOL_TIMING_CONSTANTS = {
  * agent starts. specs/2026-12-16-autorun-precheck.md
  */
 export const AUTORUN_CONSTANTS = {
+	/** Marker on a sendMessageToAgent result held by the check */
+	QUEUED_MARKER: '[AUTORUN_HOLD]',
+	/** How often messages held by the check are tried again */
+	HELD_RECHECK_MS: 60_000,
+	/** Claude Code hook event that can refuse a mid-session config change */
+	RECHECK_EVENT: 'ConfigChange',
+	/** Sources of that event that come from the project */
+	RECHECK_MATCHER: 'project_settings|local_settings|skills',
+	/** Re-check script, relative to the install root */
+	RECHECK_SCRIPT: 'dist/backend/backend/src/services/autorun/autorun-recheck.js',
 	/** Approval file, relative to CREWLY_HOME (write-protected for agents) */
 	APPROVALS_FILE: 'runtime/autorun-approvals/approvals.json',
 	/** Format of the approval file */

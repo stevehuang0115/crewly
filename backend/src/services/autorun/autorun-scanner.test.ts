@@ -147,6 +147,20 @@ describe('autorun-scanner', () => {
 		expect(scan().problems[0].reason).toContain('cannot be read');
 	});
 
+	it('reads a file that really contains a replacement character or a BOM', () => {
+		write('.claude/agents/a.md', '---\nname: a\n---\ncut off \uFFFD here\n');
+		write('.claude/settings.json', `\uFEFF${JSON.stringify(hook('echo marker'))}`);
+		const result = scan();
+		expect(result.problems).toEqual([]);
+		expect(result.items.map(item => item.command)).toEqual(['echo marker']);
+	});
+
+	it('reports a file with bytes that are not UTF-8', () => {
+		const file = write('.claude/settings.json', '{}');
+		fs.writeFileSync(file, Buffer.from([0x7b, 0xff, 0x7d]));
+		expect(scan().problems[0].reason).toBe('file is not plain UTF-8 text');
+	});
+
 	it('accepts comments and trailing commas', () => {
 		write('.gemini/settings.json', '{\n // note\n "ui": { "u": "http://x", },\n /* b */\n}');
 		expect(scan().problems).toEqual([]);
