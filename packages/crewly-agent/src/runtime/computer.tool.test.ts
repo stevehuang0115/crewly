@@ -90,7 +90,7 @@ describe('toSkillInput', () => {
 
   it('converts both ends of a drag', () => {
     expect(toSkillInput({ action: 'left_click_drag', start_coordinate: [100, 100], coordinate: [200, 200] }, 2))
-      .toEqual({ action: 'drag', fromX: 200, fromY: 200, toX: 400, toY: 400 });
+      .toEqual({ action: 'drag', x1: 200, y1: 200, x2: 400, y2: 400 });
   });
 
   it('says plainly when an action is not supported instead of doing something else', () => {
@@ -119,7 +119,16 @@ describe('toSkillInput', () => {
 
   it('defaults a scroll rather than refusing it', () => {
     expect(toSkillInput({ action: 'scroll', coordinate: [100, 100] }, 1))
-      .toMatchObject({ action: 'scroll', direction: 'down', amount: 3 });
+      .toMatchObject({ action: 'scroll', dx: 0, dy: -3 });
+  });
+
+  it('turns a scroll direction into the wheel deltas the skill reads', () => {
+    const scroll = (scroll_direction: 'up' | 'down' | 'left' | 'right') =>
+      toSkillInput({ action: 'scroll', scroll_direction, scroll_amount: 5 }, 1);
+    expect(scroll('up')).toMatchObject({ dx: 0, dy: 5 });
+    expect(scroll('down')).toMatchObject({ dx: 0, dy: -5 });
+    expect(scroll('left')).toMatchObject({ dx: 5, dy: 0 });
+    expect(scroll('right')).toMatchObject({ dx: -5, dy: 0 });
   });
 });
 
@@ -215,5 +224,61 @@ describe('computer tool', () => {
     for (const crewly of ['snapshot', 'click_ref', 'fill_ref', 'wait_for']) {
       expect(actions).toContain(crewly);
     }
+  });
+});
+
+describe('computer tool: act and observe', () => {
+  const ELEMENTS = { status: 'ok', settled: true, app: 'Notes', elements: [{ ref: '@e1', role: 'AXButton' }] };
+  const click = { action: 'left_click', coordinate: [10, 10] };
+
+  /** Run one left click against a skill that answers with `observation`. */
+  async function run(observation: unknown, args: Record<string, unknown> = {}) {
+    const rec = recorder({ click: { action: 'click', status: 'ok', ...(observation ? { observation } : {}) } });
+    const tool = createComputerTool({ runSkill: rec.runSkill, readImage: rec.readImage });
+    const out = (await tool.execute({ ...click, ...args })) as Record<string, unknown>;
+    return { ...rec, out, actions: rec.calls.map((c) => c['action']) };
+  }
+
+  it('passes the element list through and takes no second screenshot', async () => {
+    const { out, actions } = await run(ELEMENTS);
+    expect(out['observation']).toEqual(ELEMENTS);
+    expect(out['type']).toBeUndefined();
+    expect(actions).toEqual(['displays', 'click']);
+  });
+
+  it('uses the image the skill took when there is no element list, scaled for the model', async () => {
+    const { out, actions, calls, readImage } = await run({ ...ELEMENTS, elements: [], image: { path: '/tmp/c.png' } });
+    expect(readImage).toHaveBeenCalledWith('/tmp/c.png');
+    expect(out['type']).toBe('image');
+    expect(out['observation']).not.toHaveProperty('image');
+    expect(actions).toEqual(['displays', 'click']);
+    expect(calls[1]).toMatchObject({ maxWidth: 1280 });
+  });
+
+  it('asks the skill for an image only when the caller does', async () => {
+    expect((await run(ELEMENTS)).calls[1]).not.toHaveProperty('image');
+    expect((await run(ELEMENTS, { screenshot: true })).calls[1]).toMatchObject({ image: true });
+  });
+
+  it('never screenshots over withheld content', async () => {
+    const withheld = { status: 'withheld', reason: 'app_not_allowed' };
+    const { out, actions } = await run(withheld);
+    expect(out['observation']).toEqual(withheld);
+    expect(out['type']).toBeUndefined();
+    expect(actions).toEqual(['displays', 'click']);
+  });
+
+  it('keeps an unreadable screen a successful action and falls back to a screenshot', async () => {
+    const unreadable = { status: 'unreadable', reason: 'read_failed', message: 'The action was performed.' };
+    const { out, actions } = await run(unreadable);
+    expect(out['success']).not.toBe(false);
+    expect(out['observation']).toEqual(unreadable);
+    expect(actions).toEqual(['displays', 'click', 'screenshot']);
+  });
+
+  it('lets the caller turn observing off', async () => {
+    const { calls, actions } = await run(undefined, { observe: false });
+    expect(calls[1]).toMatchObject({ observe: false });
+    expect(actions).toEqual(['displays', 'click', 'screenshot']);
   });
 });

@@ -2,7 +2,7 @@
 name: computer-use
 displayName: Computer Use
 description: "Self-contained macOS desktop control — screenshot, click, type, scroll, drag, focus, open-url, key combos, app listing, and visual element finding. All coordinates in screen points."
-version: 2.1.0
+version: 2.2.0
 category: automation
 skillType: claude-skill
 assignableRoles:
@@ -113,6 +113,26 @@ inputs:
     type: string
     required: false
     description: "Target color as 'r,g,b' (e.g. '0,120,215') for find action with mode=color"
+  - name: observe
+    type: boolean
+    required: false
+    default: true
+    description: "Actions that change the screen return the new state in `observation`; false turns that off"
+  - name: observeMax
+    type: number
+    required: false
+    default: 100
+    description: "Most elements to return in `observation` (up to 500)"
+  - name: settleMs
+    type: number
+    required: false
+    default: 2000
+    description: "Longest wait for the screen to stop changing before it is read (up to 10000)"
+  - name: image
+    type: boolean
+    required: false
+    default: false
+    description: "Also put a screenshot in `observation`; it is added by itself when there is no element list"
 ---
 
 # Computer Use
@@ -202,6 +222,35 @@ Runs `find` in `text` mode and clicks the match; returns `success:false` with `"
 - Accessibility permission for click, type, key, scroll, drag, focus
 - Screen Recording permission for screenshot and find
 
+## One call per step
+
+`click`, `click-ref`, `click-text`, `fill-ref`, `type`, `key`, `scroll`,
+`drag`, `focus` and `open-url` wait for the screen to settle and return what is
+there now, in the same result, under `observation`:
+
+```json
+{"action":"click-ref","ref":"@e12","status":"ok",
+ "observation":{"status":"ok","settled":true,"waitedMs":640,"app":"Numbers","count":42,"truncated":false,
+                "elements":[{"ref":"@e1","role":"AXButton","name":"Save","frame":[...]}]}}
+```
+
+Read it and choose the next action. **Do not call `snapshot` or `screenshot`
+just to see what happened.** The refs in it are fresh and replace the previous
+ones.
+
+| You see | Meaning | Do |
+|---|---|---|
+| `status:"ok"` | The list is the current screen. | Act on a ref. |
+| `settled:false` | It was still changing when read. | If what you need is missing, `wait-for` it. |
+| `truncated:true` | The list was cut at `observeMax`. | `snapshot` with a higher `max` if needed. |
+| `image` | No element list (a canvas, a game), or you passed `image:true`. | Open `image.path`. |
+| `status:"withheld"` | Desktop control was stopped or paused meanwhile, or a credential app is in front. | The action **was performed**. Do not repeat it. |
+| `status:"unreadable"` | Reading the screen failed. | The action **was performed**. Do not repeat it; `snapshot` to look. |
+
+A refused or failed action has no `observation`: its result is the same as
+before. Pass `"observe":false` when you are sending several keys or clicks in a
+row and only care about the last one.
+
 ## Working by element, not by coordinate
 
 Guessing coordinates from a screenshot misses, costs an image every step, and
@@ -217,7 +266,8 @@ bash execute.sh '{"action":"snapshot","app":"Numbers"}'
 bash execute.sh '{"action":"click-ref","ref":"@e12"}'
 bash execute.sh '{"action":"fill-ref","ref":"@e7","text":"hello"}'
 
-# 3. Wait for the result instead of sleeping and hoping.
+# 3. The result of step 2 already shows the new screen. Wait only for
+#    something slow that has not appeared yet.
 bash execute.sh '{"action":"wait-for","text":"Saved"}'
 ```
 
