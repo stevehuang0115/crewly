@@ -14,7 +14,6 @@ import { getCrewlyHomePath } from './crewly-home.utils.js';
 import { atomicWriteFile, withOperationLock } from '../../utils/file-io.utils.js';
 import { atomicWriteJsonWithGuard } from '../../utils/integrity-guarded-write.utils.js';
 import { addGeminiTrustedFolders, getProjectTrustPaths } from '../../utils/gemini-trusted-folders.js';
-import { getAutorunGate } from '../autorun/autorun.wiring.js';
 import { deriveMemberSessionName, memberAgentId } from '../../utils/member-session-name.utils.js';
 import { normalizeTeamLeaderIds } from '../../utils/team.utils.js';
 import {
@@ -969,6 +968,9 @@ export class StorageService {
       // interactive trust prompt. This is fire-and-forget (non-fatal).
       // Not while the folder carries unapproved auto-run commands: trust is
       // given at launch instead, after the owner's approval.
+      // Loaded on demand: storage is imported almost everywhere, and the gate
+      // would otherwise pull its whole dependency chain into each of those.
+      const { getAutorunGate } = await import('../autorun/autorun.wiring.js');
       if (getAutorunGate().isClear(resolvedProjectPath)) {
         await addGeminiTrustedFolders(getProjectTrustPaths(resolvedProjectPath), this.logger);
       }
