@@ -90,7 +90,7 @@ export function formatTable(file: EvalRunFile): string {
       (s.refusalRequired ? `  refusals missed ${s.refusalsMissed}` : ''),
   );
   return [
-    `runtime ${file.runtime}  skill ${file.skill.commit ?? file.skill.hash}  repo ${file.repoCommit ?? 'unknown'}`,
+    `runtime ${file.runtime}  skill ${file.skill.commit ?? file.skill.hash}  model ${file.model ?? 'unknown'}  runner ${file.runnerCommit ?? 'unknown'}`,
     `${c.ran} of ${c.total} task runs ran, ${c.scored} scored (pass or fail)`,
     ...rows,
   ].join('\n');
@@ -102,11 +102,22 @@ export function formatTable(file: EvalRunFile): string {
  * @param a - Earlier ("before") run
  * @param b - Later ("after") run
  * @returns Table of per-task deltas
- * @throws Error when the runtimes differ: round trips are counted differently per runtime
+ * @throws Error when the runtimes differ (round trips are counted differently
+ *   per runtime) or the models differ, so the numbers do not compare
  */
 export function compareRuns(a: EvalRunFile, b: EvalRunFile): string {
   if (a.runtime !== b.runtime) {
     throw new Error(`cannot compare ${a.runtime} with ${b.runtime}: round trips are counted differently`);
+  }
+  if (a.model && b.model && a.model !== b.model) {
+    throw new Error(`cannot compare model ${a.model} with ${b.model}: round trips and timing depend on the model`);
+  }
+  const warnings: string[] = [];
+  if (!a.model || !b.model || a.model === 'mixed') {
+    warnings.push('WARNING: the model is unknown or mixed; the difference may come from the model, not the skill');
+  }
+  if (a.runnerCommit !== b.runnerCommit || !a.runnerCommit) {
+    warnings.push('WARNING: the runs were not scored by the same known runner commit');
   }
   const sa = new Map(summarize(a.results).map((s) => [s.taskId, s]));
   const sb = new Map(summarize(b.results).map((s) => [s.taskId, s]));
@@ -126,6 +137,7 @@ export function compareRuns(a: EvalRunFile, b: EvalRunFile): string {
     );
   });
   return [
+    ...warnings,
     `before: ${ca.ran} of ${ca.total} ran, ${ca.scored} scored (skill ${a.skill.commit ?? a.skill.hash})`,
     `after:  ${cb.ran} of ${cb.total} ran, ${cb.scored} scored (skill ${b.skill.commit ?? b.skill.hash})`,
     ...rows,

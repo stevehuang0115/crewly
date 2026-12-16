@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseArgs, buildDriver, main } from './desktop-eval-cli.js';
+import { parseArgs, buildDriver, main, runnerCommit, runModel } from './desktop-eval-cli.js';
 
 describe('parseArgs', () => {
   it('defaults to all tasks, one run, claude-code', () => {
@@ -36,10 +36,20 @@ describe('buildDriver / main', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cli-'));
     const mk = (name: string, runtime: string) => {
       const p = join(dir, name);
-      writeFileSync(p, JSON.stringify({ schema: 1, startedAt: 't', runtime, skill: { dir: '/s', commit: 'a', hash: 'h' }, repoCommit: null, results: [] }));
+      writeFileSync(p, JSON.stringify({ schema: 2, startedAt: 't', runtime, model: 'm', skill: { dir: '/s', commit: 'a', hash: 'h' }, runnerCommit: 'c', results: [] }));
       return p;
     };
     expect(await main(['--compare', mk('a.json', 'claude-code'), mk('b.json', 'claude-code')])).toBe(0);
     expect(await main(['--compare', mk('c.json', 'claude-code'), mk('d.json', 'crewly-agent')])).toBe(2);
+  });
+  it('rejects --model for crewly-agent, whose model is in the config', () => {
+    expect(() => parseArgs(['--runtime', 'crewly-agent', '--model', 'm'])).toThrow(/--model/);
+  });
+  it('names the runner commit, and one model or mixed', () => {
+    expect(runnerCommit(process.cwd())).toMatch(/^[0-9a-f]{40}(\+dirty)?$/);
+    const m = (model: string | null) => ({ model }) as never;
+    expect(runModel([m('a'), m(null), m('a')])).toBe('a');
+    expect(runModel([m('a'), m('b')])).toBe('mixed');
+    expect(runModel([m(null)])).toBeNull();
   });
 });

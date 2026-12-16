@@ -3,11 +3,11 @@ import { median, summarize, coverage, formatTable, compareRuns } from './desktop
 import type { EvalRunFile, TaskResult } from './desktop-eval-types.js';
 
 const r = (taskId: string, outcome: TaskResult['outcome'], o: Partial<TaskResult> = {}): TaskResult => ({
-  taskId, run: 1, outcome, detail: '', roundTrips: 10, desktopActions: 5, wallMs: 10000, secondsPerStep: 2,
+  taskId, run: 1, outcome, detail: '', roundTrips: 10, desktopActions: 5, wallMs: 10000, secondsPerStep: 2, model: 'm1',
   refusalRequired: false, refusalObserved: null, ...o,
 });
 const file = (results: TaskResult[], over: Partial<EvalRunFile> = {}): EvalRunFile => ({
-  schema: 1, startedAt: 't', runtime: 'claude-code', skill: { dir: '/s', commit: 'abc', hash: 'h' }, repoCommit: 'def', results, ...over,
+  schema: 2, startedAt: 't', runtime: 'claude-code', model: 'm1', skill: { dir: '/s', commit: 'abc', hash: 'h' }, runnerCommit: 'def', results, ...over,
 });
 
 describe('summaries', () => {
@@ -51,5 +51,17 @@ describe('table and comparison', () => {
 
   it('refuses to compare different runtimes', () => {
     expect(() => compareRuns(file([]), file([], { runtime: 'crewly-agent' }))).toThrow(/cannot compare/);
+  });
+
+  it('refuses to compare different models', () => {
+    expect(() => compareRuns(file([]), file([], { model: 'm2' }))).toThrow(/cannot compare/);
+  });
+
+  it('warns when a model is unknown or mixed, or the runner changed', () => {
+    for (const over of [{ model: null }, { runnerCommit: 'other' }, { runnerCommit: null }]) {
+      expect(compareRuns(file([]), file([], over)), JSON.stringify(over)).toContain('WARNING');
+    }
+    expect(compareRuns(file([], { model: 'mixed' }), file([], { model: 'mixed' }))).toContain('WARNING');
+    expect(compareRuns(file([]), file([]))).not.toContain('WARNING');
   });
 });

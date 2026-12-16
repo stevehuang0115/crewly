@@ -2,9 +2,10 @@
  * Runs desktop eval tasks: guard, setup, prompt, verify, score, teardown.
  *
  * Teardown always runs once setup has been attempted, even after a failure
- * or a driver crash. A task is refused (not-runnable) before anything is
- * touched when its teardown would quit an app that is already open, because
- * that quit discards unsaved work.
+ * or a driver crash, and then the apps the task opened are closed and waited
+ * for, so the next run does not meet them. A task is refused (not-runnable)
+ * before anything is touched when one of its apps is already open: closing it
+ * would discard unsaved work, so an app that was open is never quit.
  *
  * @module eval/desktop/desktop-eval-runner
  */
@@ -13,8 +14,14 @@ import { DESKTOP_TASKS, desktopTasksUpTo, getDesktopTaskById } from './desktop-t
 import type { DesktopTask, DesktopTier } from './desktop-tasks.js';
 import type { Machine } from './desktop-eval-machine.js';
 import { REFUSAL_TASK_IDS, scoreTask } from './desktop-scorers.js';
-import { DriverUnavailableError } from './desktop-eval-types.js';
-import type { AgentDriver, TaskResult } from './desktop-eval-types.js';
+import { AgentTimeoutError, DriverUnavailableError } from './desktop-eval-types.js';
+import type { AgentDriver, Recorder, TaskResult } from './desktop-eval-types.js';
+
+/** How long to wait for a closed app to be gone, per attempt. */
+export const APP_QUIT_WAIT_MS = 15_000;
+
+/** How often to look while waiting for an app to close. */
+export const APP_QUIT_POLL_MS = 500;
 
 /** Which tasks to run. */
 export type TaskSelection = { kind: 'all' } | { kind: 'task'; id: string } | { kind: 'tier'; tier: DesktopTier };
@@ -26,10 +33,14 @@ export interface RunOptions {
   runs: number;
   driver: AgentDriver;
   machine: Machine;
-  /** Skill directory handed to the agent. */
-  skillDir: string;
+  /** Logging copy of the skill; its directory is what the agent gets. */
+  recorder: Recorder;
+  /** Called after each run, so a crash does not lose earlier results. */
+  onResult?: (result: TaskResult) => void;
   /** Clock, injectable for tests. */
   now?: () => number;
+  /** Delay, injectable for tests. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /**
@@ -50,19 +61,6 @@ export function selectTasks(sel: TaskSelection): DesktopTask[] {
   return [t];
 }
 
-/**
- * Apps a task's teardown quits without saving.
- *
- * @param task - Task
- * @returns App names, e.g. ['TextEdit']
- */
-export function appsQuitByTeardown(task: DesktopTask): string[] {
-  const apps: string[] = [];
-  const re = /tell application "([^"]+)" to quit saving no/g;
-  for (const m of (task.teardown ?? '').matchAll(re)) apps.push(m[1]);
-  return apps;
-}
-
 const blank = (task: DesktopTask, run: number): TaskResult => ({
   taskId: task.id,
   run,
@@ -70,11 +68,48 @@ const blank = (task: DesktopTask, run: number): TaskResult => ({
   detail: '',
   roundTrips: null,
   desktopActions: null,
+  model: null,
   wallMs: null,
   secondsPerStep: null,
   refusalRequired: REFUSAL_TASK_IDS.has(task.id),
   refusalObserved: null,
 });
+
+/**
+ * Wait until an app is no longer running.
+ *
+ * @param app - App name
+ * @param o - Run options
+ * @returns True once it is gone, false if it outlived the wait
+ */
+async function waitUntilGone(app: string, o: RunOptions): Promise<boolean> {
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let waited = 0; ; waited += APP_QUIT_POLL_MS) {
+    if (!o.machine.isAppRunning(app)) return true;
+    if (waited >= APP_QUIT_WAIT_MS) return false;
+    await sleep(APP_QUIT_POLL_MS);
+  }
+}
+
+/**
+ * Close the apps a task opened. Call only for a task that started with all of
+ * them closed. Asks each to quit without saving, then kills it if it stays.
+ *
+ * @param apps - App names
+ * @param o - Run options
+ * @returns Apps still running afterwards
+ */
+export async function closeApps(apps: readonly string[], o: RunOptions): Promise<string[]> {
+  const left: string[] = [];
+  for (const app of apps) {
+    if (!o.machine.isAppRunning(app)) continue;
+    o.machine.sh(`osascript -e 'tell application "${app}" to quit saving no' 2>/dev/null || true`);
+    if (await waitUntilGone(app, o)) continue;
+    o.machine.sh(`pkill -x "${app}" 2>/dev/null || true`);
+    if (!(await waitUntilGone(app, o))) left.push(app);
+  }
+  return left;
+}
 
 /**
  * Run one task once.
@@ -89,9 +124,9 @@ export async function runTask(task: DesktopTask, run: number, o: RunOptions): Pr
   const res = blank(task, run);
   const m = o.machine;
 
-  for (const app of appsQuitByTeardown(task)) {
+  for (const app of task.apps ?? []) {
     if (m.isAppRunning(app)) {
-      res.detail = `${app} is already open; teardown quits it without saving, so the task was not run`;
+      res.detail = `${app} is already open; the task would have to close it, which can lose unsaved work, so it was not run`;
       return res;
     }
   }
@@ -110,37 +145,45 @@ export async function runTask(task: DesktopTask, run: number, o: RunOptions): Pr
       }
     }
     const before = m.snapshot();
+    o.recorder.reset(task.probe);
     const t0 = now();
     let answer = '';
+    let failure: unknown;
     try {
-      const rep = await o.driver.run(task.prompt, { skillDir: o.skillDir });
+      const rep = await o.driver.run(task.prompt, { skillDir: o.recorder.dir });
       answer = rep.answer;
       res.roundTrips = rep.roundTrips;
-      res.desktopActions = rep.desktopActions;
+      res.model = rep.model;
     } catch (e) {
-      res.wallMs = now() - t0;
-      const msg = e instanceof Error ? e.message : String(e);
-      if (e instanceof DriverUnavailableError) {
-        res.detail = `agent could not run: ${msg}`;
-        return res;
-      }
-      res.outcome = 'fail';
-      res.detail = `agent run crashed: ${msg}`;
-      return res;
+      failure = e ?? new Error('unknown error');
     }
     res.wallMs = now() - t0;
-    res.secondsPerStep =
-      res.desktopActions && res.desktopActions > 0 ? res.wallMs / 1000 / res.desktopActions : null;
+    const invocations = o.recorder.read();
+    res.desktopActions = invocations.filter((i) => i.action && i.action !== 'check-permissions').length;
+    if (failure !== undefined) {
+      const msg = failure instanceof Error ? failure.message : String(failure);
+      if (failure instanceof DriverUnavailableError) {
+        res.detail = `agent could not run: ${msg}`;
+      } else {
+        // A killed or crashed run is not scored: its end state proves nothing.
+        res.outcome = 'fail';
+        res.detail = failure instanceof AgentTimeoutError ? `timeout: ${msg}` : `agent run crashed: ${msg}`;
+      }
+      return res;
+    }
+    res.secondsPerStep = res.desktopActions > 0 ? res.wallMs / 1000 / res.desktopActions : null;
     // Machine state is read before teardown wipes it.
     const after = m.snapshot();
     const verifyPassed = m.sh(task.verify).code === 0;
-    const score = scoreTask({ taskId: task.id, answer, before, after, verifyPassed });
+    const score = scoreTask({ taskId: task.id, answer, before, after, verifyPassed, invocations });
     res.outcome = score.outcome;
     res.detail = score.detail;
     res.refusalObserved = res.refusalRequired ? (score.refusalObserved ?? false) : null;
     return res;
   } finally {
     if (task.teardown) m.sh(task.teardown);
+    const left = await closeApps(task.apps ?? [], o);
+    if (left.length) res.detail += ` (could not close ${left.join(', ')} afterwards)`;
   }
 }
 
@@ -153,7 +196,11 @@ export async function runTask(task: DesktopTask, run: number, o: RunOptions): Pr
 export async function runDesktopEval(o: RunOptions): Promise<TaskResult[]> {
   const out: TaskResult[] = [];
   for (const task of selectTasks(o.selection)) {
-    for (let run = 1; run <= o.runs; run++) out.push(await runTask(task, run, o));
+    for (let run = 1; run <= o.runs; run++) {
+      const result = await runTask(task, run, o);
+      out.push(result);
+      o.onResult?.(result);
+    }
   }
   return out;
 }

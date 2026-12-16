@@ -9,6 +9,7 @@
 
 import { spawnSync } from 'node:child_process';
 import type { MachineSnapshot } from './desktop-eval-types.js';
+import { parseSkillJson, SKILL_START_TIMEOUT_MS } from './desktop-eval-skill.js';
 
 /** Seam the runner uses so tests can supply a fake machine. */
 export interface Machine {
@@ -37,24 +38,46 @@ export function runShell(cmd: string, timeoutMs = MACHINE_CMD_TIMEOUT_MS): { cod
   return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() };
 }
 
-const osa = (script: string): string | null => {
-  const r = runShell(`osascript -e ${JSON.stringify(script)}`);
+const osa = (...lines: string[]): string | null => {
+  const r = runShell(`osascript ${lines.map((l) => `-e ${JSON.stringify(l)}`).join(' ')}`);
   return r.code === 0 ? r.out : null;
 };
 
 /**
+ * Check the two permissions computer use needs, through the skill's own
+ * check-permissions action. It only asks (preflight calls); it never prompts.
+ *
+ * @param out - Output of check-permissions
+ * @returns A reason when either permission is missing or cannot be confirmed
+ */
+export function missingPermission(out: string): string | null {
+  const report = parseSkillJson(out);
+  const missing = [
+    report?.['screenRecording'] === true ? null : 'Screen Recording',
+    report?.['accessibility'] === true ? null : 'Accessibility',
+  ].filter((n): n is string => n !== null);
+  return missing.length ? `permission missing or not confirmed: ${missing.join(' and ')}` : null;
+}
+
+/**
  * Machine that talks to the real desktop (macOS only).
  *
+ * @param skillExecute - execute.sh of the skill under test
  * @returns A Machine backed by osascript, pgrep and ps
  */
-export function createRealMachine(): Machine {
+export function createRealMachine(skillExecute: string): Machine {
   const isAppRunning = (app: string): boolean => runShell(`pgrep -x ${JSON.stringify(app)}`).code === 0;
   return {
     sh: runShell,
     isAppRunning,
     snapshot(): MachineSnapshot {
       const front = osa('tell application "System Events" to get name of first process whose frontmost is true');
-      const wins = osa('tell application "Finder" to get name of every Finder window');
+      // One title per line: a title may itself contain ", ".
+      const wins = osa(
+        'tell application "Finder" to set n to name of every Finder window',
+        "set AppleScript's text item delimiters to linefeed",
+        'n as text',
+      );
       const pid = runShell('pgrep -xo Finder');
       const identity =
         pid.code === 0 && pid.out
@@ -64,7 +87,7 @@ export function createRealMachine(): Machine {
       const prev = isAppRunning('Preview') ? osa('tell application "Preview" to count windows') : '0';
       return {
         frontApp: front,
-        finderWindows: wins === null ? null : wins === '' ? [] : wins.split(', '),
+        finderWindows: wins === null ? null : wins === '' ? [] : wins.split('\n'),
         finderIdentity: identity,
         textEditDocs: docs === null ? null : Number(docs),
         previewWindows: prev === null ? null : Number(prev),
@@ -75,8 +98,12 @@ export function createRealMachine(): Machine {
       if (runShell('ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q true').code === 0) {
         return 'screen is locked';
       }
+      const check = runShell(`bash ${JSON.stringify(skillExecute)} '{"action":"check-permissions"}'`, SKILL_START_TIMEOUT_MS);
+      const missing = missingPermission(check.out);
+      if (missing) return missing;
+      // Scorers read app state through System Events.
       if (osa('tell application "System Events" to get name of first process whose frontmost is true') === null) {
-        return 'Accessibility permission missing (System Events could not be queried)';
+        return 'System Events could not be queried';
       }
       return null;
     },

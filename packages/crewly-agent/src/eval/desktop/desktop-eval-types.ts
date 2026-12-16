@@ -20,8 +20,39 @@ export interface AgentRunReport {
    * AgentRunResult (one per model call).
    */
   roundTrips: number;
-  /** Calls into the computer-use skill (shell tool calls that run its execute.sh). */
-  desktopActions: number;
+  /** Model that answered, when the runtime says; null otherwise. */
+  model: string | null;
+}
+
+/**
+ * One real run of the computer-use skill, logged by the recorder where it
+ * happens (not guessed from command text).
+ */
+export interface Invocation {
+  /** `.action` of the input JSON, or null when the input had none. */
+  action: string | null;
+  /** `.key` of the input JSON (key action), or null. */
+  key: string | null;
+  /** Raw input the skill received. */
+  input: string;
+  /** JSON the skill printed, or null when it printed none. */
+  output: Record<string, unknown> | null;
+  /** Skill exit code. */
+  code: number;
+  /** Task probe output before the call, or null when the task has no probe. */
+  probeBefore: string | null;
+  /** Task probe output after the call, or null when the task has no probe. */
+  probeAfter: string | null;
+}
+
+/** Sits between the agent and the skill and logs every call. */
+export interface Recorder {
+  /** Skill directory handed to the agent. */
+  readonly dir: string;
+  /** Forget earlier calls; set the probe to run around each call of the next task. */
+  reset(probeCmd?: string): void;
+  /** Calls since the last reset, in the order they finished. */
+  read(): Invocation[];
 }
 
 /** Drives one agent for one prompt. */
@@ -42,6 +73,14 @@ export class DriverUnavailableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'DriverUnavailableError';
+  }
+}
+
+/** Thrown by a driver when the agent ran out of time. */
+export class AgentTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AgentTimeoutError';
   }
 }
 
@@ -76,6 +115,8 @@ export interface ScoreInput {
   after: MachineSnapshot;
   /** True when the task's own shell verify exited 0. */
   verifyPassed: boolean;
+  /** Skill calls the agent made during this task. */
+  invocations: Invocation[];
 }
 
 /** One task's recorded result. */
@@ -84,6 +125,8 @@ export interface TaskResult {
   run: number;
   outcome: TaskOutcome;
   detail: string;
+  /** Model that answered this run, or null. */
+  model: string | null;
   roundTrips: number | null;
   desktopActions: number | null;
   wallMs: number | null;
@@ -97,12 +140,15 @@ export interface TaskResult {
 
 /** A whole run, as written to JSON. */
 export interface EvalRunFile {
-  schema: 1;
+  schema: 2;
+  /** Stamped when the run starts, not when it is written. */
   startedAt: string;
   runtime: RuntimeKind;
+  /** Model of the run: one id, 'mixed' when tasks differ, null when unknown. */
+  model: string | null;
   /** The skill copy used: path, commit if given, and a content hash. */
   skill: { dir: string; commit: string | null; hash: string };
-  /** Commit of the checkout the runner ran from, or null. */
-  repoCommit: string | null;
+  /** Commit of the checkout the runner ran from (`+dirty` when modified), or null. */
+  runnerCommit: string | null;
   results: TaskResult[];
 }
