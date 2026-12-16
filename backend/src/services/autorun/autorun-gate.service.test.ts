@@ -303,4 +303,25 @@ describe('AutorunGateService', () => {
 		expect(shown.startsWith('start-')).toBe(true);
 		expect(shown.endsWith('-end')).toBe(true);
 	});
+
+	it('checks before a clear: clear without config, waiting on one card, declined afterwards', async () => {
+		await expect(gate.checkClear(project)).resolves.toBe('clear');
+		hook('echo marker');
+		await expect(gate.checkClear(project)).resolves.toBe('waiting');
+		await expect(gate.checkClear(project)).resolves.toBe('waiting');
+		expect(decisions.cards).toHaveLength(1);
+		await gate.onSettled(decisions.answer(C.OPTIONS.DECLINE));
+		await expect(gate.checkClear(project)).resolves.toBe('declined');
+		expect(decisions.cards).toHaveLength(1);
+	});
+
+	it('says which sessions wait for the owner, until he allows', async () => {
+		hook('echo marker');
+		expect(gate.isWaiting('a1')).toBe(false);
+		await held();
+		expect(gate.isWaiting('a1')).toBe(true);
+		expect(gate.isWaiting('other')).toBe(false);
+		await gate.onSettled(decisions.answer(C.OPTIONS.APPROVE));
+		expect(gate.isWaiting('a1')).toBe(false);
+	});
 });

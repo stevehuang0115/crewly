@@ -85,6 +85,18 @@ Measured with harmless markers on the installed versions:
 
 Gemini CLI and OpenCode were not installed, so their reload behaviour is untested.
 
+**Held work is kept.**
+- A held Antigravity message is queued on disk. It goes out once, in order,
+  after approval, also after a backend restart. If the owner wrote it, the
+  owner-message watchdog posts one note that the agent is waiting for approval
+  and does not nudge the agent until then.
+- When a new task needs Claude's conversation cleared and `/clear` is skipped,
+  the task is held (same card as at launch), retried every minute, and delivered
+  after the clear. A context-size clear is skipped and tried again later;
+  the runtime's own auto-compaction covers a full context meanwhile.
+- If the owner declines, the conversation is kept and the task is delivered
+  into it.
+
 ## Approval
 
 - Stored in `<CREWLY_HOME>/runtime/autorun-approvals/approvals.json`, outside
@@ -124,15 +136,16 @@ agents.
   text.
 - Instructions written in `CLAUDE.md`, rules or prompts are not commands and
   are not checked.
-- Claude Code still starts a `.mcp.json` server added mid-session if a person
-  types `/clear`; no hook fires for it.
+- A person typing a prompt, `/clear` or `/new` in the terminal is not checked.
+  Claude Code starts a `.mcp.json` server added mid-session on such a `/clear`
+  (no hook fires for it); Antigravity runs a changed hook.
 - The `ConfigChange` hook is only there when Crewly injects its settings (not
   with the control-plane guard switched off, a custom `--settings`, or without
   `--dangerously-skip-permissions`).
 - An allowed hook whose script file changes runs the new script until the next
   start.
-- The Antigravity hold does not cover a change in the middle of a turn, a person
-  typing into the session, or forced writes and key presses.
+- Antigravity: a hook changed in the middle of a turn runs without a check.
+  The hold also does not cover forced writes and key presses.
 - The approval file is protected by guard rules and the decision API, not by
   operating system permissions.
 - A folder added to a running session by a person typing the command is not

@@ -1773,6 +1773,65 @@ describe('AgentRegistrationService', () => {
 			}
 		});
 
+		const antigravityMember = (): void => {
+			mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue({
+				team: { id: 't' },
+				member: { agentStatus: 'active', role: 'developer', runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI },
+			});
+		};
+
+		it('delivers held Antigravity messages once, in order, after approval', async () => {
+			const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+			const wiring = await import('../autorun/autorun.wiring.js');
+			const assertApproved = jest.fn().mockRejectedValue(new Error('Waiting for your approval'));
+			const gateSpy = jest.spyOn(wiring, 'getAutorunGate').mockReturnValue({ assertApproved } as never);
+			const cwdSpy = jest.spyOn(service as never, 'lastKnownCwd').mockReturnValue('/test/project' as never);
+			mockSessionHelper.sessionExists.mockReturnValue(true);
+			let sendSpy: jest.SpyInstance | undefined;
+			try {
+				antigravityMember();
+				await service.sendMessageToAgent('test-session', 'first', RUNTIME_TYPES.ANTIGRAVITY_CLI);
+				await service.sendMessageToAgent('test-session', 'second', RUNTIME_TYPES.ANTIGRAVITY_CLI);
+				assertApproved.mockResolvedValue(undefined);
+				// Sent after approval but before the retry: waits its turn.
+				const third = await service.sendMessageToAgent('test-session', 'third', RUNTIME_TYPES.ANTIGRAVITY_CLI);
+				expect(third).toMatchObject({ queued: true });
+				sendSpy = jest.spyOn(service, 'sendMessageToAgent').mockResolvedValue({ success: true });
+				await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS * 4);
+				expect(sendSpy.mock.calls.map((call) => call[1])).toEqual(['first', 'second', 'third']);
+				expect(SubAgentMessageQueue.getInstance().hasPending('test-session')).toBe(false);
+			} finally {
+				sendSpy?.mockRestore();
+				SubAgentMessageQueue.getInstance().dequeueAll('test-session');
+				jest.clearAllTimers();
+				gateSpy.mockRestore();
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue(null);
+				cwdSpy.mockRestore();
+			}
+		});
+
+		it('retries messages held before a restart, once the agent is running', async () => {
+			const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+			const queue = SubAgentMessageQueue.getInstance();
+			queue.enqueue('test-session', 'held before restart', { queueMeta: { autorunHeld: true } });
+			const sendSpy = jest.spyOn(service, 'sendMessageToAgent').mockResolvedValue({ success: true });
+			mockSessionHelper.sessionExists.mockReturnValue(false);
+			try {
+				service.rearmAutorunHolds();
+				await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+				expect(sendSpy).not.toHaveBeenCalled();
+				expect(queue.hasPending('test-session')).toBe(true);
+				mockSessionHelper.sessionExists.mockReturnValue(true);
+				await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS * 2);
+				expect(sendSpy).toHaveBeenCalledTimes(1);
+				expect(sendSpy).toHaveBeenCalledWith('test-session', 'held before restart');
+			} finally {
+				sendSpy.mockRestore();
+				queue.dequeueAll('test-session');
+				jest.clearAllTimers();
+			}
+		});
+
 		it('does not run the auto-run check for runtimes that refuse the change themselves', async () => {
 			const wiring = await import('../autorun/autorun.wiring.js');
 			const assertApproved = jest.fn().mockRejectedValue(new Error('Waiting for your approval'));

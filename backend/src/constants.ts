@@ -3238,6 +3238,7 @@ export const OWNER_MESSAGE_WATCHDOG_CONSTANTS = {
 	/** The agent took the message but its run failed (crewly#1015 §2) */
 	NOTE_TURN_FAILED_TEXT: "⚠️ {name} couldn't answer your message — its run failed ({detail}). Your message is kept and delivered again once {name} is working.",
 	/** The agent hit a daily token cap (specs/2026-10-02-spend-cap.md) */
+	NOTE_AUTORUN_WAIT_TEXT: "⏳ {name} is waiting for your approval: this project's config has new or changed auto-run commands (see the approval card). Your message is kept and delivered after you allow them.",
 	NOTE_SPEND_CAP_TEXT: "⏳ Still waiting on {name} — {name} hit its daily token cap ({cap}). Your message is kept and delivered when the cap resets at midnight or you boost it (reply `boost {who} by 10M today` or `unlimited today for {who}`).",
 } as const;
 

@@ -114,6 +114,9 @@ export function cardBody(scan: AutorunScan, items: AutorunItem[], hidden: number
 	return body;
 }
 
+/** Whether a running agent's conversation may be cleared. */
+export type AutorunClearState = 'clear' | 'waiting' | 'declined';
+
 /** The gate. */
 export class AutorunGateService {
 	private readonly logger: ComponentLogger;
@@ -158,6 +161,34 @@ export class AutorunGateService {
 			`Waiting for your approval: ${held.items.length} new or changed auto-run command(s), ${scan.problems.length} unreadable file(s) in ${files}.` +
 				(asked ? ` Card ${asked}.` : ' The card could not be posted yet; Crewly will post it.'),
 		);
+	}
+
+	/**
+	 * Whether a running agent's conversation may be cleared (`/clear` starts
+	 * servers added to the config since launch). Asks on the same card as a
+	 * start, but does not add the agent to the ones restarted on approval: it is
+	 * running, and the caller clears it later.
+	 *
+	 * @param projectPath - The agent's directory
+	 * @returns `clear`, `waiting` (card open or not posted yet) or `declined`
+	 */
+	async checkClear(projectPath: string): Promise<AutorunClearState> {
+		const scan = this.scan('(running agent)', projectPath);
+		const held = this.held(scan);
+		if (!held.items.length && !scan.problems.length) return 'clear';
+		if (held.declined.length || (!held.items.length && held.declinedProblems.length === scan.problems.length)) return 'declined';
+		await this.ask(null, projectPath, scan, held.items);
+		return 'waiting';
+	}
+
+	/**
+	 * Whether an agent is held until the owner answers a card.
+	 *
+	 * @param sessionName - Agent session
+	 * @returns True while a card (posted or not) lists it
+	 */
+	isWaiting(sessionName: string): boolean {
+		return Object.values(this.deps.store.read().pending).some((p) => p.sessions.includes(sessionName));
 	}
 
 	/**
@@ -278,7 +309,7 @@ export class AutorunGateService {
 	}
 
 	/** Join the open card for this content, or post one. Returns its id. */
-	private ask(sessionName: string, projectPath: string, scan: AutorunScan, items: AutorunItem[]): Promise<string | null> {
+	private ask(sessionName: string | null, projectPath: string, scan: AutorunScan, items: AutorunItem[]): Promise<string | null> {
 		const next = this.queue.then(() => this.askOnce(sessionName, projectPath, scan, items));
 		this.queue = next.catch(() => undefined);
 		return next.catch((err) => {
@@ -290,14 +321,14 @@ export class AutorunGateService {
 	}
 
 	/** Record who waits on a card; an empty id means it is not posted yet. */
-	private remember(key: string, decisionId: string, sessionName: string, projectPath: string, scan: AutorunScan, items: AutorunItem[]): void {
+	private remember(key: string, decisionId: string, sessionName: string | null, projectPath: string, scan: AutorunScan, items: AutorunItem[]): void {
 		this.deps.store.update((s) => {
 			s.pending[key] = {
 				decisionId,
 				projectPath: path.resolve(projectPath),
 				items: items.slice(0, C.CARD_MAX_ITEMS).map((i) => ({ hash: i.hash, kind: i.kind, command: redactSecrets(i.command) })),
 				problems: scan.problems.map(problemHash),
-				sessions: [...new Set([...(s.pending[key]?.sessions ?? []), sessionName])],
+				sessions: [...new Set([...(s.pending[key]?.sessions ?? []), ...(sessionName ? [sessionName] : [])])],
 			};
 		});
 	}
@@ -314,7 +345,7 @@ export class AutorunGateService {
 		this.retryTimer.unref?.();
 	}
 
-	private async askOnce(sessionName: string, projectPath: string, scan: AutorunScan, items: AutorunItem[]): Promise<string | null> {
+	private async askOnce(sessionName: string | null, projectPath: string, scan: AutorunScan, items: AutorunItem[]): Promise<string | null> {
 		const decisions = this.deps.decisions();
 		const key = cardKey(scan, items);
 		if (!decisions) {
@@ -325,7 +356,7 @@ export class AutorunGateService {
 		if (pending?.decisionId) {
 			const open = await decisions.get(pending.decisionId);
 			if (open && PENDING_DECISION_STATUSES.has(open.status)) {
-				if (!pending.sessions.includes(sessionName)) {
+				if (sessionName && !pending.sessions.includes(sessionName)) {
 					this.deps.store.update((s) => s.pending[key]?.sessions.push(sessionName));
 				}
 				return pending.decisionId;

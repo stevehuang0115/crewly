@@ -90,6 +90,7 @@ import { clearPlannedStop, markPlannedStop } from './planned-relaunch.registry.j
 import { ContextWindowMonitorService } from './context-window-monitor.service.js';
 import { OAuthReloginMonitorService } from './oauth-relogin-monitor.service.js';
 import { SubAgentMessageQueue } from '../messaging/sub-agent-message-queue.service.js';
+import { currentQueueMeta } from '../messaging/queue-priority.js';
 import { formatFyiBlock, withFyiBlock } from '../messaging/fyi-message.js';
 import { InFlightTurnTracker } from '../restart/in-flight-turn-tracker.service.js';
 import { getInProcessTurnFailureService } from './in-process-turn-failure.service.js';
@@ -5938,11 +5939,19 @@ Loop until done, blocked, or explicitly reassigned:
 			this.logger.warn('No working directory known for this session — auto-run check skipped', { sessionName });
 			return false;
 		}
+		const queue = SubAgentMessageQueue.getInstance();
+		const hold = (): void =>
+			queue.enqueue(sessionName, message, { queueMeta: { ...currentQueueMeta(sessionName, message), autorunHeld: true } });
 		try {
 			await getAutorunGate().assertApproved(sessionName, cwd);
-			return false;
+			// Allowed by now, but earlier messages are still waiting: queue
+			// behind them so they arrive in order.
+			if (!queue.sessionsHeldForAutorun().includes(sessionName)) return false;
+			hold();
+			this.scheduleAutorunRecheck(sessionName);
+			return true;
 		} catch (error) {
-			SubAgentMessageQueue.getInstance().enqueue(sessionName, message);
+			hold();
 			this.scheduleAutorunRecheck(sessionName);
 			this.logger.warn('Message held: the project has auto-run commands not allowed by the owner', {
 				sessionName,
@@ -5950,6 +5959,16 @@ Loop until done, blocked, or explicitly reassigned:
 				reason: error instanceof Error ? error.message : String(error),
 			});
 			return true;
+		}
+	}
+
+	/**
+	 * After a backend restart: try the messages the auto-run check had held
+	 * before it again. They are still on the persistent queue.
+	 */
+	rearmAutorunHolds(): void {
+		for (const sessionName of SubAgentMessageQueue.getInstance().sessionsHeldForAutorun()) {
+			this.scheduleAutorunRecheck(sessionName);
 		}
 	}
 
@@ -5964,8 +5983,15 @@ Loop until done, blocked, or explicitly reassigned:
 			this.autorunHoldTimers.delete(sessionName);
 			const queue = SubAgentMessageQueue.getInstance();
 			if (!queue.hasPending(sessionName)) return;
-			void queue
-				.flush(sessionName, (data) => this.sendMessageToAgent(sessionName, data), SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY)
+			void this.getSessionHelper()
+				.then(async (helper) => {
+					// Not running (yet): a flush would only use up delivery attempts.
+					if (!helper.sessionExists(sessionName)) {
+						this.scheduleAutorunRecheck(sessionName);
+						return;
+					}
+					await queue.flush(sessionName, (data) => this.sendMessageToAgent(sessionName, data), SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY);
+				})
 				.catch((err) => this.logger.warn('Writing out messages held for the auto-run check failed', {
 					sessionName,
 					error: err instanceof Error ? err.message : String(err),

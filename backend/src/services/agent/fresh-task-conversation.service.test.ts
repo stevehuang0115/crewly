@@ -231,7 +231,7 @@ describe('FreshTaskConversationService', () => {
         return true;
       }),
       remember: jest.fn(async () => { events.push('remember'); return 'id'; }),
-      projectClear: jest.fn(async () => true),
+      clearState: jest.fn(async () => 'clear' as const),
       crewlyHome: () => crewlyHome,
       claudeHome,
       now: () => clock,
@@ -259,12 +259,26 @@ describe('FreshTaskConversationService', () => {
     expect(deps.writeToSession).not.toHaveBeenCalled();
   });
 
-  it('does not write /clear while the project has unapproved auto-run config', async () => {
-    (deps.projectClear as jest.Mock).mockResolvedValue(false);
+  it('holds the task while auto-run config waits for the owner, and clears after approval', async () => {
+    (deps.clearState as jest.Mock).mockResolvedValue('waiting');
     const svc = FreshTaskConversationService.createForTesting(deps);
     await svc.prepareForTask(SESSION, wi('task-a'));
-    expect((await svc.prepareForTask(SESSION, wi('task-b'))).cleared).toBe(false);
-    expect(deps.projectClear).toHaveBeenCalledWith(CWD);
+    expect(await svc.prepareForTask(SESSION, wi('task-b'))).toEqual({ cleared: false, held: true });
+    expect(deps.clearState).toHaveBeenCalledWith(CWD);
+    expect(deps.writeToSession).not.toHaveBeenCalled();
+    expect(deps.remember).not.toHaveBeenCalled();
+    expect(svc.getLastRoot(SESSION)).toBe('task-a');
+
+    (deps.clearState as jest.Mock).mockResolvedValue('clear');
+    expect((await svc.prepareForTask(SESSION, wi('task-b'))).cleared).toBe(true);
+    expect(events).toContain('write:"/clear\\r"');
+  });
+
+  it('keeps the conversation without holding when the owner declined the config', async () => {
+    (deps.clearState as jest.Mock).mockResolvedValue('declined');
+    const svc = FreshTaskConversationService.createForTesting(deps);
+    await svc.prepareForTask(SESSION, wi('task-a'));
+    expect(await svc.prepareForTask(SESSION, wi('task-b'))).toEqual({ cleared: false });
     expect(deps.writeToSession).not.toHaveBeenCalled();
   });
 

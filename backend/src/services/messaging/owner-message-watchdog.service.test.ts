@@ -479,6 +479,26 @@ describe('OwnerMessageWatchdogService', () => {
   // crewly#1015 §2: the in-process orc failed ~80 turns ("No output
   // generated", out of credit); the owner's messages were dropped, and the
   // only sign was a "hasn't replied" note that then stopped tracking.
+  describe('waiting for auto-run approval', () => {
+    it('one note, no nudge however long, then a nudge clock once approved', async () => {
+      let waiting = true;
+      const h = makeHarness({ autorunWaiting: () => waiting });
+      h.service.track(slackInput());
+      h.clock.t += C.NUDGE_AFTER_MS;
+      await h.service.tick();
+      h.clock.t += 7 * 60 * 60 * 1000;
+      await h.service.tick();
+      expect(h.nudges).toHaveLength(0);
+      expect(h.notes.map((n) => n.text)).toEqual([C.NOTE_AUTORUN_WAIT_TEXT.replace('{name}', 'Ella')]);
+      expect(h.service.list()[0].stage).toBe('approval_wait');
+
+      waiting = false;
+      await h.service.tick();
+      expect(h.service.list()[0].stage).toBe('nudged');
+      expect(h.notes).toHaveLength(1);
+    });
+  });
+
   describe('failed turns', () => {
     it('tells the owner once with the reason, keeps the message, and re-delivers it on a timer', async () => {
       const h = makeHarness();

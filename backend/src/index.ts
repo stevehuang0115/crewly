@@ -5252,6 +5252,7 @@ void (async () => {
 			// Starts the staggered restore queue; it drains in the background.
 			await this.autoRestoreAgentSessionsIfEnabled();
 			this.wakeQueuedAgentsAfterBoot();
+			this.apiController.agentRegistrationService.rearmAutorunHolds();
 			const queuedWakeSweep = setInterval(() => this.wakeQueuedAgents(), SUB_AGENT_QUEUE_CONSTANTS.QUEUED_WAKE_SWEEP_MS);
 			queuedWakeSweep.unref?.();
 
@@ -8164,8 +8165,10 @@ void (async () => {
 				}
 			};
 			await refreshNames();
+			const { getAutorunGate } = await import('./services/autorun/autorun.wiring.js');
 			const watchdog = wiring.createOwnerMessageWatchdog({
 				crewlyHome: this.config.crewlyHome,
+				autorunWaiting: (session) => getAutorunGate().isWaiting(session),
 				sendToAgent: (session, text) => this.apiController.agentRegistrationService.sendMessageToAgent(session, text),
 				sessionExists: (session) => {
 					try {

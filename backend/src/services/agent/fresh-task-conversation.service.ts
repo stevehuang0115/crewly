@@ -78,6 +78,7 @@ import { SubAgentMessageQueue } from '../messaging/sub-agent-message-queue.servi
 import type { WorkItem, WorkItemStatus } from '../../types/v2/work-item.types.js';
 import { STANDING_ANSWERS_CONSTANTS } from '../../constants.js';
 import { createSessionCommandHelper } from '../session/session-command-helper.js';
+import type { AutorunClearState } from '../autorun/autorun-gate.service.js';
 
 // ---------------------------------------------------------------------------
 // Pure helpers
@@ -361,8 +362,8 @@ export interface FreshTaskDeps {
   getActiveItems: (sessionName: string) => Promise<WorkItem[]>;
   /** Raw PTY write; false when the session is gone */
   writeToSession: (sessionName: string, data: string) => boolean;
-  /** Whether nothing in the project waits for the owner's auto-run approval */
-  projectClear: (cwd: string) => Promise<boolean>;
+  /** Whether `/clear` may run in this directory; asks the owner when it may not */
+  clearState: (cwd: string) => Promise<AutorunClearState>;
   /** Store the concise handover through memory (mirrors into the wiki) */
   remember: (args: { agentId: string; projectPath?: string; content: string; title: string }) => Promise<unknown>;
   /** Crewly home (handover + state files) */
@@ -473,9 +474,9 @@ function defaultDeps(): FreshTaskDeps {
       session.write(data);
       return true;
     },
-    projectClear: async (cwd) => {
+    clearState: async (cwd) => {
       const { getAutorunGate } = await import('../autorun/autorun.wiring.js');
-      return getAutorunGate().isClear(cwd);
+      return getAutorunGate().checkClear(cwd);
     },
     remember: async ({ agentId, projectPath, content, title }) => {
       const { MemoryService } = await import('../memory/memory.service.js');
@@ -540,6 +541,11 @@ export interface PrepareForTaskResult {
   cleared: boolean;
   /** Handover file for the old conversation (when cleared) */
   handoverPath?: string;
+  /**
+   * The clear waits for the owner's auto-run approval: do not deliver the task
+   * yet, ask again later.
+   */
+  held?: boolean;
 }
 
 /** Result of {@link FreshTaskConversationService.capContextIfNeeded}. */
@@ -874,6 +880,7 @@ export class FreshTaskConversationService {
       lastTask: current?.id ?? "none (working from chat)",
       why: `because it had grown past ${capTokens.toLocaleString('en-US')} tokens per turn${current ? ' (you are still on the same WorkItem)' : ''}`,
     });
+    if (saved === 'waiting') return { capped: false, reason: 'waiting for auto-run approval' };
     if (!saved) return { capped: false, reason: 'not cleared' };
     this.lastCapAt.set(sessionName, this.deps.now());
 
@@ -1006,6 +1013,11 @@ export class FreshTaskConversationService {
       lastTask: previousRoot as string,
       why: 'when you were given a new task',
     });
+    if (saved === 'waiting') {
+      // Not this task's conversation yet: asked again, the same decision is made.
+      this.recordRoot(sessionName, previousRoot as string);
+      return { cleared: false, held: true };
+    }
     if (!saved) return { cleared: false };
 
     this.logger.info('Started a fresh conversation for a new task', {
@@ -1029,19 +1041,28 @@ export class FreshTaskConversationService {
    * @param sessionName - Agent session
    * @param conv - Its cwd and current conversation id
    * @param handover - Task the old conversation was on, and why it closed
-   * @returns The handover file and the time `/clear` was written, or null
-   *   when nothing was cleared (transcript missing, session gone, or the
-   *   project has unapproved auto-run config)
+   * @returns The handover file and the time `/clear` was written; `waiting`
+   *   while the owner has not answered about new auto-run config; null when
+   *   nothing is cleared (transcript missing, session gone, or the owner
+   *   declined: the conversation is kept and compacts by itself)
    */
   private async saveAndClear(
     sessionName: string,
     conv: { cwd: string; sessionId: string },
     handover: { lastTask: string; why: string },
-  ): Promise<{ handoverPath: string; clearAt: number } | null> {
+  ): Promise<{ handoverPath: string; clearAt: number } | 'waiting' | null> {
     const transcript = this.transcriptOf(sessionName, conv.sessionId, conv.cwd);
     if (!fs.existsSync(transcript)) {
       this.logger.info('Transcript missing — not clearing', { sessionName, transcript });
       return null;
+    }
+
+    // `/clear` starts servers added to `.mcp.json` since launch, with no hook to
+    // stop it. Checked before anything is written, so a held clear leaves no trace.
+    const state = await this.deps.clearState(conv.cwd).catch(() => 'waiting' as const);
+    if (state !== 'clear') {
+      this.logger.info('Project has auto-run config the owner has not allowed — not clearing', { sessionName, cwd: conv.cwd, state });
+      return state === 'waiting' ? 'waiting' : null;
     }
 
     // 1. Save the conversation (server-side, no agent turn).
@@ -1061,13 +1082,6 @@ export class FreshTaskConversationService {
           error: err instanceof Error ? err.message : String(err),
         });
       });
-
-    // `/clear` starts servers added to `.mcp.json` since launch, with no hook
-    // to stop it, so it is not written while something waits for approval.
-    if (!(await this.deps.projectClear(conv.cwd).catch(() => false))) {
-      this.logger.warn('Project has auto-run config the owner has not approved — not clearing', { sessionName, cwd: conv.cwd });
-      return null;
-    }
 
     // 2. Clear, exactly as context compaction writes its command.
     const clearAt = this.deps.now();
