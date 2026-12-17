@@ -21,6 +21,7 @@ export const RUNTIME_FALLBACK_API = {
   smokeJob: (jobId: string) => `/api/system/runtime-smoke-test/${encodeURIComponent(jobId)}`,
   CLAUDE_ACCOUNTS: '/api/system/runtime-fallback/claude-accounts',
   claudeAccount: (name: string) => `/api/system/runtime-fallback/claude-accounts/${encodeURIComponent(name)}`,
+  claudeAccountApiKey: (name: string) => `/api/system/runtime-fallback/claude-accounts/${encodeURIComponent(name)}/api-key`,
   claudeAccountLogin: (name: string) => `/api/system/runtime-fallback/claude-accounts/${encodeURIComponent(name)}/login`,
   TERMS: '/api/system/runtime-terms',
   termsRequest: (runtime: string) => `/api/system/runtime-terms/${encodeURIComponent(runtime)}/request`,
@@ -109,6 +110,8 @@ export interface ClaudeAccount {
   /** Fallback order entry (`claude-code@<name>`) */
   target: string;
   signedIn: boolean;
+  /** `api_key`: runs on an Anthropic API key (absent on an older backend = subscription) */
+  kind?: 'subscription' | 'api_key';
 }
 
 /** `GET /api/system/runtime-fallback`. */
@@ -238,6 +241,17 @@ export const runtimeFallbackService = {
    */
   signInClaudeAccount(name: string): Promise<RuntimeFallbackStateWithLogin> {
     return call(() => axios.post<ApiResponse<RuntimeFallbackStateWithLogin>>(RUNTIME_FALLBACK_API.claudeAccountLogin(name), {}), 'Failed to start the sign-in');
+  },
+
+  /**
+   * Add an account that runs on an Anthropic API key (pay per use), or replace its key.
+   *
+   * @param name - Account name
+   * @param apiKey - Anthropic API key (sent once, never returned)
+   * @returns The new state
+   */
+  setClaudeAccountApiKey(name: string, apiKey: string): Promise<RuntimeFallbackState> {
+    return call(() => axios.post<ApiResponse<RuntimeFallbackState>>(RUNTIME_FALLBACK_API.claudeAccountApiKey(name), { apiKey }), 'Failed to save the API key');
   },
 
   /**

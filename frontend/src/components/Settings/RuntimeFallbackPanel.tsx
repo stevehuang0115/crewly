@@ -398,6 +398,8 @@ const ACCOUNT_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
  */
 export const ClaudeAccountsSection: React.FC<FallbackPieceProps> = ({ fb }) => {
   const [name, setName] = useState('');
+  const [useKey, setUseKey] = useState(false);
+  const [apiKey, setApiKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const accounts = fb.state?.claudeAccounts ?? [];
@@ -426,16 +428,20 @@ export const ClaudeAccountsSection: React.FC<FallbackPieceProps> = ({ fb }) => {
           {accounts.map((a) => (
             <li key={a.name} className="flex items-center gap-3 border-b border-border-soft py-2 last:border-b-0" data-testid={`claude-account-${a.name}`}>
               <span className="min-w-0 flex-1 truncate text-sm font-semibold text-text">{a.name}</span>
-              <span className={`text-[13px] ${a.signedIn ? TONE_CLASS.ok : TONE_CLASS.warn}`}>{a.signedIn ? 'Signed in' : 'Not signed in'}</span>
-              <button
-                type="button"
-                className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-text disabled:opacity-30"
-                aria-label={`Sign in ${a.name} again`}
-                disabled={busy}
-                onClick={() => void run(() => fb.signInClaudeAccount(a.name))}
-              >
-                <LogIn className="h-4 w-4" />
-              </button>
+              <span className={`text-[13px] ${a.signedIn ? TONE_CLASS.ok : TONE_CLASS.warn}`}>
+                {a.kind === 'api_key' ? 'API key (billed per use)' : a.signedIn ? 'Signed in' : 'Not signed in'}
+              </span>
+              {a.kind !== 'api_key' && (
+                <button
+                  type="button"
+                  className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-text disabled:opacity-30"
+                  aria-label={`Sign in ${a.name} again`}
+                  disabled={busy}
+                  onClick={() => void run(() => fb.signInClaudeAccount(a.name))}
+                >
+                  <LogIn className="h-4 w-4" />
+                </button>
+              )}
               <button
                 type="button"
                 className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-danger disabled:opacity-30"
@@ -453,10 +459,13 @@ export const ClaudeAccountsSection: React.FC<FallbackPieceProps> = ({ fb }) => {
         className="flex flex-col gap-2 sm:flex-row"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!valid) return;
+          if (!valid || (useKey && !apiKey.trim())) return;
           void run(async () => {
-            const next = await fb.addClaudeAccount(normalised);
-            if (next) setName('');
+            const next = useKey ? await fb.addClaudeApiKeyAccount(normalised, apiKey.trim()) : await fb.addClaudeAccount(normalised);
+            if (next) {
+              setName('');
+              setApiKey('');
+            }
             return next;
           });
         }}
@@ -470,10 +479,26 @@ export const ClaudeAccountsSection: React.FC<FallbackPieceProps> = ({ fb }) => {
           onChange={(e) => setName(e.target.value)}
           data-testid="claude-account-name"
         />
-        <Button type="submit" size="sm" variant="secondary" icon={Plus} disabled={!valid || busy} data-testid="claude-account-add">
-          Add and sign in
+        {useKey && (
+          <input
+            className={`${SELECT} sm:w-72`}
+            type="password"
+            autoComplete="off"
+            value={apiKey}
+            placeholder="Anthropic API key (sk-ant-…)"
+            aria-label="Anthropic API key"
+            onChange={(e) => setApiKey(e.target.value)}
+            data-testid="claude-account-api-key"
+          />
+        )}
+        <Button type="submit" size="sm" variant="secondary" icon={Plus} disabled={!valid || busy || (useKey && !apiKey.trim())} data-testid="claude-account-add">
+          {useKey ? 'Add with API key' : 'Add and sign in'}
         </Button>
       </form>
+      <label className="flex items-center gap-2 text-[13px] text-text-2">
+        <input type="checkbox" checked={useKey} onChange={(e) => setUseKey(e.target.checked)} data-testid="claude-account-use-key" />
+        Use an Anthropic API key instead of a sign-in (billed per use from your API credit)
+      </label>
       {notice && (
         <p className="text-[13px] text-text-2" role="status" data-testid="claude-account-notice">
           {notice}

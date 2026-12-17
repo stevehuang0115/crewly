@@ -57,6 +57,8 @@ export interface UseRuntimeFallbackResult {
   memberName: (id: string) => string;
   /** Add one of the owner's other Claude Code accounts (#942); resolves to what the owner does next */
   addClaudeAccount: (name: string) => Promise<string | null>;
+  /** Add an account that runs on an Anthropic API key; resolves to a notice, or null on failure */
+  addClaudeApiKeyAccount: (name: string, apiKey: string) => Promise<string | null>;
   /** Send a fresh sign-in link for an account */
   signInClaudeAccount: (name: string) => Promise<string | null>;
   /** Remove an account */
@@ -195,6 +197,19 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     [adopt],
   );
 
+  const addClaudeApiKeyAccount = useCallback(
+    async (name: string, apiKey: string): Promise<string | null> => {
+      try {
+        adopt(await runtimeFallbackService.setClaudeAccountApiKey(name, apiKey));
+        return `Added ${name}. It runs on your Anthropic API key and is billed per use. Add it to the order above to use it.`;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [adopt],
+  );
+
   const signInClaudeAccount = useCallback(
     async (name: string): Promise<string | null> => {
       try {
@@ -239,6 +254,7 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     labelOf,
     memberName,
     addClaudeAccount,
+    addClaudeApiKeyAccount,
     signInClaudeAccount,
     removeClaudeAccount,
   };
