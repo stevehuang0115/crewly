@@ -1,5 +1,5 @@
 {
-  "commit": "d87a013aeff6b10d4ead219fee735c4ce9b3e43a",
+  "commit": "832ba8abd08f4bd8e14f9d9fa4afae8bbf72d17d",
   "generator": "eval/scripts/generate-instructions.ts",
   "developer.md": {
     "modules": [
@@ -21,7 +21,7 @@
       "sop_norm_distinction",
       "lifecycle"
     ],
-    "bytes": 38404
+    "bytes": 92215
   },
   "team-leader.md": {
     "modules": [
@@ -44,6 +44,6 @@
       "sop_norm_distinction",
       "lifecycle"
     ],
-    "bytes": 76489
+    "bytes": 112537
   }
 }

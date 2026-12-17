@@ -2,9 +2,11 @@
  * Freeze the "current" developer and team-lead instructions for the eval.
  *
  * Runs the backend's real PromptAssemblyService over `config/` with a
- * synthetic team, an empty HOME and an empty project, then swaps every
- * machine path for a placeholder the eval fills in per run. Nothing from a
- * real `~/.crewly` can reach the output.
+ * synthetic team, an empty HOME and an empty project, adds neutral placeholder
+ * text for the memory, goal and team-norm sections a live agent also gets (see
+ * `src/bench/live-padding.ts`), then swaps every machine path for a placeholder
+ * the eval fills in per run. Nothing from a real `~/.crewly` can reach the
+ * output.
  *
  * Usage (from the repository root, after `npm ci`):
  *   npx tsx eval/scripts/generate-instructions.ts
@@ -15,6 +17,7 @@ import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { padToLive } from '../src/bench/live-padding.js';
 
 /** Placeholders written into the frozen files; the executor resolves them. */
 const PLACEHOLDERS = { root: '{{CREWLY_ROOT}}', project: '{{PROJECT_DIR}}', home: '{{HOME_DIR}}' } as const;
@@ -65,7 +68,7 @@ async function main(): Promise<void> {
       orgRole: r.orgRole,
       autonomyLevel: 'directed',
     });
-    const text = prompt
+    const text = padToLive(prompt, r.role)
       .split(root).join(PLACEHOLDERS.root)
       .split(project).join(PLACEHOLDERS.project)
       .split(home).join(PLACEHOLDERS.home)

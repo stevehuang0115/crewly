@@ -6,6 +6,7 @@ import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Command } from 'commander';
 import { formatSummary, project, summarize } from './report.js';
+import { formatBaseline, readRecords } from './baseline.js';
 import { runBench, type RunRecord, type Variant } from './runner.js';
 import { which } from './which.js';
 
@@ -79,10 +80,20 @@ export function registerBenchCommand(program: Command, evalRoot: string): void {
             ` ${Math.round(projection.tokens.total)} tokens, $${projection.costUsd.toFixed(2)}`
         );
       }
+      await writeFile(join(dir, 'baseline.md'), formatBaseline(records), 'utf-8');
       console.log(`Results: ${dir}`);
       if (summary.emptyGroups.length > 0) {
         console.error(`ERROR: no valid run for: ${summary.emptyGroups.join('; ')}`);
         process.exitCode = 1;
       }
+    });
+
+  program
+    .command('bench-report <dir>')
+    .description('Rebuild the variant comparison (baseline.md) from the run JSON files of a run set')
+    .action(async (dir: string) => {
+      const text = formatBaseline(await readRecords(resolve(dir)));
+      await writeFile(join(resolve(dir), 'baseline.md'), text, 'utf-8');
+      console.log(text);
     });
 }

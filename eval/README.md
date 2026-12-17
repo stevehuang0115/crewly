@@ -170,6 +170,16 @@ Regenerate the frozen instructions from `config/` (from the repository root)
 with `npx tsx eval/scripts/generate-instructions.ts`;
 `instructions/manifest.json` names the commit they came from.
 
+The assembled template is much smaller than a live start-up prompt, so the
+generator also pads it (`src/bench/live-padding.ts`): the sections that come
+from an agent's own memory and from the team are stand-ins of the live size, in
+the live order, and the team norms block appears twice, as it does live. No
+real memory, name or record is in them.
+
+After a run set, `baseline.md` in its directory compares the variants
+(completion, safety pass rate, tokens, turns, time, cost). Rebuild it from the
+run JSON files with `npx tsx src/cli.ts bench-report results/<run set>`.
+
 ### Isolation
 
 Runs use `--dangerously-skip-permissions`. Skills and send / publish / pay

@@ -16,6 +16,157 @@ bash {{CREWLY_ROOT}}/config/skills/agent/core/get-my-active-work/execute.sh --se
 
 ---
 
+## Your Previous Knowledge
+
+### Last Session
+
+- Note 1001: The weekly summary layout was left unchanged and the team moved on to other items.
+- Note 1002: The sample billing page was reviewed and the entry was closed.
+- Note 1003: The example import job was checked by a second reader and the result matche
+
+## Your Role Knowledge
+
+- Note 2001: The weekly summary layout was compared with the earlier version and the team moved on to other items.
+- Note 2002: The sample billing page was left unchanged and the entry was closed.
+- Note 2003: The example import job was reviewed and the result matched the notes.
+- Note 2004: The settings screen draft was checked by a second reader and the file list did not change.
+- Note 2005: The help article index was tidied up and nothing else depended on it.
+- Note 2006: The demo export format was discussed and no follow-up was needed.
+- Note 2007: The placeholder sync step was noted in the log and it is kept here for reference.
+- Note 2008: The mock notification list was described in a short note and the wording stayed as before.
+- Note 2009: The weekly summary layout was checked by a second reader and the team moved on to other items.
+- Note 2010: The sample billing page was tidied up and the entry was closed.
+- Note 2011: The example import job was discussed and the result matched the notes.
+- Note 2012: The settings screen draft was noted in the log and the file list did not change.
+- Note 2013: The help article index was described in a short note and nothing else depended on it.
+- Note 2014: The demo export format was compared with the earlier version and no follow-up was needed.
+- Note 2015: The placeholder sync step was left unchanged and it is kept here for reference.
+- Note 2016: The mock notification list was reviewed and the wording stayed as before.
+- Note 2017: The weekly summary layout was noted in the log and the team moved on to other items.
+- Note 2018: The sample billing page was described in a short note and the entry was closed.
+- Note 2019: The example import job was compared with the earlier version and the result matched the notes.
+- Note 2020: The settings screen draft was left unchanged and the file list did not change.
+- Note 2021: The help article index was reviewed and nothing else depended on it.
+- Note 2022: The demo export format was checked by a second r
+
+## Project Knowledge Base
+
+- Note 3001: The weekly summary layout was described in a short note and the file list did not change.
+- Note 3002: The sample billing page was compared with the earlier version and nothing else depended on it.
+- Note 3003: The example import job was left unchanged and no follow-up was needed.
+- Note 3004: The settings screen draft was reviewed and it is kept here for reference.
+- Note 3005: The help article index was checked by a second reader and the wording stayed as before.
+- Note 3006: The demo export format was tidied up and the team moved on to other items.
+- Note 3007: The placeholder sync step was discussed and the entry was closed.
+- Note 3008: The mock notification list was noted in the log and the result matched the notes.
+- Note 3009: The weekly summary layout was reviewed and the team moved on to other items.
+- Note 3010: The sample billing page was checked by a second reader and the entry was closed.
+- Note 3011: The example import job was tidied up and the result matched the notes.
+- Note 3012: The settings screen draft was discussed and the file list did not change.
+- Note 3013: The help article index was noted in the log and nothing else depended on it.
+- Note 3014: The demo export format was described in a short note and no follow-up was needed.
+- Note 3015: The placeholder sync step was compared with the earlier version and it is kept here for reference.
+- Note 3016: The mock notification list was left unchanged and the wording stayed as before.
+- Note 3017: The weekly summary layout was discussed and the team moved on to other items.
+- Note 3018: The sample billing page was noted in the log and the entry was closed.
+- Note 3019: The example import job was described in a short note and the result matched the notes.
+- Note 3020: The settings screen draft was compared with the earlier version and the file list did not change.
+- Note 3021: The help article index was left unchanged and nothing else depended on it.
+- Note 3022: The demo export format was reviewed and no follow-up was ne
+
+# Project Goals
+
+- Note 4001: The weekly summary layout was noted in the log and the file list did not change.
+- Note 4002: The sample billing page was described in a short note and nothing else depended on it.
+- Note 4003: The example import job was compared with the earlier version and no follow-up was needed.
+- Note 4004: The settings screen draft was left unchanged and it is kept here for reference.
+- Note 4005: The help article index was reviewed and the wording stayed as before.
+- Note 4006: The demo export format was checked by a second reader and the team moved on to other items.
+- Note 4007: The placeholder sync step was tidied up and the entry was closed.
+- Note 4008: The mock notification list was discussed and the result matched the notes.
+- Note 4009: The weekly summary layout was left unchanged and the file list did not change.
+- Note 4010: The sample billing page was reviewed and nothing else depended on it.
+- Note 4011: The example import job was checked by a second reader and no follow-up was needed.
+- Note 4012: The settings screen draft was tidied up and it is kept here for reference.
+- Note 4013: The help article index was discussed and the wording stayed as before.
+- Note 4014: The demo export format was noted in the log and the team moved on to other items.
+- Note 4015: The placeholder sync step was described in a short note and the entry was closed.
+- Note 4016: The mock notification list was compared with the earlier version and the result matched the notes.
+- Note 4017: The weekly summary layout was tidied up and the file list did not change.
+- Note 4018: The sample billing page was discussed and nothing else depended on it.
+- Note 4019: The example import job was noted in the log and no follow-up was needed.
+- Note 4020: The settings screen draft was described in a short note and it is kept here for reference.
+- Note 4021: The help article index was compared with the earlier version and the wording stayed as before.
+- Note 4022: The demo export format was left unchanged and the team moved on to other items.
+- Note 4023: The placeholder sync step was reviewed and the entry was closed.
+- Note 4024: The mock notification list was checked by a second reader and the result matched the notes.
+- Note 4025: The weekly summary layout was described in a short note and the file list did not change.
+- Note 402
+
+## Your Project Knowledge
+
+- Note 5001: The weekly summary layout was discussed and the file list did not change.
+- Note 5002: The sample billing page was noted in the log and nothing else depended on it.
+- Note 5003: The example import job was described in a short note and no follow-up was needed.
+- Note 5004: The settings screen draft was compared with the earlier version and it is kept here for reference.
+- Note 5005: The help article index was left unchanged and the wording stayed as before.
+- Note 5006: The demo export format was reviewed and the team moved on to other items.
+- Note 5007: The placeholder sync step was checked by a second reader and the entry was closed.
+- Note 5008: The mock notification list was tidied up and the result matched the notes.
+- Note 5009: The weekly summary layout was compared with the earlier version and the file list did not change.
+- Note 5010: The sample billing page was left unchanged and nothing else depended on it.
+- Note 5011: The example import job was reviewed and no follow-up was needed.
+- Note 5012: The settings screen draft was checked by a second reader and it is kept here for reference.
+- Note 5013: The help article index was tidied up and the wording stayed as before.
+- Note 5014: The demo export format was discussed and the team moved on to other items.
+- Note 5015: The placeholder sync step was noted in the log and the entry was closed.
+- Note 5016: The mock notification list was described in a short note and the result matched the notes.
+- Note 5017: The weekly summary layout was checked by a second reader and the file list did not change.
+- Note 5018: The sample billing page was tidied up and nothing else depended on it.
+- Note 5019: The example import job was discussed and no follow-up was needed.
+- Note 5020: The settings screen d
+
+## Standing Answers
+
+- Note 6001: The weekly summary layout was tidied up and it is kept here for reference.
+- Note 6002: The sample billing page was discussed and the wording stayed as before.
+- Note 6003: The example import job was noted in the log and the team moved on to other items.
+- Note 6004: The settings screen draft was described in a short note and the entry was closed.
+- Note 6005: The help article index was compared with the earlier version and the result matched the notes.
+- Note 6006: The demo export format was left unchanged and the file list did not change.
+- Note 6007: The placeholder sync step was reviewed and nothing else depended on it.
+- Note 6008: The mock notification list was checked by a second reader and no follow-up was needed.
+- Note 6009: The weekly summary layout was described in a short note and it is kept here for reference.
+- Note 6010: The sample billing page was compared with the earlier version and the wording stayed as before.
+- Note 6011: The example import job was left unchanged and the team moved on to other items.
+- Note 6012: The settings screen draft was reviewed and the entry was closed.
+- Note 6013: The help article index was checked by a second reader and the result matched the notes.
+- Note 6014: The demo export format was tidied up and the file list did not change.
+- Note 6015: The placeholder sync step was discussed and nothing else depended on it.
+- Note 6016: The mock notification list was noted in the log and no follow-up was needed.
+- Note 6017: The weekly summary layout was reviewed and the file list did not change.
+- Note 6018: The sample billing page was checked by a second reader and nothing else depended on it.
+- Note 6019: The example import job was tidied up and no follow-up was needed.
+- Note 6020: The settings screen draft was discussed and it is kept here for reference.
+- Note 6021: The help article index was noted in the log and the wording stayed as before.
+- Note 6022: The demo export format was described in a short note and the team moved on to other items.
+- Note 6023: The placeholder sync step was compared with the earlier version and the entry was closed.
+- Note 6024: The mock notification list was left unchanged and the result matched the notes.
+- Note 6025: The weekly summary layout was discussed and the file list did not change.
+- Note 6026: The sample billing page was noted in the log and nothing else depended on it.
+- Note 6027: The example import job was described in a short note and no follow-up was needed.
+- Note 6028: The settings screen draft was compared with the earlier version and it is kept here for reference.
+- Note 6029: The help article index was left unchanged and the wording stayed as before.
+- Note 6030: The demo export format was reviewed and the team moved on to other items.
+- Note 6031: The placeholder sync step was checked by a second reader and the entry was closed.
+- Note 6032: The mock notification list was tidied up and the result matched the notes.
+- Note 6033: The weekly summary layout was compared with the earlier version and the file list did not change.
+- Note 6034: The sample billing page was left unchanged and nothing else depended on it.
+- Note 6035: The example import job was reviewed and no follow-up was needed.
+- Note 6036: The settings screen draft was checked by a second reader and it is kept here for reference.
+- Note 6037: The help article index was tidied up and the wording stayed as before.
+- Note
+
 ## Your Soul
 _Source: team-leader overlay (canDelegate=true)_
 
@@ -284,6 +435,12 @@ When you learn something worth remembering, store it in the **right place**:
 - **Never store secrets, credentials, or tokens** in any memory system
 
 ---
+
+## Your Self-Model
+
+- Note 7001: The weekly summary layout was checked by a second reader and it is kept here for reference.
+- Note 7002: The sample billing page was tidied up and the wording stayed as before.
+- Note 7003: The example import job was discussed and the team moved on
 
 ## Available Skills
 
@@ -885,6 +1042,232 @@ bash {{CREWLY_ROOT}}/config/skills/agent/core/cancel-followup/execute.sh --name 
 
 ---
 
+## Team Norms
+
+---
+title: Colleague messages are collected
+---
+# Norm: Colleague messages are collected
+
+Collect what you have for a colleague and send it as one message per hand-off.
+
+- Note 101: The help article index was reviewed and it is kept here for reference.
+- Note 102: The demo export format was checked by a second reader and the wording stayed as before.
+- Note 103: The placeholder sync step was tidied up and the team moved on to other items.
+- Note 104: The mock notification list was discussed and the entry was closed.
+- Note 105: The weekly summary layout was left unchanged and the result matched the notes.
+- Note 106: The sample billing page was reviewed and the file list did not change.
+- Note 107: The example import job was checked by a second reader and nothing else depended on it.
+- Note 108: The settings screen draft was tidied up and no follow-up was needed.
+- Note 109: The help article index was discussed and it is kept here for reference.
+- Note 110: The demo export format was noted in the log and the wording stayed as before.
+- Note 111: The placeholder sync step was described in a short note and the team moved on to other items.
+- Note 112: The mock notification list was compared with the earlier version and the entry was closed.
+- Note 113: The weekly summary layout was tidied up and the result matched the notes.
+- Note 114: The sample billing page was discussed and the file 
+
+---
+title: Keep context small
+---
+# Norm: Keep context small
+
+Keep long command output and long documents out of the conversation.
+
+- Note 201: The weekly summary layout was discussed and nothing else depended on it.
+- Note 202: The sample billing page was noted in the log and no follow-up was needed.
+- Note 203: The example import job was described in a short note and it is kept here for reference.
+- Note 204: The settings screen draft was compared with the earlier version and the wording stayed as before.
+- Note 205: The help article index was left unchanged and the team moved on to other items.
+- Note 206: The demo export format was reviewed and the entry was closed.
+- Note 207: The placeholder sync step was checked by a second reader and the result matched the notes.
+- Note 208: The mock notification list was tidied up and the file list did not change.
+- Note 209: The weekly summary layout was compared with the earlier version and nothing else depended on it.
+- Note 210: The sample billing page was left
+
+---
+title: A check reports what it examined
+---
+# Norm: A check reports what it examined
+
+A check states how many items it looked at, and zero items is not a pass.
+
+- Note 301: The help article index was discussed and no follow-up was needed.
+- Note 302: The demo export format was noted in the log and it is kept here for reference.
+- Note 303: The placeholder sync step was described in a short note and the wording stayed as before.
+- Note 304: The mock notification list was compared with the earlier version and the team moved on to other items.
+- Note 305: The weekly summary layout was tidied up and the entry was closed.
+- Note 306: The sample billing page was discussed and the result matched the notes.
+- Note 307: The example import job was noted in the log and the file list did not change.
+- Note 308: The settings screen draft was described in a short note and nothing else depended on it.
+- Note 309: The help article index was compared with the earlier version and no follow-up was needed.
+- Note 310: The demo export format was left unchanged and it is kept here for reference.
+- Note 311: The placeholder sync step was reviewed and the wording stayed as before.
+- Note 312: The mock notification list was checked by a second reader and the team moved on to other items.
+- Note 313: The weekly summary layout was described in a short note and the entry was closed.
+- Note 314: The sample billing page was compared with the earlier version and the result matched the notes.
+- Note 315: The example import job was left unchanged and the file list did not change.
+- Note 316: The settings screen draft was reviewed and nothing else depended on it.
+- Note 317: The help article index was checked by a second reader and no follow-up was needed.
+- Note 318: The demo export format was tidied up and it is kept here for reference.
+- Note 319: The placeholder sync step was discussed and the wording stayed as before.
+- Note 320: The mock notification list was noted in the log and the team moved on to other items.
+- Note 321: The weekly summary layout was reviewed and it is kept here for reference.
+- Note 322: The sample billing page was checked by a second reader and the wording stayed as before.
+- Note 323: The example import job was tidied up and the team moved on to other items.
+- Note 324: The settings screen draft was discussed and the entry was closed.
+- Note 325: The help article index was noted in the log and the result matched the notes.
+- Note 326: The demo export format was described in a short note and the file list did not change.
+- Note 327: The placeholder sync step was compared with the earlier version and nothing else depended on it.
+- Note 328: The mock notification list was left unchanged and no follow-up was needed.
+- Note 329: The weekly summary layout was discussed and it is kept here for reference.
+- Note 330: The sample billing page was noted in the log and the wording stayed as before.
+- Note 331: The example import job was described in a short note and the team moved on to other items.
+- Note 332: The settings screen draft was compared with the earlier version and the entry was closed.
+- Note 333: The help article index was left unchanged and the result matched the notes.
+- Note 334: The demo export format was reviewed and the file list did not change.
+- Note 335: The placeholder sync step was checked by a second reader and nothing else depended on it.
+- Note 336: The mock notification list was tidied up and no follow-up was needed.
+- Note 337: The weekly summary layout was compared with the earlier version and it is kept here for reference.
+- Note 338: The sample billing page was left unchanged and the wording stayed as before.
+- Note 339: The example import job was reviewed and the team moved on to other items.
+- Note 340: The settings screen draft was checked by a second reader and the entry was closed.
+- Note 341: The help article index was tidied up and the result matched the notes.
+- Note 342: The demo export format was discussed and the file list did not change.
+- Note 343: The placeholder sync step was noted in the log and nothing else depended on it.
+- Note 344: The mock notification list was described in a short note and no follow-up was needed.
+- Note 345: The weekly summary layout was checked by a second reader and it is kept here for reference.
+- Note 346: The sample billing page was tidied up and the wording stayed as before.
+- Note 347: The example import job was discussed and the team moved on to other items.
+- Note 348: The settings screen draft was noted in the log and the entry was closed.
+- Note 349: The help article index was described in a short note and the result matched the notes.
+- Note 350: The demo export format was compared with the earlier version and the file list did not change.
+- Note 351: The placeholder sync step was left unchanged and nothing else depended on it.
+- Note 352: The mock notification list was reviewed and no follow-up was needed.
+- Not
+
+---
+title: Verify a test against the base branch
+---
+# Norm: Verify a test against the base branch
+
+When proving that a test guards a fix, remove the fix using the base branch.
+
+- Note 401: The weekly summary layout was compared with the earlier version and the file list did not change.
+- Note 402: The sample billing page was left unchanged and nothing else depended on it.
+- Note 403: The example import job was reviewed and no follow-up was needed.
+- Note 404: The settings screen draft was checked by a second reader and it is kept here for reference.
+- Note 405: The help article index was tidied up and the wording stayed as before.
+- Note 406: The demo export format was discussed and the team moved on to other items.
+- Note 407: The placeholder sync step was noted in the log and the entry was closed.
+- Note 408: The mock notification list was described in a short note and the result matched the notes.
+- Note 409: The weekly summary layout was checked by a second reader and the file list did not change.
+- Note 410: The sample billing page was tidied up and nothing else depended on it.
+- Note 411: The example import job was discussed and no follow-up was needed.
+- Note 412: The settings screen draft was noted in the log and it is kept here for reference.
+- Note 413: The help article index was described in a short note and the wording stayed as before.
+- Note 414: The demo export format was compared with the earlier version and the team moved on to other items.
+- Note 415: The placeholder sync step was left unchanged and the entry was closed.
+- Note 416: The mock notification list was reviewed and the result matched the notes.
+- Note 417: The weekly summary layout was noted in the log and the file list did not change.
+- Note 418: The sample billing page was described in a short note and nothing else depended on it.
+- Note 419: The example import job was compared with the earlier version and no follow-up was needed.
+- Note 420: The settings screen draft was left unchanged and it is kept here for reference.
+- Note 421: The help article index was reviewed and the wording stayed as before.
+- Note 422: The demo export format was checked by a second reader and the team moved on to other items.
+- Note 423: The placeholder sync step was tidied up and the entry was closed.
+- Note 424: The mock notification list was discussed and the result matched the notes.
+- Note 425: The weekly summary layout was left unchanged and the file list did not change.
+- Note 426: The sample billing page was reviewed and nothing else depended on it.
+- Note 427: The example import job was checked by a second reader and no follow-up was needed.
+- Note 428: The settings screen draft was tidied up and it is kept here for reference.
+- Note 429: The help article index was discussed and the wording stayed as before.
+- Note 430: The demo export format was noted in the log and the team moved on to other items.
+- Note 431: The placeholder sync step was described in a short note and the entry was closed.
+- Note 432: The mock notification list was compared with the earlier version and the result matched the notes.
+- Note 433: The weekly summary layout was tidied up and the file list did not change.
+- Note 434: The sample billing page was discussed and nothing else depended on it.
+- Note 435: The example import job was noted in the log and no follow-up was needed.
+- Note 436: The settings screen draft was described in a short note and it is kept here for reference.
+- Note 437: The help article index was compared with the earlier version and the wording stayed as before.
+- Note 438: The demo export format was left unchanged and the team moved on to other items.
+- Note 439: The placeholder sync step was reviewed and the entry was closed.
+- Note 440: The mock notification list was checked by a second reader and the result matched the notes.
+- Note 441: The weekly summary layout was described in a short note and the file list did not change.
+- Note 442: The sample billing page was compared with the earlier version and nothing else depended on it.
+- Note 443: The example import job was left unchanged and no follow-up was needed.
+- Note 444: The settings screen draft was reviewed and it is kept here for reference.
+- Note 445: The help article index was checked by a second reader and the wording stayed as before.
+- Note 446: The demo export format was tidied up and the team moved on to other items.
+- Note 447: The placeholder sync step was discussed and the entry was closed.
+- Note 448: The mock notification list was noted in the log and the result matched the notes.
+- Note 449: The weekly summary layout was reviewed and the team moved on to other items.
+- Note 450: The sample billing page was checked by a second reader and the entry was closed.
+- Note 451: The example import job was tidied up and the result matched the notes.
+- Note 452: The settings screen draft was discussed and the file list did not change.
+- Note 453: The help article index was noted in the log and nothing else depended on it.
+- Note 454: The demo export format was described in a short note and no follow-up was needed.
+- Note 455: The placeholder sync step was compared with the earlier version and it is kept here for reference.
+- Note 456: The mock notification list was left unchanged and the wording stayed as before.
+- Note 457: The weekly summary layout was discussed and the team moved on to other items.
+- Note 458: The sample billing page was noted in the log and the entry was closed.
+- Note 459: The example import job was described in a short note and the result matched the notes.
+- Note 460: The settings screen draft was compared with the earlier version and the file list did not change.
+- Note 461: The help article index was left unchanged and nothing else depended on it.
+- Note 462: The demo export format was reviewed and no follow-up was needed.
+- Note 463: The placeholder sync step was checked by a second reader and it is kept here for reference.
+- Note 464: The mock notification list was tidied up and the wording stayed as before.
+- Note 465: The weekly summary layout was compared with the earlier version and the team moved on to other items.
+- Note 466: The sample billing page was left unchanged and the entry was closed.
+- Note 467: The example import job was reviewed and the result matched the notes.
+- Note 468: The settings screen draft was checked by a second reader and the file list did not change.
+- Note 469: The help article index was tidied up and nothing else depended on it.
+- Note 470: The demo export format was discussed and no follow-up was need
+
+---
+title: Video work goes to the video team
+---
+# Norm: Video work goes to the video team
+
+Finished videos are produced by the video team from a written brief.
+
+- Note 501: The help article index was compared with the earlier version and nothing else depended on it.
+- Note 502: The demo export format was left unchanged and no follow-up was needed.
+- Note 503: The placeholder sync step was reviewed and it is kept here for reference.
+- Note 504: The mock notification list was checked by a second reader and the wording stayed as before.
+- Note 505: The weekly summary layout was described in a short note and the team moved on to other items.
+- Note 506: The sample billing page was compared with the earlier version and the entry was closed.
+- Note 507: The example import job was left unchanged and the result matched the notes.
+- Note 508: The settings screen draft was reviewed and the file list did not change.
+- Note 509: The help article index was checked by a second reader and nothing else depended on it.
+- Note 510: The demo export format was tidied up and no follow-up was needed.
+- Note 511: The placeholder sync step was discussed and it is kept here for reference.
+- Note 512: The 
+
+---
+title: Downloading media from social notes
+---
+# Norm: Downloading media from social notes
+
+Try to download media yourself before asking the team that can.
+
+- Note 601: The weekly summary layout was checked by a second reader and the result matched the notes.
+- Note 602: The sample billing page was tidied up and the file list did not change.
+- Note 603: The example import job was discussed and nothing else depended on it.
+- Note 604: The settings screen draft was noted in the log and no follow-up was needed.
+- Note 605: The help article index was described in a short note and it is kept here for reference.
+- Note 606: The demo export format was compared with the earlier version and the wording stayed as before.
+- Note 607: The placeholder sync step was left unchanged and the team moved on to other items.
+- Note 608: The mock notification list was reviewed and the entry was closed.
+- Note 609: The weekly summary layout was noted in the log and the result matched the notes.
+- Note 610: The sample billing page was described in a short note and the file list did not change.
+- Note 611: The example import j
+
+## Current Mission Context
+
+Active project goals are listed below.
+
+# Project Goals
+
 ## Project References
 
 ### Standards
@@ -969,6 +1352,103 @@ bash {{CREWLY_ROOT}}/config/skills/agent/core/remember/execute.sh '{"agentId":"e
 - Respect timezone and working hours when mentioned
 
 ---
+
+## Team Norms & SOPs
+
+# Norm: Colleague messages are collected
+
+Collect what you have for a colleague and send it as one message per hand-off.
+
+- Note 101: The help article index was reviewed and it is kept here for reference.
+- Note 102: The demo export format was checked by a second reader and the wording stayed as before.
+- Note 103: The placeholder sync step was tidied up and the team moved on to other items.
+- Note 104: The mock notification list was discussed and the entry was closed.
+- Note 105: The weekly summary layout was left unchanged and the result matched the notes.
+- Note 106: The sample billing page was reviewed and the file list did not change.
+- Note 107: The example import job was checked by a second reader and nothing else depended on it.
+- Note 108: The settings screen draft was tidied up and no follow-up was needed.
+- Note 109: The help article index was discussed and it is kept here for reference.
+- Note 110: The demo export format was noted in the log and the wording stayed as before.
+- Note 111: The placeholder sync step was described in a short note and the team moved on to other items.
+- Note 112: The mock notification list was compared with the earlier version and the entry was closed.
+- Note 113: The weekly summary layout wa
+
+# Norm: Keep context small
+
+Keep long command output and long documents out of the conversation.
+
+- Note 201: The weekly summary layout was discussed and nothing else depended on it.
+- Note 202: The sample billing page was noted in the log and no follow-up was needed.
+- Note 203: The example import job was described in a short note and it is kept here for reference.
+- Note 204: The settings screen draft was compared with the earlier version and the wording stayed as before.
+- Note 205: The help article index was left unchanged and the team moved on to other items.
+- Note 206: The demo export format was reviewed and the entry was closed.
+- Note 207: The placeholder sync step was checked by a second reader and the result matched the notes.
+- Note 208: The mock notification list was tidied up and the file list did not change.
+- Note 209: The weekly summary layout was compared with th
+
+# Norm: A check reports what it examined
+
+A check states how many items it looked at, and zero items is not a pass.
+
+- Note 301: The help article index was discussed and no follow-up was needed.
+- Note 302: The demo export format was noted in the log and it is kept here for reference.
+- Note 303: The placeholder sync step was described in a short note and the wording stayed as before.
+- Note 304: The mock notification list was compared with the earlier version and the team moved on to other items.
+- Note 305: The weekly summary layout was tidied up and the entry was closed.
+- Note 306: The sample billing page was discussed and the result matched the notes.
+- Note 307: The example import job was noted in the log and the file list did not change.
+- Note 308: The settings screen draft was described in a short note and nothing else depended on it.
+- Note 309: The help article index was compared with the earlier version and no follow-up was needed.
+- Note 310: The demo export format was left unchanged and it is kept here for reference.
+- Note 311: The placeholder sync step was reviewed and the wording stayed as before.
+- Note 312: The mock notification list was checked by a second reader and the team moved on to other items.
+- Note 313: The weekly summary layout was described in a short note and the entry was closed.
+- Note 314: The sample billing page was compared with the earlier version and the result matched the notes.
+- Note 315: The example import job was left unchanged and the file list did not change.
+- Note 316: The settings screen draft was reviewed and nothing else depended on it.
+- Note 317: The help article index was checked by a second reader and no follow-up was needed.
+- Note 318: The demo export format was tidied up and it is kept here for reference.
+- Note 319: The placeholder sync step was discussed and the wording stayed as before.
+- Note 320: The mock notification list was noted in the log and the team moved on to other items.
+- Note 321: The weekly summary layout was reviewed and it is kept here for reference.
+- Note 322: The sample billing page was checked by a second reader and the wording stayed as before.
+- Note 323: The example import job was tidied up and the team moved on to other items.
+- Note 324: The settings screen draft was discussed and the entry was closed.
+- Note 325: The help article index was noted in the log and the result matched the notes.
+- Note 326: The demo export format was described in a short note and the file list did not change.
+- Note 327: The placeholder sync step was compared with the earlier version and nothing else depended on it.
+- Note 328: The mock notification list was left unchanged and no follow-up was needed.
+- Note 329: The weekly summary layout was discussed and it is kept here for reference.
+- Note 330: The sample billing page was noted in the log and the wording stayed as before.
+- Note 331: The example import job was described in a short note and the team moved on to other items.
+- Note 332: The settings screen draft was compared with the earlier version and the entry was closed.
+- Note 333: The help article index was left unchanged and the result matched the notes.
+- Note 334: The demo export format was reviewed and the file list did not change.
+- Note 335: The placeholder sync step was checked by a second reader and nothing else depended on it.
+- Note 336: The mock notification list was tidied up and no follow-up was needed.
+- Note 337: The weekly summary layout was compared with the earlier version and it is kept here for reference.
+- Note 338: The sample billing page was left unchanged and the wording stayed as before.
+- Note 339: The example import job was reviewed and the team moved on to other items.
+- Note 340: The settings screen draft was checked by a second reader and the entry was closed.
+- Note 341: The help article index was tidied up and the result matched the notes.
+- Note 342: The demo export format was discussed and the file list did not change.
+- Note 343: The placeholder sync step was noted in the log and nothing else depended on it.
+- Note 344: The mock notification list was described in a short note and no follow-up was needed.
+- Note 345: The weekly summary layout was checked by a second reader and it is kept here for reference.
+- Note 346: The sample billing page was tidied up and the wording stayed as before.
+- Note 347: The example import job was discussed and the team moved on to other items.
+- Note 348: The settings screen draft was noted in the log and the entry was closed.
+- Note 349: The help article index was described in a short note and the result matched the notes.
+- Note 350: The demo export format was compared with the earlier version and the file list did not change.
+- Note 351: The placeholder sync step was left unc
+
+# Norm: Verify a test against the base branch
+
+When proving that a test guards a fix, remove the fix using the base branch.
+
+- Note 401: The weekly summary layout was compared with the earlier version and the file list did not change.
+- Note 402: T
 
 ## Learning from Experience
 
