@@ -50,7 +50,7 @@ import type { ToolDefinition } from './types.js';
  */
 const TARGET_WIDTH = 1280;
 
-/** Actions that move or type, and so return a fresh screenshot afterwards. */
+/** Actions that move or type, and so return the new screen state afterwards. */
 const MUTATING = new Set([
   'left_click', 'right_click', 'middle_click', 'double_click', 'triple_click',
   'left_click_drag', 'mouse_move', 'key', 'type', 'scroll', 'click_ref', 'fill_ref',
@@ -67,6 +67,13 @@ export interface ComputerToolDeps {
   readImage?: (file: string) => Promise<{ data: string; bytes: number }>;
   /** Crewly install directory, holding config/skills. */
   installDir?: string;
+}
+
+/** The new screen state the skill attaches to an action's result. */
+interface Observation {
+  status?: string;
+  image?: { path?: string };
+  [key: string]: unknown;
 }
 
 /** One screen, as the skill reports it. */
@@ -191,6 +198,30 @@ export function toScreen(value: number, factor: number): number {
 }
 
 /**
+ * Read a screenshot the skill wrote, then remove it.
+ *
+ * @param file - Path of the image
+ * @param deps - Injected IO
+ * @returns Image payload, or null when the file could not be read
+ */
+async function loadImage(
+  file: string,
+  deps: ComputerToolDeps,
+): Promise<{ data: string; bytes: number; file: string } | null> {
+  try {
+    if (deps.readImage) {
+      const { data, bytes } = await deps.readImage(file);
+      return { data, bytes, file };
+    }
+    const buffer = await fs.readFile(file);
+    await fs.unlink(file).catch(() => undefined);
+    return { data: buffer.toString('base64'), bytes: buffer.length, file };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Take a screenshot scaled for the model.
  *
  * @param deps - Injected IO
@@ -206,18 +237,7 @@ async function capture(
     { action: 'screenshot', output: file, maxWidth: Math.round(TARGET_WIDTH) },
     deps,
   );
-  const written = (shot['path'] as string) ?? file;
-  try {
-    if (deps.readImage) {
-      const { data, bytes } = await deps.readImage(written);
-      return { data, bytes, file: written };
-    }
-    const buffer = await fs.readFile(written);
-    await fs.unlink(written).catch(() => undefined);
-    return { data: buffer.toString('base64'), bytes: buffer.length, file: written };
-  } catch {
-    return null;
-  }
+  return loadImage((shot['path'] as string) ?? file, deps);
 }
 
 /** Arguments the model may send. */
@@ -241,6 +261,10 @@ const computerSchema = z.object({
   scroll_direction: z.enum(['up', 'down', 'left', 'right']).optional(),
   scroll_amount: z.number().optional().describe('Scroll clicks; defaults to 3.'),
   duration: z.number().optional().describe('Seconds to wait, for `wait`.'),
+  observe: z.boolean().optional()
+    .describe('Actions return the new screen state by default. Set false to skip reading the element list.'),
+  screenshot: z.boolean().optional()
+    .describe('Also return an image after an action, even when the element list is enough.'),
 });
 
 /**
@@ -291,7 +315,7 @@ export function toSkillInput(
       const from = point(args.start_coordinate);
       const to = point(args.coordinate);
       if (!from || !to) return { error: 'left_click_drag needs start_coordinate and coordinate.' };
-      return { action: 'drag', fromX: from.x, fromY: from.y, toX: to.x, toY: to.y };
+      return { action: 'drag', x1: from.x, y1: from.y, x2: to.x, y2: to.y };
     }
     case 'key':
       if (!args.text) return { error: 'key needs `text`, e.g. "command+s".' };
@@ -301,11 +325,14 @@ export function toSkillInput(
       return { action: 'type', text: args.text };
     case 'scroll': {
       const p = point(args.coordinate);
+      const direction = args.scroll_direction ?? 'down';
+      const amount = args.scroll_amount ?? 3;
+      // The skill takes wheel deltas: positive dy scrolls up, positive dx left.
       return {
         action: 'scroll',
         ...(p ?? {}),
-        direction: args.scroll_direction ?? 'down',
-        amount: args.scroll_amount ?? 3,
+        dx: direction === 'left' ? amount : direction === 'right' ? -amount : 0,
+        dy: direction === 'up' ? amount : direction === 'down' ? -amount : 0,
       };
     }
 
@@ -352,6 +379,8 @@ export function createComputerTool(deps: ComputerToolDeps = {}): ToolDefinition 
       'Prefer `snapshot` then `click_ref`/`fill_ref` — naming an element cannot miss the way a coordinate can, ' +
       'and it keeps working when the window moves. Fall back to coordinates for canvases and custom-drawn UI. ' +
       'Coordinates are in the screenshot you were shown, not screen pixels. ' +
+      'An action returns the new screen in `observation` (an element list with fresh refs, or an image when there is none), ' +
+      'so do not call snapshot or screenshot just to see what happened. ' +
       'Destructive key combos, password fields and credential apps are refused, and the owner can stop everything at any time.',
     inputSchema: computerSchema,
     sensitivity: 'destructive',
@@ -372,9 +401,13 @@ export function createComputerTool(deps: ComputerToolDeps = {}): ToolDefinition 
       // A bare screenshot is taken once, by the capture step below. Running
       // the skill's screenshot here as well would shoot the screen twice for
       // one request — slow, and the two images could even differ.
+      const mutating = MUTATING.has(args.action);
+      const observeInput = !mutating ? {}
+        : args.observe === false ? { observe: false }
+          : { maxWidth: TARGET_WIDTH, ...(args.screenshot ? { image: true } : {}) };
       const result = args.action === 'screenshot'
         ? { success: true }
-        : await runSkill(payload, deps);
+        : await runSkill({ ...payload, ...observeInput }, deps);
 
       // A refusal is returned as it stands. The rails phrase their own
       // reasons and tell the agent what to do; a screenshot alongside would
@@ -388,16 +421,26 @@ export function createComputerTool(deps: ComputerToolDeps = {}): ToolDefinition 
       };
 
       // One call, one look. Showing the result of an action is what lets a
-      // model check its own work instead of assuming the click landed.
-      if (MUTATING.has(args.action) || args.action === 'screenshot') {
-        const image = await capture(deps);
-        if (image) {
-          out['type'] = 'image';
-          out['mimeType'] = 'image/png';
-          out['data'] = image.data;
-          out['sizeBytes'] = image.bytes;
-          out['note'] = `Screenshot is ${scale.width}×${scale.height}; give coordinates in that space.`;
-        }
+      // model check its own work instead of assuming the click landed. An
+      // element list is cheaper than an image and is enough when the skill
+      // returned one; withheld content is never replaced by a screenshot.
+      const observation = result['observation'] as Observation | undefined;
+      let image: Awaited<ReturnType<typeof capture>> = null;
+      if (observation?.status === 'ok') {
+        const { image: shot, ...elementState } = observation;
+        out['observation'] = elementState;
+        if (shot?.path) image = await loadImage(shot.path, deps);
+        out['note'] = 'Element frames are screen points: act on elements by ref, not by coordinate.';
+      } else if (observation?.status !== 'withheld' && (mutating || args.action === 'screenshot')) {
+        image = await capture(deps);
+      }
+      if (image) {
+        out['type'] = 'image';
+        out['mimeType'] = 'image/png';
+        out['data'] = image.data;
+        out['sizeBytes'] = image.bytes;
+        out['note'] = `Screenshot is ${scale.width}×${scale.height}; give coordinates in that space.`
+          + (observation?.status === 'ok' ? ' Element frames are screen points: prefer refs.' : '');
       }
       return out;
     },
