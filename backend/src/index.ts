@@ -2492,7 +2492,7 @@ void (async () => {
 							env: sessionInfo.env,
 						}, sessionInfo.runtimeType, sessionInfo.role, sessionInfo.teamId, sessionInfo.memberId);
 						if (sessionInfo.claudeSessionId) {
-							persistence.updateSessionId(sessionInfo.name, sessionInfo.claudeSessionId);
+							persistence.updateSessionId(sessionInfo.name, sessionInfo.claudeSessionId, sessionInfo.claudeSessionAccount ?? '');
 						}
 					}
 					this.logger.info('Loaded persisted session metadata for resume support', {
