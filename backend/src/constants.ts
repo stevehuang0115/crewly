@@ -3814,6 +3814,31 @@ export const CLAUDE_STARTUP_CONSTANTS = {
 		/** Times one start-up answers the menu before leaving it to the unanswered-prompt path */
 		MAX_ATTEMPTS: 3,
 	},
+	/**
+	 * "This session belongs to another account" (Claude Code 2.1.x), shown
+	 * when `claude --resume <id>` opens a conversation started under another
+	 * Claude account. Crewly causes this itself: when an account reaches its
+	 * usage limit it relaunches the agent on another account and resumes the
+	 * same conversation. Crewly picks "Copy to <account> and continue" (the
+	 * conversation is copied to the new account; nothing is deleted). Left
+	 * unanswered the start timed out, was retried every ~7 minutes, and each
+	 * retry sent the owner another "waiting on a menu prompt" notice
+	 * (2026-12-17: Vera, Otto, Atlas).
+	 */
+	ACCOUNT_MISMATCH_MENU: {
+		/** The menu's title, alone on a line */
+		TITLE: 'This session belongs to another account',
+		/** The option Crewly confirms (a regex source: the account varies) */
+		OPTION: 'Copy to \\S+ and continue',
+		/** The key hint below the options (compared case-insensitively) */
+		FOOTER: 'enter to confirm',
+		MAX_OPTION_DISTANCE: 12,
+		MAX_FOOTER_DISTANCE: 8,
+		MAX_LINES_BELOW_FOOTER: 1,
+		MAX_DOWN_PRESSES: 6,
+		KEY_SETTLE_MS: 300,
+		MAX_ATTEMPTS: 3,
+	},
 	MESSAGES: {
 		BYPASS_CONSENT: 'Claude Code is asking you to accept Bypass Permissions mode, which Crewly agents run in. Crewly does not accept it without you. If Slack is connected, Crewly has asked you there: reply `accept bypass`. Otherwise, in a terminal on this machine run `claude --dangerously-skip-permissions` once, choose "Yes, I accept", exit, then start the team again.',
 		UNANSWERED_PROMPT: 'Claude Code is waiting on a prompt that Crewly does not answer for you, so the agent cannot start. In a terminal on this machine run `claude --dangerously-skip-permissions` once in the agent\'s folder, answer what it asks, exit, then start the team again. The screen it is showing:',

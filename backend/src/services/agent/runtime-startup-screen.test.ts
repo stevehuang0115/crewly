@@ -172,3 +172,31 @@ describe('readFullscreenRendererMenu', () => {
 		expect(readFullscreenRendererMenu('')).toBe('absent');
 	});
 });
+
+describe('readAccountMismatchMenu', () => {
+	const { readAccountMismatchMenu } = jest.requireActual('./runtime-startup-screen.js') as typeof import('./runtime-startup-screen.js');
+	const screen = (selected: number): string =>
+		[
+			'▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔',
+			'  This session belongs to another account',
+			'',
+			'  Started as    another account',
+			'  Logged in as  owner@example.com',
+			'',
+			...['Exit Claude Code', 'Change login', 'Copy to owner@example.com and continue'].map((o, i) => `  ${i === selected ? '❯' : ' '} ${o}`),
+			'',
+			'  enter to confirm · esc to exit',
+		].join('\n');
+
+	it('sees the menu and whether "Copy to … and continue" is highlighted', () => {
+		expect(readAccountMismatchMenu(screen(0))).toBe('other_selected');
+		expect(readAccountMismatchMenu(screen(2))).toBe('decline_selected');
+	});
+
+	it('ignores a transcript that only mentions the menu', () => {
+		expect(
+			readAccountMismatchMenu('⏺ It said "This session belongs to another account"; pick Copy to owner@example.com and continue.\n❯ \n ⏵⏵ bypass permissions on'),
+		).toBe('absent');
+		expect(readAccountMismatchMenu(`${screen(0)}\n\n Claude Code v2\n ❯ \n ⏵⏵ bypass permissions on`)).toBe('absent');
+	});
+});
