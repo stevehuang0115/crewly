@@ -8194,10 +8194,15 @@ void (async () => {
 				}
 			};
 			await refreshNames();
-			const { getAutorunGate } = await import('./services/autorun/autorun.wiring.js');
+			const { getAutorunGate, autorunWaitingCard } = await import('./services/autorun/autorun.wiring.js');
+			const { describeWaitingCard } = await import('./services/autorun/autorun-gate.service.js');
 			const watchdog = wiring.createOwnerMessageWatchdog({
 				crewlyHome: this.config.crewlyHome,
 				autorunWaiting: (session) => getAutorunGate().isWaiting(session),
+				autorunWaitDetail: (session) => {
+					const card = autorunWaitingCard(session);
+					return card ? describeWaitingCard(card) : null;
+				},
 				sendToAgent: (session, text) => this.apiController.agentRegistrationService.sendMessageToAgent(session, text),
 				sessionExists: (session) => {
 					try {

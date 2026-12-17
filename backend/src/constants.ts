@@ -2520,6 +2520,8 @@ export const SLACK_TYPING_CONSTANTS = {
 	QUEUED_TEXT: '🕐 {name} will pick this up shortly — the reply will follow here.',
 	/** Shown when the agent is paused on a usage limit and the message is queued until reset */
 	USAGE_LIMITED_TEXT: '⏸️ {name} is paused on a usage limit — your message is queued and the reply will follow once usage resets.',
+	/** Shown when the agent cannot start until the owner answers an auto-run approval card; `{card}` is ` (card D-12)` or empty */
+	APPROVAL_WAIT_TEXT: "🔒 {name} is stopped until you answer an approval card{card}: its project has auto-run commands that need your OK. Crewly keeps trying and the reply will follow here once you allow them.",
 	/** Shown when the message could not be delivered even after Crewly retried; never asks the owner to resend */
 	FAILED_TEXT: "⚠️ {name} couldn't take this message just now — Crewly will keep trying and the reply will follow here if it gets through.",
 	/** What the placeholder becomes when the agent has not replied in time */
@@ -3238,7 +3240,7 @@ export const OWNER_MESSAGE_WATCHDOG_CONSTANTS = {
 	/** The agent took the message but its run failed (crewly#1015 §2) */
 	NOTE_TURN_FAILED_TEXT: "⚠️ {name} couldn't answer your message — its run failed ({detail}). Your message is kept and delivered again once {name} is working.",
 	/** The agent hit a daily token cap (specs/2026-10-02-spend-cap.md) */
-	NOTE_AUTORUN_WAIT_TEXT: "⏳ {name} is waiting for your approval: this project's config has new or changed auto-run commands (see the approval card). Your message is kept and delivered after you allow them.",
+	NOTE_AUTORUN_WAIT_TEXT: "⏳ {name} is stopped until you answer the approval card{card}, so nobody has read your message yet. {what} Crewly checks these before an agent starts because they run on their own. The card lists each command: tap Allow if they are yours, and your message is delivered then.",
 	NOTE_SPEND_CAP_TEXT: "⏳ Still waiting on {name} — {name} hit its daily token cap ({cap}). Your message is kept and delivered when the cap resets at midnight or you boost it (reply `boost {who} by 10M today` or `unlimited today for {who}`).",
 } as const;
 

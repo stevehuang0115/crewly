@@ -482,14 +482,20 @@ describe('OwnerMessageWatchdogService', () => {
   describe('waiting for auto-run approval', () => {
     it('one note, no nudge however long, then a nudge clock once approved', async () => {
       let waiting = true;
-      const h = makeHarness({ autorunWaiting: () => waiting });
+      const h = makeHarness({
+        autorunWaiting: () => waiting,
+        autorunWaitDetail: () => ({ card: ' (card D-377)', what: 'It is about 2 new or changed auto-run command(s) in demo.' }),
+      });
       h.service.track(slackInput());
       h.clock.t += C.NUDGE_AFTER_MS;
       await h.service.tick();
       h.clock.t += 7 * 60 * 60 * 1000;
       await h.service.tick();
       expect(h.nudges).toHaveLength(0);
-      expect(h.notes.map((n) => n.text)).toEqual([C.NOTE_AUTORUN_WAIT_TEXT.replace('{name}', 'Ella')]);
+      expect(h.notes).toHaveLength(1);
+      expect(h.notes[0].text).toContain('Ella is stopped until you answer the approval card (card D-377)');
+      expect(h.notes[0].text).toContain('It is about 2 new or changed auto-run command(s) in demo.');
+      expect(h.notes[0].text).not.toMatch(/\{(name|card|what)\}/);
       expect(h.service.list()[0].stage).toBe('approval_wait');
 
       waiting = false;

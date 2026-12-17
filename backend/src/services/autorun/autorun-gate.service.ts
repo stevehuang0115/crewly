@@ -113,8 +113,41 @@ export function cardBody(scan: AutorunScan, items: AutorunItem[], hidden: number
 	for (const p of scan.problems) body.push(`*Could not check* \`${cleanLabel(p.file)}\`: ${cleanLabel(p.reason)}`);
 	if (hidden > 0) body.push(`${hidden} more command(s) will be asked on the next card.`);
 	if (scan.reportOnly.length) body.push(`Also present, not covered by this check: ${scan.reportOnly.map((f) => `\`${cleanLabel(f)}\``).join(', ')}`);
+	body.push('Until you answer, every agent that opens this project on this machine stays stopped and messages to it wait.');
 	body.push('The check covers configured commands and the local scripts they name, not files those scripts load, programs installed elsewhere or downloaded at run time, nor instructions written in CLAUDE.md or similar.');
 	return body;
+}
+
+/** What a held agent waits on. */
+export interface AutorunWaitingCard {
+	/** `D-<n>`; null while the card is not posted yet */
+	decisionId: string | null;
+	/** Project folder name */
+	project: string | null;
+	/** Commands on the card */
+	commands: number;
+	/** Unreadable files on the card */
+	unreadable: number;
+	/** Agents waiting on the card */
+	agents: number;
+}
+
+/**
+ * The two variable parts of the notes shown while an agent is held.
+ *
+ * @param card - What the agent waits on
+ * @returns `card` (` (card D-12)` or empty) and `what` (one sentence)
+ */
+export function describeWaitingCard(card: AutorunWaitingCard): { card: string; what: string } {
+	const parts: string[] = [];
+	if (card.commands) parts.push(`${card.commands} new or changed auto-run command(s)`);
+	if (card.unreadable) parts.push(`${card.unreadable} config file(s) Crewly cannot read`);
+	const where = card.project ? ` in ${card.project}` : '';
+	const others = card.agents > 1 ? ` ${card.agents} agents are stopped on it.` : '';
+	return {
+		card: card.decisionId ? ` (card ${card.decisionId})` : '',
+		what: `It is about ${parts.join(' and ') || 'auto-run commands'}${where}.${others}`,
+	};
 }
 
 /** Whether a running agent's conversation may be cleared. */
@@ -192,6 +225,24 @@ export class AutorunGateService {
 	 */
 	isWaiting(sessionName: string): boolean {
 		return Object.values(this.deps.store.read().pending).some((p) => p.sessions.includes(sessionName));
+	}
+
+	/**
+	 * What an agent held by a card waits on, for the notes shown to the owner.
+	 *
+	 * @param sessionName - Agent session
+	 * @returns The card (id null while it is not posted), project name, how many commands and how many agents wait; null when not held
+	 */
+	waitingCard(sessionName: string): AutorunWaitingCard | null {
+		const pending = Object.values(this.deps.store.read().pending).find((p) => p.sessions.includes(sessionName));
+		if (!pending) return null;
+		return {
+			decisionId: pending.decisionId || null,
+			project: pending.projectPath ? cleanLabel(path.basename(pending.projectPath)) : null,
+			commands: pending.items.length,
+			unreadable: pending.problems?.length ?? 0,
+			agents: pending.sessions.length,
+		};
 	}
 
 	/**

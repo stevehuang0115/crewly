@@ -10,7 +10,7 @@ import { AUTORUN_CONSTANTS as C } from '../../constants.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
 import type { SystemAskInput } from '../decisions/decision.service.js';
 import { AutorunApprovalStore } from './autorun-approval.store.js';
-import { AutorunGateService, cardBody, cardKey, commandForCard, type AutorunDecisionApi } from './autorun-gate.service.js';
+import { AutorunGateService, cardBody, cardKey, commandForCard, describeWaitingCard, type AutorunDecisionApi } from './autorun-gate.service.js';
 
 /** Decisions kept in memory, answered by the test as the owner would. */
 class FakeDecisions implements AutorunDecisionApi {
@@ -328,6 +328,21 @@ describe('AutorunGateService', () => {
 		expect(gate.isWaiting('other')).toBe(false);
 		await gate.onSettled(decisions.answer(C.OPTIONS.APPROVE));
 		expect(gate.isWaiting('a1')).toBe(false);
+	});
+
+	it('names the card a held agent waits on, for the notes shown to the owner', async () => {
+		hook('echo marker');
+		expect(gate.waitingCard('a1')).toBeNull();
+		await held();
+		const card = gate.waitingCard('a1');
+		expect(card).toMatchObject({ decisionId: 'D-1', commands: 1, unreadable: 0, agents: 1 });
+		expect(describeWaitingCard(card!)).toEqual({
+			card: ' (card D-1)',
+			what: `It is about 1 new or changed auto-run command(s) in ${card!.project}.`,
+		});
+		expect(describeWaitingCard({ ...card!, decisionId: null, agents: 3 })).toMatchObject({ card: '', what: expect.stringContaining('3 agents are stopped on it.') });
+		await gate.onSettled(decisions.answer(C.OPTIONS.APPROVE));
+		expect(gate.waitingCard('a1')).toBeNull();
 	});
 
 	describe('built-in list of known tools', () => {
