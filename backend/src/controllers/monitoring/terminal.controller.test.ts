@@ -257,6 +257,8 @@ jest.mock('../../services/v3/workitem-dispatch.subscriber.js', () => ({
 		getInstance: () => ({
 			claimDirectDelivery: (id: string, target: string) => mockClaimDirectDelivery(id, target),
 			confirmDirectDelivery: (...args: unknown[]) => mockConfirmDirectDelivery(...args),
+			holdForQueuedBrief: jest.fn(),
+			isHeldForQueuedBrief: () => false,
 			releaseDirectDelivery: (...args: unknown[]) => mockReleaseDirectDelivery(...args),
 			holdForClear: (...args: unknown[]) => mockHoldForClear(...args),
 		}),
@@ -869,7 +871,7 @@ describe('TerminalController', () => {
 
 				expect(mockRes.status).toHaveBeenCalledWith(202);
 				expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, queued: true, waking: true }));
-				expect(mockEnqueue).toHaveBeenCalledWith('crewly-marketing-dana-45506487', 'WorkItem wi-9 — do the thing');
+				expect(mockEnqueue).toHaveBeenCalledWith('crewly-marketing-dana-45506487', 'WorkItem wi-9 — do the thing', { workItemId: 'wi-9' });
 				expect(wake).toHaveBeenCalledWith('crewly-marketing-dana-45506487');
 			});
 
