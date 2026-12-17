@@ -402,6 +402,14 @@ export class WorkItemDispatchSubscriber {
    */
   private readonly confirmed = new Set<string>();
 
+  /**
+   * Keys held because a direct hand-over's brief waits on the agent's queue
+   * (the agent was not running). The key stays in {@link dispatched}, so
+   * nothing else pushes the task, but that queued brief's own hand-over may
+   * still take it — otherwise it would be dropped as already dispatched.
+   */
+  private readonly queuedBriefs = new Set<string>();
+
   /** Keys whose dispatch notice is waiting on the agent's message queue (`202 queued`) */
   private readonly pendingQueued = new Set<string>();
 
@@ -730,6 +738,7 @@ export class WorkItemDispatchSubscriber {
     const { note: freshNote, held } = await this.prepareConversation(workItem);
     if (held) {
       this.dispatched.delete(key);
+      this.queuedBriefs.delete(key);
       this.holdForClear(workItem);
       return { status: 'held', reason: 'waiting for the owner to allow auto-run config before the conversation is cleared' };
     }
@@ -749,6 +758,7 @@ export class WorkItemDispatchSubscriber {
     // failed redelivery (CREW-966).
     if (await this.finishedMeanwhile(workItem.id)) {
       this.dispatched.delete(key);
+      this.queuedBriefs.delete(key);
       return { status: 'held', reason: BRIEF_FINISHED_REASON };
     }
 
@@ -777,6 +787,7 @@ export class WorkItemDispatchSubscriber {
         // The cap fired between the check above and the write: the brief is
         // on the agent's queue, not in front of it. Not delivered.
         this.dispatched.delete(key);
+        this.queuedBriefs.delete(key);
         this.logger.info('Dispatch held by the daily token cap — not delivered', {
           workItemId: workItem.id,
           target: workItem.target,
@@ -794,6 +805,7 @@ export class WorkItemDispatchSubscriber {
         return { status: 'queued', reason: 'on the agent queue (mid-turn or not active yet)' };
       }
       this.confirmed.add(key);
+      this.queuedBriefs.delete(key);
       this.pendingQueued.delete(key);
       this.recordDelivered(workItem.id, workItem.target);
       this.logger.info('Dispatched WorkItem to target session', {
@@ -808,6 +820,7 @@ export class WorkItemDispatchSubscriber {
       // 503 (backend not ready), connection refused. We do NOT keep the
       // key on failure so a later retry path can succeed.
       this.dispatched.delete(key);
+      this.queuedBriefs.delete(key);
       const status = (err as { response?: { status?: number } })?.response?.status;
       const errorText = err instanceof Error ? err.message : String(err);
       // Refused because the agent was busy finishing this very item: not a failure.
@@ -861,9 +874,33 @@ export class WorkItemDispatchSubscriber {
     const key = this.dispatchKey(workItemId, target);
     // The grace timer is left running: if this hand-over fails and gives the
     // key back, the timer is what still delivers the task.
+    // Held for a queued brief: this is that brief being handed over.
+    if (this.queuedBriefs.has(key)) return true;
     if (this.dispatched.has(key)) return false;
     this.dispatched.add(key);
     return true;
+  }
+
+  /**
+   * The key taken by {@link claimDirectDelivery} now stands for a brief that
+   * waits on `target`'s queue. Call before queueing it.
+   *
+   * @param workItemId - WorkItem the brief hands over
+   * @param target - Session the brief waits for
+   */
+  holdForQueuedBrief(workItemId: string, target: string): void {
+    this.queuedBriefs.add(this.dispatchKey(workItemId, target));
+  }
+
+  /**
+   * Whether (WI, target) is held for a brief that waits on the agent's queue.
+   *
+   * @param workItemId - WorkItem id
+   * @param target - Session
+   * @returns True while that brief has not been delivered
+   */
+  isHeldForQueuedBrief(workItemId: string, target: string): boolean {
+    return this.queuedBriefs.has(this.dispatchKey(workItemId, target));
   }
 
   /**
@@ -880,6 +917,7 @@ export class WorkItemDispatchSubscriber {
     const key = this.dispatchKey(workItemId, target);
     this.dispatched.add(key);
     this.confirmed.add(key);
+    this.queuedBriefs.delete(key);
     this.pendingQueued.delete(key);
     this.recordDelivered(workItemId, target);
   }
@@ -927,6 +965,7 @@ export class WorkItemDispatchSubscriber {
     const key = this.dispatchKey(workItemId, target);
     this.dispatched.add(key);
     this.confirmed.add(key);
+    this.queuedBriefs.delete(key);
     this.pendingQueued.delete(key);
     this.recordDelivered(workItemId, target);
   }
@@ -954,6 +993,7 @@ export class WorkItemDispatchSubscriber {
   releaseDirectDelivery(workItemId: string, target: string): void {
     const key = this.dispatchKey(workItemId, target);
     this.dispatched.delete(key);
+    this.queuedBriefs.delete(key);
     this.confirmed.delete(key);
   }
 
@@ -1100,6 +1140,7 @@ export class WorkItemDispatchSubscriber {
     this.pendingQueued.delete(key);
     this.confirmed.delete(key);
     this.dispatched.delete(key);
+    this.queuedBriefs.delete(key);
     const outcome = await this.dispatchOutcome(workItem);
     const reached = dispatchWrote(outcome);
     if (reached) {
@@ -1148,6 +1189,7 @@ export class WorkItemDispatchSubscriber {
     for (const wi of batch) {
       const key = this.dispatchKey(wi.id, target);
       this.dispatched.delete(key);
+      this.queuedBriefs.delete(key);
       this.confirmed.delete(key);
     }
     // No fresh-conversation prepare here: a batch is a reminder for work that
@@ -1187,6 +1229,7 @@ export class WorkItemDispatchSubscriber {
         if (queuedReminder) this.pendingQueued.add(key);
         else {
           this.confirmed.add(key);
+          this.queuedBriefs.delete(key);
           this.pendingQueued.delete(key);
           this.recordDelivered(wi.id, target);
         }

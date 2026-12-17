@@ -374,7 +374,8 @@ export async function prepareWorkItemHandOver(
 				if (reached) dispatcher.confirmDirectDelivery(id, sessionName);
 			},
 			failed: () => {
-				if (tookKey) dispatcher.releaseDirectDelivery(id, sessionName);
+				// A brief still on the queue keeps the key: it is delivered later.
+				if (tookKey && !dispatcher.isHeldForQueuedBrief(id, sessionName)) dispatcher.releaseDirectDelivery(id, sessionName);
 			},
 		};
 	} catch (err) {
@@ -525,20 +526,27 @@ async function withSenderRoute(sender: AgentMessageSender): Promise<AgentMessage
  * @param req - The request (for the caller header)
  * @param sessionName - Target session (no live session)
  * @param data - Message text
+ * @param workItemId - WorkItem the text is the brief of; kept on the queue entry so its delivery marks the item
  * @returns The queue outcome, or null when this path does not apply
  */
 async function queueMessageForOfflineMember(
 	req: Request,
 	sessionName: string,
 	data: string,
+	workItemId?: string,
 ): Promise<OfflineAgentMessageResult | null> {
+	const enqueue = (name: string, text: string): void => {
+		const queue = SubAgentMessageQueue.getInstance();
+		if (workItemId) queue.enqueue(name, text, { workItemId });
+		else queue.enqueue(name, text);
+	};
 	// A scheduled command's note (the crewly-web release line, CREW-362) to a
 	// member who is down: queued, never waking the agent. It is delivered when the
 	// agent next starts. A system notice is not a reason to start one.
 	if (getCallerIdentity(req).kind === 'scheduler') {
 		return queueForOfflineAgent(sessionName, data, {
 			findMember: (name) => StorageService.getInstance().findMemberBySessionName(name),
-			enqueue: (name, text) => SubAgentMessageQueue.getInstance().enqueue(name, text),
+			enqueue,
 			wake: null,
 		});
 	}
@@ -550,7 +558,7 @@ async function queueMessageForOfflineMember(
 	}
 	return queueForOfflineAgent(sessionName, data, {
 		findMember: (name) => StorageService.getInstance().findMemberBySessionName(name),
-		enqueue: (name, text) => SubAgentMessageQueue.getInstance().enqueue(name, text),
+		enqueue,
 		wake: getOfflineAgentWaker(),
 		// An agent in the same channel may wake the target even when its team is down.
 		sharesChannelWithSender: async (target) => {
@@ -1539,12 +1547,15 @@ export async function deliverMessage(this: ApiContext, req: Request, res: Respon
 			if (handedItem) {
 				try {
 					const { WorkItemDispatchSubscriber } = await import('../../services/v3/workitem-dispatch.subscriber.js');
-					tookKey = WorkItemDispatchSubscriber.getInstance().claimDirectDelivery(handedItem, sessionName);
+					const dispatcher = WorkItemDispatchSubscriber.getInstance();
+				tookKey = dispatcher.claimDirectDelivery(handedItem, sessionName);
+				// Before queueing: the queue may drain as soon as the agent is up.
+				if (tookKey) dispatcher.holdForQueuedBrief(handedItem, sessionName);
 				} catch {
 					/* best effort: a duplicate push is better than a lost task */
 				}
 			}
-			const queued = await queueMessageForOfflineMember(req, sessionName, message);
+			const queued = await queueMessageForOfflineMember(req, sessionName, message, handedItem);
 			if (queued) {
 				res.status(202).json(offlineQueuedResponse(queued));
 				return;

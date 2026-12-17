@@ -1040,6 +1040,21 @@ describe('WorkItemDispatchSubscriber', () => {
       expect(wi.metadata?.[DIRECT_DELIVERY_CONSTANTS.DELIVERED_AT_KEY]).toBeUndefined();
     });
 
+    it('a brief waiting on the agent queue keeps the key, and may be handed over again until it lands', async () => {
+      const wi = makeWorkItem({ id: 'wi-wake', target: TARGET });
+      pool(wi);
+      const svc = WorkItemDispatchSubscriber.getInstance();
+      expect(svc.claimDirectDelivery('wi-wake', TARGET)).toBe(true);
+      svc.holdForQueuedBrief('wi-wake', TARGET);
+      expect(svc.isHeldForQueuedBrief('wi-wake', TARGET)).toBe(true);
+      // The queue flush asks for the key again: it is the brief's own.
+      expect(svc.claimDirectDelivery('wi-wake', TARGET)).toBe(true);
+      svc.confirmDirectDelivery('wi-wake', TARGET);
+      await flushAsync();
+      expect(svc.isHeldForQueuedBrief('wi-wake', TARGET)).toBe(false);
+      expect(svc.claimDirectDelivery('wi-wake', TARGET)).toBe(false);
+    });
+
     it('confirmDirectDelivery marks it delivered and records deliveredAt / deliveredTo on the WorkItem, once', async () => {
       const wi = makeWorkItem({ id: 'wi-ok', target: TARGET });
       const merge = pool(wi);

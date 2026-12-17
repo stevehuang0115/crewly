@@ -186,6 +186,8 @@ export interface QueuedHandOver {
 	failed: () => void;
 	/** The WorkItem was already delivered to this session by the dispatcher: drop the brief */
 	alreadyDispatched?: boolean;
+	/** The hand-over waits for the owner: the dispatcher delivers the text later, so drop this copy */
+	held?: boolean;
 }
 
 /** Prepares the hand-over of a queued WorkItem brief right before it is written. */
@@ -871,6 +873,13 @@ export class SubAgentMessageQueue {
 				if (handOver?.alreadyDispatched) {
 					out.skippedStale += 1;
 					this.logger.info('Held WorkItem brief dropped — the dispatcher already delivered that WorkItem', {
+						sessionName,
+						workItemId: queued.workItemId,
+					});
+					continue;
+				}
+				if (handOver?.held) {
+					this.logger.info('Held WorkItem brief handed to the dispatcher until the owner answers', {
 						sessionName,
 						workItemId: queued.workItemId,
 					});
