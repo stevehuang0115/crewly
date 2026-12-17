@@ -14,6 +14,7 @@ import { RestartDrainService } from '../restart/restart-drain.service.js';
 import { LoggerService } from '../core/logger.service.js';
 import * as sessionModule from '../session/index.js';
 import { getSessionStatePersistence } from '../session/index.js';
+import { setRuntimeFallbackHooks, type RuntimeFallbackHooks } from '../runtime-fallback/effective-runtime.js';
 import { RuntimeServiceFactory } from './runtime-service.factory.js';
 import { CREWLY_CONSTANTS, RUNTIME_TYPES, TUI_INPUT_GUARD, AGENT_FYI_CONSTANTS, AUTORUN_CONSTANTS } from '../../constants.js';
 import { isPlannedRelaunch } from './planned-relaunch.registry.js';
@@ -303,6 +304,7 @@ describe('AgentRegistrationService', () => {
 			isSessionRegistered: jest.fn().mockReturnValue(false),
 			isRestoredSession: jest.fn().mockReturnValue(false),
 			getSessionId: jest.fn().mockReturnValue(undefined),
+			getSessionAccount: jest.fn().mockReturnValue(''),
 			updateSessionId: jest.fn(),
 		});
 
@@ -3110,6 +3112,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(true),
 				isRestoredSession: jest.fn().mockReturnValue(false),
 				getSessionId: jest.fn().mockReturnValue('preset-uuid'),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId,
 			});
 			await (service as any).detectAndStoreSessionId('test-session', '/test/project');
@@ -3131,6 +3134,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(false),
 				getSessionId: jest.fn().mockReturnValue(storedId),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				getSessionMetadata: jest.fn().mockReturnValue(cwd ? { cwd } : undefined),
 				getRegisteredSessionsMap: () => new Map(),
 				lastConversationsFile: () => lastFile,
@@ -3175,6 +3179,65 @@ describe('AgentRegistrationService', () => {
 		});
 	});
 
+	describe('a conversation is only resumed on the Claude account that made it (CREW-1648)', () => {
+		const nodeFs = jest.requireActual('fs');
+		const nodePath = jest.requireActual('path');
+		let dir: string;
+		let lastFile: string;
+		/** Persistence holding one stored id and its account. */
+		const stored = (id: string | undefined, account: string) => {
+			(sessionModule.getSessionStatePersistence as any).mockReturnValue({
+				getSessionId: jest.fn().mockReturnValue(id),
+				getSessionAccount: jest.fn().mockReturnValue(account),
+				isRestoredSession: jest.fn().mockReturnValue(false),
+				getSessionMetadata: jest.fn().mockReturnValue(undefined),
+				getRegisteredSessionsMap: jest.fn().mockReturnValue(new Map()),
+				lastConversationsFile: () => lastFile,
+				updateSessionId: jest.fn(),
+			});
+		};
+		const launchOn = async (account: string | null) => {
+			setRuntimeFallbackHooks({ accountFor: () => account } as unknown as RuntimeFallbackHooks);
+			const flags: string[] = [];
+			await (service as any).planSessionRecovery('pia', RUNTIME_TYPES.CLAUDE_CODE, flags, dir);
+			return flags;
+		};
+		beforeEach(() => {
+			dir = nodeFs.mkdtempSync(nodePath.join(jest.requireActual('os').tmpdir(), 'acct-resume-'));
+			lastFile = nodePath.join(dir, 'last-conversations.json');
+		});
+		afterEach(() => {
+			setRuntimeFallbackHooks(null);
+			nodeFs.rmSync(dir, { recursive: true, force: true });
+		});
+
+		it.each([
+			['default login -> another account', '', 'x'],
+			['one account -> another', 'a', 'b'],
+			['another account -> default login', 'a', null],
+		])('starts fresh: %s', async (_name, owner, target) => {
+			stored('old-conv', owner);
+			const flags = await launchOn(target);
+			expect(flags[0]).toBe('--session-id');
+			expect(flags).not.toContain('old-conv');
+		});
+
+		it.each([
+			['default login', '', null],
+			['the same other account', 'x', 'x'],
+		])('resumes on a same-account relaunch: %s', async (_name, owner, target) => {
+			stored('own-conv', owner);
+			expect(await launchOn(target)).toEqual(['--resume', 'own-conv']);
+		});
+
+		it('applies the same rule to the conversation remembered at a stop', async () => {
+			nodeFs.writeFileSync(lastFile, JSON.stringify({ pia: { sessionId: 'c', cwd: dir, at: Date.now(), account: 'a' } }));
+			stored(undefined, '');
+			expect((await launchOn('b'))[0]).toBe('--session-id');
+			expect(await launchOn('a')).toEqual(['--resume', 'c']);
+		});
+	});
+
 	describe('session resume via --resume CLI flag', () => {
 		it('should inject --resume flag for restored Claude Code sessions with stored session ID', async () => {
 			// Mark session as restored with a stored session ID
@@ -3184,6 +3247,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(true),
 				getSessionId: jest.fn().mockReturnValue('abc-123-session-uuid'),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId: jest.fn(),
 			});
 
@@ -3215,6 +3279,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(true),
 				getSessionId: jest.fn().mockReturnValue(undefined),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId: jest.fn(),
 			});
 
@@ -3271,6 +3336,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(true),
 				getSessionId: jest.fn().mockReturnValue('abc-123-session-uuid'),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId: jest.fn(),
 			});
 
@@ -3307,6 +3373,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(true),
 				getSessionId: jest.fn().mockReturnValue('abc-123'),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId: jest.fn(),
 			});
 

@@ -1049,6 +1049,14 @@ export class AgentRegistrationService {
 			});
 		}
 		let storedSessionId = persistence?.getSessionId(sessionName) ?? null;
+		// A conversation is resumed only on the Claude account that made it: on
+		// another one Claude Code stops on "This session belongs to another
+		// account" and the agent hangs. The hand-over file carries the context.
+		const account = runtimeType === RUNTIME_TYPES.CLAUDE_CODE ? (effectiveClaudeAccount(sessionName) ?? '') : '';
+		if (storedSessionId && persistence && runtimeType === RUNTIME_TYPES.CLAUDE_CODE && persistence.getSessionAccount(sessionName) !== account) {
+			this.logger.info('Stored conversation belongs to another Claude account — not resuming it', { sessionName, sessionId: storedSessionId });
+			storedSessionId = null;
+		}
 		// A stop (idle eviction, manual) unregisters the session and drops its
 		// stored id; the last-conversations file still has it. Without this a
 		// stopped agent started a fresh conversation on every start.
@@ -1062,6 +1070,7 @@ export class AgentRegistrationService {
 				const remembered = rememberedConversationToResume({
 					file: persistence.lastConversationsFile(),
 					sessionName,
+					account,
 					claimedByOthers: claimed,
 				});
 				if (remembered) {
@@ -1179,9 +1188,9 @@ export class AgentRegistrationService {
 	 * The transcript is looked for under the Claude home the session runs on
 	 * NOW (`claudeHomeOverride`: another account's config dir after a runtime
 	 * fallback moved it there), which is also where `conversationExists` looks
-	 * before `--resume`. A switch between accounts copies the transcript there
-	 * first (runtime-fallback.wiring `carryClaudeConversation`), so the
-	 * conversation is found and resumed instead of starting fresh.
+	 * before `--resume`. A conversation is resumed only on the account that
+	 * made it (`planSessionRecovery`); after a switch the new one starts fresh
+	 * with the hand-over.
 	 * Only Claude Code, and only here — at a launch — so a conversation is
 	 * never cut in the middle of anything. Real state (tasks, teams, OKRs,
 	 * wiki) lives in Crewly and is read back at startup; the handover keeps
