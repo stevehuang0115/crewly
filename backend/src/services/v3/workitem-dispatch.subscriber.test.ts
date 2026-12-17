@@ -8,7 +8,7 @@
  */
 
 import axios from 'axios';
-import { WorkItemDispatchSubscriber, isSpendCappedReply, isScheduledWorkItem, directBriefWorkItemId } from './workitem-dispatch.subscriber.js';
+import { WorkItemDispatchSubscriber, isSpendCappedReply, isScheduledWorkItem, directBriefWorkItemId, dispatchNoticeWorkItemIds, isStaleDispatchNotice } from './workitem-dispatch.subscriber.js';
 import { setSlackAutoWorkingService, type SlackAutoWorkingService } from '../slack/slack-auto-working.service.js';
 import { setSpendCapGate, type SpendStop } from '../spend/spend-cap.gate.js';
 import { TaskPoolService } from '../task-pool/task-pool.service.js';
@@ -1093,5 +1093,35 @@ describe('WorkItemDispatchSubscriber', () => {
       expect(directBriefWorkItemId('please look at WorkItem abc123 when you can')).toBeNull();
       expect(directBriefWorkItemId('[CREWLY-DISPATCH] WorkItem abc123 queued for you')).toBeNull();
     });
+  });
+});
+
+describe('a blocked WorkItem is not handed back to its worker (CREW-1653)', () => {
+  // delegate-task puts this sentence in EVERY brief it sends.
+  const BRIEF =
+    'WorkItem wi-1 — New task from Team Leader (priority: normal):\n\n' +
+    'Run the baseline. When done call report-status, passing the workItemId from your [CREWLY-DISPATCH] notice (or from get-my-tasks).';
+  const NOTICE = '[CREWLY-DISPATCH] WorkItem wi-1 queued for you (priority: normal).\nTitle: Run the baseline';
+  const BATCH = '[CREWLY-DISPATCH] 1 WorkItem is still queued for you:\n  1. wi-1 (type=delegate, priority=normal)';
+  const withStatus = (status: WorkItem['status']) => async () => ({ status });
+
+  it('reads a brief that mentions the dispatch tag as a brief', () => {
+    expect(directBriefWorkItemId(BRIEF)).toBe('wi-1');
+    expect(dispatchNoticeWorkItemIds(BRIEF)).toBeNull();
+  });
+
+  it('keeps reading a notice as a notice when its title has a brief-like line', () => {
+    const message = `${NOTICE}\nWorkItem wi-9 — quoted in the title`;
+    expect(directBriefWorkItemId(message)).toBeNull();
+    expect(dispatchNoticeWorkItemIds(message)).toEqual(['wi-1']);
+  });
+
+  it.each([
+    ['delegate-task brief', BRIEF],
+    ['single notice', NOTICE],
+    ['batch reminder', BATCH],
+  ])('drops a queued %s once the item is blocked, and keeps it after unblock', async (_name, message) => {
+    await expect(isStaleDispatchNotice(message, withStatus('blocked'))).resolves.toBe(true);
+    await expect(isStaleDispatchNotice(message, withStatus('queued'))).resolves.toBe(false);
   });
 });
