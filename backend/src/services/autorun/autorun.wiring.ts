@@ -10,7 +10,7 @@ import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { LoggerService } from '../core/logger.service.js';
 import { DecisionService } from '../decisions/decision.service.js';
 import { AutorunApprovalStore } from './autorun-approval.store.js';
-import { AutorunGateService, type AutorunDecisionApi, type AutorunGateDeps } from './autorun-gate.service.js';
+import { describeWaitingCard, AutorunGateService, type AutorunDecisionApi, type AutorunGateDeps, type AutorunWaitingCard } from './autorun-gate.service.js';
 
 /** Composition-root hooks. */
 export interface AutorunWiringInput {
@@ -44,6 +44,32 @@ export function startAutorunGate(input: AutorunWiringInput): AutorunGateService 
  */
 export function getAutorunGate(): AutorunGateService {
 	return gate ?? new AutorunGateService({ store: AutorunApprovalStore.inHome(getCrewlyHomePath()), decisions: () => null });
+}
+
+/**
+ * What an agent held by an approval card waits on. Never throws: a note about
+ * a hold must not break the delivery path that asks.
+ *
+ * @param sessionName - Agent session
+ * @returns The card, or null when the agent is not held
+ */
+export function autorunWaitingCard(sessionName: string): AutorunWaitingCard | null {
+	try {
+		return getAutorunGate().waitingCard(sessionName);
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The card part of the "stopped until you answer" placeholder notice.
+ *
+ * @param sessionName - Agent session
+ * @returns ` (card D-12)`, `''` while the card has no id, or undefined when the agent is not held
+ */
+export function approvalCardNote(sessionName: string): string | undefined {
+	const card = autorunWaitingCard(sessionName);
+	return card ? describeWaitingCard(card).card : undefined;
 }
 
 /** Forget the installed gate (tests). */

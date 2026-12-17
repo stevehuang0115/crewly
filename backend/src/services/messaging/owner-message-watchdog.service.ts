@@ -156,6 +156,8 @@ export interface OwnerMessageWatchdogDeps {
   inputHeld?: (agentSession: string) => 'unreadable' | 'foreign' | null;
   /** Whether the agent is held until the owner answers an auto-run card */
   autorunWaiting?: (agentSession: string) => boolean;
+  /** The card that agent waits on, for the note: ` (card D-12)` and one sentence on what it is about */
+  autorunWaitDetail?: (agentSession: string) => { card: string; what: string } | null;
   /** Display name for notes ("Ella"); defaults to the session name. */
   displayNameOf?: (agentSession: string) => string;
   /** Persisted state; omitted in tests that do not exercise restarts. */
@@ -793,7 +795,13 @@ export class OwnerMessageWatchdogService {
     const name = this.deps.displayNameOf?.(entry.responsible) || entry.responsible;
     let posted = false;
     try {
-      posted = await this.deps.postNote(entry, C.NOTE_AUTORUN_WAIT_TEXT.replaceAll('{name}', name));
+      const detail = this.deps.autorunWaitDetail?.(entry.responsible) ?? null;
+      posted = await this.deps.postNote(
+        entry,
+        C.NOTE_AUTORUN_WAIT_TEXT.replaceAll('{name}', name)
+          .replace('{card}', detail?.card ?? '')
+          .replace('{what}', detail?.what ?? 'It is about new or changed auto-run commands in its project.'),
+      );
     } catch (err) {
       this.logger.warn('Owner message note could not be posted', { key: entry.key, error: err instanceof Error ? err.message : String(err) });
     }

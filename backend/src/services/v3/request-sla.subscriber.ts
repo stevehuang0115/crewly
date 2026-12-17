@@ -50,6 +50,7 @@
  * @module services/v3/request-sla.subscriber
  */
 
+import { autorunWaitingCard } from '../autorun/autorun.wiring.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import { formatError } from '../../utils/format-error.js';
@@ -1465,6 +1466,16 @@ export class RequestSlaSubscriber {
       this.logger.warn('SLA escalation missing Slack thread context — skipping DM', {
         requestId,
       });
+      this.cleanupTracked(requestId);
+      await this.failOrphanRespondWi(wiId, requestId);
+      return;
+    }
+
+    // Stopped on an auto-run approval card: nobody is "still on this". The
+    // owner-message watchdog says what it waits on, so no nudge is sent
+    // (2026-12-16: the nudge followed that note in the card's own thread).
+    if (autorunWaitingCard(this.orchestratorSession)) {
+      this.logger.info('SLA escalation nudge skipped — the orchestrator waits for an auto-run approval', { requestId });
       this.cleanupTracked(requestId);
       await this.failOrphanRespondWi(wiId, requestId);
       return;

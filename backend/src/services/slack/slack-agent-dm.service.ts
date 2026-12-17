@@ -13,6 +13,7 @@
  * @module services/slack/slack-agent-dm.service
  */
 
+import { approvalCardNote } from '../autorun/autorun.wiring.js';
 import { isDecisionOwner } from '../decisions/decision.wiring.js';
 import { pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
@@ -526,7 +527,7 @@ export class SlackAgentDmService {
     autoWatch?.delivered(deliveredSessions(dispatch, agentSession));
     if (typing) {
       if (dispatch?.dispatched) await typing.setPhase(typingKey, dispatch.deferred ? 'queued' : 'typing');
-      else await typing.fail(typingKey);
+      else await typing.fail(typingKey, approvalCardNote(agentSession));
     }
 
     this.logger.info('Slack DM routed to agent', {

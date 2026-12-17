@@ -245,6 +245,7 @@ export interface OwnerWatchdogWiringDeps {
   inputHeld?: (session: string) => 'unreadable' | 'foreign' | null;
   /** Whether the agent is held until the owner answers an auto-run card */
   autorunWaiting?: (session: string) => boolean;
+  autorunWaitDetail?: (session: string) => { card: string; what: string } | null;
 }
 
 /** chat-v2 metadata flag on the watchdog's own chat notes (never taken as an answer). */
@@ -388,6 +389,7 @@ export function createOwnerMessageWatchdog(deps: OwnerWatchdogWiringDeps): Owner
     spendCapped: (session) => spendCapStopOf(session),
     ...(deps.inputHeld ? { inputHeld: deps.inputHeld } : {}),
     ...(deps.autorunWaiting ? { autorunWaiting: deps.autorunWaiting } : {}),
+    ...(deps.autorunWaitDetail ? { autorunWaitDetail: deps.autorunWaitDetail } : {}),
     ...(deps.displayNameOf ? { displayNameOf: deps.displayNameOf } : {}),
     storePath: path.join(deps.crewlyHome, C.STORE_FILENAME),
   });
