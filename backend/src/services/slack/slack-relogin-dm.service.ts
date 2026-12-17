@@ -402,13 +402,17 @@ export function attachMachinePickerSlackListener(
 		getConfig?(): SlackConfig | null;
 	},
 	relogin: Pick<HarnessReloginService, 'handleMachinePickerChoice'>,
+	messageRouter: { handleMachinePickerChoice(interaction: NonNullable<ReturnType<typeof parseMachinePickerInteraction>>): Promise<boolean> } | null = null,
 ): () => void {
 	const onInteraction = (event: SlackInteractionEvent): void => {
 		const parsed = parseMachinePickerInteraction(event.payload);
 		if (!parsed) return;
 		const ownerId = slack.getOwnerUserId?.() ?? null;
 		if (!isSlackOwner(parsed.userId, slack.getConfig?.(), ownerId)) return;
-		void relogin.handleMachinePickerChoice(parsed);
+		void relogin
+			.handleMachinePickerChoice(parsed)
+			.then((taken) => (taken ? true : messageRouter?.handleMachinePickerChoice(parsed)))
+			.catch(() => undefined);
 	};
 	slack.on('interaction', onInteraction);
 	return () => {
@@ -490,6 +494,25 @@ export function createReloginReplyInterceptor(
 		const scope = dm.ownerDmScope(message);
 		if (!scope) return false;
 		return coordinator.handleOwnerReply(message.text, dm.replyTargetOf(message), scope);
+	};
+}
+
+/**
+ * Build the Slack bridge's last interceptor: an ordinary message the owner
+ * wrote in the DM they share with every machine of the account is offered to
+ * the machine routing, which asks which machine it is for.
+ *
+ * @param dm - Owner-DM recogniser
+ * @param router - The machine routing
+ * @returns Interceptor: true when the routing took the message
+ */
+export function createOwnerMessageRoutingInterceptor(
+	dm: Pick<SlackReloginDmService, 'ownerDmScope' | 'replyTargetOf'>,
+	router: { intercept(message: SlackIncomingMessage, target: ReloginReplyTarget): boolean },
+): (message: SlackIncomingMessage) => boolean {
+	return (message) => {
+		if (message.routedDelivery || dm.ownerDmScope(message) !== 'orc') return false;
+		return router.intercept(message, dm.replyTargetOf(message));
 	};
 }
 

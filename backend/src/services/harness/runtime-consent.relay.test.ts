@@ -55,7 +55,7 @@ function service(overrides: Record<string, unknown> = {}) {
  * @returns The stand-in
  */
 function slack(text = 'accept bypass', ts = '5000.2') {
-	return { read: jest.fn(async () => ({ status: 'ok' as const, text, ts, inThread: true, target: HERE })), shouldNote: () => true };
+	return { read: jest.fn(async () => ({ status: 'ok' as const, text, ts, inThread: true, target: HERE, userId: 'U1' })), shouldNote: () => true };
 }
 
 describe('parseConsentWire', () => {
