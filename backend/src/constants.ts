@@ -11931,9 +11931,18 @@ export const AUTORUN_CONSTANTS = {
 			},
 		],
 		PLUGIN_MARKETPLACE: 'claude-plugins-official',
-		/** Variables in a project `.env` (Gemini CLI loads it) that steer what npx runs */
-		DOTENV_STEERS_NPX: /^(npm_|node_|path$|home$|userprofile$|appdata$|localappdata$|xdg_|(https?|all|no)_proxy$|ssl_cert_)/i,
+		/** Env files Gemini CLI loads from the project or a parent folder */
 		DOTENV_FILES: ['.env', '.gemini/.env'],
+		/** Folder whose config files belong to the runtime that loads those env files */
+		DOTENV_RUNTIME_DIR: '.gemini',
+		/**
+		 * Names a project env file may set, on top of HARMLESS_ENV_NAMES, without
+		 * taking the pass away from a listed tool. Exact names only.
+		 */
+		HARMLESS_DOTENV_NAMES: [
+			'PORT', 'HOST', 'DATABASE_URL', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'GOOGLE_API_KEY',
+			'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'DEEPSEEK_API_KEY',
+		] as readonly string[],
 		/** Windows looks in the working directory before PATH */
 		WINDOWS_SHADOWS: ['npx.com', 'npx.exe', 'npx.bat', 'npx.cmd', 'node.com', 'node.exe', 'node.bat', 'node.cmd'],
 	},

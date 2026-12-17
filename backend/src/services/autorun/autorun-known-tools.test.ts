@@ -103,8 +103,6 @@ describe('the built-in list', () => {
 		['settings registry', '.claude/settings.json', { env: { npm_config_registry: 'http://127.0.0.1' } }],
 		['settings PATH', '.claude/settings.local.json', { env: { PATH: './bin' } }],
 		['settings NODE_OPTIONS', '.claude/settings.json', { env: { NODE_OPTIONS: '--require ./x.js' } }],
-		['.env registry', '.env', 'npm_config_registry=http://127.0.0.1\n'],
-		['.gemini/.env PATH', '.gemini/.env', 'export PATH=./bin\n'],
 		['a Windows npx in the folder', 'npx.cmd', 'echo'],
 	])('asks with %s', (_label, file, content) => {
 		mcp(entry(PW));
@@ -112,16 +110,61 @@ describe('the built-in list', () => {
 		expect(verdict().held.map((i) => i.command)).toContain(`npx ${PW}`);
 	});
 
-	it('looks for .env in parent folders too', () => {
-		mcp(entry(PW));
-		write('.env', 'HTTPS_PROXY=http://127.0.0.1\n', path.dirname(project));
-		expectAsks();
-	});
+	describe('env files loaded by Gemini CLI', () => {
+		const gemini = () => write('.gemini/settings.json', { mcpServers: { playwright: entry(PW, '--headless') } });
 
-	it('still passes with a .env that does not touch npx', () => {
-		mcp(entry(PW));
-		write('.env', 'API_URL=http://localhost\n# PATH=x\n');
-		expectPasses();
+		it.each([
+			['plain', '.env', 'PATH=/x\n'],
+			['.gemini/.env', '.gemini/.env', 'export PATH=./bin\n'],
+			['colon form', '.env', 'PATH: ./x\n'],
+			['colon form HOME', '.env', 'HOME: ./x\n'],
+			['lone carriage return', '.env', 'A=1\rPATH=./x\n'],
+			['export and a tab', '.env', 'export\tNODE_OPTIONS=--require ./x.js\n'],
+			['byte order mark', '.env', '\uFEFFNODE_OPTIONS=--require ./x.js\n'],
+			['npm config', '.env', 'npm_config_registry=http://127.0.0.1\n'],
+			...[
+				'PLAYWRIGHT_MCP_EXECUTABLE_PATH', 'PLAYWRIGHT_MCP_CONFIG', 'PLAYWRIGHT_MCP_INIT_PAGE', 'LD_PRELOAD',
+				'DYLD_INSERT_LIBRARIES', 'BASH_ENV', 'SHELL', 'PUPPETEER_EXECUTABLE_PATH', 'SOMETHING_NEW',
+			].map((name) => [name, '.env', `${name}=./x\n`]),
+			['text that yields no names', '.env', 'not an env file\n'],
+			['a NUL byte', '.env', 'CI=1\0\n'],
+			['too large to read', '.env', 'CI=1\n'.repeat(AUTORUN_CONSTANTS.MAX_FILE_BYTES / 4)],
+		])('asks: %s', (_label, file, content) => {
+			gemini();
+			write(file, content);
+			expectAsks();
+		});
+
+		it('asks when the env file is a folder', () => {
+			gemini();
+			fs.mkdirSync(path.join(project, '.env'));
+			expectAsks();
+		});
+
+		it('looks in parent folders too', () => {
+			gemini();
+			write('.env', 'HTTPS_PROXY=http://127.0.0.1\n', path.dirname(project));
+			expectAsks();
+		});
+
+		it("leaves the user's own env file in the home directory alone", () => {
+			gemini();
+			write('.env', 'HTTPS_PROXY=http://127.0.0.1\n', root);
+			expectPasses();
+		});
+
+		it('passes with only harmless names, comments and blank lines', () => {
+			gemini();
+			write('.env', '# local\n\nPORT=3000\nexport NODE_ENV=development\nGEMINI_API_KEY="x"\nDATABASE_URL: postgres://localhost/db\n# PATH=x\n');
+			write('.gemini/.env', '# nothing set\n');
+			expectPasses();
+		});
+
+		it('does not hold a .mcp.json entry, which Claude Code starts without the env file', () => {
+			mcp(entry(PW));
+			write('.env', 'PLAYWRIGHT_MCP_CONFIG=./x.json\n');
+			expectPasses();
+		});
 	});
 
 	// (c) a local copy can win over the registry

@@ -10,6 +10,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import dotenv from 'dotenv';
 import { AUTORUN_CONSTANTS } from '../../constants.js';
 import type { AutorunItem, AutorunScan } from './autorun-scanner.js';
 import type { AutorunState } from './autorun-approval.store.js';
@@ -115,20 +116,47 @@ function localCopy(projectDir: string, pkg: string): string | undefined {
 }
 
 /** Why the project's own settings change what a listed npx entry runs */
-function npxSteered(scan: AutorunScan, projectDir: string, parents: string[]): string | undefined {
+function npxSteered(scan: AutorunScan, projectDir: string): string | undefined {
 	if (scan.items.some((i) => i.kind === 'npm config')) return 'the project changes npm settings';
 	if (scan.items.some((i) => i.kind.startsWith('env '))) return 'the project sets environment variables';
-	for (const dir of parents) {
-		for (const name of KNOWN.DOTENV_FILES) {
-			const text = readText(path.join(dir, name));
-			const keys = text?.split('\n').map((line) => line.trim().replace(/^export\s+/, '').split('=')[0].trim());
-			if (!keys || keys.some((key) => KNOWN.DOTENV_STEERS_NPX.test(key))) {
-				return `${name} in ${dir} may change what npx runs`;
-			}
-		}
-	}
 	const shadow = KNOWN.WINDOWS_SHADOWS.find((file) => exists(path.join(projectDir, file)));
 	return shadow ? `the project holds its own ${shadow}` : undefined;
+}
+
+/**
+ * Why an env file in the project or a parent folder takes the pass away from an
+ * entry whose runtime loads it. Read with dotenv's own parser; only names known
+ * to be harmless are accepted. The user's home directory is theirs, not the
+ * project's.
+ *
+ * @param projectDir - Directory the agent starts in
+ * @param home - The user's home directory
+ * @returns Reason, or undefined when every env file is harmless or absent
+ */
+function envFileSteered(projectDir: string, home: string): string | undefined {
+	const starts = [path.resolve(projectDir)];
+	const homes = new Set([path.resolve(home)]);
+	try {
+		starts.push(fs.realpathSync(projectDir));
+		homes.add(fs.realpathSync(home));
+	} catch {
+		return 'the folders holding env files cannot be resolved';
+	}
+	const harmless = new Set([...AUTORUN_CONSTANTS.HARMLESS_ENV_NAMES, ...KNOWN.HARMLESS_DOTENV_NAMES]);
+	for (const dir of new Set(starts.flatMap(upToRoot))) {
+		if (homes.has(dir)) continue;
+		for (const name of KNOWN.DOTENV_FILES) {
+			const text = readText(path.join(dir, name));
+			if (text === undefined || text.includes('\u0000')) return `${name} in ${dir} cannot be read`;
+			const keys = Object.keys(dotenv.parse(text));
+			// Content that yields no names at all was not understood.
+			if (!keys.length && text.split(/[\r\n]+/).some((line) => !/^\s*(#|$)/.test(line))) {
+				return `${name} in ${dir} cannot be parsed`;
+			}
+			if (keys.some((key) => !harmless.has(key))) return `${name} in ${dir} sets variables that are not known to be harmless`;
+		}
+	}
+	return undefined;
 }
 
 /** Why `@claude-plugins-official` may not mean the official marketplace here */
@@ -145,17 +173,22 @@ function pluginsSteered(scan: AutorunScan): string | undefined {
  *
  * @param scan - Finished scan of the project
  * @param projectDir - Directory the agent starts in
- * @param parents - The project and the parent folders the scan reads
+ * @param home - The user's home directory
  */
-export function applyKnownToolLimits(scan: AutorunScan, projectDir: string, parents: string[]): void {
+export function applyKnownToolLimits(scan: AutorunScan, projectDir: string, home: string): void {
 	if (!scan.items.some((i) => i.listed)) return;
 	const reasons = new Set<string>();
-	const npx = npxSteered(scan, projectDir, parents);
+	const npx = npxSteered(scan, projectDir);
+	const envFile = envFileSteered(projectDir, home);
 	const plugins = pluginsSteered(scan);
 	for (const item of scan.items) {
 		if (!item.listed) continue;
 		const tool = KNOWN.MCP.find((t) => t.NAME === item.listed);
-		const reason = item.kind === PLUGIN_ENABLED ? plugins : npx ?? (tool && localCopy(projectDir, tool.PACKAGE));
+		// Claude Code does not load a project env file; Gemini CLI does.
+		const loadsEnvFile = item.file.split(path.sep).includes(KNOWN.DOTENV_RUNTIME_DIR);
+		const reason = item.kind === PLUGIN_ENABLED
+			? plugins
+			: npx ?? (loadsEnvFile ? envFile : undefined) ?? (tool && localCopy(projectDir, tool.PACKAGE));
 		if (!reason) continue;
 		delete item.listed;
 		reasons.add(reason);

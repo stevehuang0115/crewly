@@ -714,6 +714,6 @@ export function scanProject(projectPath: string, home: string = os.homedir()): A
 			if (present(file)) scan.reportOnly.push(file);
 		}
 	}
-	applyKnownToolLimits(scan, projectPath, directoriesFor(projectPath, home));
+	applyKnownToolLimits(scan, projectPath, path.resolve(home));
 	return scan;
 }
