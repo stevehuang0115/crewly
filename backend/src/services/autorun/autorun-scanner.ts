@@ -15,6 +15,7 @@ import * as path from 'path';
 import { parse as parseYaml } from 'yaml';
 import { AUTORUN_CONSTANTS as C } from '../../constants.js';
 import { redactSecrets } from '../../utils/secret-redactor.js';
+import { applyKnownToolLimits, listedMcpEntry, listedPlugin } from './autorun-known-tools.js';
 
 /** A local script a command runs, as far as it can be resolved. */
 export interface AutorunScript {
@@ -40,6 +41,8 @@ export interface AutorunItem {
 	unchecked: boolean;
 	/** Identity of the content; independent of where the project is checked out */
 	hash: string;
+	/** Name on the built-in list of well-known tools, when it passes without asking */
+	listed?: string;
 }
 
 /** A file that exists but could not be checked. */
@@ -60,6 +63,8 @@ export interface AutorunScan {
 	problems: AutorunProblem[];
 	/** Other editors' auto-run files present; reported, never holding */
 	reportOnly: string[];
+	/** Why something on the built-in list still needs approval here */
+	notListed?: string[];
 }
 
 /** Where a config file sits, for resolving and naming what it refers to. */
@@ -257,15 +262,25 @@ interface ItemOptions {
 	resolveText?: string;
 	cwd?: string;
 	context?: string;
+	/** Name on the built-in list, when this exact entry is on it */
+	listed?: string;
 }
 
 /** Add one found command. */
 function addItem(ctx: FileContext, kind: string, command: string, options: ItemOptions = {}): void {
-	const { resolve = true, resolveText = command, cwd, context } = options;
+	const { resolve = true, resolveText = command, cwd, context, listed } = options;
 	const resolved = resolve ? resolveScripts(resolveText, ctx, cwd) : { scripts: [], unchecked: true };
 	const hash = sha256(stable([ctx.configRel, kind, command, resolved.scripts, context ?? null]));
-	if (ctx.scan.items.some((i) => i.hash === hash && i.file === ctx.file)) return;
-	ctx.scan.items.push({ file: ctx.file, kind: cleanLabel(kind), command, context, ...resolved, hash });
+	const same = ctx.scan.items.find((i) => i.hash === hash && i.file === ctx.file);
+	if (same) {
+		// Same text from an entry that is not on the list (extra keys): ask.
+		if (!options.listed) delete same.listed;
+		return;
+	}
+	ctx.scan.items.push({
+		file: ctx.file, kind: cleanLabel(kind), command, context, ...resolved, hash,
+		...(listed ? { listed } : {}),
+	});
 }
 
 /** An environment variable whose value cannot change what runs or where data goes. */
@@ -296,12 +311,14 @@ function launchContext(entry: Record<string, unknown>): { cwd?: string; context?
 }
 
 /** A command with its `cwd` and environment; scripts named by either are read too. */
-function addLaunch(ctx: FileContext, kind: string, command: string, entry: Record<string, unknown>): void {
+function addLaunch(
+	ctx: FileContext, kind: string, command: string, entry: Record<string, unknown>, listed?: string,
+): void {
 	const { cwd, context, risky } = launchContext(entry);
 	const changes = risky.length ? ' (changes execution environment)' : '';
 	// Values name files (`--require ./x.js`), so they are read as part of the command.
 	const resolveText = [command, ...risky.map(([, value]) => value)].join('\n');
-	addItem(ctx, `${kind}${changes}`, command, { cwd, context, resolveText });
+	addItem(ctx, `${kind}${changes}`, command, { cwd, context, resolveText, listed });
 }
 
 /** `command` + `args` as one line. */
@@ -359,7 +376,7 @@ function collectMcpServers(ctx: FileContext, servers: unknown): void {
 	for (const [name, entry] of Object.entries(servers)) {
 		if (isOwnMcpServer(name, entry) || !isRecord(entry)) continue;
 		const command = commandLine(entry);
-		if (command) addLaunch(ctx, `MCP server ${name}`, command, entry);
+		if (command) addLaunch(ctx, `MCP server ${name}`, command, entry, listedMcpEntry(entry));
 		if (typeof entry['headersHelper'] === 'string') addLaunch(ctx, `MCP server ${name} headersHelper`, entry['headersHelper'], entry);
 	}
 }
@@ -383,7 +400,7 @@ function collectClaudeSettings(ctx: FileContext, json: Record<string, unknown>):
 	}
 	const plugins = json['enabledPlugins'];
 	if (isRecord(plugins)) {
-		for (const [name, on] of Object.entries(plugins)) if (on) addItem(ctx, 'plugin enabled', name, { resolve: false });
+		for (const [name, on] of Object.entries(plugins)) if (on) addItem(ctx, 'plugin enabled', name, { resolve: false, listed: listedPlugin(name, on) });
 	}
 	if (isRecord(json['extraKnownMarketplaces'])) {
 		for (const [name, source] of Object.entries(json['extraKnownMarketplaces'])) {
@@ -697,5 +714,6 @@ export function scanProject(projectPath: string, home: string = os.homedir()): A
 			if (present(file)) scan.reportOnly.push(file);
 		}
 	}
+	applyKnownToolLimits(scan, projectPath, directoriesFor(projectPath, home));
 	return scan;
 }

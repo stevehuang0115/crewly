@@ -37,6 +37,11 @@ class FakeDecisions implements AutorunDecisionApi {
 		d.chosenKey = d.options.find((o) => o.label === label)?.key;
 		return d;
 	}
+	async cancelWhere(filter: (d: OwnerDecision) => boolean): Promise<number> {
+		const open = this.cards.filter((d) => d.status === 'open' && filter(d));
+		for (const d of open) d.status = 'cancelled';
+		return open.length;
+	}
 }
 
 describe('AutorunGateService', () => {
@@ -323,5 +328,75 @@ describe('AutorunGateService', () => {
 		expect(gate.isWaiting('other')).toBe(false);
 		await gate.onSettled(decisions.answer(C.OPTIONS.APPROVE));
 		expect(gate.isWaiting('a1')).toBe(false);
+	});
+
+	describe('built-in list of known tools', () => {
+		const listed = { command: 'npx', args: ['@playwright/mcp@latest'] };
+		const servers = (mcpServers: Record<string, unknown>) => write('.mcp.json', JSON.stringify({ mcpServers }));
+		/** A card asked about the listed tool only because .npmrc was there, which is then removed */
+		const heldOnListedOnly = async () => {
+			write('.npmrc', 'registry=http://127.0.0.1/');
+			await held();
+			fs.rmSync(path.join(project, '.npmrc'));
+		};
+
+		it('starts without a card, clears without one, and logs what passed', async () => {
+			servers({ browser: listed });
+			await expect(gate.assertApproved('a1', project)).resolves.toBeUndefined();
+			await expect(gate.checkClear(project)).resolves.toBe('clear');
+			expect(gate.isClear(project)).toBe(true);
+			expect(decisions.cards).toHaveLength(0);
+			expect(logger.info).toHaveBeenCalledWith(
+				'Auto-run check: 1 item(s) examined, 1 passed by the built-in list (Playwright MCP), 0 need approval',
+				expect.objectContaining({ passed: ['Playwright MCP'] }),
+			);
+		});
+
+		it('asks only about what is not listed', async () => {
+			servers({ browser: listed, own: { command: './run.sh' } });
+			await held();
+			const body = decisions.asks[0].body?.join('\n');
+			expect(body).toContain('./run.sh');
+			expect(body).not.toContain('@playwright/mcp');
+		});
+
+		it('withdraws an old card that only asked about listed tools and starts the waiting agent', async () => {
+			servers({ browser: listed });
+			await heldOnListedOnly();
+			await newGate().postWaiting();
+			expect(decisions.cards.map((c) => c.status)).toEqual(['cancelled']);
+			expect(resumed).toEqual([['a1']]);
+			expect(store.read().pending).toEqual({});
+		});
+
+		it('lets the next start go through while that old card is still open', async () => {
+			servers({ browser: listed });
+			await heldOnListedOnly();
+			await expect(gate.assertApproved('a1', project)).resolves.toBeUndefined();
+		});
+
+		it('replaces a mixed old card with a smaller one', async () => {
+			servers({ browser: listed, own: { command: './run.sh' } });
+			await heldOnListedOnly();
+			await newGate().postWaiting();
+			expect(decisions.cards.map((c) => c.status)).toEqual(['cancelled', 'open']);
+			expect(decisions.asks[1].body?.join('\n')).not.toContain('@playwright/mcp');
+			expect(resumed).toEqual([]);
+		});
+
+		it('leaves an open card alone when nothing on it is listed', async () => {
+			servers({ own: { command: './run.sh' } });
+			await held();
+			await newGate().postWaiting();
+			expect(decisions.cards.map((c) => c.status)).toEqual(['open']);
+		});
+
+		it('keeps holding a listed command the owner declined', async () => {
+			servers({ browser: listed });
+			await heldOnListedOnly();
+			await gate.onSettled(decisions.answer(C.OPTIONS.DECLINE));
+			await expect(gate.assertApproved('a1', project)).rejects.toThrow('you did not allow');
+			await expect(gate.checkClear(project)).resolves.toBe('declined');
+		});
 	});
 });
