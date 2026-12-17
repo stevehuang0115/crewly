@@ -16,13 +16,16 @@ import { RuntimeStartupBlockedError } from '../agent/runtime-startup-blocked.err
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import { PENDING_DECISION_STATUSES } from '../decisions/decision-store.js';
 import type { SystemAskInput } from '../decisions/decision.service.js';
-import type { AutorunApprovalStore } from './autorun-approval.store.js';
+import type { AutorunApprovalStore, AutorunState } from './autorun-approval.store.js';
 import { cleanLabel, scanProject, type AutorunItem, type AutorunProblem, type AutorunScan } from './autorun-scanner.js';
+import { describeVerdict, judgeItems } from './autorun-known-tools.js';
 
 /** The part of the decision service the gate uses. */
 export interface AutorunDecisionApi {
 	askSystem(input: SystemAskInput): Promise<OwnerDecision>;
 	get(id: string): Promise<OwnerDecision | null | undefined>;
+	/** Withdraw open cards; used when the list now passes what one asked about */
+	cancelWhere?(filter: (d: OwnerDecision) => boolean, note?: string): Promise<number>;
 }
 
 /** Dependencies. */
@@ -197,11 +200,27 @@ export class AutorunGateService {
 	 * that no longer need one.
 	 */
 	async postWaiting(): Promise<void> {
-		const waiting = Object.entries(this.deps.store.read().pending).filter(([, p]) => !p.decisionId && p.projectPath);
-		if (!waiting.length || !this.deps.decisions()) return;
+		const decisions = this.deps.decisions();
+		if (!decisions) return;
+		const state = this.deps.store.read();
+		// Not posted yet, or asking about something the built-in list now passes.
+		const waiting = Object.entries(state.pending).filter(
+			([, p]) => p.projectPath && (!p.decisionId || this.asksAboutListed(p.projectPath, p.items, state)),
+		);
+		if (!waiting.length) return;
 		this.deps.store.update((s) => {
 			for (const [key] of waiting) delete s.pending[key];
 		});
+		// Before asking again, so an agent is never left with two open cards.
+		const stale = new Set(waiting.filter(([, p]) => p.decisionId).map(([key]) => key));
+		if (stale.size && decisions.cancelWhere) {
+			await decisions
+				.cancelWhere(
+					(d) => d.kind === 'autorun_command' && Boolean(d.system && stale.has(d.system.key)),
+					'Withdrawn: Crewly now starts the listed public tools without asking.',
+				)
+				.catch((err) => this.logger.warn('Could not withdraw old auto-run cards', { error: String(err) }));
+		}
 		const resume: string[] = [];
 		for (const [, p] of waiting) {
 			for (const session of p.sessions) {
@@ -215,6 +234,18 @@ export class AutorunGateService {
 			}
 		}
 		await this.restart(resume);
+	}
+
+	/** Whether an open card asks about something that now passes by the list */
+	private asksAboutListed(projectPath: string, asked: { hash: string }[], state: AutorunState): boolean {
+		try {
+			const { items } = this.scan('(open card)', projectPath);
+			const held = new Set(judgeItems(items, state).held.map((i) => i.hash));
+			return asked.some((a) => !held.has(a.hash) && items.some((i) => i.hash === a.hash && i.listed));
+		} catch (err) {
+			this.logger.warn('Could not re-check an open auto-run card', { error: String(err) });
+			return false;
+		}
 	}
 
 	/**
@@ -299,8 +330,9 @@ export class AutorunGateService {
 	/** The commands the owner has not allowed. */
 	private held(scan: AutorunScan): Held {
 		const state = this.deps.store.read();
-		const unique = new Map(scan.items.filter((i) => !state.approved[i.hash]).map((i) => [i.hash, i]));
-		const items = [...unique.values()];
+		const verdict = judgeItems(scan.items, state);
+		const items = verdict.held;
+		this.logger.info(describeVerdict(verdict), { passed: verdict.passed, notListed: scan.notListed });
 		return {
 			items,
 			declined: items.filter((i) => state.declined[i.hash]),

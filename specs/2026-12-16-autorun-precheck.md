@@ -14,7 +14,8 @@ ran it.
 
 1. Right before an agent starts or restarts, the project's config is examined.
 2. Nothing found, or everything found was already allowed and is unchanged:
-   the start proceeds as before.
+   the start proceeds as before. Entries on the built-in list (below) need no
+   approval.
 3. Something new or changed, or a file that cannot be checked: the start is
    held and the owner gets a decision card with each command and its file.
 
@@ -73,6 +74,57 @@ exact match of name, program, package and flags.
 The count and names of the examined files are logged at every check, including
 zero.
 
+## Built-in list of well-known public tools
+
+Fixed in `AUTORUN_CONSTANTS.KNOWN_TOOLS`. No model decides what is on it, and
+being in the project already is never a reason to pass. The list trusts the
+publishers: the npx tools run at `@latest`.
+
+| Entry | Exact match |
+|---|---|
+| Playwright MCP | MCP server `command: npx`, `args`: `[-y] @playwright/mcp@latest [--headless]` |
+| Chrome DevTools MCP | MCP server `command: npx`, `args`: `[-y] chrome-devtools-mcp@latest` |
+| Official Claude plugins | `enabledPlugins["<name>@claude-plugins-official"]: true` |
+
+An MCP entry matches on the parsed object: keys exactly `command` and `args`
+(no `env`, `cwd`, `headersHelper` or anything else).
+
+A matching entry still asks when the project changes what would run:
+
+- npx tools: any flagged `.npmrc` setting or any flagged `env` entry in a
+  settings file; for entries in Gemini config, an env file (see below); an `npx` or
+  `node` program file in the project folder (Windows looks there first); a
+  local copy that npx may prefer, in the project or any folder above it up to
+  the filesystem root (`node_modules/<package>`, a `node_modules/.bin` file
+  named like the spec, the install record `node_modules/.package-lock.json`, or
+  a `package.json` with that package or bin name).
+- Plugins: `extraKnownMarketplaces` redefines `claude-plugins-official`, or a
+  settings file has any flagged `env` entry.
+
+The local-copy rule is wider than what npx 11 was measured to use (a bin file
+named `<package>@latest`, or an installed copy with a matching install record).
+
+The list never overrides a refusal: an item the owner declined, or a command
+with the same text as a declined one, is still held. An unreadable file in the
+same scan holds the start as before. Start, `/clear` and the mid-session
+re-check use the same rule. Each check logs how many items were examined,
+passed by the list (and which) and still need approval; the mid-session
+re-check appends it to `<CREWLY_HOME>/logs/autorun-check.log`.
+
+An open card that asks about an item the list now passes is withdrawn when the
+server starts; anything else it asked about goes on a new, smaller card, and
+agents with nothing left to approve are restarted.
+
+Env files. Gemini CLI loads `.env` and `.gemini/.env` from the project or a
+folder above it, so for entries in `.gemini/` config each of those files (the
+user's home directory excepted) is read with dotenv's own parser. Any name
+outside `HARMLESS_ENV_NAMES` and `KNOWN_TOOLS.HARMLESS_DOTENV_NAMES` takes the
+pass away, as does a file that cannot be read or yields no names from non-comment
+text. There is no list of dangerous names. `.mcp.json` entries are not held for
+env files: a probe MCP server started by Claude Code 2.1.351 (print mode,
+`--mcp-config`) received the shell's variables and none from the project `.env`.
+Not verified with Gemini CLI itself.
+
 ## Changes while an agent runs
 
 Measured with harmless markers on the installed versions:
@@ -120,13 +172,20 @@ Gemini CLI and OpenCode were not installed, so their reload behaviour is unteste
 
 There is no grandfathering: a planted command already on disk must not be
 accepted because it was there first. After the upgrade, the first start of each
-agent whose project has auto-run commands is held, with one card per distinct
+agent whose project has auto-run commands that are not on the built-in list is
+held, with one card per distinct
 content. Agents on projects without any start as before. Owners should expect
 the cards right after restarting the server; allowing them restarts the held
 agents.
 
 ## Limits
 
+- The built-in list cannot see how the machine itself resolves `npx` (global
+  installs, the user's own npm config and environment). A variable another tool
+  loads from a file other than `.env` or `.gemini/.env` is not seen. That Claude
+  Code ignores `.env` was checked only in print mode with `--mcp-config`.
+- A card that mixed a listed command with something else and was declined
+  keeps the listed command held too.
 - Only files the command executes (the program, or the script handed to an
   interpreter) are hashed, not what those scripts load (including packages in a
   committed `node_modules`, which `npx x@latest` may prefer). Data arguments and

@@ -12,11 +12,26 @@
  * @module services/autorun/autorun-recheck
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
+import { AUTORUN_CONSTANTS } from '../../constants.js';
 import { AutorunApprovalStore } from './autorun-approval.store.js';
+import { describeVerdict, judgeItems } from './autorun-known-tools.js';
 import { scanProject, type AutorunScan } from './autorun-scanner.js';
 
 /** Exit codes of the re-check; Claude Code blocks a change on 2. */
 export const AUTORUN_RECHECK_EXIT = { APPLY: 0, BLOCK: 2 } as const;
+
+/** Keep a line about what passed; this hook runs outside the server and its log */
+function record(crewlyHome: string, line: string): void {
+	try {
+		const file = path.join(crewlyHome, AUTORUN_CONSTANTS.RECHECK_LOG);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.appendFileSync(file, `${new Date().toISOString()} ${line}\n`);
+	} catch (error) {
+		process.stderr.write(`${line} (not logged: ${String(error)})\n`);
+	}
+}
 
 /**
  * Whether a changed config may apply to the running session.
@@ -33,8 +48,9 @@ export function recheckProject(
 ): { code: number; reason: string } {
 	try {
 		const { items, problems } = scan(projectPath);
-		const { approved } = AutorunApprovalStore.inHome(crewlyHome).read();
-		const waiting = items.filter((i) => !approved[i.hash]);
+		const verdict = judgeItems(items, AutorunApprovalStore.inHome(crewlyHome).read());
+		const waiting = verdict.held;
+		if (verdict.passed.length) record(crewlyHome, `${describeVerdict(verdict)} in ${JSON.stringify(projectPath)}`);
 		if (!waiting.length && !problems.length) return { code: AUTORUN_RECHECK_EXIT.APPLY, reason: '' };
 		const files = [...new Set([...waiting.map((i) => i.file), ...problems.map((p) => p.file)])].join(', ');
 		return {

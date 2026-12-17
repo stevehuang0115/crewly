@@ -11903,4 +11903,47 @@ export const AUTORUN_CONSTANTS = {
 		FLAGS: ['--headless', '--stealth'],
 		DELAY_FLAGS: ['--human-delay-min', '--human-delay-max'],
 	},
+	/** Where the mid-session re-check records what the list passed, under CREWLY_HOME */
+	RECHECK_LOG: 'logs/autorun-check.log',
+	/**
+	 * Widely used public tools that start without asking the owner. Exact match
+	 * only: an MCP entry holds `command` and `args` and nothing else, and `args`
+	 * equals one of the lists below. The list is fixed; add only tools from an
+	 * official publisher. They run at `@latest`, so their publishers are trusted.
+	 */
+	KNOWN_TOOLS: {
+		MCP_COMMAND: 'npx',
+		MCP: [
+			{
+				NAME: 'Playwright MCP',
+				PACKAGE: '@playwright/mcp',
+				ARGS: [
+					['@playwright/mcp@latest'],
+					['-y', '@playwright/mcp@latest'],
+					['@playwright/mcp@latest', '--headless'],
+					['-y', '@playwright/mcp@latest', '--headless'],
+				],
+			},
+			{
+				NAME: 'Chrome DevTools MCP',
+				PACKAGE: 'chrome-devtools-mcp',
+				ARGS: [['chrome-devtools-mcp@latest'], ['-y', 'chrome-devtools-mcp@latest']],
+			},
+		],
+		PLUGIN_MARKETPLACE: 'claude-plugins-official',
+		/** Env files Gemini CLI loads from the project or a parent folder */
+		DOTENV_FILES: ['.env', '.gemini/.env'],
+		/** Folder whose config files belong to the runtime that loads those env files */
+		DOTENV_RUNTIME_DIR: '.gemini',
+		/**
+		 * Names a project env file may set, on top of HARMLESS_ENV_NAMES, without
+		 * taking the pass away from a listed tool. Exact names only.
+		 */
+		HARMLESS_DOTENV_NAMES: [
+			'PORT', 'HOST', 'DATABASE_URL', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'GOOGLE_API_KEY',
+			'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'DEEPSEEK_API_KEY',
+		] as readonly string[],
+		/** Windows looks in the working directory before PATH */
+		WINDOWS_SHADOWS: ['npx.com', 'npx.exe', 'npx.bat', 'npx.cmd', 'node.com', 'node.exe', 'node.bat', 'node.cmd'],
+	},
 } as const;
