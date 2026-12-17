@@ -89,6 +89,13 @@ describe('runBench', () => {
     expect(record).toMatchObject({ valid: false, passed: false, usage: null });
   });
 
+  it('stops the run set when the account is out of usage', async () => {
+    const report = { turns: 1, isError: true, modelIds: [], costUsd: 0, resultText: "You've hit your weekly limit" };
+    const records = await runBench(options({ runSetId: 'limit', repeat: 3, executor: fakeExecutor(report as never) }));
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ valid: false });
+  });
+
   it('rejects bad options', async () => {
     await expect(runBench(options({ repeat: 0 }))).rejects.toThrow('repeat');
     await expect(runBench(options({ variants: [] }))).rejects.toThrow('variant');

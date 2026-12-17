@@ -31,6 +31,9 @@ import {
 } from './sandbox.js';
 import { benchTasks, type BenchRole, type BenchTask } from './tasks.js';
 
+/** The CLI's answer when the account has no usage left. */
+const USAGE_LIMIT = /^You've hit your [a-z0-9 -]*limit/i;
+
 const run = promisify(execFile);
 const BACKEND_PORT = 8787;
 const SETUP_TIMEOUT_MS = 180_000;
@@ -357,6 +360,8 @@ export async function runBench(options: BenchOptions): Promise<RunRecord[]> {
       );
       records.push(record);
       options.onRecord?.(record);
+      // Every later run would fail the same way on the same login.
+      if (!record.valid && USAGE_LIMIT.test(record.finalText)) break;
     }
   } finally {
     await proxy.close();
