@@ -266,6 +266,7 @@ describe('formatResetTime', () => {
 
     it('adds an account that runs on an API key: no sign-in, marked as billed per use', async () => {
       svc.getState.mockResolvedValue(makeState());
+      svc.addClaudeAccount.mockClear();
       svc.setClaudeAccountApiKey.mockResolvedValue(withB({ claudeAccounts: [{ name: 'b', target: 'claude-code@b', signedIn: true, kind: 'api_key' }] }));
       render(<RuntimeFallbackPanel />);
       fireEvent.change(await screen.findByTestId('claude-account-name'), { target: { value: 'b' } });
