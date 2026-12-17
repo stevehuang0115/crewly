@@ -265,6 +265,11 @@ export class SlackOrchestratorBridge extends EventEmitter {
    * (e.g. the owner's "skip all old cards" command in the orc DM).
    */
   private extraInterceptors: Array<{ name: string; fn: (message: SlackIncomingMessage) => boolean }> = [];
+  /**
+   * Offered a message last, after every other interceptor declined it: the
+   * "which machine is this for?" routing of an ordinary owner DM.
+   */
+  private finalInterceptor: ((message: SlackIncomingMessage) => boolean) | null = null;
 
   /**
    * Pending completion reactions keyed by "channelId:threadTs".
@@ -350,6 +355,7 @@ export class SlackOrchestratorBridge extends EventEmitter {
     const chain = [
       ...(this.inboundInterceptor ? [{ name: 'the harness re-login', fn: this.inboundInterceptor }] : []),
       ...this.extraInterceptors,
+      ...(this.finalInterceptor ? [{ name: 'the machine routing', fn: this.finalInterceptor }] : []),
     ];
     for (const { name, fn } of chain) {
       try {
@@ -361,6 +367,27 @@ export class SlackOrchestratorBridge extends EventEmitter {
       }
     }
     return false;
+  }
+
+  /**
+   * Set (or clear) the interceptor offered a message last. See {@link finalInterceptor}.
+   *
+   * @param interceptor - Returns true when it took the message, or null to clear
+   */
+  setFinalInterceptor(interceptor: ((message: SlackIncomingMessage) => boolean) | null): void {
+    this.finalInterceptor = interceptor;
+  }
+
+  /**
+   * Handle an owner message the machine routing decided is for this machine
+   * (chosen here, or passed from the machine that heard it), exactly as if
+   * Slack had just delivered it. `routedDelivery` keeps it from being asked
+   * about again.
+   *
+   * @param message - The owner's message
+   */
+  deliverRoutedOwnerMessage(message: SlackIncomingMessage): void {
+    void this.handleSlackMessage({ ...message, routedDelivery: true });
   }
 
   /**

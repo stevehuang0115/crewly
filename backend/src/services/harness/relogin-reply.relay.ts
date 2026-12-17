@@ -30,7 +30,9 @@ export type ReloginWireMessage =
 	| { v: number; kind: 'ask'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string; targetInstanceId?: string; harnessId?: HarnessId }
 	| { v: number; kind: 'install'; id: string; harnessId: HarnessId; pointer: OwnerMessagePointer; fromInstanceId: string; targetInstanceId?: string }
 	| { v: number; kind: 'ack'; id: string; fromInstanceId: string }
-	| { v: number; kind: 'code'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string; targetInstanceId?: string };
+	| { v: number; kind: 'code'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string; targetInstanceId?: string }
+	/** An ordinary owner message for ONE machine's orchestrator (always directed) */
+	| { v: number; kind: 'message'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string; targetInstanceId: string };
 
 /** What the relogin service forwards through. */
 export interface ReloginSiblingRelay {
@@ -74,6 +76,15 @@ export interface ReloginSiblingRelay {
 	 * @returns How many machines it was sent to
 	 */
 	passCode(text: string, target: ReloginReplyTarget, targetInstanceId?: string): Promise<number>;
+	/**
+	 * Hand an ordinary owner message to ONE machine: its orchestrator gets it
+	 * and answers in the same thread.
+	 *
+	 * @param targetInstanceId - Target machine's device/instance id
+	 * @param target - The message (conversation, thread and timestamp)
+	 * @returns True when that machine confirmed taking it
+	 */
+	messageOn?(targetInstanceId: string, target: ReloginReplyTarget): Promise<boolean>;
 }
 
 /** What the relay needs from the rest of the backend (injectable). */
@@ -90,6 +101,11 @@ export interface ReloginRelayDeps {
 	hasOtherMachines: () => boolean;
 	/** Put a message on another machine's relay queue */
 	send: (queueId: string, message: ReloginWireMessage) => Promise<void>;
+	/**
+	 * Give an owner message another machine passed here to this machine's
+	 * orchestrator. Returns false when it cannot be delivered.
+	 */
+	deliverOwnerMessage?: (message: { channelId: string; ts: string; threadTs?: string; text: string; userId: string }) => boolean;
 	/** How long to wait for a confirmation (ms); defaults to the constant */
 	ackWaitMs?: number;
 	logger?: { info: (message: string, meta?: Record<string, unknown>) => void; warn: (message: string, meta?: Record<string, unknown>) => void };
@@ -121,6 +137,12 @@ export function parseReloginWire(payload: unknown): ReloginWireMessage | null {
 		const pointer = parseOwnerPointer(p['pointer']);
 		if (!pointer || !isHarnessId(p['harnessId'])) return null;
 		return { v, kind: 'install', id, harnessId: p['harnessId'], pointer, fromInstanceId, ...(targetInstanceId ? { targetInstanceId } : {}) };
+	}
+	if (p['kind'] === 'message') {
+		const pointer = parseOwnerPointer(p['pointer']);
+		// Never to an agent's own bot DM, and never undirected.
+		if (!pointer || pointer.botDm || !targetInstanceId) return null;
+		return { v, kind: 'message', id, pointer, fromInstanceId, targetInstanceId };
 	}
 	if (p['kind'] !== 'ask' && p['kind'] !== 'code') return null;
 	const pointer = parseOwnerPointer(p['pointer']);
@@ -285,6 +307,21 @@ export function createReloginSiblingRelay(deps: ReloginRelayDeps): ReloginRelayH
 				})),
 			);
 		},
+		messageOn: async (targetInstanceId, target) => {
+			const pointer = pointerOf(target);
+			if (!pointer || pointer.botDm) return false;
+			const id = randomUUID();
+			return awaitAck(id, () =>
+				sendDirect(targetInstanceId, (selfId) => ({
+					v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION,
+					kind: 'message',
+					id,
+					pointer,
+					fromInstanceId: selfId,
+					targetInstanceId,
+				})),
+			);
+		},
 		installOn: async (targetInstanceId, harnessId, target) => {
 			const pointer = pointerOf(target);
 			if (!pointer) return false;
@@ -327,7 +364,7 @@ export async function receiveReloginWire(
 	handle: Pick<ReloginRelayHandle, 'acked'>,
 	deps: ReloginRelayDeps,
 	reader: Pick<OwnerMessagePointerReader, 'read' | 'shouldNote'>,
-): Promise<'ignored' | 'nothing_signed_out' | 'taken' | 'ack' | 'code_typed' | 'code_not_mine' | 'refused' | 'unreadable'> {
+): Promise<'ignored' | 'nothing_signed_out' | 'taken' | 'ack' | 'code_typed' | 'code_not_mine' | 'refused' | 'unreadable' | 'message_delivered' | 'message_undeliverable'> {
 	const message = parseReloginWire(payload);
 	if (!message) return 'ignored';
 	const selfId = await deps.selfId();
@@ -345,6 +382,25 @@ export async function receiveReloginWire(
 		return 'ignored';
 	}
 	const isDirected = message.targetInstanceId === selfId;
+	if (message.kind === 'message') {
+		if (!isDirected || !deps.deliverOwnerMessage) return 'ignored';
+		const found = await reader.read(message.pointer);
+		if (found.status !== 'ok') return found.status;
+		const delivered = deps.deliverOwnerMessage({
+			channelId: message.pointer.channel,
+			ts: found.ts,
+			...(found.inThread && message.pointer.threadTs ? { threadTs: message.pointer.threadTs } : {}),
+			text: found.text,
+			userId: found.userId,
+		});
+		if (!delivered) return 'message_undeliverable';
+		try {
+			await deps.send(senderQueue, { v: RELOGIN_RELAY_CONSTANTS.RELAY_WIRE_VERSION, kind: 'ack', id: message.id, fromInstanceId: selfId });
+		} catch (error) {
+			deps.logger?.warn('Could not confirm the owner message to the machine that passed it on', { error: error instanceof Error ? error.message : String(error) });
+		}
+		return 'message_delivered';
+	}
 	// Undirected broadcast requests only matter when this machine already has an open sign-in.
 	// Directed requests (`targetInstanceId === selfId`) and installs explicitly target this machine.
 	if (!isDirected && message.kind !== 'install' && !relogin.hasOpenSignIn()) {
@@ -375,6 +431,30 @@ export async function receiveReloginWire(
 	return 'taken';
 }
 
+/** Hands a message another machine passed here to this machine's Slack bridge. */
+type OwnerMessageDelivery = (message: { channelId: string; ts: string; threadTs?: string; text: string; userId: string }) => void;
+let ownerMessageDelivery: OwnerMessageDelivery | null = null;
+
+/**
+ * Say how an owner message passed from another machine reaches this
+ * machine's orchestrator. Until it is set such messages are not confirmed,
+ * and the machine that passed one on keeps it.
+ *
+ * @param delivery - Delivery into the Slack bridge, or null to stop taking them
+ */
+export function setOwnerMessageDelivery(delivery: OwnerMessageDelivery | null): void {
+	ownerMessageDelivery = delivery;
+}
+
+/**
+ * The relay other services pass owner messages through, once started.
+ *
+ * @returns The sibling relay, or null before {@link startReloginReplyRelay}
+ */
+export function getReloginSiblingRelay(): ReloginSiblingRelay | null {
+	return current?.relay ?? null;
+}
+
 let listening = false;
 let current: ReloginRelayHandle | null = null;
 
@@ -401,6 +481,11 @@ export async function startReloginReplyRelay(relogin: HarnessReloginService): Pr
 			listDevices: () => sync.getDevices(),
 			hasOtherMachines: () => sync.isStarted() && sync.getDevices().some((d) => d.isLocal !== true),
 			send: (queueId, message) => sync.sendToPeerQueueId(queueId, RELOGIN_RELAY_CONSTANTS.RELAY_MESSAGE_TYPE, message),
+			deliverOwnerMessage: (m) => {
+				if (!ownerMessageDelivery) return false;
+				ownerMessageDelivery(m);
+				return true;
+			},
 			logger,
 		};
 		// One handle for the life of the process: the listener below feeds

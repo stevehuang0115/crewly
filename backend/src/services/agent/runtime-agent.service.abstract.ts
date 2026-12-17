@@ -19,6 +19,7 @@ import { delay } from '../../utils/async.utils.js';
 import type { AIRuntime } from '../../types/settings.types.js';
 import { toCodexResumeCommand } from './runtime-session-recovery.js';
 import { detectRuntimeCliMissing, isRuntimeStartupBlockedError } from './runtime-startup-blocked.error.js';
+import { getAutorunGate } from '../autorun/autorun.wiring.js';
 import { findStartupErrorPattern } from './runtime-startup-screen.js';
 import { injectRuntimeFlags } from '../../utils/runtime-model-flags.utils.js';
 import { codexSupportsNoDaemon, withCodexNoDaemon, codexSupportsFlag } from './codex-daemon.utils.js';
@@ -325,6 +326,19 @@ export abstract class RuntimeAgentService {
 	}
 
 	/**
+	 * Hold the launch while the project carries auto-run commands the owner has
+	 * not approved (specs/2026-12-16-autorun-precheck.md). Runs before anything
+	 * that trusts the folder or starts the runtime.
+	 *
+	 * @param sessionName - Session about to start
+	 * @param targetPath - Its working directory
+	 * @throws RuntimeStartupBlockedError `autorun_approval_required`
+	 */
+	protected async assertAutorunApproved(sessionName: string, targetPath?: string): Promise<void> {
+		await getAutorunGate().assertApproved(sessionName, targetPath || process.cwd());
+	}
+
+	/**
 	 * Template method for executing runtime initialization script.
 	 * Most logic is shared, only runtime-specific parts are delegated to abstract methods.
 	 *
@@ -338,6 +352,7 @@ export abstract class RuntimeAgentService {
 	 *   subcommand rather than a flag (Codex: `codex … ` → `codex resume … <id>`)
 	 */
 	async executeRuntimeInitScript(sessionName: string, targetPath?: string, runtimeFlags?: string[], promptFilePath?: string, agentName?: string, resumeSessionId?: string): Promise<void> {
+		await this.assertAutorunApproved(sessionName, targetPath);
 		try {
 			// Try to get command from user settings first, fallback to init script
 			let commands: string[];

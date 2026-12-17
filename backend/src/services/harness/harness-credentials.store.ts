@@ -52,6 +52,13 @@ export interface HarnessCredentials {
 	 * name. Each token goes only to sessions running on that account.
 	 */
 	claudeAccounts?: Record<string, { oauthToken?: string; updatedAt?: string }>;
+	/**
+	 * The owner's Claude Code accounts that run on an Anthropic API key (pay
+	 * per use) instead of a subscription login, keyed by account name. Each
+	 * key goes only to sessions running on that account. Kept apart from
+	 * `claudeAccounts`, which the token migration prunes.
+	 */
+	claudeApiKeyAccounts?: Record<string, { apiKey?: string; updatedAt?: string }>;
 }
 
 /** Which stored Claude credential is active. */
@@ -218,19 +225,64 @@ export class HarnessCredentialsStore {
 	}
 
 	/**
-	 * Forget the token of one of the owner's other Claude Code accounts. The
-	 * `claudeAccounts` key goes away with its last entry.
+	 * The Anthropic API key one of the owner's Claude Code accounts runs on.
+	 *
+	 * @param account - Account name
+	 * @returns The key, or null when the account is not an API key account
+	 */
+	getClaudeAccountApiKey(account: string): string | null {
+		const key = this.read().claudeApiKeyAccounts?.[account]?.apiKey;
+		return isNonEmptyString(key) ? key : null;
+	}
+
+	/**
+	 * Account names that run on an API key.
+	 *
+	 * @returns Names
+	 */
+	listClaudeApiKeyAccounts(): string[] {
+		const accounts = this.read().claudeApiKeyAccounts ?? {};
+		return Object.keys(accounts).filter((name) => isNonEmptyString(accounts[name]?.apiKey));
+	}
+
+	/**
+	 * Make an account run on an Anthropic API key (replaces its earlier key).
+	 *
+	 * @param account - Account name
+	 * @param key - Anthropic API key
+	 * @throws Error when the key is empty
+	 */
+	setClaudeAccountApiKey(account: string, key: string): void {
+		if (!isNonEmptyString(key)) throw new Error('Anthropic API key is empty');
+		const current = this.read();
+		this.write({
+			...current,
+			claudeApiKeyAccounts: { ...(current.claudeApiKeyAccounts ?? {}), [account]: { apiKey: key.trim(), updatedAt: new Date().toISOString() } },
+		});
+	}
+
+	/**
+	 * Forget what is stored for one of the owner's other Claude Code accounts
+	 * (its legacy token and its API key). A key goes away with its last entry.
 	 *
 	 * @param account - Account name
 	 */
 	clearClaudeAccount(account: string): void {
 		const current = this.read();
-		if (!current.claudeAccounts?.[account]) return;
-		const accounts = { ...current.claudeAccounts };
-		delete accounts[account];
+		if (!current.claudeAccounts?.[account] && !current.claudeApiKeyAccounts?.[account]) return;
 		const next: HarnessCredentials = { ...current };
-		if (Object.keys(accounts).length > 0) next.claudeAccounts = accounts;
-		else delete next.claudeAccounts;
+		if (current.claudeAccounts?.[account]) {
+			const accounts = { ...current.claudeAccounts };
+			delete accounts[account];
+			if (Object.keys(accounts).length > 0) next.claudeAccounts = accounts;
+			else delete next.claudeAccounts;
+		}
+		if (current.claudeApiKeyAccounts?.[account]) {
+			const keys = { ...current.claudeApiKeyAccounts };
+			delete keys[account];
+			if (Object.keys(keys).length > 0) next.claudeApiKeyAccounts = keys;
+			else delete next.claudeApiKeyAccounts;
+		}
 		this.write(next);
 	}
 

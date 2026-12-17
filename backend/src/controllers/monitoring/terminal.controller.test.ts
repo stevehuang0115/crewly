@@ -91,6 +91,7 @@ jest.mock('../../constants.js', () => ({
 	// waitForReady fallback, so the mock must carry it. Without this the
 	// constant is `undefined` here and the fallback path throws in tests
 	// while working fine in production — the worst kind of gap.
+	AUTORUN_CONSTANTS: { QUEUED_MARKER: '[QUEUED]' },
 	EVENT_DELIVERY_CONSTANTS: {
 		TOTAL_DELIVERY_TIMEOUT: 30000,
 		AGENT_READY_TIMEOUT: 120000,
@@ -223,7 +224,7 @@ jest.mock('../../services/agent/adaptive-heartbeat.service.js', () => ({
 const mockFreshWaitIfClearing = jest.fn();
 const mockFreshNoteDelivery = jest.fn();
 const mockFreshBeginDelivery = jest.fn();
-const mockFreshPrepareForTask = jest.fn<(s: string, wi: unknown) => Promise<{ cleared: boolean; handoverPath?: string }>>();
+const mockFreshPrepareForTask = jest.fn<(s: string, wi: unknown) => Promise<{ cleared: boolean; handoverPath?: string; held?: boolean }>>();
 jest.mock('../../services/agent/fresh-task-conversation.service.js', () => ({
 	FreshTaskConversationService: {
 		getInstance: () => ({
@@ -250,12 +251,16 @@ jest.mock('../../services/task-pool/task-pool.service.js', () => ({
 const mockClaimDirectDelivery = jest.fn<(id: string, target: string) => boolean>();
 const mockReleaseDirectDelivery = jest.fn();
 const mockConfirmDirectDelivery = jest.fn();
+const mockHoldForClear = jest.fn();
 jest.mock('../../services/v3/workitem-dispatch.subscriber.js', () => ({
 	WorkItemDispatchSubscriber: {
 		getInstance: () => ({
 			claimDirectDelivery: (id: string, target: string) => mockClaimDirectDelivery(id, target),
 			confirmDirectDelivery: (...args: unknown[]) => mockConfirmDirectDelivery(...args),
+			holdForQueuedBrief: jest.fn(),
+			isHeldForQueuedBrief: () => false,
 			releaseDirectDelivery: (...args: unknown[]) => mockReleaseDirectDelivery(...args),
+			holdForClear: (...args: unknown[]) => mockHoldForClear(...args),
 		}),
 	},
 }));
@@ -866,7 +871,7 @@ describe('TerminalController', () => {
 
 				expect(mockRes.status).toHaveBeenCalledWith(202);
 				expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, queued: true, waking: true }));
-				expect(mockEnqueue).toHaveBeenCalledWith('crewly-marketing-dana-45506487', 'WorkItem wi-9 — do the thing');
+				expect(mockEnqueue).toHaveBeenCalledWith('crewly-marketing-dana-45506487', 'WorkItem wi-9 — do the thing', { workItemId: 'wi-9' });
 				expect(wake).toHaveBeenCalledWith('crewly-marketing-dana-45506487');
 			});
 
@@ -1683,6 +1688,21 @@ describe('TerminalController', () => {
 			expect(mockRes.statusCode).toBe(202);
 			expect(mockConfirmDirectDelivery).not.toHaveBeenCalled();
 			expect(mockReleaseDirectDelivery).not.toHaveBeenCalled();
+		});
+
+		it('a hand-over whose clear waits for approval is held for the dispatcher, not written (202)', async () => {
+			mockClaimDirectDelivery.mockReturnValue(true);
+			mockReleaseDirectDelivery.mockClear();
+			mockHoldForClear.mockClear();
+			mockFreshPrepareForTask.mockResolvedValue({ cleared: false, held: true });
+			await deliver({ message: 'WorkItem wi-new — do the thing', workItemId: 'wi-new' });
+			expect(mockRes.statusCode).toBe(202);
+			expect(mockApiContext.agentRegistrationService.sendMessageToAgent).not.toHaveBeenCalled();
+			expect(mockReleaseDirectDelivery).toHaveBeenCalledWith('wi-new', 'test-session');
+			expect(mockHoldForClear).toHaveBeenCalledWith(
+				expect.objectContaining({ id: 'wi-new', target: 'test-session' }),
+				expect.stringContaining('do the thing'),
+			);
 		});
 
 		it('without a workItemId nothing is prepared or claimed', async () => {

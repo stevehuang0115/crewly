@@ -186,6 +186,8 @@ export interface QueuedHandOver {
 	failed: () => void;
 	/** The WorkItem was already delivered to this session by the dispatcher: drop the brief */
 	alreadyDispatched?: boolean;
+	/** The hand-over waits for the owner: the dispatcher delivers the text later, so drop this copy */
+	held?: boolean;
 }
 
 /** Prepares the hand-over of a queued WorkItem brief right before it is written. */
@@ -646,7 +648,9 @@ export class SubAgentMessageQueue {
 			this.pendingMessages.set(sessionName, queue);
 		}
 
-		if (queue.some((m) => m.data === data)) {
+		const same = queue.find((m) => m.data === data);
+		if (same) {
+			this.markAutorunHeld(same, queueMeta);
 			this.logger.debug('Identical message already queued for sub-agent — not added again', {
 				sessionName,
 				queueSize: queue.length,
@@ -654,7 +658,9 @@ export class SubAgentMessageQueue {
 			});
 			return;
 		}
-		if (queueMeta?.ref && queue.some((m) => m.meta?.ref === queueMeta.ref)) {
+		const sameRef = queueMeta?.ref ? queue.find((m) => m.meta?.ref === queueMeta.ref) : undefined;
+		if (queueMeta?.ref && sameRef) {
+			this.markAutorunHeld(sameRef, queueMeta);
 			this.logger.info('Same owner message already queued for the agent — not added again', {
 				sessionName,
 				ref: queueMeta.ref,
@@ -727,7 +733,20 @@ export class SubAgentMessageQueue {
 		return messages;
 	}
 
-	/**
+/**
+	 * Keep the auto-run hold on a message that was already queued, so it is
+	 * still retried after a restart.
+	 *
+	 * @param item - The queued message
+	 * @param queueMeta - Context of the copy that was not added
+	 */
+	private markAutorunHeld(item: QueuedAgentMessage, queueMeta: QueueMessageMeta | undefined): void {
+		if (!queueMeta?.autorunHeld || item.meta?.autorunHeld) return;
+		item.meta = { ...item.meta, autorunHeld: true };
+		this.save();
+	}
+
+		/**
 	 * Remove the copy a `send` inside {@link flush} put back on the queue.
 	 * Only entries that were not queued before the send (their ids are not in
 	 * `knownIds`) are candidates, so an identical message queued earlier or by
@@ -859,6 +878,13 @@ export class SubAgentMessageQueue {
 					});
 					continue;
 				}
+				if (handOver?.held) {
+					this.logger.info('Held WorkItem brief handed to the dispatcher until the owner answers', {
+						sessionName,
+						workItemId: queued.workItemId,
+					});
+					continue;
+				}
 				const sentText = handOver ? handOver.message : withSurfacedNotice(queued);
 				const knownIds = new Set((this.pendingMessages.get(sessionName) ?? []).map((m) => m.id));
 				const result = await send(sentText);
@@ -872,6 +898,8 @@ export class SubAgentMessageQueue {
 				} else if (result?.queued) {
 					// `send` re-queued it at the back; take that copy out — it goes
 					// back at its original place, with its original queuedAt.
+					const copy = (this.pendingMessages.get(sessionName) ?? []).find((m) => m.data === sentText && !knownIds.has(m.id));
+					if (copy?.meta?.autorunHeld) queued.meta = { ...queued.meta, autorunHeld: true };
 					this.removeRequeuedCopy(sessionName, sentText, knownIds);
 					queued.deferrals = (queued.deferrals ?? 0) + 1;
 					queued.lastDeferredAt = Date.now();
@@ -1201,6 +1229,15 @@ export class SubAgentMessageQueue {
 	 */
 	sessionsWithHeldFyi(): string[] {
 		return [...this.heldFyi.entries()].filter(([, v]) => v.length > 0).map(([k]) => k);
+	}
+
+	/**
+	 * Agents with a message held by the auto-run check.
+	 *
+	 * @returns Session names
+	 */
+	sessionsHeldForAutorun(): string[] {
+		return this.sessionsWithPending().filter((name) => this.pendingMessages.get(name)?.some((m) => m.meta?.autorunHeld));
 	}
 
 	/**

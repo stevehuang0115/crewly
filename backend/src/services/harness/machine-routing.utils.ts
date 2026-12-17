@@ -195,13 +195,15 @@ export function buildMachinePickerBlocks(options: {
 	requestId: string;
 	commandLabel: string;
 	machines: readonly MachineChoice[];
+	/** Question shown above the choices (default: which machine should run the command) */
+	prompt?: string;
 }): SlackBlock[] {
 	const { requestId, commandLabel, machines } = options;
 	const headerBlock: SlackBlock = {
 		type: 'section',
 		text: {
 			type: 'mrkdwn',
-			text: `Which machine should run \`${commandLabel}\`?`,
+			text: options.prompt ?? `Which machine should run \`${commandLabel}\`?`,
 		},
 	};
 

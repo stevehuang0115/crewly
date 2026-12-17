@@ -216,6 +216,25 @@ export class HarnessApiKeyService {
 	}
 
 	/**
+	 * Check an Anthropic key for one of the owner's other Claude Code accounts
+	 * (an API key account in the runtime fallback order). Nothing is stored
+	 * here: the caller saves it for that account.
+	 *
+	 * @param rawKey - The key as pasted
+	 * @returns The trimmed key
+	 * @throws HarnessApiKeyError invalid_key
+	 */
+	async checkClaudeAccountKey(rawKey: unknown): Promise<string> {
+		const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+		if (!isPlausibleApiKey(key)) throw new HarnessApiKeyError('invalid_key', 'That does not look like an API key');
+		if (!key.startsWith(HARNESS_CONSTANTS.CLAUDE.API_KEY_PREFIX)) {
+			throw new HarnessApiKeyError('invalid_key', `Anthropic API keys start with ${HARNESS_CONSTANTS.CLAUDE.API_KEY_PREFIX}`);
+		}
+		if ((await this.checkAnthropicKey(key)) === 'invalid') throw new HarnessApiKeyError('invalid_key', 'Anthropic rejected this API key');
+		return key;
+	}
+
+	/**
 	 * Log Codex in with an OpenAI key (key on stdin).
 	 *
 	 * @param key - The key

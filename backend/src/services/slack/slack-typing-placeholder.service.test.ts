@@ -123,6 +123,16 @@ describe('SlackTypingPlaceholderService', () => {
     expect(await svc.resolve(key, 'late reply', ella)).toBe('posted');
   });
 
+  it('names the approval card instead of "couldn\'t take this message" when the agent is stopped on one', async () => {
+    const { slack, updated } = makeSlack();
+    const svc = new SlackTypingPlaceholderService({ slack, setTimer: () => 0 as unknown as ReturnType<typeof setTimeout>, clearTimer: () => undefined });
+    await svc.begin(key, ella, 'waking');
+    await svc.fail(key, ' (card D-377)');
+    expect(updated.at(-1)?.text).toContain('Ella is stopped until you answer an approval card (card D-377)');
+    expect(updated.at(-1)?.text).not.toContain("couldn't take this message");
+    expect(svc.pendingCount).toBe(0);
+  });
+
   it('posts one placeholder when two copies of a message begin concurrently', async () => {
     const { slack, sent } = makeSlack();
     const svc = new SlackTypingPlaceholderService({ slack, setTimer: () => 0 as unknown as ReturnType<typeof setTimeout>, clearTimer: () => undefined });
@@ -832,6 +842,9 @@ describe('isFailedPlaceholderText', () => {
     const { isFailedPlaceholderText } = jest.requireActual('./slack-typing-placeholder.service.js') as typeof import('./slack-typing-placeholder.service.js');
     const C = jest.requireActual('../../constants.js').SLACK_TYPING_CONSTANTS;
     expect(isFailedPlaceholderText(C.FAILED_TEXT.replace('{name}', 'Nova'))).toBe(true);
+    // The "stopped until you answer a card" notice: the agent never got the message either.
+    expect(isFailedPlaceholderText(C.APPROVAL_WAIT_TEXT.replace('{name}', 'Nova').replace('{card}', ' (card D-377)'))).toBe(true);
+    expect(isFailedPlaceholderText(C.APPROVAL_WAIT_TEXT.replace('{name}', 'Nova').replace('{card}', ''))).toBe(true);
     for (const t of [C.TYPING_TEXT, C.WAKING_TEXT, C.WAKING_SLOW_TEXT, C.QUEUED_TEXT, C.TIMEOUT_TEXT]) {
       expect(isFailedPlaceholderText(t.replace('{name}', 'Nova'))).toBe(false);
     }

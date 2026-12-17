@@ -10,6 +10,7 @@ import { delay } from '../../utils/async.utils.js';
 import { addGeminiTrustedFolders } from '../../utils/gemini-trusted-folders.js';
 import { ensureGeminiApiKeyAuthSelected } from '../../utils/gemini-auth-settings.js';
 import { getSettingsService } from '../settings/settings.service.js';
+import { clearedDirs } from '../autorun/autorun.wiring.js';
 
 /**
  * Gemini CLI specific runtime service implementation.
@@ -47,6 +48,7 @@ export class GeminiRuntimeService extends RuntimeAgentService {
 		agentName?: string,
 		resumeSessionId?: string,
 	): Promise<void> {
+		await this.assertAutorunApproved(sessionName, targetPath);
 		await this.prepareGeminiLaunch(targetPath);
 		return super.executeRuntimeInitScript(sessionName, targetPath, runtimeFlags, promptFilePath, agentName, resumeSessionId);
 	}
@@ -381,7 +383,7 @@ export class GeminiRuntimeService extends RuntimeAgentService {
 		// Merge additional paths (e.g. orchestrator's existing project paths)
 		// so ALL /directory add commands run before the registration prompt.
 		if (additionalAllowlistPaths?.length) {
-			for (const p of additionalAllowlistPaths) {
+			for (const p of clearedDirs(additionalAllowlistPaths)) {
 				if (!pathsToAdd.includes(p)) {
 					pathsToAdd.push(p);
 				}
@@ -617,6 +619,9 @@ export class GeminiRuntimeService extends RuntimeAgentService {
 		success: boolean;
 		message: string;
 	}> {
+		if (!clearedDirs([projectPath]).length) {
+			return { success: false, message: 'Not added: the project has auto-run commands the owner has not approved' };
+		}
 		const maxAttempts = 3;
 
 		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -815,7 +820,7 @@ export class GeminiRuntimeService extends RuntimeAgentService {
 		message: string;
 		results: Array<{ path: string; success: boolean; error?: string }>;
 	}> {
-		const uniqueProjectPaths = [...new Set(projectPaths)];
+		const uniqueProjectPaths = clearedDirs([...new Set(projectPaths)]);
 		const results: Array<{ path: string; success: boolean; error?: string }> = [];
 		let successCount = 0;
 

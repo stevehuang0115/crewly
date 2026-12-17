@@ -790,60 +790,6 @@ export function buildHandoverSummary(filePath: string): string {
   return redactHandoverText(blocks.join('\n\n'));
 }
 
-/** Outcome of {@link copyClaudeConversation}. */
-export interface CopiedClaudeConversation {
-  /** The transcript the copy was made from */
-  source: string;
-  /** The transcript written under the target home */
-  target: string;
-  /** Files and folders written (the transcript, and its sidecar folder when it has one) */
-  copied: string[];
-}
-
-/**
- * Copy a Claude Code conversation from one Claude home to another so that
- * `claude --resume <id>` finds it there (crewly#1344).
- *
- * Claude Code keeps a conversation as `<home>/projects/<cwd slug>/<id>.jsonl`
- * and, for conversations that ran subagents, a sidecar folder
- * `<home>/projects/<cwd slug>/<id>/`. Both are copied, under the same slug,
- * so a session the runtime fallback moves to another of the owner's Claude
- * Code accounts (a different `CLAUDE_CONFIG_DIR`) keeps its conversation
- * instead of starting fresh with a handover tail. The copy overwrites an
- * older copy on the target (the source is the live one). Nothing else of the
- * account — credentials, settings, history — is touched.
- *
- * @param args - Conversation id, the agent's cwd, the homes it may be under (current first) and the home to copy into
- * @returns What was copied, or null when the transcript was not found or the copy failed
- *
- * @example
- * ```typescript
- * copyClaudeConversation({ sessionId, cwd, fromHomes: [defaultClaudeHome()], toHome: claudeAccountConfigDir('work') });
- * ```
- */
-export function copyClaudeConversation(args: { sessionId: string; cwd: string; fromHomes: readonly string[]; toHome: string }): CopiedClaudeConversation | null {
-  const source = findClaudeTranscript({ sessionId: args.sessionId, cwd: args.cwd, claudeHomes: args.fromHomes });
-  if (!source) return null;
-  const slug = path.basename(path.dirname(source));
-  const targetDir = path.join(args.toHome, 'projects', slug);
-  const target = path.join(targetDir, `${args.sessionId}.jsonl`);
-  if (path.resolve(target) === path.resolve(source)) return { source, target, copied: [] };
-  try {
-    fs.mkdirSync(targetDir, { recursive: true });
-    fs.copyFileSync(source, target);
-    const copied = [target];
-    const sidecar = path.join(path.dirname(source), args.sessionId);
-    if (fs.existsSync(sidecar) && fs.statSync(sidecar).isDirectory()) {
-      const sidecarTarget = path.join(targetDir, args.sessionId);
-      fs.cpSync(sidecar, sidecarTarget, { recursive: true, force: true });
-      copied.push(sidecarTarget);
-    }
-    return { source, target, copied };
-  } catch {
-    return null;
-  }
-}
-
 /**
  * The threshold at which the orchestrator starts a fresh conversation.
  *
@@ -1049,6 +995,8 @@ export interface LastConversationEntry {
   sessionId: string;
   cwd: string;
   at: number;
+  /** Claude account that owns the conversation; absent = the default login. */
+  account?: string;
 }
 
 /**
@@ -1100,20 +1048,25 @@ export function readLastConversation(file: string, sessionName: string): LastCon
  * A stop (idle eviction by ResourceMode, a manual stop) unregisters the
  * session and so drops the stored conversation id; the id is kept in the
  * last-conversations file. A start with no stored id resumes that one, unless
- * it is older than the handover window or another live session owns it.
+ * it is older than the handover window, another live session owns it, or it
+ * belongs to another Claude account than the launch runs on (Claude Code stops
+ * on "This session belongs to another account").
  *
- * @param args - last-conversations file, session, ids owned by other sessions, clock
+ * @param args - last-conversations file, session, launch account, ids owned by other sessions, clock
  * @returns The remembered entry, or null
  */
 export function rememberedConversationToResume(args: {
   file: string;
   sessionName: string;
+  /** Claude account of the launch ('' or omitted = the default login). */
+  account?: string;
   claimedByOthers?: ReadonlySet<string>;
   now?: number;
   maxAgeMs?: number;
 }): LastConversationEntry | null {
   const entry = readLastConversation(args.file, args.sessionName);
   if (!entry) return null;
+  if ((entry.account ?? '') !== (args.account ?? '')) return null;
   if (args.claimedByOthers?.has(entry.sessionId)) return null;
   const now = args.now ?? Date.now();
   const maxAge = args.maxAgeMs ?? ORC_CONVERSATION_CONSTANTS.RESTART_HANDOVER_MAX_AGE_MS;

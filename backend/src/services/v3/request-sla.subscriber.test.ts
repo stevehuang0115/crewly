@@ -50,6 +50,11 @@ import {
 import type { TaskPoolService } from '../task-pool/task-pool.service.js';
 import type { RequestService } from './request.service.js';
 
+const mockAutorunWaitingCard = jest.fn<unknown, [string]>(() => null);
+jest.mock('../autorun/autorun.wiring.js', () => ({
+  autorunWaitingCard: (session: string) => mockAutorunWaitingCard(session),
+}));
+
 jest.mock('../core/logger.service.js', () => ({
   LoggerService: {
     getInstance: () => ({
@@ -785,6 +790,25 @@ describe('RequestSlaSubscriber', () => {
       expect(escalateCalls[0].channelId).toBe('C123');
       expect(escalateCalls[0].threadTs).toBe('1772899923.865659');
       expect(escalateCalls[0].request.id).toBe(r.id);
+    });
+
+    it('sends no "still on this" nudge while the orchestrator waits for an auto-run approval', async () => {
+      mockAutorunWaitingCard.mockReturnValue({ decisionId: 'D-377', project: 'demo', commands: 1, unreadable: 0, agents: 1 });
+      try {
+        const r = buildRequest();
+        svc.registry.set(r.id, r);
+        bus.publish(buildEvent(r.id));
+        await sub.flushPending();
+        jest.advanceTimersByTime(5_000);
+        await Promise.resolve();
+        await Promise.resolve();
+        jest.advanceTimersByTime(5_000);
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+        expect(escalateCalls).toHaveLength(0);
+        expect(sub.getPendingUserRequestCount()).toBe(0);
+      } finally {
+        mockAutorunWaitingCard.mockReturnValue(null);
+      }
     });
 
     it('does NOT emit breach when the WI is already in a terminal status by 5min', async () => {

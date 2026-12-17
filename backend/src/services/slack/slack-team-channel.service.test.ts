@@ -1992,7 +1992,7 @@ describe('one pair of eyes per agent that receives it', () => {
 
     expect(typing.setPhase).toHaveBeenCalledWith(expect.objectContaining({ agentSession: 'crewly-alpha-sam' }), 'queued');
     expect(typing.fail).toHaveBeenCalledTimes(1);
-    expect(typing.fail).toHaveBeenCalledWith(expect.objectContaining({ agentSession: 'crewly-alpha-leo' }));
+    expect(typing.fail).toHaveBeenCalledWith(expect.objectContaining({ agentSession: 'crewly-alpha-leo' }), undefined);
     typing = null;
   });
 

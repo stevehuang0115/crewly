@@ -10,6 +10,8 @@
  * - `POST /api/system/runtime-fallback/claude-accounts { name }` — add one of
  *   the owner's other Claude Code accounts and send its sign-in link to the
  *   owner's Slack DM (also: `…/claude-accounts/:name/login` to sign in again)
+ * - `POST /api/system/runtime-fallback/claude-accounts/:name/api-key { apiKey }` —
+ *   make an account run on an Anthropic API key (pay per use)
  * - `DELETE /api/system/runtime-fallback/claude-accounts/:name` — remove it
  *   (its login, its config dir, and its entries in the fallback orders)
  *
@@ -22,11 +24,13 @@
 
 import type { Request, Response, Router } from 'express';
 import { RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
+import { HarnessApiKeyError, HarnessApiKeyService } from '../../services/harness/harness-api-key.service.js';
 import {
 	ClaudeAccountNameError,
 	describeClaudeAccounts,
 	ensureClaudeAccountDir,
 	removeClaudeAccount,
+	setClaudeAccountApiKey,
 	requireClaudeAccountName,
 	runtimeTarget,
 	type ClaudeAccountInfo,
@@ -51,6 +55,8 @@ export interface ClaudeAccountsDeps {
 	/** Create the account's config dir */
 	ensure: (name: string) => void;
 	remove: (name: string) => void;
+	/** Check an Anthropic API key and make the account run on it (throws HarnessApiKeyError on a bad key) */
+	setApiKey?: (name: string, rawKey: unknown) => Promise<void>;
 	/** Start the phone sign-in for an account (the re-login coordinator) */
 	startLogin: (harnessId: HarnessId, options: OwnerLoginOptions) => OwnerLoginResult;
 }
@@ -95,6 +101,7 @@ function defaultDeps(): RuntimeFallbackControllerDeps {
 			list: () => describeClaudeAccounts(),
 			ensure: (name) => void ensureClaudeAccountDir(name),
 			remove: (name) => removeClaudeAccount(name),
+			setApiKey: async (name, rawKey) => setClaudeAccountApiKey(name, await new HarnessApiKeyService().checkClaudeAccountKey(rawKey)),
 			startLogin: (harnessId, options) => getHarnessReloginService().startOwnerLogin(harnessId, options),
 		}),
 	};
@@ -113,7 +120,7 @@ async function fullSnapshot(
 ): Promise<Awaited<ReturnType<RuntimeFallbackService['snapshot']>> & { claudeAccounts: Array<Omit<ClaudeAccountInfo, 'configDir'>> }> {
 	let claudeAccounts: Array<Omit<ClaudeAccountInfo, 'configDir'>> = [];
 	try {
-		claudeAccounts = (deps.accounts?.().list() ?? []).map(({ name, target, signedIn }) => ({ name, target, signedIn }));
+		claudeAccounts = (deps.accounts?.().list() ?? []).map(({ name, target, signedIn, kind }) => ({ name, target, signedIn, kind }));
 	} catch {
 		claudeAccounts = [];
 	}
@@ -229,6 +236,36 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 			return;
 		}
 		await signInAccount(res, name, 201);
+	});
+
+	// An account that runs on an Anthropic API key (pay per use) instead of a
+	// subscription login. The key is never echoed back or logged.
+	router.post('/system/runtime-fallback/claude-accounts/:name/api-key', async (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'POST /system/runtime-fallback/claude-accounts/:name/api-key')) return;
+		const fallback = deps.fallback();
+		const accounts = deps.accounts?.();
+		if (!fallback || !accounts?.setApiKey) {
+			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			return;
+		}
+		let name: string;
+		try {
+			name = requireClaudeAccountName(req.params.name);
+		} catch (err) {
+			res.status(400).json({ success: false, error: err instanceof ClaudeAccountNameError ? err.message : String(err) });
+			return;
+		}
+		try {
+			await accounts.setApiKey(name, req.body?.apiKey);
+			fallback.invalidateAvailability?.();
+			res.status(201).json({ success: true, data: await fullSnapshot(fallback, deps) });
+		} catch (err) {
+			if (err instanceof HarnessApiKeyError) {
+				res.status(400).json({ success: false, error: err.message });
+				return;
+			}
+			res.status(500).json({ success: false, error: 'Could not save the API key.' });
+		}
 	});
 
 	router.post('/system/runtime-fallback/claude-accounts/:name/login', async (req: Request, res: Response) => {
