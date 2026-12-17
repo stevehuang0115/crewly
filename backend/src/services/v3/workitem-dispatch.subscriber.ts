@@ -121,9 +121,18 @@ const DIRECT_BRIEF_ID_PATTERN = /(?:^|\n)WorkItem ([A-Za-z0-9][A-Za-z0-9:_-]*) â
  * @returns The WorkItem id, or null when the text is not such a brief
  */
 export function directBriefWorkItemId(message: string): string | null {
-  if (message.includes(DISPATCH_TAG)) return null;
-  return message.match(DIRECT_BRIEF_ID_PATTERN)?.[1] ?? null;
+  const brief = DIRECT_BRIEF_ID_PATTERN.exec(message);
+  if (!brief) return null;
+  // Mentioning the tag does not make a text a notice: every delegate-task
+  // brief tells the worker to read the id from its [CREWLY-DISPATCH] notice
+  // (CREW-1653). Whichever opening comes first says what the text is.
+  const notice = NOTICE_HEADER_PATTERN.exec(message);
+  return notice && notice.index < brief.index ? null : brief[1];
 }
+
+/** First line of a dispatch notice (single or batch), as this module writes it. */
+const NOTICE_HEADER_PATTERN =
+  /(?:^|\n)\[CREWLY-DISPATCH\] (?:WorkItem \S+ queued for you|\d+ WorkItems? (?:are|is) still queued for you)/;
 
 /** Tag every dispatch notice starts with. */
 const DISPATCH_TAG = '[CREWLY-DISPATCH]';
@@ -145,7 +154,8 @@ const FINISHED_WORK_ITEM_STATUSES: ReadonlySet<string> = new Set(['done', 'verif
  * @returns The announced ids, or null when the text is not a dispatch notice
  */
 export function dispatchNoticeWorkItemIds(message: string): string[] | null {
-  if (!message.includes(DISPATCH_TAG)) return null;
+  // A brief that quotes a notice or lists "1. x (type=â€¦)" is still a brief.
+  if (!message.includes(DISPATCH_TAG) || directBriefWorkItemId(message)) return null;
   const single = message.match(/\[CREWLY-DISPATCH\] WorkItem (\S+) queued for you/);
   if (single) return [single[1]];
   const ids = [...message.matchAll(/^\s+\d+\.\s+(\S+) \(type=/gm)].map((m) => m[1]);
@@ -153,15 +163,15 @@ export function dispatchNoticeWorkItemIds(message: string): string[] | null {
 }
 
 /**
- * WorkItem statuses after which a queued DIRECT brief (team-leader
- * `delegate-task`) is no longer wanted: finished or abandoned like a notice's
+ * WorkItem statuses after which a queued hand-over (a notice, or a team-leader
+ * `delegate-task` brief) is no longer wanted: finished or abandoned
  * (`FINISHED_WORK_ITEM_STATUSES`), plus `blocked` (CREW-843: Nova blocked WI
  * 19826009 on a stopped team, and the stale brief was started on wake).
  */
 /** Reason of the outcome for a brief that was not written because its WorkItem already finished (CREW-966). */
 const BRIEF_FINISHED_REASON = 'work item already finished; no brief to push';
 
-const UNWANTED_DIRECT_BRIEF_STATUSES: ReadonlySet<string> = new Set([...FINISHED_WORK_ITEM_STATUSES, 'blocked']);
+const UNWANTED_QUEUED_HAND_OVER_STATUSES: ReadonlySet<string> = new Set([...FINISHED_WORK_ITEM_STATUSES, 'blocked']);
 
 /**
  * Whether a queued direct hand-over brief names a WorkItem that was
@@ -183,12 +193,13 @@ async function isStaleDirectBrief(
   const id = directBriefWorkItemId(message);
   if (!id) return false;
   const current = await findWorkItem(id);
-  return current !== null && UNWANTED_DIRECT_BRIEF_STATUSES.has(current.status);
+  return current !== null && UNWANTED_QUEUED_HAND_OVER_STATUSES.has(current.status);
 }
 
 /**
  * Whether a dispatch notice no longer announces any work: every WorkItem it
- * names is finished (done, verified, cancelled, failed) or gone from the pool.
+ * names is finished (done, verified, cancelled, failed), blocked, or gone from
+ * the pool.
  *
  * Notices that wait in the persisted agent message queue survive a restart.
  * Without this check they were delivered hours after their WorkItems were
@@ -219,7 +230,9 @@ export async function isStaleDispatchNotice(
   for (const id of ids) {
     if (isDelivered?.(id)) continue;
     const current = await findWorkItem(id);
-    if (current && !FINISHED_WORK_ITEM_STATUSES.has(current.status)) return false;
+    // Blocked is not work to announce: delivering the notice hands it back to
+    // the worker who blocked it (CREW-1653). Unblocking makes it queued again.
+    if (current && !UNWANTED_QUEUED_HAND_OVER_STATUSES.has(current.status)) return false;
   }
   return true;
 }
