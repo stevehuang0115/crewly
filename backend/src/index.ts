@@ -1701,7 +1701,9 @@ void (async () => {
 					// the user's direct reply, not for orc's progress pings.
 					const slack = getSlackService();
 					if (!slack.isConnected()) return;
-					await slack.sendMessage({ channelId, text, threadTs });
+					// A progress line is not the answer: the owner-message
+					// watchdog keeps waiting for the real one.
+					await slack.sendMessage({ channelId, text, threadTs, notAnAnswer: true });
 				},
 				heartbeatMinutes: 30,
 			});
