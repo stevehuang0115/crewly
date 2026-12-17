@@ -2,6 +2,7 @@
  * Tests for the runtime-fallback / smoke-test endpoints.
  */
 
+import { HarnessApiKeyError } from '../../services/harness/harness-api-key.service.js';
 import express from 'express';
 import request from 'supertest';
 import { registerRuntimeFallbackRoutes, type RuntimeFallbackControllerDeps } from './runtime-fallback.controller.js';
@@ -101,17 +102,37 @@ describe('runtime-fallback routes', () => {
 			const names = new Set<string>(['work']);
 			return {
 				names,
-				list: jest.fn(() => [...names].map((name) => ({ name, target: `claude-code@${name}`, signedIn: name === 'work', configDir: `/x/${name}` }))),
+				list: jest.fn(() => [...names].map((name) => ({ name, target: `claude-code@${name}`, signedIn: name === 'work', kind: 'subscription' as const, configDir: `/x/${name}` }))),
 				ensure: jest.fn((name: string) => void names.add(name)),
 				remove: jest.fn((name: string) => void names.delete(name)),
 				startLogin: jest.fn(() => ({ status: 'started' as const, harnessId: 'claude-code' as const, account: 'b', dmAvailable: true })),
 			};
 		};
 
+		it('adds an account that runs on an API key, never echoing the key, and reports a rejected key', async () => {
+			const accounts = makeAccounts();
+			const setApiKey = jest.fn(async (name: string, key: unknown) => {
+				if (key === 'bad') throw new HarnessApiKeyError('invalid_key', 'Anthropic rejected this API key');
+				accounts.names.add(name);
+			});
+			const invalidateAvailability = jest.fn();
+			const server = app({ ...deps, fallback: () => ({ ...fallback, invalidateAvailability }), accounts: () => ({ ...accounts, setApiKey }) });
+			const ok = await request(server).post('/api/system/runtime-fallback/claude-accounts/api/api-key').send({ apiKey: 'sk-ant-secret-value' });
+			expect(ok.status).toBe(201);
+			expect(setApiKey).toHaveBeenCalledWith('api', 'sk-ant-secret-value');
+			expect(invalidateAvailability).toHaveBeenCalled();
+			expect(ok.body.data.claudeAccounts.map((a: { name: string }) => a.name)).toContain('api');
+			expect(JSON.stringify(ok.body)).not.toContain('sk-ant-secret-value');
+			const bad = await request(server).post('/api/system/runtime-fallback/claude-accounts/api/api-key').send({ apiKey: 'bad' });
+			expect(bad.status).toBe(400);
+			expect(bad.body.error).toBe('Anthropic rejected this API key');
+			expect((await request(server).post('/api/system/runtime-fallback/claude-accounts/Bad%20Name/api-key').send({ apiKey: 'x' })).status).toBe(400);
+		});
+
 		it('lists accounts in the snapshot without their folder', async () => {
 			const accounts = makeAccounts();
 			const res = await request(app({ ...deps, accounts: () => accounts })).get('/api/system/runtime-fallback');
-			expect(res.body.data.claudeAccounts).toEqual([{ name: 'work', target: 'claude-code@work', signedIn: true }]);
+			expect(res.body.data.claudeAccounts).toEqual([{ name: 'work', target: 'claude-code@work', signedIn: true, kind: 'subscription' }]);
 		});
 
 		it('adds an account and starts its phone sign-in', async () => {

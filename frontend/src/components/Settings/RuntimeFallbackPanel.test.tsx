@@ -29,6 +29,7 @@ vi.mock('../../services/runtime-fallback.service', async (importOriginal) => ({
     startSmokeTest: vi.fn(),
     getSmokeTest: vi.fn(),
     addClaudeAccount: vi.fn(),
+    setClaudeAccountApiKey: vi.fn(),
     signInClaudeAccount: vi.fn(),
     removeClaudeAccount: vi.fn(),
   },
@@ -261,6 +262,25 @@ describe('formatResetTime', () => {
       await waitFor(() => expect(svc.addClaudeAccount).toHaveBeenCalledWith('b'));
       expect(await screen.findByTestId('claude-account-notice')).toHaveTextContent('The sign-in link is in your Slack DM.');
       expect(await screen.findByTestId('claude-account-b')).toBeInTheDocument();
+    });
+
+    it('adds an account that runs on an API key: no sign-in, marked as billed per use', async () => {
+      svc.getState.mockResolvedValue(makeState());
+      svc.addClaudeAccount.mockClear();
+      svc.setClaudeAccountApiKey.mockResolvedValue(withB({ claudeAccounts: [{ name: 'b', target: 'claude-code@b', signedIn: true, kind: 'api_key' }] }));
+      render(<RuntimeFallbackPanel />);
+      fireEvent.change(await screen.findByTestId('claude-account-name'), { target: { value: 'b' } });
+      fireEvent.click(screen.getByTestId('claude-account-use-key'));
+      const button = screen.getByTestId('claude-account-add');
+      expect(button).toBeDisabled();
+      fireEvent.change(screen.getByTestId('claude-account-api-key'), { target: { value: ' sk-ant-test ' } });
+      fireEvent.click(button);
+      await waitFor(() => expect(svc.setClaudeAccountApiKey).toHaveBeenCalledWith('b', 'sk-ant-test'));
+      expect(svc.addClaudeAccount).not.toHaveBeenCalled();
+      const row = await screen.findByTestId('claude-account-b');
+      expect(within(row).getByText('API key (billed per use)')).toBeInTheDocument();
+      expect(within(row).queryByLabelText('Sign in b again')).not.toBeInTheDocument();
+      expect(screen.getByTestId('claude-account-notice')).toHaveTextContent('billed per use');
     });
 
     it('signs an account in again and removes one', async () => {
