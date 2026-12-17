@@ -32,6 +32,7 @@ import {
   recordBaseline,
   renderDiffMarkdown,
 } from './diff/baseline-diff.js';
+import { registerBenchCommand } from './bench/command.js';
 
 /** The eval package root (`eval/`), whether run from src/ or dist/. */
 const EVAL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -225,5 +226,7 @@ program
     }
     console.log('');
   });
+
+registerBenchCommand(program, EVAL_ROOT);
 
 program.parse();
