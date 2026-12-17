@@ -127,7 +127,7 @@ import { getOwnerMessageWatchdog } from './services/messaging/owner-message-watc
 import { getOwnerThreadSentinel, reportOwnerThreadBlocking } from './services/messaging/owner-thread-sentinel.service.js';
 import { parseInboundOrigin } from './services/orc/orc-reply-route.service.js';
 import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
-import { SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
+import { OWNER_MESSAGE_ROUTING_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
 import { canvasCapabilities } from './services/board/canvas/canvas-inbound.service.js';
@@ -225,7 +225,8 @@ import { getHarnessReloginService, harnessCommandWord } from './services/harness
 import { getRuntimeConsentService } from './services/harness/runtime-consent.service.js';
 import { getClaudeTokenMigrationService } from './services/harness/claude-token-migration.service.js';
 import { getHarnessService } from './services/harness/harness.service.js';
-import { SlackReloginDmService, createConsentReplyInterceptor, createReloginReplyInterceptor } from './services/slack/slack-relogin-dm.service.js';
+import { SlackReloginDmService, createConsentReplyInterceptor, createOwnerMessageRoutingInterceptor, createReloginReplyInterceptor } from './services/slack/slack-relogin-dm.service.js';
+import { OwnerMessageRouter } from './services/harness/owner-message-router.service.js';
 import { startBackendRuntimeFallback } from './services/runtime-fallback/runtime-fallback.wiring.js';
 import { getRuntimeFallbackService } from './services/runtime-fallback/runtime-fallback.service.js';
 import { getSlackAgentIdentityService } from './services/slack/slack-agent-identity.service.js';
@@ -409,6 +410,8 @@ export class CrewlyServer {
 	private io: SocketIOServer;
 	/** Entry script of the dashboard build this backend serves (null: none built) */
 	private dashboardEntry: string | null = null;
+	/** Asks which machine an ordinary owner DM is for (several machines on one account) */
+	private ownerMessageRouter: OwnerMessageRouter | null = null;
 	private config: StartupConfig;
 	private logger = LoggerService.getInstance().createComponentLogger('CrewlyServer');
 	/** Offline-replay summary from this boot, surfaced in the boot announcement. */
@@ -2854,6 +2857,17 @@ void (async () => {
 				getSlackOrchestratorBridge().setInboundInterceptor(
 					(message) => consentInterceptor(message) || reloginInterceptor(message),
 				);
+				// An ordinary owner DM on an account with several machines: ask which
+				// machine it is for (same picker as `login` / `install`), last in line.
+				const { getReloginSiblingRelay } = await import('./services/harness/relogin-reply.relay.js');
+				this.ownerMessageRouter = new OwnerMessageRouter({
+					siblings: () => getReloginSiblingRelay(),
+					notifier: reloginDm,
+					deliverLocal: (message) => getSlackOrchestratorBridge().deliverRoutedOwnerMessage(message),
+					storeFile: path.join(getCrewlyHomePath(), OWNER_MESSAGE_ROUTING_CONSTANTS.STORE_FILE),
+					logger: this.logger,
+				});
+				getSlackOrchestratorBridge().setFinalInterceptor(createOwnerMessageRoutingInterceptor(reloginDm, this.ownerMessageRouter));
 				relogin.start();
 				this.logger.info('Harness re-login over Slack wired');
 			} catch (error) {
@@ -4793,11 +4807,26 @@ void (async () => {
 				await startRuntimeConsentRelay(getRuntimeConsentService());
 				// Same for `login` / `install`: route to the target machine, and wire
 				// Slack interactive buttons/dropdowns for the multi-machine picker.
-				const { startReloginReplyRelay } = await import('./services/harness/relogin-reply.relay.js');
+				const { startReloginReplyRelay, setOwnerMessageDelivery } = await import('./services/harness/relogin-reply.relay.js');
 				const reloginService = getHarnessReloginService();
+				// A message the owner chose this machine for, heard by another one.
+				setOwnerMessageDelivery((m) => {
+					getSlackOrchestratorBridge().deliverRoutedOwnerMessage({
+						id: `routed-${m.channelId}-${m.ts}`,
+						type: 'message',
+						text: m.text,
+						userId: m.userId,
+						channelId: m.channelId,
+						ts: m.ts,
+						...(m.threadTs ? { threadTs: m.threadTs } : {}),
+						teamId: '',
+						eventTs: m.ts,
+						source: 'cloud',
+					});
+				});
 				await startReloginReplyRelay(reloginService);
 				const { attachMachinePickerSlackListener } = await import('./services/slack/slack-relogin-dm.service.js');
-				attachMachinePickerSlackListener(getSlackService(), reloginService);
+				attachMachinePickerSlackListener(getSlackService(), reloginService, this.ownerMessageRouter);
 			} catch (consentErr) {
 				this.logger.warn('Runtime consent relay not wired (non-critical)', {
 					error: consentErr instanceof Error ? consentErr.message : String(consentErr),

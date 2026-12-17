@@ -11624,6 +11624,22 @@ export const OWNER_POINTER_CONSTANTS = {
 	NOTE_COOLDOWN_MS: 10 * 60 * 1000,
 } as const;
 
+/** Asking which machine an ordinary owner DM is for (see owner-message-router.service.ts). */
+export const OWNER_MESSAGE_ROUTING_CONSTANTS = {
+	/**
+	 * How long the "which machine?" question waits before this machine takes
+	 * the message itself (ms). Below OWNER_POINTER_CONSTANTS.MAX_AGE_MS, past
+	 * which another machine refuses to read the message.
+	 */
+	PICK_WAIT_MS: 5 * 60 * 1000,
+	/** How long a thread stays with the machine it was sent to (ms) */
+	THREAD_ROUTE_TTL_MS: 7 * 24 * 60 * 60 * 1000,
+	/** Remembered threads */
+	THREAD_ROUTES_MAX: 500,
+	/** File under the Crewly home that keeps the thread routes */
+	STORE_FILE: 'runtime/owner-message-routes.json',
+} as const;
+
 /** Passing the owner's `login` reply to the machine that is signed out. */
 export const RELOGIN_RELAY_CONSTANTS = {
 	/** Cloud relay message type (see cloud-sync.types.ts) */
