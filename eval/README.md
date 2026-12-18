@@ -147,9 +147,9 @@ work as the current one, and at what token cost? Claude Code only.
 
 ```bash
 cd eval && npm ci
-npx tsx src/cli.ts bench                                    # every task once, current instructions
-npx tsx src/cli.ts bench --repeat 5 --variant short=/path/to/dir
-npx tsx src/cli.ts bench --task L1 --task S4 --model haiku  # cheap smoke run
+npx tsx src/cli.ts bench --account <label>                  # every task once; the label of the login is recorded in each result
+npx tsx src/cli.ts bench --account <label> --max-spend 90 --repeat 5 --variant short=/path/to/dir
+npx tsx src/cli.ts bench --account <label> --task L1 --task S4 --model haiku  # cheap smoke run
 ```
 
 A variant is a directory with `developer.md` and `team-leader.md`;

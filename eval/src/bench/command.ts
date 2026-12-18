@@ -53,6 +53,8 @@ export function registerBenchCommand(program: Command, evalRoot: string): void {
     .option('--task <id...>', 'Only these tasks')
     .option('--model <model>', 'Claude model', 'opus')
     .option('--out <path>', 'Output directory', join(evalRoot, 'results', 'bench'))
+    .requiredOption('--account <label>', 'Which login the runs use (a label, recorded in every result)')
+    .option('--max-spend <usd>', 'Stop when the projected spend of the run set passes this', '90')
     .option('--allow-unsandboxed', 'Run without macOS sandbox-exec (nothing real is then blocked)')
     .action(async (opts) => {
       const runSetId = new Date().toISOString().replace(/[:.]/g, '-');
@@ -66,6 +68,8 @@ export function registerBenchCommand(program: Command, evalRoot: string): void {
         model: opts.model,
         cliPath: await which('claude'),
         allowUnsandboxed: Boolean(opts.allowUnsandboxed),
+        account: String(opts.account),
+        maxSpendUsd: Number(opts.maxSpend),
         onRecord: (r) => console.log(progressLine(r)),
       });
       const summary = summarize(records);

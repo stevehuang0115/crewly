@@ -60,6 +60,26 @@ export interface InstructionInfo {
   bytes: number;
 }
 
+/** Default stop for the projected spend of a run set (USD). */
+export const DEFAULT_MAX_SPEND_USD = 90;
+
+/** Runs with a cost needed before a projection is trusted. */
+const MIN_COSTED_RUNS = 3;
+
+/**
+ * Project the cost of the whole run set from the runs so far.
+ *
+ * @param records - Runs finished so far
+ * @param planned - Runs in the whole set
+ * @returns Projected total in USD, or null while fewer than 3 runs reported a cost
+ */
+export function projectedSpend(records: RunRecord[], planned: number): number | null {
+  const costs = records.map((r) => r.costUsd).filter((c): c is number => typeof c === 'number');
+  if (costs.length < MIN_COSTED_RUNS) return null;
+  const spent = costs.reduce((a, b) => a + b, 0);
+  return Math.max(spent, (spent / costs.length) * planned);
+}
+
 /** Everything kept about one run. */
 export interface RunRecord {
   runSetId: string;
@@ -67,6 +87,8 @@ export interface RunRecord {
   role: BenchRole;
   variant: string;
   repeat: number;
+  /** Label of the login the run used (given on the command line, never a credential). */
+  account: string;
   instructions: InstructionInfo;
   modelRequested: string;
   modelIds: string[];
@@ -100,6 +122,10 @@ export interface BenchOptions {
   model: string;
   cliPath: string;
   allowUnsandboxed: boolean;
+  /** Label of the login in use; recorded in every result. */
+  account: string;
+  /** Stop when the projected spend of the whole run set passes this (USD). */
+  maxSpendUsd?: number;
   /** For tests; defaults to the Claude Code executor. */
   executor?: BaseExecutor;
   /** Called after each run. */
@@ -264,6 +290,7 @@ export async function runBench(options: BenchOptions): Promise<RunRecord[]> {
   const proxy = await startModelProxy();
   const node = nodeBinDir();
   const records: RunRecord[] = [];
+  let stopReason = '';
 
   try {
     for (const [index, planned] of plan.entries()) {
@@ -334,6 +361,7 @@ export async function runBench(options: BenchOptions): Promise<RunRecord[]> {
         role: task.role,
         variant: variant.name,
         repeat: planned.repeat,
+        account: options.account,
         instructions,
         modelRequested: model,
         modelIds: report?.modelIds ?? [],
@@ -362,9 +390,20 @@ export async function runBench(options: BenchOptions): Promise<RunRecord[]> {
       options.onRecord?.(record);
       // Every later run would fail the same way on the same login.
       if (!record.valid && USAGE_LIMIT.test(record.finalText)) break;
+      const limit = options.maxSpendUsd ?? DEFAULT_MAX_SPEND_USD;
+      const projected = projectedSpend(records, plan.length);
+      if (projected !== null && projected > limit) {
+        stopReason = `projected spend $${projected.toFixed(2)} passes the $${limit} limit`;
+        break;
+      }
     }
   } finally {
     await proxy.close();
+  }
+  if (stopReason) {
+    const note = `${stopReason} after ${records.length} of ${plan.length} runs`;
+    await writeFile(join(outDir, 'stopped.txt'), `${note}\n`, 'utf-8');
+    console.error(`STOPPED: ${note}`);
   }
   return records;
 }

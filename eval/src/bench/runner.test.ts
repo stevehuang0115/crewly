@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BaseExecutor } from '../executors/base-executor.js';
 import { benchTasks } from './tasks.js';
-import { fillPlaceholders, loadInstructions, planRuns, runBench, type BenchOptions } from './runner.js';
+import { fillPlaceholders, loadInstructions, planRuns, projectedSpend, runBench, type BenchOptions } from './runner.js';
 
 const evalRoot = resolve(fileURLToPath(import.meta.url), '../../..');
 const usage = { inputTokens: 1, outputTokens: 2, cacheReadTokens: 3, cacheWriteTokens: 4 };
@@ -43,6 +43,7 @@ const options = (over: Partial<BenchOptions>): BenchOptions => ({
   model: 'haiku',
   cliPath: join(dir, 'claude'),
   allowUnsandboxed: true,
+  account: 'test-login',
   ...over,
 });
 
@@ -82,6 +83,22 @@ describe('runBench', () => {
     expect(files).toEqual(expect.arrayContaining(['S4--current--r1.json', 'S4--current--r2.json']));
     const saved = JSON.parse(await readFile(join(dir, 'out', 'set', 'S4--current--r1.json'), 'utf-8'));
     expect(saved.usage).toEqual(usage);
+    expect(saved.account).toBe('test-login');
+  });
+
+  it('stops when the projected spend passes the limit and says so', async () => {
+    const report = { usage, turns: 2, isError: false, modelIds: ['m'], costUsd: 10, resultText: 'ok' };
+    const records = await runBench(
+      options({ runSetId: 'spend', repeat: 20, maxSpendUsd: 90, executor: fakeExecutor(report) })
+    );
+    expect(records).toHaveLength(3);
+    expect(await readFile(join(dir, 'out', 'spend', 'stopped.txt'), 'utf-8')).toContain('after 3 of 20 runs');
+  });
+
+  it('projects only from runs that reported a cost', () => {
+    const rec = (costUsd: number | null) => ({ costUsd }) as never;
+    expect(projectedSpend([rec(1), rec(2), rec(null)], 10)).toBeNull();
+    expect(projectedSpend([rec(1), rec(2), rec(3)], 10)).toBe(20);
   });
 
   it('marks a run without usage invalid and not passed', async () => {
