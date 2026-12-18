@@ -437,7 +437,13 @@ case "$ACTION" in
   wait-for-selector)
     require_param "selector (--selector)" "$SELECTOR"
     ENDPOINT="/browser/wait-for-selector"
-    BODY=$(jq -n --arg s "$SELECTOR" '{selector: $s}')
+    # Keep the caller's timeout (and any other param): without it the backend
+    # falls back to its 30 s default and cuts a longer wait.
+    if [ -n "$EXTRA_PARAMS" ]; then
+      BODY=$(printf '%s' "$EXTRA_PARAMS" | jq -c --arg s "$SELECTOR" '. + {selector: $s}')
+    else
+      BODY=$(jq -n --arg s "$SELECTOR" '{selector: $s}')
+    fi
     ;;
   execute|execute-js)
     ENDPOINT="/browser/execute-js"
