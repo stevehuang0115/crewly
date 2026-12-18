@@ -14,8 +14,15 @@
  *   make an account run on an Anthropic API key (pay per use)
  * - `DELETE /api/system/runtime-fallback/claude-accounts/:name` — remove it
  *   (its login, its config dir, and its entries in the fallback orders)
+ * - `PUT /api/system/runtime-fallback/antigravity-api-key { apiKey }` — save
+ *   the Gemini API key Antigravity CLI falls back to when its Google login
+ *   runs out of quota (`antigravity-cli@api`, pay per use), and put that
+ *   target in the fallback order right after Antigravity CLI
+ * - `DELETE /api/system/runtime-fallback/antigravity-api-key` — forget it
+ *   (and take `antigravity-cli@api` out of every fallback order)
  *
- * The snapshot routes also return `claudeAccounts` (issue #942).
+ * The snapshot routes also return `claudeAccounts` (issue #942) and
+ * `antigravityApiKey` (whether that key is saved; the key itself never).
  *
  * specs/2026-10-01-runtime-fallback.md
  *
@@ -25,6 +32,7 @@
 import type { Request, Response, Router } from 'express';
 import { RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import { HarnessApiKeyError, HarnessApiKeyService } from '../../services/harness/harness-api-key.service.js';
+import { getHarnessCredentialsStore } from '../../services/harness/harness-credentials.store.js';
 import {
 	ClaudeAccountNameError,
 	describeClaudeAccounts,
@@ -61,6 +69,16 @@ export interface ClaudeAccountsDeps {
 	startLogin: (harnessId: HarnessId, options: OwnerLoginOptions) => OwnerLoginResult;
 }
 
+/** The Gemini API key Antigravity CLI falls back to (`antigravity-cli@api`). */
+export interface AntigravityApiKeyDeps {
+	/** Whether one is saved */
+	has: () => boolean;
+	/** Check the key with the Gemini API and save it (throws HarnessApiKeyError on a bad key) */
+	set: (rawKey: unknown) => Promise<void>;
+	/** Forget it */
+	clear: () => void;
+}
+
 /** Dependencies (tests inject fakes). */
 export interface RuntimeFallbackControllerDeps {
 	fallback: () =>
@@ -68,6 +86,8 @@ export interface RuntimeFallbackControllerDeps {
 		| null;
 	/** Claude Code accounts (absent in tests that do not need them) */
 	accounts?: () => ClaudeAccountsDeps;
+	/** The fallback Gemini API key of Antigravity CLI (absent in tests that do not need it) */
+	antigravityApiKey?: () => AntigravityApiKeyDeps;
 	smoke: () => Pick<RuntimeSmokeTestService, 'start' | 'get'>;
 	/** Runtime Terms consent (absent in tests that do not need it) */
 	terms?: () => Pick<RuntimeTermsConsentService, 'reportTermsScreen' | 'supports' | 'blockedReason'> | null;
@@ -104,6 +124,11 @@ function defaultDeps(): RuntimeFallbackControllerDeps {
 			setApiKey: async (name, rawKey) => setClaudeAccountApiKey(name, await new HarnessApiKeyService().checkClaudeAccountKey(rawKey)),
 			startLogin: (harnessId, options) => getHarnessReloginService().startOwnerLogin(harnessId, options),
 		}),
+		antigravityApiKey: () => ({
+			has: () => getHarnessCredentialsStore().getAntigravityFallbackApiKey() !== null,
+			set: async (rawKey) => getHarnessCredentialsStore().setAntigravityFallbackApiKey(await new HarnessApiKeyService().checkAntigravityFallbackKey(rawKey)),
+			clear: () => getHarnessCredentialsStore().clearAntigravityFallbackApiKey(),
+		}),
 	};
 }
 
@@ -117,14 +142,58 @@ function defaultDeps(): RuntimeFallbackControllerDeps {
 async function fullSnapshot(
 	fallback: Pick<RuntimeFallbackService, 'snapshot'>,
 	deps: RuntimeFallbackControllerDeps,
-): Promise<Awaited<ReturnType<RuntimeFallbackService['snapshot']>> & { claudeAccounts: Array<Omit<ClaudeAccountInfo, 'configDir'>> }> {
+): Promise<
+	Awaited<ReturnType<RuntimeFallbackService['snapshot']>> & { claudeAccounts: Array<Omit<ClaudeAccountInfo, 'configDir'>>; antigravityApiKey: boolean }
+> {
 	let claudeAccounts: Array<Omit<ClaudeAccountInfo, 'configDir'>> = [];
 	try {
 		claudeAccounts = (deps.accounts?.().list() ?? []).map(({ name, target, signedIn, kind }) => ({ name, target, signedIn, kind }));
 	} catch {
 		claudeAccounts = [];
 	}
-	return { ...(await fallback.snapshot()), claudeAccounts };
+	let antigravityApiKey = false;
+	try {
+		antigravityApiKey = deps.antigravityApiKey?.().has() ?? false;
+	} catch {
+		antigravityApiKey = false;
+	}
+	return { ...(await fallback.snapshot()), claudeAccounts, antigravityApiKey };
+}
+
+/**
+ * A chain with `antigravity-cli@api` right after its last Antigravity CLI
+ * entry (at the end when it has none).
+ *
+ * @param chain - Fallback order
+ * @returns The same array when the target is already in it, else a new one
+ */
+export function withAntigravityApiTarget(chain: readonly string[]): string[] {
+	const target = RUNTIME_FALLBACK_CONSTANTS.ANTIGRAVITY_API_TARGET;
+	if (chain.includes(target)) return chain as string[];
+	const at = chain.lastIndexOf(RUNTIME_TYPES.ANTIGRAVITY_CLI);
+	const next = [...chain];
+	next.splice(at < 0 ? next.length : at + 1, 0, target);
+	return next;
+}
+
+/**
+ * Take a target out of every fallback order.
+ *
+ * @param fallback - The service
+ * @param target - Runtime target
+ */
+function removeFromChains(
+	fallback: Pick<RuntimeFallbackService, 'updateSettings'> & Partial<Pick<RuntimeFallbackService, 'getSettings'>>,
+	target: string,
+): void {
+	const settings = fallback.getSettings?.();
+	if (!settings) return;
+	const memberChains: Record<string, string[] | null> = {};
+	for (const [memberId, chain] of Object.entries(settings.memberChains)) {
+		const next = chain.filter((r) => r !== target);
+		memberChains[memberId] = next.length > 0 ? next : null;
+	}
+	fallback.updateSettings({ chain: settings.chain.filter((r) => r !== target), memberChains });
 }
 
 /**
@@ -320,6 +389,67 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 				fallback.updateSettings({ chain: settings.chain.filter((r) => r !== target), memberChains });
 			}
 			accounts.remove(name);
+			fallback.invalidateAvailability?.();
+			res.json({ success: true, data: await fullSnapshot(fallback, deps) });
+		} catch (err) {
+			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	});
+
+	// The Gemini API key Antigravity CLI falls back to when its Google login
+	// runs out of quota (pay per use). Never echoed back or logged.
+	router.put('/system/runtime-fallback/antigravity-api-key', async (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'PUT /system/runtime-fallback/antigravity-api-key')) return;
+		const fallback = deps.fallback();
+		const key = deps.antigravityApiKey?.();
+		if (!fallback || !key) {
+			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			return;
+		}
+		try {
+			await key.set(req.body?.apiKey);
+		} catch (err) {
+			if (err instanceof HarnessApiKeyError) {
+				res.status(400).json({ success: false, error: err.message });
+				return;
+			}
+			res.status(500).json({ success: false, error: 'Could not save the API key.' });
+			return;
+		}
+		try {
+			// Usable at once: in the global order right after Antigravity CLI.
+			const settings = fallback.getSettings?.();
+			if (settings) {
+				const chain = withAntigravityApiTarget(settings.chain);
+				if (chain !== settings.chain) fallback.updateSettings({ chain });
+			}
+			fallback.invalidateAvailability?.();
+			res.json({ success: true, data: await fullSnapshot(fallback, deps) });
+		} catch (err) {
+			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	});
+
+	router.delete('/system/runtime-fallback/antigravity-api-key', async (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'DELETE /system/runtime-fallback/antigravity-api-key')) return;
+		const fallback = deps.fallback();
+		const key = deps.antigravityApiKey?.();
+		if (!fallback || !key) {
+			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			return;
+		}
+		try {
+			const target = RUNTIME_FALLBACK_CONSTANTS.ANTIGRAVITY_API_TARGET;
+			const on = (await fallback.snapshot()).overrides.filter((o) => o.runtime === target);
+			if (on.length > 0) {
+				res.status(409).json({
+					success: false,
+					error: `${on.length} agent${on.length === 1 ? ' runs' : 's run'} on this key right now (${on.map((o) => o.sessionName).join(', ')}). Remove it once they have switched back.`,
+				});
+				return;
+			}
+			removeFromChains(fallback, target);
+			key.clear();
 			fallback.invalidateAvailability?.();
 			res.json({ success: true, data: await fullSnapshot(fallback, deps) });
 		} catch (err) {

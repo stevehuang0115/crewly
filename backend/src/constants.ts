@@ -5127,6 +5127,10 @@ export const ANTIGRAVITY_CONSTANTS = {
 	/** Stops agy's background self-updater from replacing the binary mid-task */
 	DISABLE_AUTO_UPDATE_ENV: 'AGY_CLI_DISABLE_AUTO_UPDATE',
 	DISABLE_AUTO_UPDATE_VALUE: 'true',
+	/** agy flag: settings for this session only, never saved (agy 1.6+) */
+	SESSION_SETTINGS_FLAG: '--settings',
+	/** `--settings` value that runs one session on the Gemini API key in its env */
+	GEMINI_PROVIDER_SESSION_SETTINGS: '{"modelProvider":"gemini"}',
 	/** agy's config dir, relative to $HOME */
 	CONFIG_DIR_SEGMENTS: ['.gemini', 'antigravity-cli'] as readonly string[],
 	/** agy's user settings file inside the config dir */
@@ -5214,6 +5218,8 @@ export const ANTIGRAVITY_CONSTANTS = {
 	MESSAGES: {
 		AUTH_REQUIRED:
 			'Antigravity CLI is not signed in. Sign in with Google or add a Gemini API key in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`), then start the agent again.',
+		NO_FALLBACK_API_KEY:
+			'This agent was moved to Antigravity CLI on a Gemini API key because its Google login ran out of quota, but no fallback Gemini API key is saved. Add one in Settings → Runtimes → Fallback, or remove "Antigravity CLI (Gemini API key)" from the fallback order.',
 		NO_API_KEY:
 			'Antigravity CLI is configured for Gemini API key mode (`modelProvider: "gemini"` in ~/.gemini/antigravity-cli/settings.json), but no Gemini API key is saved. Add a key or sign in with Google in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`), then start the agent again.',
 		KEY_NOT_IN_SESSION:
@@ -9879,7 +9885,17 @@ export const RUNTIME_FALLBACK_CONSTANTS = {
 		deepseek: 'platform.deepseek.com',
 		anthropic: 'console.anthropic.com/settings/billing',
 		openai: 'platform.openai.com/settings/organization/billing',
+		google: 'aistudio.google.com/usage',
 	} as Readonly<Record<string, string>>,
+	/**
+	 * Antigravity CLI on a Gemini API key (pay per use), as a fallback target
+	 * for when its Google subscription login runs out of quota. A session on
+	 * it gets the key and `--settings {"modelProvider":"gemini"}` for itself
+	 * alone; agy's own settings (and every other agy agent) are not changed.
+	 */
+	ANTIGRAVITY_API_TARGET: 'antigravity-cli@api',
+	/** Label of {@link ANTIGRAVITY_API_TARGET} */
+	ANTIGRAVITY_API_LABEL: 'Antigravity CLI (Gemini API key)',
 	/** A probe that says "fine" mutes detection for this long (false positive) */
 	FALSE_POSITIVE_MUTE_MS: 10 * 60_000,
 	/** Transient rate limits on one session that escalate to a usage limit */

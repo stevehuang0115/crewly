@@ -37,6 +37,7 @@ import { StorageService } from '../core/storage.service.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { resolveMemberCwd } from '../../utils/agent-cwd.utils.js';
 import {
+	ANTIGRAVITY_CONSTANTS,
 	CREWLY_CONSTANTS,
 	ENV_CONSTANTS,
 	OWNER_AUTH_CONSTANTS,
@@ -128,7 +129,7 @@ import {
 } from '../../utils/terminal-string-ops.js';
 import { PtyActivityTrackerService } from './pty-activity-tracker.service.js';
 import { synthesizeSlackConversationId } from '../chat-v2/legacy-dto.utils.js';
-import { isRuntimeStartupBlockedError, type RuntimeStartupBlockedReason } from './runtime-startup-blocked.error.js';
+import { isRuntimeStartupBlockedError, RuntimeStartupBlockedError, type RuntimeStartupBlockedReason } from './runtime-startup-blocked.error.js';
 import { clearStartupBlock, recordStartupBlock, automaticStartBlockOf } from './startup-block.registry.js';
 import { getRuntimeConsentService } from '../harness/runtime-consent.service.js';
 import {
@@ -153,6 +154,7 @@ import { RegistrationFlowRegistry, type RegistrationFlowCancelReason } from './r
 import { buildResumedKickoff } from './resumed-kickoff.js';
 import { claudeAccountConfigDir, claudeAccountEnv } from '../harness/claude-accounts.js';
 import {
+	effectiveAntigravityApiKey,
 	effectiveClaudeAccount,
 	effectiveRuntimeType,
 	resolveLaunchRuntime,
@@ -2463,7 +2465,7 @@ export class AgentRegistrationService {
 			// API keys ride in the spawn env too (never typed in) — this path had no
 			// settings keys at all before, so a recreated agent ran without them.
 			const recreationCwd = projectPath || process.cwd();
-			const recreationKeyEnv = await this.buildApiKeyEnv(runtimeType);
+			const recreationKeyEnv = await this.buildApiKeyEnv(runtimeType, sessionName);
 			await (await this.getSessionHelper()).createSession(sessionName, recreationCwd, {
 				env: { ...this.buildAgentIdentityEnv(sessionName, role, recreationCwd, runtimeType), ...recreationKeyEnv },
 			});
@@ -3560,7 +3562,7 @@ Loop until done, blocked, or explicitly reassigned:
 		// Create new session for orchestrator — with the identity env (D1), the
 		// same object the primary path spawns with, plus the settings API keys in
 		// the spawn env (never typed in). windowName not used in PTY backend.
-		const apiKeyEnv = await this.buildApiKeyEnv(config.runtimeType ?? RUNTIME_TYPES.CLAUDE_CODE);
+		const apiKeyEnv = await this.buildApiKeyEnv(config.runtimeType ?? RUNTIME_TYPES.CLAUDE_CODE, config.sessionName);
 		await (await this.getSessionHelper()).createSession(config.sessionName, config.projectPath, {
 			env: { ...this.buildAgentIdentityEnv(config.sessionName, ORCHESTRATOR_ROLE, config.projectPath, config.runtimeType), ...apiKeyEnv },
 		});
@@ -3657,9 +3659,15 @@ Loop until done, blocked, or explicitly reassigned:
 	 */
 	private buildAgentIdentityEnv(sessionName: string, role: string, cwd: string, runtimeType?: RuntimeType): Record<string, string> {
 		const account = runtimeType === RUNTIME_TYPES.CLAUDE_CODE ? effectiveClaudeAccount(sessionName) : null;
+		const agyFallbackKey =
+			runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && effectiveAntigravityApiKey(sessionName)
+				? getHarnessCredentialsStore().getAntigravityFallbackApiKey()
+				: null;
 		return {
 			...harnessEnvForAgents(process.env, runtimeType),
 			...(account ? claudeAccountEnv(account) : {}),
+			// Moved onto the fallback Gemini API key (antigravity-cli@api): only this session gets it.
+			...(agyFallbackKey ? { [ENV_CONSTANTS.GEMINI_API_KEY]: agyFallbackKey } : {}),
 			// No predicted "user" text in the input box (2026-10-03 incident).
 			...(runtimeType === RUNTIME_TYPES.CLAUDE_CODE ? RUNTIME_INPUT_SAFETY.CLAUDE_CODE_ENV : {}),
 			[ENV_CONSTANTS.CREWLY_SESSION_NAME]: sessionName,
@@ -3700,13 +3708,25 @@ Loop until done, blocked, or explicitly reassigned:
 	 *   key", Nova 2026-09-26). When Codex already has its own login, the
 	 *   settings key is withheld.
 	 *
+	 * An Antigravity session the runtime fallback moved onto the fallback
+	 * Gemini API key (`antigravity-cli@api`) gets only that key.
+	 *
 	 * @param runtimeType - Runtime the session will run (selects key overrides)
+	 * @param sessionName - The session, when known (the fallback key override)
 	 * @returns Env entries for every key that is configured; empty when none are
 	 */
-	private async buildApiKeyEnv(runtimeType: RuntimeType): Promise<Record<string, string>> {
+	private async buildApiKeyEnv(runtimeType: RuntimeType, sessionName?: string): Promise<Record<string, string>> {
 		const settingsService = getSettingsService();
 		const runtimeContext = { runtime: runtimeType };
 		const env: Record<string, string> = {};
+
+		// Moved by the runtime fallback onto the fallback Gemini API key: that
+		// key, already in the spawn env (buildAgentIdentityEnv), must win.
+		if (runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && effectiveAntigravityApiKey(sessionName)) {
+			const fallbackKey = getHarnessCredentialsStore().getAntigravityFallbackApiKey();
+			if (fallbackKey) env[ENV_CONSTANTS.GEMINI_API_KEY] = fallbackKey;
+			return env;
+		}
 
 		// Gemini key — needed by gemini-cli. An Antigravity session whose key
 		// was saved in Settings → Runtimes already got it at spawn
@@ -4548,13 +4568,24 @@ Loop until done, blocked, or explicitly reassigned:
 				const effectiveFlags = [...runtimeFlags];
 				const sessionPlan = await this.planSessionRecovery(sessionName, runtimeType, effectiveFlags, cwdToUse);
 				const { modelId, reasoningEffort, otherFlags } = extractAntigravityModelFlags(effectiveFlags);
-				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType);
+				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType, sessionName);
 				const telemetryEnv = await this.buildTelemetryEnv(runtimeType);
 				const childEnv: Record<string, string> = {
 					...this.buildAgentIdentityEnv(sessionName, role, cwdToUse, runtimeType),
 					...telemetryEnv,
 					...apiKeyEnv,
 				};
+				// Moved by the runtime fallback onto the Gemini API key (its Google
+				// login ran out of quota): this session alone runs on the key.
+				const geminiApiKeyMode = effectiveAntigravityApiKey(sessionName);
+				if (geminiApiKeyMode) {
+					const fallbackKey = getHarnessCredentialsStore().getAntigravityFallbackApiKey();
+					if (!fallbackKey) {
+						throw new RuntimeStartupBlockedError('api_key_required', ANTIGRAVITY_CONSTANTS.MESSAGES.NO_FALLBACK_API_KEY);
+					}
+					childEnv[ENV_CONSTANTS.GEMINI_API_KEY] = fallbackKey;
+					this.logger.info('Launching Antigravity CLI on the fallback Gemini API key', { sessionName });
+				}
 
 				// Register session persistence before init so onConversationId can persist immediately
 				try {
@@ -4588,6 +4619,7 @@ Loop until done, blocked, or explicitly reassigned:
 						additionalAllowlistPaths: config.additionalAllowlistPaths,
 						extraFlags: otherFlags,
 						env: childEnv,
+						...(geminiApiKeyMode ? { geminiApiKeyMode: true } : {}),
 						onConversationId: (convId) => {
 							try {
 								getSessionStatePersistence().updateSessionId(sessionName, convId);
@@ -4728,7 +4760,7 @@ Loop until done, blocked, or explicitly reassigned:
 				// sat in scrollback, in ~/.crewly/logs/sessions/*.log, in
 				// ~/.bash_history and in the terminal-output API.
 				// setEnvironmentVariable refuses secrets.
-				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType);
+				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType, sessionName);
 				const telemetryEnv = await this.buildTelemetryEnv(runtimeType);
 				const createdSession = await sessionHelper.createSession(sessionName, cwdToUse, {
 					env: { ...this.buildAgentIdentityEnv(sessionName, role, cwdToUse, runtimeType), ...telemetryEnv, ...apiKeyEnv },

@@ -235,6 +235,21 @@ export class HarnessApiKeyService {
 	}
 
 	/**
+	 * Check the Gemini key Antigravity CLI falls back to when its Google
+	 * login runs out of quota. Nothing is stored here: the caller saves it.
+	 *
+	 * @param rawKey - The key as pasted
+	 * @returns The trimmed key
+	 * @throws HarnessApiKeyError invalid_key
+	 */
+	async checkAntigravityFallbackKey(rawKey: unknown): Promise<string> {
+		const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+		if (!isPlausibleApiKey(key)) throw new HarnessApiKeyError('invalid_key', 'That does not look like an API key');
+		if ((await this.checkGeminiKey(key)) === 'invalid') throw new HarnessApiKeyError('invalid_key', 'The Gemini API rejected this key');
+		return key;
+	}
+
+	/**
 	 * Log Codex in with an OpenAI key (key on stdin).
 	 *
 	 * @param key - The key

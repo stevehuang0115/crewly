@@ -143,6 +143,13 @@ describe('detectUsageLimit — Antigravity / Gemini', () => {
 		expect(detectUsageLimit(output, 'antigravity-cli', NOW)).toMatchObject({ ruleId: 'antigravity.quota_exceeded', kind: 'usage_limit' });
 	});
 
+	it("reads Antigravity's subscription quota as a usage limit with its reset time", () => {
+		const output = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h18m5s.';
+		const match = detectUsageLimit(output, 'antigravity-cli', NOW);
+		expect(match).toMatchObject({ ruleId: 'antigravity.quota_exceeded', kind: 'usage_limit' });
+		expect(match?.resetAt).toBe(NOW + ((18 * 60 + 18) * 60 + 5) * 1000);
+	});
+
 	it('detects "You exceeded your current quota"', () => {
 		expect(
 			detectUsageLimit('429 You exceeded your current quota, please check your plan and billing details.', 'antigravity-cli', NOW),

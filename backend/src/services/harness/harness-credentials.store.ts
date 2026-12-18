@@ -59,6 +59,14 @@ export interface HarnessCredentials {
 	 * `claudeAccounts`, which the token migration prunes.
 	 */
 	claudeApiKeyAccounts?: Record<string, { apiKey?: string; updatedAt?: string }>;
+	/**
+	 * The Gemini API key Antigravity CLI falls back to (the
+	 * `antigravity-cli@api` runtime fallback target) when the Google
+	 * subscription login runs out. It goes only to sessions the fallback
+	 * moved there, with `modelProvider: "gemini"` for that session alone;
+	 * unlike `antigravity.geminiApiKey` it never switches agy as a whole.
+	 */
+	antigravityFallbackApiKey?: { apiKey?: string; updatedAt?: string };
 }
 
 /** Which stored Claude credential is active. */
@@ -259,6 +267,36 @@ export class HarnessCredentialsStore {
 			...current,
 			claudeApiKeyAccounts: { ...(current.claudeApiKeyAccounts ?? {}), [account]: { apiKey: key.trim(), updatedAt: new Date().toISOString() } },
 		});
+	}
+
+	/**
+	 * The Gemini API key Antigravity CLI falls back to (pay per use).
+	 *
+	 * @returns The key, or null when none is stored
+	 */
+	getAntigravityFallbackApiKey(): string | null {
+		const key = this.read().antigravityFallbackApiKey?.apiKey;
+		return isNonEmptyString(key) ? key : null;
+	}
+
+	/**
+	 * Store the Gemini API key Antigravity CLI falls back to (replaces an earlier one).
+	 *
+	 * @param key - Gemini API key
+	 * @throws Error when the key is empty
+	 */
+	setAntigravityFallbackApiKey(key: string): void {
+		if (!isNonEmptyString(key)) throw new Error('Gemini API key is empty');
+		this.write({ ...this.read(), antigravityFallbackApiKey: { apiKey: key.trim(), updatedAt: new Date().toISOString() } });
+	}
+
+	/** Forget the Gemini API key Antigravity CLI falls back to. */
+	clearAntigravityFallbackApiKey(): void {
+		const current = this.read();
+		if (!current.antigravityFallbackApiKey) return;
+		const next = { ...current };
+		delete next.antigravityFallbackApiKey;
+		this.write(next);
 	}
 
 	/**

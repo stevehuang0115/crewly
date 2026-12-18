@@ -68,7 +68,7 @@ describe('Claude Code accounts (#942)', () => {
 				{ name: 'c', signedIn: false },
 			],
 		});
-		expect(list.slice(-2)).toEqual([
+		expect(list.filter((r) => r.runtime.startsWith('claude-code@'))).toEqual([
 			{ runtime: 'claude-code@b', label: 'Claude Code (b)', selectable: true },
 			{ runtime: 'claude-code@c', label: 'Claude Code (c)', selectable: false, reason: 'Not signed in (reply `login claude c` in Slack)' },
 		]);
@@ -77,5 +77,22 @@ describe('Claude Code accounts (#942)', () => {
 	it('needs Claude Code installed', () => {
 		const list = computeRuntimeAvailability({ ...base, harnesses: [], claudeAccounts: [{ name: 'b', signedIn: true }] });
 		expect(list.find((a) => a.runtime === 'claude-code@b')).toMatchObject({ selectable: false, reason: 'Not installed' });
+	});
+});
+
+describe('Antigravity CLI on the fallback Gemini API key', () => {
+	const agy = (installed = true) => [{ id: 'antigravity-cli', installed, loginState: 'logged_in' as const }];
+	const entry = (input: Partial<Parameters<typeof computeRuntimeAvailability>[0]>) =>
+		computeRuntimeAvailability({ harnesses: agy(), crewlyAgentModel: 'deepseek/deepseek-chat', hasProviderKey: () => false, ...input }).find(
+			(r) => r.runtime === 'antigravity-cli@api',
+		);
+
+	it('is selectable once a key is saved, with its own label', () => {
+		expect(entry({ antigravityApiKey: true })).toEqual({ runtime: 'antigravity-cli@api', label: 'Antigravity CLI (Gemini API key)', selectable: true });
+	});
+
+	it('says why not without a key or without agy', () => {
+		expect(entry({ antigravityApiKey: false })).toMatchObject({ selectable: false, reason: expect.stringContaining('No Gemini API key') });
+		expect(entry({ antigravityApiKey: true, harnesses: agy(false) })).toMatchObject({ selectable: false, reason: 'Not installed' });
 	});
 });

@@ -284,6 +284,12 @@ export interface AntigravityStreamLaunchConfig {
   extraFlags?: string[];
   /** Environment variables (identity, API keys, credential guard) merged onto process.env */
   env?: Record<string, string>;
+  /**
+   * Run this session alone on a Gemini API key (the runtime fallback's
+   * `antigravity-cli@api`): `--settings {"modelProvider":"gemini"}` is passed
+   * and agy's own settings keep their auth mode. `env` must carry the key.
+   */
+  geminiApiKeyMode?: boolean;
   /** Invoked as soon as `agy` reports its `conversation_id` */
   onConversationId?: (conversationId: string) => void;
   /** Invoked after a crashed/wedged `agy` subprocess finishes recycling and is ready again */
@@ -325,6 +331,8 @@ export function buildAntigravityStreamArgs(options: {
   reasoningEffort?: string;
   resumeSessionId?: string;
   extraFlags?: readonly string[];
+  /** Session-only Gemini API key provider (`--settings`), see {@link AntigravityStreamLaunchConfig.geminiApiKeyMode} */
+  geminiApiKeyMode?: boolean;
 }): string[] {
   const args: string[] = [
     '--input-format',
@@ -344,6 +352,9 @@ export function buildAntigravityStreamArgs(options: {
   }
   if (options.resumeSessionId) {
     args.push(`--conversation=${options.resumeSessionId}`);
+  }
+  if (options.geminiApiKeyMode) {
+    args.push(ANTIGRAVITY_CONSTANTS.SESSION_SETTINGS_FLAG, ANTIGRAVITY_CONSTANTS.GEMINI_PROVIDER_SESSION_SETTINGS);
   }
 
   const seenDirs = new Set<string>();
@@ -518,7 +529,18 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
    * @param extraDirs - Extra allowed directories
    * @throws RuntimeStartupBlockedError on missing API key or unreadable settings
    */
-  async prepareLaunch(targetPath?: string, extraDirs: readonly string[] = []): Promise<void> {
+  async prepareLaunch(targetPath?: string, extraDirs: readonly string[] = [], opts: { geminiApiKeyMode?: boolean } = {}): Promise<void> {
+    if (opts.geminiApiKeyMode) {
+      // The provider is chosen for this session alone (--settings); agy's own
+      // settings keep their auth mode and only gain the trusted folders.
+      const workspace = targetPath || this.projectRoot;
+      const result = await this.ensureSettings([workspace, this.crewlyHome(), this.tmpDir(), ...extraDirs], 'preserve');
+      if (result === 'unparseable') {
+        throw new RuntimeStartupBlockedError('settings_unreadable', ANTIGRAVITY_CONSTANTS.MESSAGES.SETTINGS_UNREADABLE);
+      }
+      this.logger.info('Antigravity stream-json prepared for launch', { workspace, authMode: 'api_key_session', settings: result });
+      return;
+    }
     const [key, providerIsGemini] = await Promise.all([
       this.resolveApiKey(),
       this.isGeminiProviderConfigured(),
@@ -562,7 +584,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
     this.storedConfig = { ...config };
     this.lastCumulativeUsage = { input: 0, output: 0, cached: 0 };
 
-    await this.prepareLaunch(config.projectPath, config.additionalAllowlistPaths ?? []);
+    await this.prepareLaunch(config.projectPath, config.additionalAllowlistPaths ?? [], { geminiApiKeyMode: config.geminiApiKeyMode });
 
     this.logBuffer.registerSession(config.sessionName);
     await this.spawnWithFallbacks(this.storedConfig);
@@ -847,6 +869,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       reasoningEffort: config.reasoningEffort,
       resumeSessionId: config.resumeSessionId,
       extraFlags: config.extraFlags,
+      geminiApiKeyMode: config.geminiApiKeyMode,
     });
     const env = this.buildChildEnv(config);
 

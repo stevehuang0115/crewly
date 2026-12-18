@@ -38,6 +38,7 @@ const AGENTS: Record<string, FallbackAgentInfo> = {
 	'dev-2': { sessionName: 'dev-2', name: 'Rex', primary: 'claude-code', memberId: 'm2', teamId: 't1', isOrchestrator: false },
 	'dev-3': { sessionName: 'dev-3', name: 'Sam', primary: 'claude-code', memberId: 'm3', teamId: 't1', isOrchestrator: false },
 	'nova-1': { sessionName: 'nova-1', name: 'Nova', primary: 'codex-cli', memberId: 'm4', teamId: 't1', isOrchestrator: false },
+	'lyra-1': { sessionName: 'lyra-1', name: 'Lyra', primary: 'antigravity-cli', memberId: 'm5', teamId: 't1', isOrchestrator: false },
 	'crewly-orc': { sessionName: 'crewly-orc', name: 'Orc', primary: 'claude-code', isOrchestrator: true },
 };
 
@@ -649,6 +650,49 @@ describe('RuntimeFallbackService — snapshot', () => {
 		expect(snap.exhausted.map((e) => e.runtime)).toEqual(['claude-code']);
 		expect(snap.runtimes.find((r) => r.runtime === 'claude-code')).toMatchObject({ exhausted: true });
 		expect(h.service.overrideView('dev-2')).toBeNull();
+	});
+});
+
+describe('RuntimeFallbackService — Antigravity CLI on the fallback Gemini API key', () => {
+	const AGY_QUOTA = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h18m5s.';
+	const CHAIN = ['antigravity-cli', 'antigravity-cli@api', 'crewly-agent'];
+	const AVAILABLE: RuntimeAvailability[] = [
+		{ runtime: 'antigravity-cli', label: 'Antigravity CLI', selectable: true },
+		{ runtime: 'crewly-agent', label: 'DeepSeek', selectable: true },
+		{ runtime: 'antigravity-cli@api', label: 'Antigravity CLI (Gemini API key)', selectable: true },
+	];
+	const makeApi = () => make({ availability: AVAILABLE, initial: { settings: { chain: CHAIN } } });
+
+	it('moves an agent whose Google quota ran out onto the API key: same runtime, key mode, no Claude account', async () => {
+		const h = makeApi();
+		expect(h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error')).toBe(true);
+		await settle();
+		const state = h.store.load();
+		expect(state.exhausted['antigravity-cli']).toMatchObject({ kind: 'usage_limit' });
+		expect(state.exhausted['antigravity-cli'].until).toBeDefined();
+		expect(state.overrides['lyra-1']).toMatchObject({ runtime: 'antigravity-cli@api', primary: 'antigravity-cli' });
+		expect(h.service.overrideFor('lyra-1')).toBe('antigravity-cli');
+		expect(h.service.antigravityApiKeyFor('lyra-1')).toBe(true);
+		expect(h.service.antigravityApiKeyFor('dev-1')).toBe(false);
+		expect(h.service.accountFor('lyra-1')).toBeNull();
+		await expect(h.service.resolveLaunch({ sessionName: 'lyra-1', configured: 'antigravity-cli', isOrchestrator: false })).resolves.toEqual({
+			runtime: 'antigravity-cli',
+			overridden: true,
+			antigravityApiKey: true,
+		});
+		expect(h.relaunched).toEqual(['lyra-1']);
+	});
+
+	it('a limit on the API key marks the key (not the subscription) and moves on along the chain', async () => {
+		const h = makeApi();
+		h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error');
+		await settle();
+		h.service.reportOutput('lyra-1', 'antigravity-cli', 'Error 429: You exceeded your current quota, please check your plan and billing details.', 'error');
+		await settle();
+		const state = h.store.load();
+		expect(Object.keys(state.exhausted).sort()).toEqual(['antigravity-cli', 'antigravity-cli@api']);
+		expect(state.overrides['lyra-1']).toMatchObject({ runtime: 'crewly-agent', primary: 'antigravity-cli' });
+		expect(h.service.antigravityApiKeyFor('lyra-1')).toBe(false);
 	});
 });
 

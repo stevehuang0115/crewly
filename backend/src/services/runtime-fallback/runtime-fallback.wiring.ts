@@ -28,6 +28,20 @@ import {
 	type HandoverRequest,
 } from './runtime-fallback.service.js';
 import { runtimeLabel } from './runtime-fallback.types.js';
+
+/**
+ * Whether the fallback Gemini API key for Antigravity CLI is stored.
+ *
+ * @returns True when one is stored (false when the store cannot be read)
+ */
+async function hasAntigravityFallbackKey(): Promise<boolean> {
+	try {
+		const { getHarnessCredentialsStore } = await import('../harness/harness-credentials.store.js');
+		return getHarnessCredentialsStore().getAntigravityFallbackApiKey() !== null;
+	} catch {
+		return false;
+	}
+}
 import { createRuntimeUsageProbe, type CrewlyAgentProbeTarget } from './runtime-usage-probe.js';
 import { clearPlannedRelaunch, markPlannedRelaunch } from '../agent/planned-relaunch.registry.js';
 import { isAgentBusy, startMemberSession, stopForRelaunch } from '../agent/member-relaunch.js';
@@ -304,6 +318,7 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 				crewlyAgentModel: settings.crewlyAgentModel,
 				hasProviderKey: (p) => p === provider && Boolean(key && key.trim()),
 				claudeAccounts: describeClaudeAccounts(),
+				antigravityApiKey: await hasAntigravityFallbackKey(),
 			});
 		},
 		probe,

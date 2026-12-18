@@ -20,7 +20,18 @@ export const KNOWN_RUNTIMES: readonly string[] = Object.values(RUNTIME_TYPES);
  * @returns True when valid
  */
 export function isKnownRuntimeTarget(target: string): boolean {
-	return KNOWN_RUNTIMES.includes(target) || isClaudeAccountTarget(target);
+	return KNOWN_RUNTIMES.includes(target) || isClaudeAccountTarget(target) || isAntigravityApiTarget(target);
+}
+
+/**
+ * Whether a target is Antigravity CLI on the fallback Gemini API key
+ * (`antigravity-cli@api`).
+ *
+ * @param target - Runtime target
+ * @returns True for that target
+ */
+export function isAntigravityApiTarget(target: string | null | undefined): boolean {
+	return target === RUNTIME_FALLBACK_CONSTANTS.ANTIGRAVITY_API_TARGET;
 }
 
 /** Why a runtime target is unusable. */
@@ -142,6 +153,7 @@ export function defaultRuntimeFallbackSettings(): RuntimeFallbackSettings {
  * @returns e.g. "Claude Code", "DeepSeek", "Claude Code (work)"
  */
 export function runtimeLabel(runtime: string, crewlyAgentModel?: string): string {
+	if (isAntigravityApiTarget(runtime)) return RUNTIME_FALLBACK_CONSTANTS.ANTIGRAVITY_API_LABEL;
 	const { runtime: base, account } = parseRuntimeTarget(runtime);
 	if (account) return `${RUNTIME_FALLBACK_CONSTANTS.LABELS[base] ?? base} (${account})`;
 	if (runtime === RUNTIME_TYPES.CREWLY_AGENT && crewlyAgentModel?.toLowerCase().startsWith('deepseek/')) return 'DeepSeek';
@@ -157,6 +169,7 @@ export function runtimeLabel(runtime: string, crewlyAgentModel?: string): string
 export function runtimeShortLabel(runtime: string): string {
 	const { runtime: base, account } = parseRuntimeTarget(runtime);
 	const label = RUNTIME_FALLBACK_CONSTANTS.SHORT_LABELS[base] ?? base;
+	if (isAntigravityApiTarget(runtime)) return `${label} (API key)`;
 	return account ? `${label} (${account})` : label;
 }
 

@@ -509,6 +509,87 @@ export const ClaudeAccountsSection: React.FC<FallbackPieceProps> = ({ fb }) => {
 };
 
 /**
+ * The Gemini API key Antigravity CLI falls back to when its Google login runs
+ * out of quota: save it (it then shows in the order as "Antigravity CLI
+ * (Gemini API key)", right after Antigravity CLI) or remove it. Only agents
+ * the fallback moves there use the key; the others keep their Google login.
+ *
+ * @param props - Hook result
+ * @returns Section body
+ */
+export const AntigravityApiKeySection: React.FC<FallbackPieceProps> = ({ fb }) => {
+  const [apiKey, setApiKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const saved = fb.state?.antigravityApiKey === true;
+  const run = async (action: () => Promise<string | null | void>): Promise<void> => {
+    setBusy(true);
+    try {
+      const next = await action();
+      setNotice(typeof next === 'string' ? next : null);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-3" data-testid="antigravity-api-key">
+      <div>
+        <p className="text-[15px] font-semibold text-text">Antigravity CLI: Gemini API key fallback</p>
+        <p className="text-[13px] text-text-2">
+          When Antigravity CLI runs out of its Google subscription quota, its agents move to this Gemini API key (billed per use) until the quota resets. Agents
+          that still have quota keep their Google login.
+        </p>
+      </div>
+      {saved && (
+        <div className="flex items-center gap-3 py-1" data-testid="antigravity-api-key-saved">
+          <span className={`min-w-0 flex-1 text-[13px] ${TONE_CLASS.ok}`}>Key saved (billed per use)</span>
+          <button
+            type="button"
+            className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-danger disabled:opacity-30"
+            aria-label="Remove the Gemini API key"
+            disabled={busy}
+            onClick={() => void run(() => fb.removeAntigravityApiKey())}
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+      <form
+        className="flex flex-col gap-2 sm:flex-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!apiKey.trim()) return;
+          void run(async () => {
+            const next = await fb.saveAntigravityApiKey(apiKey.trim());
+            if (next) setApiKey('');
+            return next;
+          });
+        }}
+      >
+        <input
+          className={`${SELECT} sm:w-72`}
+          type="password"
+          autoComplete="off"
+          value={apiKey}
+          placeholder="Gemini API key (AIza…)"
+          aria-label="Gemini API key for Antigravity CLI fallback"
+          onChange={(e) => setApiKey(e.target.value)}
+          data-testid="antigravity-api-key-input"
+        />
+        <Button type="submit" size="sm" variant="secondary" icon={Plus} disabled={!apiKey.trim() || busy} data-testid="antigravity-api-key-save">
+          {saved ? 'Replace key' : 'Save key'}
+        </Button>
+      </form>
+      {notice && (
+        <p className="text-[13px] text-text-2" role="status" data-testid="antigravity-api-key-notice">
+          {notice}
+        </p>
+      )}
+    </div>
+  );
+};
+
+/**
  * Test a runtime end to end: pick one, Test, see the result.
  *
  * @param props - Hook result
