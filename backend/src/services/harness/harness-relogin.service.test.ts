@@ -1197,7 +1197,7 @@ describe("HarnessReloginService — another of the owner's Claude Code accounts 
 		// No agent is restarted, no default-login probe; the fallback learns about it.
 		expect(ctx.resumer.resume).not.toHaveBeenCalled();
 		expect(ctx.verifyLogin).not.toHaveBeenCalled();
-		expect(onAccountLogin).toHaveBeenCalledWith('b');
+		expect(onAccountLogin).toHaveBeenCalledWith('b', 'claude-code');
 		expect(ctx.dms[ctx.dms.length - 1]).toMatch(/^Done: Claude Code account `b` is signed in on iriss-air\.lan\./);
 		expect(ctx.dms[ctx.dms.length - 1]).toContain('moving to it now');
 		expect(ctx.dms[ctx.dms.length - 1]).not.toContain('Settings');
@@ -1228,7 +1228,9 @@ describe("HarnessReloginService — another of the owner's Claude Code accounts 
 			{ harnessId: 'claude-code', method: 'subscription', account: 'work' },
 			{ harnessId: 'claude-code', method: 'subscription' },
 		]);
-		expect(ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'dashboard', account: 'work' })).toMatchObject({ status: 'no_broker_login' });
+		expect(ctx.service.startOwnerLogin('gemini-cli' as never, { requestedBy: 'dashboard', account: 'work' })).toMatchObject({ status: 'no_broker_login' });
+		// Codex and Antigravity have accounts too.
+		expect(ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'dashboard', account: 'work' })).toMatchObject({ status: 'started', account: 'work' });
 	});
 
 	it("an expired account link asks again by the account's name, without reminders", async () => {
@@ -1249,7 +1251,7 @@ describe("HarnessReloginService — another of the owner's Claude Code accounts 
 		const session = ctx.broker.start('claude-code', 'subscription', { account: 'b' });
 		ctx.broker.finish(session.id, 'succeeded', 'Logged in.');
 		await flush();
-		expect(onAccountLogin).toHaveBeenCalledWith('b');
+		expect(onAccountLogin).toHaveBeenCalledWith('b', 'claude-code');
 		expect(ctx.resumer.resume).not.toHaveBeenCalled();
 	});
 });

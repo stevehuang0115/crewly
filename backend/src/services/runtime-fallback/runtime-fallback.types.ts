@@ -8,19 +8,23 @@
 
 import { RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import { isClaudeAccountTarget, parseRuntimeTarget } from '../harness/claude-accounts.js';
+import { isRuntimeAccountTarget } from '../harness/runtime-accounts.js';
 
 /** Every runtime id Crewly knows. */
 export const KNOWN_RUNTIMES: readonly string[] = Object.values(RUNTIME_TYPES);
 
 /**
- * Whether a chain entry is valid: a known runtime, or one of the owner's
- * Claude Code accounts (`claude-code@<name>`, issue #942).
+ * Whether a chain entry is valid: a known runtime, one of the owner's
+ * Claude Code accounts (`claude-code@<name>`, issue #942), one of their
+ * Antigravity / Codex accounts or Crewly Agent profiles
+ * (`antigravity-cli@<name>`, `codex-cli@<name>`, `crewly-agent@<name>`), or
+ * Antigravity CLI on the fallback Gemini API key (`antigravity-cli@api`).
  *
  * @param target - Chain entry
  * @returns True when valid
  */
 export function isKnownRuntimeTarget(target: string): boolean {
-	return KNOWN_RUNTIMES.includes(target) || isClaudeAccountTarget(target) || isAntigravityApiTarget(target);
+	return KNOWN_RUNTIMES.includes(target) || isClaudeAccountTarget(target) || isAntigravityApiTarget(target) || isRuntimeAccountTarget(target);
 }
 
 /**

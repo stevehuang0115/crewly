@@ -1,6 +1,6 @@
 import * as os from 'os';
 import * as path from 'path';
-import { effectiveAntigravityApiKey } from '../runtime-fallback/effective-runtime.js';
+import { effectiveAntigravityApiKey, effectiveRuntimeAccount } from '../runtime-fallback/effective-runtime.js';
 import { RuntimeAgentService } from './runtime-agent.service.abstract.js';
 import { RuntimeStartupBlockedError } from './runtime-startup-blocked.error.js';
 import { findStartupErrorPattern } from './runtime-startup-screen.js';
@@ -8,6 +8,7 @@ import { SessionCommandHelper } from '../session/index.js';
 import {
 	ANTIGRAVITY_CONSTANTS,
 	CREWLY_CONSTANTS,
+	RUNTIME_ACCOUNTS_CONSTANTS,
 	RUNTIME_INPUT_READY_PATTERNS,
 	RUNTIME_TYPES,
 	type RuntimeType,
@@ -340,7 +341,10 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 		const sessionSettings = geminiApiKeyMode
 			? [ANTIGRAVITY_CONSTANTS.SESSION_SETTINGS_FLAG, shellQuote(ANTIGRAVITY_CONSTANTS.GEMINI_PROVIDER_SESSION_SETTINGS)]
 			: [];
-		const flags = [...(runtimeFlags ?? []), ...sessionSettings, ...addDirs];
+		// On another of the owner's Antigravity accounts (its own HOME, in the
+		// spawn env): agy's embedded server, never a shared one of another login.
+		const ownServer = effectiveRuntimeAccount(sessionName, RUNTIME_TYPES.ANTIGRAVITY_CLI) ? [RUNTIME_ACCOUNTS_CONSTANTS.ANTIGRAVITY.NO_SERVER_FLAG] : [];
+		const flags = [...(runtimeFlags ?? []), ...sessionSettings, ...ownServer, ...addDirs];
 		return super.executeRuntimeInitScript(sessionName, targetPath, flags, undefined, undefined, resumeSessionId);
 	}
 

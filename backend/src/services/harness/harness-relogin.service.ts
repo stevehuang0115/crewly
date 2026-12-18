@@ -265,8 +265,8 @@ export interface HarnessReloginDeps {
 	 * waited for them (owner-message watchdog). Returns how many messages.
 	 */
 	onLoginRestored?: (harnessId: HarnessId, resumed: readonly string[]) => Promise<number> | number;
-	/** After one of the owner's other Claude Code accounts was signed in (the runtime fallback) */
-	onAccountLogin?: (account: string) => Promise<void> | void;
+	/** After one of the owner's other accounts (Claude Code, Antigravity, Codex) was signed in (the runtime fallback) */
+	onAccountLogin?: (account: string, harnessId: HarnessId) => Promise<void> | void;
 	/** After a harness's default login was signed in again (the runtime fallback re-checks its usage mark) */
 	onHarnessLogin?: (harnessId: HarnessId) => Promise<void> | void;
 	/**
@@ -686,9 +686,9 @@ export function formatOwnerSuccessDm(harnessId: HarnessId, result: { resumed: st
  * @param machine - This machine's name
  * @returns Slack mrkdwn text
  */
-export function formatAccountSuccessDm(account: string, machine: string): string {
+export function formatAccountSuccessDm(account: string, machine: string, harnessId: HarnessId = HARNESS_CONSTANTS.IDS.CLAUDE_CODE as HarnessId): string {
 	return (
-		`Done: Claude Code account \`${account}\` is signed in on ${machine}. ` +
+		`Done: ${displayName(harnessId)} account \`${account}\` is signed in on ${machine}. ` +
 		`It is in the fallback order now, and agents waiting on an exhausted runtime are moving to it now.`
 	);
 }
@@ -700,9 +700,13 @@ export function formatAccountSuccessDm(account: string, machine: string): string
  * @param machine - This machine's name
  * @returns Slack mrkdwn text
  */
-export function formatAccountLinkExpiredDm(account: string, machine: string): string {
-	return `The sign-in link for Claude Code account \`${account}\` on ${machine} expired before it was used. Reply \`login claude ${account}\` for a fresh one.`;
+export function formatAccountLinkExpiredDm(account: string, machine: string, harnessId: HarnessId = HARNESS_CONSTANTS.IDS.CLAUDE_CODE as HarnessId): string {
+	const again = harnessId === HARNESS_CONSTANTS.IDS.CLAUDE_CODE ? `Reply \`login claude ${account}\` for a fresh one.` : 'Sign it in again from Settings → Runtimes → More accounts.';
+	return `The sign-in link for ${displayName(harnessId)} account \`${account}\` on ${machine} expired before it was used. ${again}`;
 }
+
+/** Harnesses that can have more than one account (Claude Code: claude-accounts.ts; the others: runtime-accounts.ts). */
+const ACCOUNT_HARNESSES: readonly string[] = [HARNESS_CONSTANTS.IDS.CLAUDE_CODE, HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI, HARNESS_CONSTANTS.IDS.CODEX_CLI];
 
 /** Harness names the owner can type, for the "which one?" reply. */
 const WHICH_HARNESS_HINT = 'Reply `relogin claude`, `relogin codex`, or `relogin antigravity` (to switch accounts: `switch claude account`).';
@@ -1655,8 +1659,8 @@ export class HarnessReloginService {
 			return { status: 'no_broker_login', harnessId, message: formatNoBrokerLoginDm(harnessId) };
 		}
 		const account = options.account ?? null;
-		if (account && harnessId !== HARNESS_CONSTANTS.IDS.CLAUDE_CODE) {
-			return { status: 'no_broker_login', harnessId, message: `Only Claude Code can have more than one account in Crewly. ${WHICH_HARNESS_HINT}` };
+		if (account && !ACCOUNT_HARNESSES.includes(harnessId)) {
+			return { status: 'no_broker_login', harnessId, message: `Only Claude Code, Codex and Antigravity can have more than one account in Crewly. ${WHICH_HARNESS_HINT}` };
 		}
 		const existing = this.flows.get(flowKey(harnessId, account));
 		const restarted = Boolean(existing && existing.phase === 'running');
@@ -2319,8 +2323,8 @@ export class HarnessReloginService {
 	private handleFinished(session: LoginSession): void {
 		const flow = this.flows.get(flowKey(session.harnessId, session.account));
 		if (!flow && session.account) {
-			// One of the owner's other Claude Code accounts signed in from the dashboard.
-			if (session.state === 'succeeded') void this.tellAccountLogin(session.account);
+			// One of the owner's other accounts signed in from the dashboard.
+			if (session.state === 'succeeded') void this.tellAccountLogin(session.account, session.harnessId);
 			return;
 		}
 		if (!flow) {
@@ -2360,7 +2364,7 @@ export class HarnessReloginService {
 		const text =
 			session.state === 'timed_out'
 				? flow.account
-					? formatAccountLinkExpiredDm(flow.account, this.machineName())
+					? formatAccountLinkExpiredDm(flow.account, this.machineName(), flow.harnessId)
 					: formatSignedOutDm(flow.harnessId, this.machineName(), this.agentNamesOn(flow), 'link_expired')
 				: formatFailureDm(flow.harnessId, session.message);
 		void this.dm(flow, text);
@@ -2485,9 +2489,9 @@ export class HarnessReloginService {
 	 */
 	private async succeedAccount(flow: ReloginFlow, account: string): Promise<void> {
 		if (this.flows.get(this.keyOf(flow)) === flow) this.flows.delete(this.keyOf(flow));
-		this.logger.info('Claude Code account signed in', { account });
-		await this.tellAccountLogin(account);
-		await this.dm(flow, formatAccountSuccessDm(account, this.machineName()));
+		this.logger.info('Account signed in', { harnessId: flow.harnessId, account });
+		await this.tellAccountLogin(account, flow.harnessId);
+		await this.dm(flow, formatAccountSuccessDm(account, this.machineName(), flow.harnessId));
 	}
 
 	/**
@@ -2495,10 +2499,10 @@ export class HarnessReloginService {
 	 *
 	 * @param account - Account name
 	 */
-	private async tellAccountLogin(account: string): Promise<void> {
+	private async tellAccountLogin(account: string, harnessId: HarnessId = HARNESS_CONSTANTS.IDS.CLAUDE_CODE as HarnessId): Promise<void> {
 		if (!this.onAccountLogin) return;
 		try {
-			await this.onAccountLogin(account);
+			await this.onAccountLogin(account, harnessId);
 		} catch (error) {
 			this.logger.warn('Account sign-in handler failed', { account, error: error instanceof Error ? error.message : String(error) });
 		}

@@ -508,6 +508,187 @@ export const ClaudeAccountsSection: React.FC<FallbackPieceProps> = ({ fb }) => {
   );
 };
 
+/** Runtimes that can have more accounts in "More accounts", with their display names. */
+const ACCOUNT_RUNTIME_OPTIONS: ReadonlyArray<{ runtime: string; label: string }> = [
+  { runtime: 'antigravity-cli', label: 'Antigravity CLI' },
+  { runtime: 'codex-cli', label: 'Codex' },
+  { runtime: 'crewly-agent', label: 'Crewly Agent (API model)' },
+];
+
+/** Names no account of these runtimes may take (`antigravity-cli@api` is the fallback Gemini key). */
+const RESERVED_ACCOUNT_NAMES = ['api', 'code', 'cli', 'account', 'accounts', 'default'];
+
+/**
+ * The owner's other Antigravity CLI and Codex accounts, and Crewly Agent
+ * profiles (a provider/model with its own API key): add one, sign it in
+ * again, remove it. An Antigravity account, and a Codex account without a
+ * key, signs in through a link in the owner's Slack DM; a Codex account with
+ * an OpenAI key and a profile are usable at once. Each shows in the fallback
+ * order as "Antigravity (name)", "Codex (name)", "Crewly Agent (name)".
+ *
+ * @param props - Hook result
+ * @returns Section body
+ */
+export const RuntimeAccountsSection: React.FC<FallbackPieceProps> = ({ fb }) => {
+  const [runtime, setRuntime] = useState('antigravity-cli');
+  const [name, setName] = useState('');
+  const [useKey, setUseKey] = useState(false);
+  const [apiKey, setApiKey] = useState('');
+  const [model, setModel] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const accounts = fb.state?.runtimeAccounts ?? [];
+  const normalised = name.trim().toLowerCase();
+  const isProfile = runtime === 'crewly-agent';
+  const needsKey = isProfile || (runtime === 'codex-cli' && useKey);
+  const modelValid = !isProfile || /^[a-z0-9-]+\/[A-Za-z0-9._:/-]+$/.test(model.trim());
+  const valid =
+    ACCOUNT_NAME.test(normalised) &&
+    !RESERVED_ACCOUNT_NAMES.includes(normalised) &&
+    !accounts.some((a) => a.runtime === runtime && a.name === normalised) &&
+    modelValid &&
+    (!needsKey || apiKey.trim().length > 0);
+  const labelOfRuntime = (id: string) => ACCOUNT_RUNTIME_OPTIONS.find((o) => o.runtime === id)?.label ?? id;
+  const run = async (action: () => Promise<string | null | void>): Promise<void> => {
+    setBusy(true);
+    try {
+      const next = await action();
+      setNotice(typeof next === 'string' ? next : null);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-3" data-testid="runtime-accounts">
+      <div>
+        <p className="text-[15px] font-semibold text-text">More accounts</p>
+        <p className="text-[13px] text-text-2">
+          Your own other Antigravity CLI and Codex accounts, each with its own login, and Crewly Agent models with their own API key (a second DeepSeek key,
+          another provider). They join the order above, and agents move to them when a runtime runs out. Add only accounts that you own.
+        </p>
+      </div>
+      {accounts.length > 0 && (
+        <ul className="flex flex-col" aria-label="More accounts">
+          {accounts.map((a) => (
+            <li
+              key={a.target}
+              className="flex items-center gap-3 border-b border-border-soft py-2 last:border-b-0"
+              data-testid={`runtime-account-${a.runtime}-${a.name}`}
+            >
+              <span className="min-w-0 flex-1 truncate text-sm font-semibold text-text">
+                {a.name} <span className="font-normal text-text-2">· {labelOfRuntime(a.runtime)}{a.model ? ` · ${a.model}` : ''}</span>
+              </span>
+              <span className={`text-[13px] ${a.signedIn ? TONE_CLASS.ok : TONE_CLASS.warn}`}>
+                {a.kind === 'api_key' ? 'API key (billed per use)' : a.signedIn ? 'Signed in' : 'Not signed in'}
+              </span>
+              {a.kind !== 'api_key' && (
+                <button
+                  type="button"
+                  className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-text disabled:opacity-30"
+                  aria-label={`Sign in ${a.name} (${labelOfRuntime(a.runtime)}) again`}
+                  disabled={busy}
+                  onClick={() => void run(() => fb.signInRuntimeAccount(a.runtime, a.name))}
+                >
+                  <LogIn className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-danger disabled:opacity-30"
+                aria-label={`Remove ${a.name} (${labelOfRuntime(a.runtime)})`}
+                disabled={busy}
+                onClick={() => void run(() => fb.removeRuntimeAccount(a.runtime, a.name))}
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="flex flex-col gap-2 sm:flex-row sm:flex-wrap"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!valid) return;
+          void run(async () => {
+            const next = await fb.addRuntimeAccount({
+              runtime,
+              name: normalised,
+              ...(needsKey ? { apiKey: apiKey.trim() } : {}),
+              ...(isProfile ? { model: model.trim() } : {}),
+            });
+            if (next) {
+              setName('');
+              setApiKey('');
+              setModel('');
+            }
+            return next;
+          });
+        }}
+      >
+        <select
+          className={SELECT}
+          value={runtime}
+          aria-label="Runtime of the new account"
+          onChange={(e) => setRuntime(e.target.value)}
+          data-testid="runtime-account-runtime"
+        >
+          {ACCOUNT_RUNTIME_OPTIONS.map((o) => (
+            <option key={o.runtime} value={o.runtime}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        <input
+          className={`${SELECT} sm:w-44`}
+          value={name}
+          placeholder="Name, e.g. work"
+          aria-label="New account name"
+          maxLength={32}
+          onChange={(e) => setName(e.target.value)}
+          data-testid="runtime-account-name"
+        />
+        {isProfile && (
+          <input
+            className={`${SELECT} sm:w-56`}
+            value={model}
+            placeholder="provider/model, e.g. deepseek/deepseek-chat"
+            aria-label="Model"
+            onChange={(e) => setModel(e.target.value)}
+            data-testid="runtime-account-model"
+          />
+        )}
+        {needsKey && (
+          <input
+            className={`${SELECT} sm:w-64`}
+            type="password"
+            autoComplete="off"
+            value={apiKey}
+            placeholder={isProfile ? 'API key for that provider' : 'OpenAI API key (sk-…)'}
+            aria-label="API key"
+            onChange={(e) => setApiKey(e.target.value)}
+            data-testid="runtime-account-api-key"
+          />
+        )}
+        <Button type="submit" size="sm" variant="secondary" icon={Plus} disabled={!valid || busy} data-testid="runtime-account-add">
+          {needsKey ? 'Add with API key' : 'Add and sign in'}
+        </Button>
+      </form>
+      {runtime === 'codex-cli' && (
+        <label className="flex items-center gap-2 text-[13px] text-text-2">
+          <input type="checkbox" checked={useKey} onChange={(e) => setUseKey(e.target.checked)} data-testid="runtime-account-use-key" />
+          Use an OpenAI API key instead of a ChatGPT sign-in (billed per use)
+        </label>
+      )}
+      {notice && (
+        <p className="text-[13px] text-text-2" role="status" data-testid="runtime-account-notice">
+          {notice}
+        </p>
+      )}
+    </div>
+  );
+};
+
 /**
  * The Gemini API key Antigravity CLI falls back to when its Google login runs
  * out of quota: save it (it then shows in the order as "Antigravity CLI

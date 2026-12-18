@@ -10,6 +10,10 @@
  *   machine (pending, "Don't agree", a failed setup) is skipped.
  * - Each of the owner's other Claude Code accounts (`claude-code@<name>`,
  *   issue #942) needs Claude Code installed and that account signed in.
+ * - Each Antigravity / Codex account (`antigravity-cli@<name>`,
+ *   `codex-cli@<name>`) needs its runtime installed, its Terms accepted and
+ *   that account signed in; a Crewly Agent profile (`crewly-agent@<name>`)
+ *   carries its own key, so it is always usable.
  *
  * @module services/runtime-fallback/runtime-availability
  */
@@ -42,6 +46,8 @@ export interface AvailabilityInput {
 	claudeAccounts?: ReadonlyArray<{ name: string; signedIn: boolean }>;
 	/** Whether a fallback Gemini API key for Antigravity CLI is stored (`antigravity-cli@api`) */
 	antigravityApiKey?: boolean;
+	/** The owner's other Antigravity / Codex accounts and Crewly Agent profiles (runtime-accounts.ts) */
+	runtimeAccounts?: ReadonlyArray<{ runtime: string; name: string; target: string; signedIn: boolean }>;
 }
 
 /** Provider display names. */
@@ -100,5 +106,16 @@ export function computeRuntimeAvailability(input: AvailabilityInput): RuntimeAva
 		if (terms) return { runtime, label, selectable: false, reason: terms, termsBlocked: true };
 		return { runtime, label, selectable: true };
 	})();
-	return [...runtimes, ...accounts, agyApi];
+	const others = (input.runtimeAccounts ?? []).map((account): RuntimeAvailability => {
+		const runtime = account.target;
+		const label = runtimeLabel(runtime);
+		if (account.runtime === RUNTIME_TYPES.CREWLY_AGENT) return { runtime, label, selectable: true };
+		const harness = input.harnesses.find((h) => h.id === account.runtime);
+		if (!harness || !harness.installed) return { runtime, label, selectable: false, reason: 'Not installed' };
+		if (!account.signedIn) return { runtime, label, selectable: false, reason: 'Not signed in (Settings → Runtimes → More accounts)' };
+		const terms = input.termsBlocked?.(account.runtime) ?? null;
+		if (terms) return { runtime, label, selectable: false, reason: terms, termsBlocked: true };
+		return { runtime, label, selectable: true };
+	});
+	return [...runtimes, ...accounts, agyApi, ...others];
 }

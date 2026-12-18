@@ -89,6 +89,8 @@ export type ProbeFetch = (url: string, init: { method: string; headers: Record<s
 export interface UsageProbeDeps {
 	/** Providers (with keys) the Crewly Agent runtime uses; empty → `unknown` */
 	crewlyAgentTargets?: () => Promise<CrewlyAgentProbeTarget[]>;
+	/** A Crewly Agent profile's provider, model and key (`crewly-agent@<name>`); null → `unknown` */
+	crewlyAgentProfileTarget?: (name: string) => Promise<CrewlyAgentProbeTarget | null>;
 	fetch?: ProbeFetch;
 	run?: RunCommand;
 	env?: NodeJS.ProcessEnv;
@@ -395,6 +397,12 @@ export function createRuntimeUsageProbe(deps: UsageProbeDeps = {}): (runtime: st
 	return async (target: string): Promise<ProbeResult> => {
 		try {
 			const { runtime, account } = parseRuntimeTarget(target);
+			if (runtime === RUNTIME_TYPES.CREWLY_AGENT && account) {
+				// A profile: probe its own provider with its own key.
+				const profile = deps.crewlyAgentProfileTarget ? await deps.crewlyAgentProfileTarget(account) : null;
+				const fetchFn = deps.fetch ?? (globalThis.fetch as unknown as ProbeFetch);
+				return profile ? await probeCrewlyAgent([profile], fetchFn, timeoutMs) : 'unknown';
+			}
 			if (runtime === RUNTIME_TYPES.CREWLY_AGENT) {
 				const targets = deps.crewlyAgentTargets ? await deps.crewlyAgentTargets() : [];
 				const fetchFn = deps.fetch ?? (globalThis.fetch as unknown as ProbeFetch);

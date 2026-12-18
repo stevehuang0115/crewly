@@ -43,7 +43,7 @@ describe('runtime-fallback routes', () => {
 	it('GET /system/runtime-fallback returns the snapshot', async () => {
 		const res = await request(app(deps)).get('/api/system/runtime-fallback');
 		expect(res.status).toBe(200);
-		expect(res.body).toEqual({ success: true, data: { ...snapshot, claudeAccounts: [], antigravityApiKey: false } });
+		expect(res.body).toEqual({ success: true, data: { ...snapshot, claudeAccounts: [], runtimeAccounts: [], antigravityApiKey: false } });
 	});
 
 	it('returns 503 before the service is wired', async () => {
@@ -250,5 +250,101 @@ describe('runtime-fallback routes', () => {
 	it('GET /system/runtime-smoke-test/:jobId reads a job', async () => {
 		expect((await request(app(deps)).get('/api/system/runtime-smoke-test/smoke-1')).body.data.result.passed).toBe(true);
 		expect((await request(app(deps)).get('/api/system/runtime-smoke-test/nope')).status).toBe(404);
+	});
+
+	describe('more accounts (Antigravity, Codex, Crewly Agent profiles)', () => {
+		const makeAccounts = () => {
+			const list: Array<{ runtime: string; name: string; target: string; signedIn: boolean; kind: 'subscription' | 'api_key'; model?: string }> = [];
+			return {
+				list: jest.fn(() => list),
+				ensure: jest.fn((runtime: string, name: string) => {
+					list.push({ runtime, name, target: `${runtime}@${name}`, signedIn: false, kind: 'subscription' });
+				}),
+				remove: jest.fn(),
+				startLogin: jest.fn(() => ({ status: 'started', harnessId: 'antigravity-cli', dmAvailable: true }) as never),
+				setCodexApiKey: jest.fn(async (_name: string, key: unknown) => {
+					if (key === 'bad') throw new HarnessApiKeyError('invalid_key', 'OpenAI rejected this API key');
+				}),
+				setProfile: jest.fn(async () => undefined),
+			};
+		};
+		const makeFallback = (overrides: Array<{ runtime: string; sessionName: string }> = []) => ({
+			snapshot: jest.fn(async () => ({ ...snapshot, overrides }) as never),
+			updateSettings: jest.fn((patch: unknown) => patch as never),
+			getSettings: jest.fn(() => ({ chain: ['claude-code', 'codex-cli@work', 'crewly-agent'], memberChains: { m1: ['codex-cli@work'] } }) as never),
+			invalidateAvailability: jest.fn(),
+			addToChains: jest.fn(() => true),
+		});
+
+		it('adds an Antigravity account and sends its sign-in link to Slack', async () => {
+			const accounts = makeAccounts();
+			const fb = makeFallback();
+			const res = await request(app({ ...deps, fallback: () => fb, runtimeAccounts: () => accounts }))
+				.post('/api/system/runtime-fallback/runtime-accounts')
+				.send({ runtime: 'antigravity-cli', name: 'Work' });
+			expect(res.status).toBe(201);
+			expect(accounts.ensure).toHaveBeenCalledWith('antigravity-cli', 'work');
+			expect(accounts.startLogin).toHaveBeenCalledWith('antigravity-cli', { account: 'work', requestedBy: 'dashboard' });
+			expect(res.body.data.login).toMatchObject({ account: 'work', target: 'antigravity-cli@work', dmAvailable: true });
+			expect(res.body.data.runtimeAccounts).toEqual([expect.objectContaining({ target: 'antigravity-cli@work' })]);
+			expect(fb.addToChains).not.toHaveBeenCalled();
+		});
+
+		it('rejects a reserved name, an unknown runtime, and a profile without a model or key', async () => {
+			const server = app({ ...deps, fallback: () => makeFallback(), runtimeAccounts: () => makeAccounts() });
+			const post = (body: object) => request(server).post('/api/system/runtime-fallback/runtime-accounts').send(body);
+			expect((await post({ runtime: 'antigravity-cli', name: 'api' })).status).toBe(400);
+			expect((await post({ runtime: 'opencode-cli', name: 'work' })).status).toBe(400);
+			expect((await post({ runtime: 'crewly-agent', name: 'ds2', apiKey: 'sk-123456789' })).status).toBe(400);
+			expect((await post({ runtime: 'crewly-agent', name: 'ds2', model: 'ollama/llama3', apiKey: 'sk-123456789' })).status).toBe(400);
+			expect((await post({ runtime: 'crewly-agent', name: 'ds2', model: 'deepseek/deepseek-chat' })).status).toBe(400);
+		});
+
+		it('saves a Crewly Agent profile without echoing its key and puts it in the order', async () => {
+			const accounts = makeAccounts();
+			const fb = makeFallback();
+			const res = await request(app({ ...deps, fallback: () => fb, runtimeAccounts: () => accounts }))
+				.post('/api/system/runtime-fallback/runtime-accounts')
+				.send({ runtime: 'crewly-agent', name: 'ds2', model: 'deepseek/deepseek-chat', apiKey: 'sk-secret-value' });
+			expect(res.status).toBe(201);
+			expect(accounts.setProfile).toHaveBeenCalledWith('ds2', 'deepseek/deepseek-chat', 'sk-secret-value');
+			expect(fb.addToChains).toHaveBeenCalledWith('crewly-agent@ds2');
+			expect(JSON.stringify(res.body)).not.toContain('sk-secret-value');
+		});
+
+		it('signs a Codex account in with an API key, or answers 400 on a bad key', async () => {
+			const accounts = makeAccounts();
+			const fb = makeFallback();
+			const server = app({ ...deps, fallback: () => fb, runtimeAccounts: () => accounts });
+			const ok = await request(server).post('/api/system/runtime-fallback/runtime-accounts').send({ runtime: 'codex-cli', name: 'work', apiKey: 'sk-good-key' });
+			expect(ok.status).toBe(201);
+			expect(accounts.setCodexApiKey).toHaveBeenCalledWith('work', 'sk-good-key');
+			expect(accounts.startLogin).not.toHaveBeenCalled();
+			expect(fb.addToChains).toHaveBeenCalledWith('codex-cli@work');
+			const bad = await request(server).post('/api/system/runtime-fallback/runtime-accounts').send({ runtime: 'codex-cli', name: 'w2', apiKey: 'bad' });
+			expect(bad.status).toBe(400);
+			expect(bad.body.error).toBe('OpenAI rejected this API key');
+		});
+
+		it('signs an existing account in again; 404 for an unknown one; a profile has no sign-in', async () => {
+			const accounts = makeAccounts();
+			accounts.ensure('codex-cli', 'work');
+			const server = app({ ...deps, fallback: () => makeFallback(), runtimeAccounts: () => accounts });
+			expect((await request(server).post('/api/system/runtime-fallback/runtime-accounts/codex-cli/work/login')).status).toBe(202);
+			expect((await request(server).post('/api/system/runtime-fallback/runtime-accounts/codex-cli/other/login')).status).toBe(404);
+			expect((await request(server).post('/api/system/runtime-fallback/runtime-accounts/crewly-agent/ds2/login')).status).toBe(400);
+		});
+
+		it('removes an account from every order, but not while an agent runs on it', async () => {
+			const accounts = makeAccounts();
+			const busy = app({ ...deps, fallback: () => makeFallback([{ runtime: 'codex-cli@work', sessionName: 's1' }]), runtimeAccounts: () => accounts });
+			expect((await request(busy).delete('/api/system/runtime-fallback/runtime-accounts/codex-cli/work')).status).toBe(409);
+			expect(accounts.remove).not.toHaveBeenCalled();
+			const fb = makeFallback();
+			const idle = app({ ...deps, fallback: () => fb, runtimeAccounts: () => accounts });
+			expect((await request(idle).delete('/api/system/runtime-fallback/runtime-accounts/codex-cli/work')).status).toBe(200);
+			expect(fb.updateSettings).toHaveBeenCalledWith({ chain: ['claude-code', 'crewly-agent'], memberChains: { m1: null } });
+			expect(accounts.remove).toHaveBeenCalledWith('codex-cli', 'work');
+		});
 	});
 });

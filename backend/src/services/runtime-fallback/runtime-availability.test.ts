@@ -96,3 +96,37 @@ describe('Antigravity CLI on the fallback Gemini API key', () => {
 		expect(entry({ antigravityApiKey: true, harnesses: agy(false) })).toMatchObject({ selectable: false, reason: 'Not installed' });
 	});
 });
+
+describe('Antigravity / Codex accounts and Crewly Agent profiles', () => {
+	const harnesses = [
+		{ id: 'antigravity-cli', installed: true, loginState: 'logged_in' as const },
+		{ id: 'codex-cli', installed: false, loginState: 'logged_out' as const },
+	];
+	const list = (termsBlocked?: (runtime: string) => string | null) =>
+		computeRuntimeAvailability({
+			harnesses,
+			crewlyAgentModel: 'deepseek/deepseek-chat',
+			hasProviderKey: () => false,
+			...(termsBlocked ? { termsBlocked } : {}),
+			runtimeAccounts: [
+				{ runtime: 'antigravity-cli', name: 'b', target: 'antigravity-cli@b', signedIn: true },
+				{ runtime: 'antigravity-cli', name: 'c', target: 'antigravity-cli@c', signedIn: false },
+				{ runtime: 'codex-cli', name: 'w', target: 'codex-cli@w', signedIn: true },
+				{ runtime: 'crewly-agent', name: 'ds2', target: 'crewly-agent@ds2', signedIn: true },
+			],
+		}).filter((r) => r.runtime.includes('@') && r.runtime !== 'antigravity-cli@api');
+
+	it('needs the runtime installed and the account signed in; a profile carries its own key', () => {
+		expect(list()).toEqual([
+			{ runtime: 'antigravity-cli@b', label: 'Antigravity (b)', selectable: true },
+			{ runtime: 'antigravity-cli@c', label: 'Antigravity (c)', selectable: false, reason: 'Not signed in (Settings → Runtimes → More accounts)' },
+			{ runtime: 'codex-cli@w', label: 'Codex (w)', selectable: false, reason: 'Not installed' },
+			{ runtime: 'crewly-agent@ds2', label: 'Crewly Agent (ds2)', selectable: true },
+		]);
+	});
+
+	it("follows its runtime's Terms", () => {
+		const blocked = list((r) => (r === 'antigravity-cli' ? 'Terms not accepted' : null));
+		expect(blocked.find((r) => r.runtime === 'antigravity-cli@b')).toMatchObject({ selectable: false, termsBlocked: true });
+	});
+});

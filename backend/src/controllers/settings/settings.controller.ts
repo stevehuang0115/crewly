@@ -628,7 +628,7 @@ export async function testCompatibleKey(
  * @param key - The API key to test
  * @returns Test result with valid flag and optional error
  */
-async function testApiKey(
+export async function testApiKey(
   provider: ApiKeyProvider,
   key: string,
   baseUrl?: string

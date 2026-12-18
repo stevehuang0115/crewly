@@ -9950,6 +9950,102 @@ export const RUNTIME_FALLBACK_CONSTANTS = {
 } as const;
 
 /**
+ * The owner's other accounts of runtimes other than Claude Code, as fallback
+ * targets `<runtime>@<name>` (Claude Code's are in HARNESS_CONSTANTS.CLAUDE.ACCOUNTS).
+ * specs/2026-10-01-runtime-fallback.md "More accounts".
+ */
+export const RUNTIME_ACCOUNTS_CONSTANTS = {
+	/**
+	 * Names no account of these runtimes may take: `api` is
+	 * `antigravity-cli@api` (the fallback Gemini API key).
+	 */
+	RESERVED_NAMES: ['api', 'code', 'cli', 'account', 'accounts', 'default'] as readonly string[],
+	/**
+	 * Antigravity CLI (`agy`) keeps its login under `$HOME/.gemini/antigravity-cli`
+	 * and has no flag or variable to move it, so an account runs with its own
+	 * HOME: `<CREWLY_HOME>/antigravity-accounts/<name>/home`. Every entry of the
+	 * owner's home is linked into it (git, ssh, gh, projects keep working),
+	 * except `.gemini`, whose `antigravity-cli` folder is linked entry by entry
+	 * minus what belongs to one login or one running server.
+	 */
+	ANTIGRAVITY: {
+		DIR: 'antigravity-accounts',
+		HOME_SUBDIR: 'home',
+		GEMINI_DIR: '.gemini',
+		CLI_DIR: 'antigravity-cli',
+		/** agy's login file (Crewly only checks that it exists, never reads it) */
+		TOKEN_FILE: 'antigravity-oauth-token',
+		/**
+		 * macOS: agy also reads its login from the login keychain (service
+		 * "gemini"), and a keychain login wins over the account's own file. The
+		 * account's `Library` is therefore a real folder linking every entry of
+		 * the owner's but `Keychains`, so the owner's keychain login stays out of
+		 * sight. (Other keychain logins, e.g. `gh`, are out of sight too.)
+		 */
+		LIBRARY_DIR: 'Library',
+		HIDDEN_LIBRARY_ENTRIES: ['Keychains'] as readonly string[],
+		/** `agy login --status` per account is re-checked at most this often */
+		LOGIN_STATUS_TTL_MS: 5 * 60_000,
+		LOGIN_STATUS_TIMEOUT_MS: 15_000,
+		/** Entries of `~/.gemini/antigravity-cli` an account keeps to itself */
+		PRIVATE_ENTRIES: [
+			'antigravity-oauth-token',
+			'daemon',
+			'presence',
+			'persistent_terminals',
+			'log',
+			'cli.log',
+			'crashes',
+			'jetski_state.pbtxt',
+			'installation_id',
+			'last_check.timestamp',
+			'updater',
+		] as readonly string[],
+		/**
+		 * An account session runs agy's embedded server: a shared `agy server`
+		 * started by another login must never serve it.
+		 */
+		NO_SERVER_FLAG: '--no-server',
+	},
+	/**
+	 * Codex CLI: an account is its own `CODEX_HOME`
+	 * (`<CREWLY_HOME>/codex-accounts/<name>`). Conversations (`sessions`) and
+	 * the owner's prompts/skills are linked from `~/.codex`; the login and the
+	 * daemon state stay per account; `config.toml` is copied once.
+	 */
+	CODEX: {
+		DIR: 'codex-accounts',
+		PRIVATE_ENTRIES: [
+			'auth.json',
+			'auth.json.lock',
+			'auth.lock',
+			'app-server-control',
+			'app-server-daemon',
+			'installation_id',
+			'log',
+			'tmp',
+			'config.toml',
+		] as readonly string[],
+		/** Copied (not linked) into a new account */
+		COPIED_FILES: ['config.toml'] as readonly string[],
+		/** Linked even before the owner's Codex created them, so every account shares conversations */
+		SHARED_DIRS: ['sessions', 'archived_sessions'] as readonly string[],
+		/** OpenAI key check */
+		OPENAI_MODELS_URL: 'https://api.openai.com/v1/models',
+		KEY_CHECK_TIMEOUT_MS: 15_000,
+	},
+	/** Crewly Agent profiles: `crewly-agent@<name>` = a provider/model and its own API key */
+	CREWLY_AGENT: {
+		/** Key check endpoints (OpenAI-compatible model lists) */
+		MODELS_URLS: {
+			deepseek: 'https://api.deepseek.com/v1/models',
+			openai: 'https://api.openai.com/v1/models',
+		} as Readonly<Record<string, string>>,
+		KEY_CHECK_TIMEOUT_MS: 15_000,
+	},
+} as const;
+
+/**
  * Per-session usage-limit state (2026-10-16 incident: the orchestrator sat on
  * Claude Code's weekly-limit menu for ~38 hours while Crewly restarted it,
  * waited for its prompt, and reported it "active and ready"). While a session

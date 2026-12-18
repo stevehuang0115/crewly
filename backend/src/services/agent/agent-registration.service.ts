@@ -152,10 +152,12 @@ import { isTextInAntigravityInputBox } from './antigravity-runtime.service.js';
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
 import { RegistrationFlowRegistry, type RegistrationFlowCancelReason } from './registration-flow-registry.js';
 import { buildResumedKickoff } from './resumed-kickoff.js';
-import { claudeAccountConfigDir, claudeAccountEnv } from '../harness/claude-accounts.js';
+import { claudeAccountConfigDir, claudeAccountEnv, runtimeTarget } from '../harness/claude-accounts.js';
+import { runtimeAccountEnv } from '../harness/runtime-accounts.js';
 import {
 	effectiveAntigravityApiKey,
 	effectiveClaudeAccount,
+	effectiveRuntimeAccount,
 	effectiveRuntimeType,
 	resolveLaunchRuntime,
 	runtimeFallbackBeforeDelivery,
@@ -3649,7 +3651,10 @@ Loop until done, blocked, or explicitly reassigned:
 	 *
 	 * A Claude Code session the runtime fallback moved to another of the
 	 * owner's Claude Code accounts (issue #942) gets that account's config
-	 * dir (`CLAUDE_CONFIG_DIR`) and token instead of the default login.
+	 * dir (`CLAUDE_CONFIG_DIR`) and token instead of the default login. One
+	 * moved to another of the owner's Antigravity accounts gets that account's
+	 * HOME; one on another Codex account gets its CODEX_HOME
+	 * (services/harness/runtime-accounts.ts).
 	 *
 	 * @param sessionName - PTY session name (also the agent's identity)
 	 * @param role - Agent role (orchestrator, developer, …)
@@ -3663,9 +3668,13 @@ Loop until done, blocked, or explicitly reassigned:
 			runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && effectiveAntigravityApiKey(sessionName)
 				? getHarnessCredentialsStore().getAntigravityFallbackApiKey()
 				: null;
+		const otherAccount =
+			runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI || runtimeType === RUNTIME_TYPES.CODEX_CLI ? effectiveRuntimeAccount(sessionName, runtimeType) : null;
 		return {
 			...harnessEnvForAgents(process.env, runtimeType),
 			...(account ? claudeAccountEnv(account) : {}),
+			// Another of the owner's Antigravity / Codex accounts: its own HOME / CODEX_HOME.
+			...(otherAccount && runtimeType ? runtimeAccountEnv(runtimeTarget(runtimeType, otherAccount)) : {}),
 			// Moved onto the fallback Gemini API key (antigravity-cli@api): only this session gets it.
 			...(agyFallbackKey ? { [ENV_CONSTANTS.GEMINI_API_KEY]: agyFallbackKey } : {}),
 			// No predicted "user" text in the input box (2026-10-03 incident).
@@ -3719,6 +3728,15 @@ Loop until done, blocked, or explicitly reassigned:
 		const settingsService = getSettingsService();
 		const runtimeContext = { runtime: runtimeType };
 		const env: Record<string, string> = {};
+
+		// On another of the owner's Antigravity / Codex accounts: that account's
+		// own login only (buildAgentIdentityEnv); no key from Settings.
+		if (
+			(runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI || runtimeType === RUNTIME_TYPES.CODEX_CLI) &&
+			effectiveRuntimeAccount(sessionName, runtimeType)
+		) {
+			return env;
+		}
 
 		// Moved by the runtime fallback onto the fallback Gemini API key: that
 		// key, already in the spawn env (buildAgentIdentityEnv), must win.
@@ -4120,6 +4138,12 @@ Loop until done, blocked, or explicitly reassigned:
 			if (launch.claudeAccount) {
 				// Same runtime, another of the owner's accounts: buildAgentIdentityEnv adds its env.
 				this.logger.info('Launching on another Claude Code account', { sessionName, account: launch.claudeAccount });
+			}
+			if (launch.runtimeAccount) {
+				// Another Antigravity / Codex account (its own HOME / CODEX_HOME) or Crewly Agent profile.
+				this.logger.info('Launching on another account', { sessionName, runtime: launch.runtime, account: launch.runtimeAccount });
+				// A Crewly Agent profile on a Crewly Agent member: the profile's model.
+				if (launch.runtime === runtimeType && launch.crewlyAgentModel) fallbackCrewlyAgentModel = launch.crewlyAgentModel;
 			}
 			if (launch.overridden && launch.runtime !== runtimeType) {
 				this.logger.info('Launching on the fallback runtime', { sessionName, configured: runtimeType, runtime: launch.runtime });
@@ -4620,6 +4644,7 @@ Loop until done, blocked, or explicitly reassigned:
 						extraFlags: otherFlags,
 						env: childEnv,
 						...(geminiApiKeyMode ? { geminiApiKeyMode: true } : {}),
+						...(effectiveRuntimeAccount(sessionName, RUNTIME_TYPES.ANTIGRAVITY_CLI) ? { noServer: true } : {}),
 						onConversationId: (convId) => {
 							try {
 								getSessionStatePersistence().updateSessionId(sessionName, convId);
