@@ -23,7 +23,9 @@
  *   `exceeded retry limit, last status: 429 Too Many Requests`.
  * - Gemini / Antigravity: `RESOURCE_EXHAUSTED` with `Quota exceeded for quota
  *   metric '… per day'`, `You exceeded your current quota`, `You have
- *   exhausted your daily quota`; a bare 429 / RESOURCE_EXHAUSTED is transient.
+ *   exhausted your daily quota`, Antigravity's subscription quota
+ *   (`Individual quota reached. … Resets in 18h18m5s.`); a bare 429 /
+ *   RESOURCE_EXHAUSTED is transient.
  * - DeepSeek (the in-process Crewly Agent): HTTP 402 `Insufficient Balance`
  *   is a `billing` limit (no reset; the owner must top up); HTTP 429 `Rate Limit Reached` is transient.
  *
@@ -179,7 +181,7 @@ function geminiRules(runtime: string, prefix: string): UsageLimitRule[] {
 			id: `${prefix}.quota_exceeded`,
 			runtime,
 			kind: 'usage_limit',
-			all: [/exceeded\s*your\s*current\s*quota|exhausted\s*your\s*(?:daily\s*)?quota|quota\s*exceeded\s*for\s*quota\s*metric[^\n]*per\s*day|daily\s*(?:quota|limit)\s*(?:exceeded|reached)/i],
+			all: [/exceeded\s*your\s*current\s*quota|exhausted\s*your\s*(?:daily\s*)?quota|quota\s*exceeded\s*for\s*quota\s*metric[^\n]*per\s*day|daily\s*(?:quota|limit)\s*(?:exceeded|reached)|individual\s*quota\s*reached/i],
 		},
 		{
 			id: `${prefix}.rate_limited`,

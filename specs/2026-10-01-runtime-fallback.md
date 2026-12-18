@@ -236,6 +236,37 @@ went back to the configured runtime.
   sign-in screen signs in the account it actually runs on, not always the
   default login.
 
+## Antigravity CLI on a Gemini API key (`antigravity-cli@api`)
+
+The counterpart of a Claude Code account on an Anthropic API key (#1784) for
+Antigravity CLI: when its Google subscription login runs out of quota, its
+agents move to a Gemini API key (billed per use) until the quota resets.
+
+- **Key.** Settings → Runtimes → Advanced → "Antigravity CLI: Gemini API key
+  fallback" (`PUT/DELETE /api/system/runtime-fallback/antigravity-api-key`).
+  The key is checked against the Gemini API and stored in the harness
+  credentials file as `antigravityFallbackApiKey`, apart from the Antigravity
+  key in Settings → Runtimes (that one switches agy as a whole to API mode).
+  Saving it puts `antigravity-cli@api` right after `antigravity-cli` in the
+  global order; removing it (refused while an agent runs on it) takes it out
+  of every order. The snapshot carries `antigravityApiKey: boolean`, never the key.
+- **Session only.** A session on `antigravity-cli@api` runs `agy` with
+  `--settings {"modelProvider":"gemini"}` (agy 1.6+: settings for this
+  session only, never saved) and the key as `GEMINI_API_KEY` in its spawn
+  env. agy's own `settings.json` keeps its auth mode, so every other agy agent
+  stays on the Google login. Verified 2026-12-17 against agy 1.6.0: without
+  the key agy refuses with "GEMINI_API_KEY … is not set"; with a fake key the
+  Gemini API answers `API_KEY_INVALID`; the global settings were untouched.
+- **Available** when agy is installed, the key is saved and agy's Terms are
+  accepted. A limit seen on such a session marks `antigravity-cli@api` (not
+  the subscription) and the agent moves on along its chain.
+- **Detection.** agy's subscription quota message — `Individual quota
+  reached. Please upgrade your subscription to increase your limits. Resets
+  in 18h18m5s.` — is a `usage_limit` (it was read as a transient rate limit,
+  so no fallback ran: Lyra and six others on 2026-12-17). Compact durations
+  (`18h18m5s`) are parsed for the reset time, which is what brings the agents
+  back (Antigravity has no probe).
+
 ## Runtime smoke test
 
 For one runtime, through the backend's own REST API (the same calls the

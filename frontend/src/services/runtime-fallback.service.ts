@@ -23,6 +23,7 @@ export const RUNTIME_FALLBACK_API = {
   claudeAccount: (name: string) => `/api/system/runtime-fallback/claude-accounts/${encodeURIComponent(name)}`,
   claudeAccountApiKey: (name: string) => `/api/system/runtime-fallback/claude-accounts/${encodeURIComponent(name)}/api-key`,
   claudeAccountLogin: (name: string) => `/api/system/runtime-fallback/claude-accounts/${encodeURIComponent(name)}/login`,
+  ANTIGRAVITY_API_KEY: '/api/system/runtime-fallback/antigravity-api-key',
   TERMS: '/api/system/runtime-terms',
   termsRequest: (runtime: string) => `/api/system/runtime-terms/${encodeURIComponent(runtime)}/request`,
   termsProbe: (runtime: string) => `/api/system/runtime-terms/${encodeURIComponent(runtime)}/probe`,
@@ -122,6 +123,8 @@ export interface RuntimeFallbackState {
   overrides: RuntimeOverrideView[];
   /** The owner's other Claude Code accounts (absent on an older backend) */
   claudeAccounts?: ClaudeAccount[];
+  /** Whether the Gemini API key Antigravity CLI falls back to is saved (absent on an older backend) */
+  antigravityApiKey?: boolean;
 }
 
 /** An account sign-in that was started. */
@@ -252,6 +255,27 @@ export const runtimeFallbackService = {
    */
   setClaudeAccountApiKey(name: string, apiKey: string): Promise<RuntimeFallbackState> {
     return call(() => axios.post<ApiResponse<RuntimeFallbackState>>(RUNTIME_FALLBACK_API.claudeAccountApiKey(name), { apiKey }), 'Failed to save the API key');
+  },
+
+  /**
+   * Save the Gemini API key Antigravity CLI falls back to when its Google
+   * login runs out of quota (pay per use), or replace it. The backend puts
+   * "Antigravity CLI (Gemini API key)" right after Antigravity CLI in the order.
+   *
+   * @param apiKey - Gemini API key (sent once, never returned)
+   * @returns The new state
+   */
+  setAntigravityApiKey(apiKey: string): Promise<RuntimeFallbackState> {
+    return call(() => axios.put<ApiResponse<RuntimeFallbackState>>(RUNTIME_FALLBACK_API.ANTIGRAVITY_API_KEY, { apiKey }), 'Failed to save the API key');
+  },
+
+  /**
+   * Forget the Gemini API key Antigravity CLI falls back to (and its place in every order).
+   *
+   * @returns The new state
+   */
+  removeAntigravityApiKey(): Promise<RuntimeFallbackState> {
+    return call(() => axios.delete<ApiResponse<RuntimeFallbackState>>(RUNTIME_FALLBACK_API.ANTIGRAVITY_API_KEY), 'Failed to remove the API key');
   },
 
   /**

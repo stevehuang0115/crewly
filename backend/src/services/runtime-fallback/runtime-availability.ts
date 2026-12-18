@@ -14,7 +14,7 @@
  * @module services/runtime-fallback/runtime-availability
  */
 
-import { RUNTIME_TYPES } from '../../constants.js';
+import { RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import { runtimeTarget } from '../harness/claude-accounts.js';
 import { KNOWN_RUNTIMES, runtimeLabel, type RuntimeAvailability } from './runtime-fallback.types.js';
 
@@ -40,6 +40,8 @@ export interface AvailabilityInput {
 	termsBlocked?: (runtime: string) => string | null;
 	/** The owner's other Claude Code accounts on this machine */
 	claudeAccounts?: ReadonlyArray<{ name: string; signedIn: boolean }>;
+	/** Whether a fallback Gemini API key for Antigravity CLI is stored (`antigravity-cli@api`) */
+	antigravityApiKey?: boolean;
 }
 
 /** Provider display names. */
@@ -88,5 +90,15 @@ export function computeRuntimeAvailability(input: AvailabilityInput): RuntimeAva
 		if (!account.signedIn) return { runtime, label, selectable: false, reason: `Not signed in (reply \`login claude ${account.name}\` in Slack)` };
 		return { runtime, label, selectable: true };
 	});
-	return [...runtimes, ...accounts];
+	const agy = input.harnesses.find((h) => h.id === RUNTIME_TYPES.ANTIGRAVITY_CLI);
+	const agyApi = ((): RuntimeAvailability => {
+		const runtime = RUNTIME_FALLBACK_CONSTANTS.ANTIGRAVITY_API_TARGET;
+		const label = runtimeLabel(runtime);
+		if (!agy || !agy.installed) return { runtime, label, selectable: false, reason: 'Not installed' };
+		if (!input.antigravityApiKey) return { runtime, label, selectable: false, reason: 'No Gemini API key (Settings → Runtimes → Fallback)' };
+		const terms = input.termsBlocked?.(RUNTIME_TYPES.ANTIGRAVITY_CLI) ?? null;
+		if (terms) return { runtime, label, selectable: false, reason: terms, termsBlocked: true };
+		return { runtime, label, selectable: true };
+	})();
+	return [...runtimes, ...accounts, agyApi];
 }

@@ -43,7 +43,7 @@ describe('runtime-fallback routes', () => {
 	it('GET /system/runtime-fallback returns the snapshot', async () => {
 		const res = await request(app(deps)).get('/api/system/runtime-fallback');
 		expect(res.status).toBe(200);
-		expect(res.body).toEqual({ success: true, data: { ...snapshot, claudeAccounts: [] } });
+		expect(res.body).toEqual({ success: true, data: { ...snapshot, claudeAccounts: [], antigravityApiKey: false } });
 	});
 
 	it('returns 503 before the service is wired', async () => {
@@ -95,6 +95,55 @@ describe('runtime-fallback routes', () => {
 		expect(waited.body.data).toMatchObject({ state: 'done', result: { passed: true } });
 		const bad = await request(app(deps)).post('/api/system/runtime-smoke-test').send({ runtime: 'nope' });
 		expect(bad.status).toBe(400);
+	});
+
+	describe('Antigravity CLI fallback Gemini API key', () => {
+		const makeKey = () => {
+			let saved = false;
+			return {
+				has: jest.fn(() => saved),
+				set: jest.fn(async (key: unknown) => {
+					if (key === 'bad') throw new HarnessApiKeyError('invalid_key', 'The Gemini API rejected this key');
+					saved = true;
+				}),
+				clear: jest.fn(() => {
+					saved = false;
+				}),
+			};
+		};
+
+		it('saves the key without echoing it and puts the target right after Antigravity CLI', async () => {
+			const key = makeKey();
+			const updateSettings = jest.fn((patch: unknown) => patch as never);
+			const getSettings = jest.fn(() => ({ chain: ['claude-code', 'antigravity-cli', 'crewly-agent'], memberChains: {} }) as never);
+			const server = app({ ...deps, fallback: () => ({ ...fallback, updateSettings, getSettings, invalidateAvailability: jest.fn() }), antigravityApiKey: () => key });
+			const ok = await request(server).put('/api/system/runtime-fallback/antigravity-api-key').send({ apiKey: 'AIza-secret-value' });
+			expect(ok.status).toBe(200);
+			expect(key.set).toHaveBeenCalledWith('AIza-secret-value');
+			expect(updateSettings).toHaveBeenCalledWith({ chain: ['claude-code', 'antigravity-cli', 'antigravity-cli@api', 'crewly-agent'] });
+			expect(ok.body.data.antigravityApiKey).toBe(true);
+			expect(JSON.stringify(ok.body)).not.toContain('AIza-secret-value');
+			const bad = await request(server).put('/api/system/runtime-fallback/antigravity-api-key').send({ apiKey: 'bad' });
+			expect(bad.status).toBe(400);
+			expect(bad.body.error).toBe('The Gemini API rejected this key');
+		});
+
+		it('removes the key and the target, but not while an agent runs on it', async () => {
+			const key = makeKey();
+			await key.set('x');
+			const updateSettings = jest.fn((patch: unknown) => patch as never);
+			const getSettings = jest.fn(() => ({ chain: ['antigravity-cli', 'antigravity-cli@api'], memberChains: { m1: ['antigravity-cli@api'] } }) as never);
+			const busySnapshot = jest.fn(async () => ({ ...snapshot, overrides: [{ sessionName: 'lyra-1', runtime: 'antigravity-cli@api' }] }) as never);
+			const busy = app({ ...deps, fallback: () => ({ ...fallback, snapshot: busySnapshot, updateSettings, getSettings }), antigravityApiKey: () => key });
+			expect((await request(busy).delete('/api/system/runtime-fallback/antigravity-api-key')).status).toBe(409);
+			expect(key.clear).not.toHaveBeenCalled();
+			const idle = app({ ...deps, fallback: () => ({ ...fallback, updateSettings, getSettings }), antigravityApiKey: () => key });
+			const res = await request(idle).delete('/api/system/runtime-fallback/antigravity-api-key');
+			expect(res.status).toBe(200);
+			expect(updateSettings).toHaveBeenCalledWith({ chain: ['antigravity-cli'], memberChains: { m1: null } });
+			expect(key.clear).toHaveBeenCalled();
+			expect(res.body.data.antigravityApiKey).toBe(false);
+		});
 	});
 
 	describe('Claude Code accounts (#942)', () => {

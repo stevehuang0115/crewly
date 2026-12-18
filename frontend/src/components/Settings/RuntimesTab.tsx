@@ -38,6 +38,7 @@ import type { HarnessId, HarnessStatus } from '../../types/harness.types';
 import type { RuntimeAvailability, RuntimeFallbackState, RuntimeTermsView } from '../../services/runtime-fallback.service';
 import { RuntimeTermsPanel } from './RuntimeTermsPanel';
 import {
+  AntigravityApiKeySection,
   ClaudeAccountsSection,
   FallbackOrderSection,
   FallbackSaveBar,
@@ -447,6 +448,7 @@ export const RuntimesTab: React.FC<RuntimesTabProps> = ({ smokePollMs }) => {
           {fb.state && fb.draft && (
             <>
               <ClaudeAccountsSection fb={fb} />
+              <AntigravityApiKeySection fb={fb} />
               <PerAgentOrderSection fb={fb} />
               <OrcFollowsToggle fb={fb} />
               <RuntimeSmokeTest fb={fb} />

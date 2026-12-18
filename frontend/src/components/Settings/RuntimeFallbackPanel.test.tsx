@@ -9,6 +9,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
+  AntigravityApiKeySection,
   ClaudeAccountsSection,
   FallbackOrderSection,
   OrcFollowsToggle,
@@ -32,6 +33,8 @@ vi.mock('../../services/runtime-fallback.service', async (importOriginal) => ({
     setClaudeAccountApiKey: vi.fn(),
     signInClaudeAccount: vi.fn(),
     removeClaudeAccount: vi.fn(),
+    setAntigravityApiKey: vi.fn(),
+    removeAntigravityApiKey: vi.fn(),
   },
 }));
 
@@ -76,6 +79,7 @@ const RuntimeFallbackPanel: React.FC<{ smokePollMs?: number }> = ({ smokePollMs 
       <PerAgentOrderSection fb={fb} />
       <OrcFollowsToggle fb={fb} />
       <ClaudeAccountsSection fb={fb} />
+      <AntigravityApiKeySection fb={fb} />
       <RuntimeSmokeTest fb={fb} />
     </>
   );
@@ -302,3 +306,34 @@ describe('formatResetTime', () => {
     });
   });
 });
+
+describe('AntigravityApiKeySection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.getTeams.mockResolvedValue([] as never);
+  });
+
+  it('saves the key, clears the field, and shows that one is saved', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.setAntigravityApiKey.mockResolvedValue(makeState({ antigravityApiKey: true }));
+    render(<RuntimeFallbackPanel />);
+    const input = await screen.findByTestId('antigravity-api-key-input');
+    expect(screen.getByTestId('antigravity-api-key-save')).toBeDisabled();
+    fireEvent.change(input, { target: { value: ' AIza-test ' } });
+    fireEvent.click(screen.getByTestId('antigravity-api-key-save'));
+    await waitFor(() => expect(svc.setAntigravityApiKey).toHaveBeenCalledWith('AIza-test'));
+    expect(await screen.findByTestId('antigravity-api-key-saved')).toBeInTheDocument();
+    expect(screen.getByTestId('antigravity-api-key-input')).toHaveValue('');
+    expect(screen.getByTestId('antigravity-api-key-notice')).toHaveTextContent('billed per use');
+  });
+
+  it('removes a saved key', async () => {
+    svc.getState.mockResolvedValue(makeState({ antigravityApiKey: true }));
+    svc.removeAntigravityApiKey.mockResolvedValue(makeState({ antigravityApiKey: false }));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove the Gemini API key' }));
+    await waitFor(() => expect(screen.queryByTestId('antigravity-api-key-saved')).not.toBeInTheDocument());
+    expect(svc.removeAntigravityApiKey).toHaveBeenCalled();
+  });
+});
+

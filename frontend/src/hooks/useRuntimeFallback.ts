@@ -63,6 +63,10 @@ export interface UseRuntimeFallbackResult {
   signInClaudeAccount: (name: string) => Promise<string | null>;
   /** Remove an account */
   removeClaudeAccount: (name: string) => Promise<void>;
+  /** Save the Gemini API key Antigravity CLI falls back to; resolves to a notice, or null on failure */
+  saveAntigravityApiKey: (apiKey: string) => Promise<string | null>;
+  /** Forget that key */
+  removeAntigravityApiKey: () => Promise<void>;
 }
 
 /**
@@ -235,6 +239,27 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     [adopt],
   );
 
+  const saveAntigravityApiKey = useCallback(
+    async (apiKey: string): Promise<string | null> => {
+      try {
+        adopt(await runtimeFallbackService.setAntigravityApiKey(apiKey));
+        return 'Saved. When Antigravity CLI runs out of quota, its agents move to your Gemini API key (billed per use) until it resets.';
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [adopt],
+  );
+
+  const removeAntigravityApiKey = useCallback(async (): Promise<void> => {
+    try {
+      adopt(await runtimeFallbackService.removeAntigravityApiKey());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [adopt]);
+
   const labelOf = useCallback((runtime: string): string => state?.runtimes.find((r) => r.runtime === runtime)?.label ?? runtime, [state]);
   const memberName = useCallback((id: string): string => members.find((m) => m.id === id)?.label ?? id, [members]);
 
@@ -257,5 +282,7 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     addClaudeApiKeyAccount,
     signInClaudeAccount,
     removeClaudeAccount,
+    saveAntigravityApiKey,
+    removeAntigravityApiKey,
   };
 }

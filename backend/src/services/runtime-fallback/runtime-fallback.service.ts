@@ -60,6 +60,7 @@ import type { LaunchRuntimeDecision, LaunchRuntimeInput, RuntimeFallbackHooks, R
 import type { RuntimeFallbackStore } from './runtime-fallback.store.js';
 import {
 	applySettingsPatch,
+	isAntigravityApiTarget,
 	runtimeLabel,
 	runtimeShortLabel,
 	type ExhaustedRuntime,
@@ -300,7 +301,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	accountFor(sessionName: string): string | null {
 		const target = this.state.overrides[sessionName]?.runtime;
-		return target ? accountOf(target) : null;
+		return target && baseRuntimeOf(target) === RUNTIME_TYPES.CLAUDE_CODE ? accountOf(target) : null;
+	}
+
+	/**
+	 * Whether a session runs Antigravity CLI on the fallback Gemini API key.
+	 *
+	 * @param sessionName - Session
+	 * @returns True while its override is `antigravity-cli@api`
+	 */
+	antigravityApiKeyFor(sessionName: string): boolean {
+		return isAntigravityApiTarget(this.state.overrides[sessionName]?.runtime);
 	}
 
 	/**
@@ -315,7 +326,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	reportLoginExpiry(sessionName: string): boolean {
 		if (!this.state.settings.enabled || this.isExempt(sessionName)) return false;
 		const target = this.state.overrides[sessionName]?.runtime;
-		if (!target || !accountOf(target)) return false;
+		if (!target || !accountOf(target) || baseRuntimeOf(target) !== RUNTIME_TYPES.CLAUDE_CODE) return false;
 		void this.onAccountSignedOut(sessionName, target).catch((err) =>
 			this.logger.warn('Runtime fallback failed after an account sign-out', { sessionName, error: err instanceof Error ? err.message : String(err) }),
 		);
@@ -1443,6 +1454,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		let provider: string | null = null;
 		if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.CLAUDE_CODE) provider = 'anthropic';
 		else if (entry.runtime === RUNTIME_TYPES.CODEX_CLI) provider = 'openai';
+		else if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.ANTIGRAVITY_CLI) provider = 'google';
 		else if (entry.runtime === RUNTIME_TYPES.CREWLY_AGENT) {
 			// "Insufficient Balance" is DeepSeek's wording.
 			if (entry.ruleId.endsWith('insufficient_balance')) provider = 'deepseek';
@@ -1566,10 +1578,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 
 	private decision(target: string): LaunchRuntimeDecision {
 		const { runtime, account } = parseRuntimeTarget(target);
+		const agyApi = isAntigravityApiTarget(target);
 		return {
 			runtime,
 			overridden: true,
-			...(account ? { claudeAccount: account } : {}),
+			...(account && !agyApi ? { claudeAccount: account } : {}),
+			...(agyApi ? { antigravityApiKey: true } : {}),
 			...(runtime === RUNTIME_TYPES.CREWLY_AGENT ? { crewlyAgentModel: this.state.settings.crewlyAgentModel } : {}),
 		};
 	}
