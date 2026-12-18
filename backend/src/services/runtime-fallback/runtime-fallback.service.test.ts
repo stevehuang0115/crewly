@@ -783,7 +783,7 @@ describe('RuntimeFallbackService — Antigravity / Codex accounts and Crewly Age
 });
 
 describe('RuntimeFallbackService — the CLI "Credit balance too low" notice (CREW-1681)', () => {
-	const NOTICE = '  \u23bf  Credit balance too low \u00b7 Add funds: https://platform.claude.com/spending/billing\r\n';
+	const NOTICE = '  \u23bf \u00a0Credit balance too low \u00b7 Add funds: https://platform.claude.com/spending/billing\r\n';
 	const CHAIN = ['claude-code', 'claude-code@key', 'antigravity-cli'];
 	const AVAILABILITY: RuntimeAvailability[] = [
 		{ runtime: 'claude-code', label: 'Claude Code', selectable: true },
@@ -830,7 +830,7 @@ describe('RuntimeFallbackService — the CLI "Credit balance too low" notice (CR
 
 	it('ignores an agent merely quoting the notice mid-line', async () => {
 		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } } });
-		expect(h.service.reportOutput('dev-1', 'claude-code', `The CLI said "${NOTICE.trim()}" earlier.\r\n`, 'output')).toBe(false);
+		expect(h.service.reportOutput('dev-1', 'claude-code', `The CLI said "Credit balance too low \u00b7 Add funds: https://platform.claude.com/spending/billing" earlier.\r\n`, 'output')).toBe(false);
 		await settle();
 		expect(h.store.load().exhausted).toEqual({});
 	});

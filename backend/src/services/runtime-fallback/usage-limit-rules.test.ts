@@ -7,6 +7,8 @@
  * Code does on screen.
  */
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { detectUsageLimit, detectUsageLimitScreen, getUsageLimitRules, isFreshNonLimitOutput } from './usage-limit-rules.js';
 
 /** 2026-10-01 12:00 UTC. */
@@ -66,6 +68,37 @@ describe('detectUsageLimit — Claude Code usage limits', () => {
 	describe("the CLI's bare 'Credit balance too low' notice (CREW-1681)", () => {
 		const URL = 'https://platform.claude.com/spending/billing';
 		const NOTICE = `Credit balance too low · Add funds: ${URL}`;
+
+		it('detects every real capture of the notice as billing (38 examined)', () => {
+			// Windows copied from the session logs of the 8 agents that stalled on 2026-12-18:
+			// a no-break space follows the marker, and spinner text precedes it on the same line.
+			const captures = JSON.parse(
+				readFileSync(join(__dirname, 'credit-balance-captures.fixture.json'), 'utf8'),
+			) as string[];
+			expect(captures).toHaveLength(38);
+			const missed = captures.filter(
+				(text) => detectUsageLimit(text, 'claude-code', NOW)?.kind !== 'billing',
+			);
+			expect(missed).toEqual([]);
+		});
+
+		it.each([
+			['no-break space after the marker', `  ⎿ \u00a0${NOTICE}`],
+			['marker mid-line after spinner text', `(running UserPromptSubmit hook · 0s)·ip  ⎿ \u00a0${NOTICE}`],
+			['marker mid-line, spaceless', '(runningUserPromptSubmithook·0s)·ip⎿\u00a0Creditbalancetoolow·Addfunds:https://platform.claude.com/spending/billing'],
+		])('detects it: %s', (_label, text) => {
+			expect(detectUsageLimit(text, 'claude-code', NOW)).toMatchObject({
+				ruleId: 'claude.cli_credit_balance',
+				kind: 'billing',
+				resetAt: null,
+			});
+		});
+
+		it('ignores prose that quotes the notice mid-line without the marker', () => {
+			expect(
+				detectUsageLimit(`The agent saw: ${NOTICE} and then stopped`, 'claude-code', NOW),
+			).toBeNull();
+		});
 
 		it.each([
 			['bare', NOTICE],
