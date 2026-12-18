@@ -35,6 +35,11 @@ export interface WaitingIngestItem {
   rejectCount: number;
   /** Ticket's last change (ISO). */
   updatedAt: string;
+  /**
+   * Conversation the ticket was asked in (`slack:<channel>:<thread ts>`,
+   * `chatv2:<channel>:<root id>`), so the portal shows it inside that thread.
+   */
+  threadRef?: string;
 }
 
 /** `POST /waiting/ingest` body. */
@@ -166,6 +171,8 @@ export function toWaitingIngestItem(row: TicketListItem, nameOf?: (session: stri
   const agentSession = row.reply?.by ?? row.assignee ?? undefined;
   const agentName = agentSession ? nameOf?.(agentSession) : undefined;
   const excerpt = (row.reply?.excerpt ?? row.description ?? '').trim();
+  const ref = row.origin?.threadRef;
+  const threadRef = ref && ref.length <= WAITING_SYNC_CONSTANTS.MAX_THREAD_REF_CHARS && /^(?:slack|chatv2):[^:\s]+:[^:\s]+$/.test(ref) ? ref : undefined;
   return {
     ticketId: row.id,
     ...(row.tkt ? { tkt: row.tkt } : {}),
@@ -177,5 +184,6 @@ export function toWaitingIngestItem(row: TicketListItem, nameOf?: (session: stri
     autoAcceptAt: row.autoAcceptAt,
     rejectCount: row.rejectCount,
     updatedAt: row.updatedAt,
+    ...(threadRef ? { threadRef } : {}),
   };
 }

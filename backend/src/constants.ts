@@ -8390,6 +8390,8 @@ export const WAITING_SYNC_CONSTANTS = {
 	/** Longest title / excerpt sent (chars; Cloud truncates beyond its own limits too). */
 	MAX_TITLE_CHARS: 500,
 	MAX_EXCERPT_CHARS: 2_000,
+	/** Longest conversation ref sent with an item (longer ones are left out). */
+	MAX_THREAD_REF_CHARS: 200,
 	/** Delays before retrying a failed action fetch (ms); Cloud re-pushes after 5 min anyway. */
 	FETCH_RETRY_DELAYS_MS: [1_000, 5_000, 15_000],
 	/** Actions already carried out are remembered this long, so a re-push only re-reports (ms). */
