@@ -1211,6 +1211,39 @@ export const CLAUDE_CODE_CONTEXT = {
 } as const;
 
 /**
+ * Things a Claude Code agent session would otherwise inherit from the owner's
+ * claude.ai account, switched off in the control-plane `--settings` file:
+ * claude.ai connectors (e.g. Claude Docs), skills synced from claude.ai, and
+ * the `claude-code-remote` MCP server. Agents run under the owner's login
+ * (CLAUDE_CONFIG_DIR), so without this every agent loaded the owner's personal
+ * connectors and skills: measured 2026-12-18 on a ce-core session, startup
+ * context 26.8k -> 21.5k tokens with these off (Skills 6.5k -> 2.8k).
+ * Keys per Claude Code's docs (settings reference, MCP, managed MCP).
+ * Set CREWLY_CLAUDE_AI_EXTRAS=on in the backend's environment to keep them.
+ */
+export const CLAUDE_CODE_ACCOUNT_EXTRAS = {
+	SETTINGS: {
+		disableClaudeAiConnectors: true,
+		syncClaudeAiSkills: false,
+		deniedMcpServers: [{ serverName: 'claude-code-remote' }],
+	},
+	ENV_OPT_OUT: 'CREWLY_CLAUDE_AI_EXTRAS',
+	OPT_OUT_VALUE: 'on',
+} as const;
+
+/**
+ * Settings that keep the owner's claude.ai connectors, synced skills and
+ * remote MCP server out of an agent session ({@link CLAUDE_CODE_ACCOUNT_EXTRAS}).
+ *
+ * @param env - Environment (tests)
+ * @returns The settings to merge, or null when CREWLY_CLAUDE_AI_EXTRAS=on keeps them
+ */
+export function claudeAccountExtrasSettings(env: NodeJS.ProcessEnv = process.env): typeof CLAUDE_CODE_ACCOUNT_EXTRAS.SETTINGS | null {
+	const raw = env[CLAUDE_CODE_ACCOUNT_EXTRAS.ENV_OPT_OUT]?.trim().toLowerCase();
+	return raw === CLAUDE_CODE_ACCOUNT_EXTRAS.OPT_OUT_VALUE ? null : CLAUDE_CODE_ACCOUNT_EXTRAS.SETTINGS;
+}
+
+/**
  * The auto-compact window Crewly sets for Claude Code sessions.
  *
  * @param env - Environment (tests)

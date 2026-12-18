@@ -12,7 +12,7 @@ import {
 	applyControlPlaneSettingsFlag,
 	ControlPlaneSettings,
 } from './control-plane-guard.service.js';
-import { CONTROL_PLANE_GUARD_CONSTANTS, AGENT_STATUS_HOOK_CONSTANTS, SUBAGENT_GUARD_CONSTANTS, claudeAutoCompactWindow } from '../../constants.js';
+import { CONTROL_PLANE_GUARD_CONSTANTS, AGENT_STATUS_HOOK_CONSTANTS, SUBAGENT_GUARD_CONSTANTS, claudeAutoCompactWindow, claudeAccountExtrasSettings } from '../../constants.js';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
@@ -150,6 +150,12 @@ describe('control-plane-guard.service', () => {
 
 		it('sets the Claude Code auto-compact window (owner 2026-10-10: ~350k)', () => {
 			expect(settings.autoCompactWindow).toBe(claudeAutoCompactWindow());
+		});
+
+		it("keeps the owner's claude.ai connectors, synced skills and remote MCP server out (2026-12-18)", () => {
+			expect(settings.disableClaudeAiConnectors).toBe(true);
+			expect(settings.syncClaudeAiSkills).toBe(false);
+			expect(settings.deniedMcpServers).toEqual([{ serverName: 'claude-code-remote' }]);
 		});
 
 		it('attaches the hook to PreToolUse for Bash', () => {
@@ -442,6 +448,21 @@ describe('control-plane-guard.service', () => {
 				'claude --dangerously-skip-permissions --settings "/h/(x)y.json"',
 			);
 		});
+	});
+});
+
+describe('claudeAccountExtrasSettings', () => {
+	it("turns the owner's claude.ai extras off by default", () => {
+		expect(claudeAccountExtrasSettings({})).toEqual({
+			disableClaudeAiConnectors: true,
+			syncClaudeAiSkills: false,
+			deniedMcpServers: [{ serverName: 'claude-code-remote' }],
+		});
+		expect(claudeAccountExtrasSettings({ CREWLY_CLAUDE_AI_EXTRAS: 'off' })).not.toBeNull();
+	});
+	it('keeps them with CREWLY_CLAUDE_AI_EXTRAS=on', () => {
+		expect(claudeAccountExtrasSettings({ CREWLY_CLAUDE_AI_EXTRAS: 'on' })).toBeNull();
+		expect(claudeAccountExtrasSettings({ CREWLY_CLAUDE_AI_EXTRAS: ' ON ' })).toBeNull();
 	});
 });
 

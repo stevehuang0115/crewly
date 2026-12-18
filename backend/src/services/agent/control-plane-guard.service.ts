@@ -3,7 +3,7 @@ import { toShellPath } from '../../utils/shell-path.utils.js';
 import * as path from 'path';
 import { prepareLiveCheckoutGuard, type LiveCheckoutGuard } from './live-checkout-guard.service.js';
 import { prepareDestructiveGitGuard, type DestructiveGitGuard } from './destructive-git-guard.service.js';
-import { CONTROL_PLANE_GUARD_CONSTANTS, AGENT_STATUS_HOOK_CONSTANTS, SUBAGENT_GUARD_CONSTANTS, RUNTIME_INPUT_SAFETY, claudeAutoCompactWindow, AUTORUN_CONSTANTS } from '../../constants.js';
+import { CONTROL_PLANE_GUARD_CONSTANTS, AGENT_STATUS_HOOK_CONSTANTS, SUBAGENT_GUARD_CONSTANTS, RUNTIME_INPUT_SAFETY, claudeAutoCompactWindow, claudeAccountExtrasSettings, AUTORUN_CONSTANTS } from '../../constants.js';
 
 /**
  * List the team directories that exist under `<crewlyHome>/teams` right now.
@@ -83,6 +83,12 @@ export interface ControlPlaneSettings {
 	promptSuggestionEnabled: false;
 	/** Tokens at which Claude Code auto-compacts (absent: Claude Code's default). */
 	autoCompactWindow?: number;
+	/** The owner's claude.ai connectors stay out of agent sessions (absent when kept). */
+	disableClaudeAiConnectors?: true;
+	/** Skills synced from the owner's claude.ai account stay out (absent when kept). */
+	syncClaudeAiSkills?: false;
+	/** MCP servers blocked by name: `claude-code-remote` (absent when kept). */
+	deniedMcpServers?: ReadonlyArray<{ readonly serverName: string }>;
 	hooks: {
 		/** The control-plane guard's Bash hook first; the agent-status hook (all tools) after it, when given. */
 		PreToolUse: Array<HookGroup & { matcher: string }>;
@@ -232,10 +238,12 @@ export function buildControlPlaneSettings(
 	}
 
 	const autoCompactWindow = claudeAutoCompactWindow();
+	const accountExtras = claudeAccountExtrasSettings();
 	const settings: ControlPlaneSettings = {
 		permissions: { deny },
 		promptSuggestionEnabled: RUNTIME_INPUT_SAFETY.CLAUDE_CODE_SETTINGS.promptSuggestionEnabled,
 		...(autoCompactWindow !== null ? { autoCompactWindow } : {}),
+		...(accountExtras ?? {}),
 		hooks: {
 			PreToolUse: [
 				{
