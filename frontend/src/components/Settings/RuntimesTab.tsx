@@ -40,6 +40,7 @@ import { RuntimeTermsPanel } from './RuntimeTermsPanel';
 import {
   AntigravityApiKeySection,
   ClaudeAccountsSection,
+  RuntimeAccountsSection,
   FallbackOrderSection,
   FallbackSaveBar,
   OrcFollowsToggle,
@@ -448,6 +449,7 @@ export const RuntimesTab: React.FC<RuntimesTabProps> = ({ smokePollMs }) => {
           {fb.state && fb.draft && (
             <>
               <ClaudeAccountsSection fb={fb} />
+              <RuntimeAccountsSection fb={fb} />
               <AntigravityApiKeySection fb={fb} />
               <PerAgentOrderSection fb={fb} />
               <OrcFollowsToggle fb={fb} />

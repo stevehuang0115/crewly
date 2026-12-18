@@ -45,6 +45,11 @@
  * expires the agent moves on along its chain, and the account comes back
  * once the owner signs it in again ({@link RuntimeFallbackService.onAccountLogin}).
  *
+ * Antigravity CLI and Codex CLI accounts (`antigravity-cli@b`, `codex-cli@b`)
+ * and Crewly Agent profiles (`crewly-agent@b`) work the same way
+ * (services/harness/runtime-accounts.ts); their sessions learn their account
+ * from {@link RuntimeFallbackService.runtimeAccountFor}.
+ *
  * Nothing here throws into its callers: delivery and launch fall back to the
  * configured runtime on any error.
  *
@@ -56,6 +61,7 @@ import { detectUsageLimit, type UsageLimitMatch } from './usage-limit-rules.js';
 import { clearUsageLimit } from './usage-limit-state.js';
 import { traceRuntimeBlocked } from '../trace/trace-recorder.js';
 import { accountOf, baseRuntimeOf, parseRuntimeTarget, runtimeTarget } from '../harness/claude-accounts.js';
+import { isRuntimeAccountTarget } from '../harness/runtime-accounts.js';
 import type { LaunchRuntimeDecision, LaunchRuntimeInput, RuntimeFallbackHooks, RuntimeOutputSource } from './effective-runtime.js';
 import type { RuntimeFallbackStore } from './runtime-fallback.store.js';
 import {
@@ -129,6 +135,8 @@ export interface RuntimeFallbackDeps {
 	store: RuntimeFallbackStore;
 	/** Configured agent behind a session (null when unknown) */
 	getAgent: (sessionName: string) => Promise<FallbackAgentInfo | null>;
+	/** provider/model of a Crewly Agent profile (`crewly-agent@<name>`), or null */
+	crewlyAgentProfileModel?: (name: string) => string | null;
 	/** Session names of every configured agent (orc included); used to re-evaluate agents on an exhausted runtime */
 	listSessions?: () => Promise<string[]>;
 	/** Number of agents configured on a runtime (orc included), for the notice */
@@ -305,6 +313,31 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
+	 * The full runtime target a session runs on instead of its configured
+	 * runtime (`codex-cli@work`), or null.
+	 *
+	 * @param sessionName - Session
+	 * @returns Target, or null
+	 */
+	targetFor(sessionName: string): string | null {
+		return this.state.overrides[sessionName]?.runtime ?? null;
+	}
+
+	/**
+	 * The owner's other Antigravity / Codex account, or Crewly Agent profile,
+	 * a session runs on.
+	 *
+	 * @param sessionName - Session
+	 * @returns `{ runtime, account }`, or null (the runtime's default login, or a Claude Code account)
+	 */
+	runtimeAccountFor(sessionName: string): { runtime: string; account: string } | null {
+		const target = this.state.overrides[sessionName]?.runtime;
+		if (!target || !isRuntimeAccountTarget(target)) return null;
+		const { runtime, account } = parseRuntimeTarget(target);
+		return account ? { runtime, account } : null;
+	}
+
+	/**
 	 * Whether a session runs Antigravity CLI on the fallback Gemini API key.
 	 *
 	 * @param sessionName - Session
@@ -326,7 +359,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	reportLoginExpiry(sessionName: string): boolean {
 		if (!this.state.settings.enabled || this.isExempt(sessionName)) return false;
 		const target = this.state.overrides[sessionName]?.runtime;
-		if (!target || !accountOf(target) || baseRuntimeOf(target) !== RUNTIME_TYPES.CLAUDE_CODE) return false;
+		if (!target || !accountOf(target)) return false;
+		// The fallback Gemini API key and Crewly Agent profiles have no login to expire.
+		if (baseRuntimeOf(target) !== RUNTIME_TYPES.CLAUDE_CODE && !(isRuntimeAccountTarget(target) && baseRuntimeOf(target) !== RUNTIME_TYPES.CREWLY_AGENT)) return false;
 		void this.onAccountSignedOut(sessionName, target).catch((err) =>
 			this.logger.warn('Runtime fallback failed after an account sign-out', { sessionName, error: err instanceof Error ? err.message : String(err) }),
 		);
@@ -340,16 +375,16 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * @param account - Account name
 	 * @returns Resolves when done; never rejects
 	 */
-	async onAccountLogin(account: string): Promise<void> {
+	async onAccountLogin(account: string, runtime: string = RUNTIME_TYPES.CLAUDE_CODE): Promise<void> {
 		this.availability = null;
-		const target = runtimeTarget(RUNTIME_TYPES.CLAUDE_CODE, account);
+		const target = runtimeTarget(runtime, account);
 		try {
 			await this.recheckAfterLogin(target);
 		} finally {
 			// The owner is away: a freshly signed-in account must be usable at once,
 			// without a trip to Settings, and agents stuck on an exhausted runtime
 			// move to it now rather than on their next message.
-			if (this.addToChains(target)) this.logger.info('Added the signed-in Claude Code account to the fallback order', { runtime: target });
+			if (this.addToChains(target)) this.logger.info('Added the signed-in account to the fallback order', { runtime: target });
 			this.availability = null;
 			void this.reevaluateExhausted().catch((err) =>
 				this.logger.warn('Re-evaluating agents after an account sign-in failed', { runtime: target, error: err instanceof Error ? err.message : String(err) }),
@@ -358,19 +393,22 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
-	 * Insert a target right after the last `claude-code` / `claude-code@*`
-	 * entry of the global chain (first when there is none), and of every
-	 * member chain that already holds a Claude Code entry. Saves when changed.
+	 * Insert a target right after the last entry of its runtime
+	 * (`claude-code` / `claude-code@*` for a Claude Code account) of the global
+	 * chain (first when there is none for Claude Code, last for any other
+	 * runtime), and of every member chain that already holds an entry of
+	 * that runtime. Saves when changed.
 	 *
-	 * @param target - `claude-code@<account>`
+	 * @param target - `<runtime>@<account>`
 	 * @returns True when a chain changed
 	 */
-	private addToChains(target: string): boolean {
+	addToChains(target: string): boolean {
+		const base = baseRuntimeOf(target);
 		const insert = (chain: string[]): string[] => {
 			if (chain.includes(target)) return chain;
-			let at = -1;
+			let at = base === RUNTIME_TYPES.CLAUDE_CODE ? -1 : chain.length - 1;
 			chain.forEach((r, i) => {
-				if (baseRuntimeOf(r) === RUNTIME_TYPES.CLAUDE_CODE) at = i;
+				if (baseRuntimeOf(r) === base) at = i;
 			});
 			const next = [...chain];
 			next.splice(at + 1, 0, target);
@@ -384,7 +422,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			changed = true;
 		}
 		for (const [memberId, own] of Object.entries(settings.memberChains)) {
-			if (!own.some((r) => baseRuntimeOf(r) === RUNTIME_TYPES.CLAUDE_CODE)) continue;
+			if (!own.some((r) => baseRuntimeOf(r) === base)) continue;
 			const next = insert(own);
 			if (next !== own) {
 				settings.memberChains[memberId] = next;
@@ -449,6 +487,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		entry.lastProbeAt = new Date(this.now()).toISOString();
 		if (result === 'available') {
 			this.logger.info('Signed in again and the probe answers — clearing the out-of-usage mark', { runtime: target, kind: entry.kind ?? 'usage_limit' });
+			await this.recover(target);
+			return;
+		}
+		if (result === 'unsupported' && entry.kind === 'login') {
+			// No usage probe for this runtime (Antigravity, Codex): the sign-in itself ends a sign-out mark.
+			this.logger.info('Signed in again — clearing the signed-out mark', { runtime: target });
 			await this.recover(target);
 			return;
 		}
@@ -703,7 +747,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			};
 			this.availability = null;
 			this.save();
-			this.logger.info('Claude Code account is signed out — its agents move on along their chain', { runtime: target });
+			this.logger.info('Account is signed out — its agents move on along their chain', { runtime: target });
 		} else if (known.kind !== 'login') {
 			known.kind = 'login';
 			known.ruleId = 'login_expired';
@@ -1411,7 +1455,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			const targets = entry.switchedTo.map((r) => this.label(r)).join(' / ');
 			return n === 0 ? `${base} No other runtime is available: they wait.` : `${base} ${agents(n)} switched to ${targets}; they switch back by themselves.`;
 		}
-		const head = `${this.label(entry.runtime)} is signed out on ${this.deps.machineName()}. Reply \`login claude ${account}\` to sign it in again.`;
+		const how =
+			baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.CLAUDE_CODE
+				? `Reply \`login claude ${account}\` to sign it in again.`
+				: 'Sign it in again in Settings → Runtimes → More accounts.';
+		const head = `${this.label(entry.runtime)} is signed out on ${this.deps.machineName()}. ${how}`;
 		const n = entry.switched.length;
 		if (n === 0) return `${head} No other runtime is available meanwhile.`;
 		const targets = entry.switchedTo.map((r) => this.label(r)).join(' / ');
@@ -1453,9 +1501,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private topUpUrl(entry: ExhaustedRuntime): string | null {
 		let provider: string | null = null;
 		if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.CLAUDE_CODE) provider = 'anthropic';
-		else if (entry.runtime === RUNTIME_TYPES.CODEX_CLI) provider = 'openai';
+		else if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.CODEX_CLI) provider = 'openai';
 		else if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.ANTIGRAVITY_CLI) provider = 'google';
-		else if (entry.runtime === RUNTIME_TYPES.CREWLY_AGENT) {
+		else if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.CREWLY_AGENT && accountOf(entry.runtime)) {
+			provider = this.deps.crewlyAgentProfileModel?.(accountOf(entry.runtime) as string)?.split('/')[0] ?? null;
+		} else if (entry.runtime === RUNTIME_TYPES.CREWLY_AGENT) {
 			// "Insufficient Balance" is DeepSeek's wording.
 			if (entry.ruleId.endsWith('insufficient_balance')) provider = 'deepseek';
 			else provider = this.state.settings.crewlyAgentModel.split('/')[0] ?? null;
@@ -1579,12 +1629,16 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private decision(target: string): LaunchRuntimeDecision {
 		const { runtime, account } = parseRuntimeTarget(target);
 		const agyApi = isAntigravityApiTarget(target);
+		const claudeAccount = runtime === RUNTIME_TYPES.CLAUDE_CODE ? account : undefined;
+		const runtimeAccount = account && !agyApi && runtime !== RUNTIME_TYPES.CLAUDE_CODE ? account : undefined;
+		const profileModel = runtime === RUNTIME_TYPES.CREWLY_AGENT && runtimeAccount ? (this.deps.crewlyAgentProfileModel?.(runtimeAccount) ?? null) : null;
 		return {
 			runtime,
 			overridden: true,
-			...(account && !agyApi ? { claudeAccount: account } : {}),
+			...(claudeAccount ? { claudeAccount } : {}),
+			...(runtimeAccount ? { runtimeAccount } : {}),
 			...(agyApi ? { antigravityApiKey: true } : {}),
-			...(runtime === RUNTIME_TYPES.CREWLY_AGENT ? { crewlyAgentModel: this.state.settings.crewlyAgentModel } : {}),
+			...(runtime === RUNTIME_TYPES.CREWLY_AGENT ? { crewlyAgentModel: profileModel ?? this.state.settings.crewlyAgentModel } : {}),
 		};
 	}
 

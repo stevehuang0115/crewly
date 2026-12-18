@@ -14,6 +14,7 @@ import {
   FallbackOrderSection,
   OrcFollowsToggle,
   PerAgentOrderSection,
+  RuntimeAccountsSection,
   RuntimeSmokeTest,
   formatResetTime,
   testableRuntimes,
@@ -35,6 +36,9 @@ vi.mock('../../services/runtime-fallback.service', async (importOriginal) => ({
     removeClaudeAccount: vi.fn(),
     setAntigravityApiKey: vi.fn(),
     removeAntigravityApiKey: vi.fn(),
+    addRuntimeAccount: vi.fn(),
+    signInRuntimeAccount: vi.fn(),
+    removeRuntimeAccount: vi.fn(),
   },
 }));
 
@@ -79,6 +83,7 @@ const RuntimeFallbackPanel: React.FC<{ smokePollMs?: number }> = ({ smokePollMs 
       <PerAgentOrderSection fb={fb} />
       <OrcFollowsToggle fb={fb} />
       <ClaudeAccountsSection fb={fb} />
+      <RuntimeAccountsSection fb={fb} />
       <AntigravityApiKeySection fb={fb} />
       <RuntimeSmokeTest fb={fb} />
     </>
@@ -337,3 +342,60 @@ describe('AntigravityApiKeySection', () => {
   });
 });
 
+describe('RuntimeAccountsSection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.getTeams.mockResolvedValue([] as never);
+  });
+
+  const AGY_B = { runtime: 'antigravity-cli', name: 'b', target: 'antigravity-cli@b', signedIn: false, kind: 'subscription' as const };
+  const DS2 = { runtime: 'crewly-agent', name: 'ds2', target: 'crewly-agent@ds2', signedIn: true, kind: 'api_key' as const, model: 'deepseek/deepseek-chat' };
+
+  it('adds an Antigravity account and shows where its sign-in link went', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.addRuntimeAccount.mockResolvedValue({
+      ...makeState({ runtimeAccounts: [AGY_B] }),
+      login: { account: 'b', target: 'antigravity-cli@b', status: 'started', dmAvailable: true, next: 'The sign-in link is in your Slack DM.' },
+    });
+    render(<RuntimeFallbackPanel />);
+    fireEvent.change(await screen.findByTestId('runtime-account-name'), { target: { value: 'B' } });
+    fireEvent.click(screen.getByTestId('runtime-account-add'));
+    await waitFor(() => expect(svc.addRuntimeAccount).toHaveBeenCalledWith({ runtime: 'antigravity-cli', name: 'b' }));
+    expect(await screen.findByTestId('runtime-account-antigravity-cli-b')).toHaveTextContent('Not signed in');
+    expect(screen.getByTestId('runtime-account-notice')).toHaveTextContent('Slack DM');
+  });
+
+  it('adds a Crewly Agent profile only with a model and a key, and never shows the key back', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.addRuntimeAccount.mockResolvedValue(makeState({ runtimeAccounts: [DS2] }));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.change(await screen.findByTestId('runtime-account-runtime'), { target: { value: 'crewly-agent' } });
+    fireEvent.change(screen.getByTestId('runtime-account-name'), { target: { value: 'ds2' } });
+    expect(screen.getByTestId('runtime-account-add')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('runtime-account-model'), { target: { value: 'deepseek/deepseek-chat' } });
+    fireEvent.change(screen.getByTestId('runtime-account-api-key'), { target: { value: 'sk-secret' } });
+    fireEvent.click(screen.getByTestId('runtime-account-add'));
+    await waitFor(() =>
+      expect(svc.addRuntimeAccount).toHaveBeenCalledWith({ runtime: 'crewly-agent', name: 'ds2', apiKey: 'sk-secret', model: 'deepseek/deepseek-chat' }),
+    );
+    const row = await screen.findByTestId('runtime-account-crewly-agent-ds2');
+    expect(row).toHaveTextContent('deepseek/deepseek-chat');
+    expect(row).toHaveTextContent('API key (billed per use)');
+    expect(screen.getByTestId('runtime-account-api-key')).toHaveValue('');
+  });
+
+  it('signs an account in again and removes one', async () => {
+    svc.getState.mockResolvedValue(makeState({ runtimeAccounts: [AGY_B] }));
+    svc.signInRuntimeAccount.mockResolvedValue({
+      ...makeState({ runtimeAccounts: [AGY_B] }),
+      login: { account: 'b', target: 'antigravity-cli@b', status: 'started', dmAvailable: true, next: 'Link sent.' },
+    });
+    svc.removeRuntimeAccount.mockResolvedValue(makeState({ runtimeAccounts: [] }));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in b (Antigravity CLI) again' }));
+    await waitFor(() => expect(svc.signInRuntimeAccount).toHaveBeenCalledWith('antigravity-cli', 'b'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove b (Antigravity CLI)' }));
+    await waitFor(() => expect(screen.queryByTestId('runtime-account-antigravity-cli-b')).not.toBeInTheDocument());
+    expect(svc.removeRuntimeAccount).toHaveBeenCalledWith('antigravity-cli', 'b');
+  });
+});

@@ -267,6 +267,87 @@ agents move to a Gemini API key (billed per use) until the quota resets.
   (`18h18m5s`) are parsed for the reset time, which is what brings the agents
   back (Antigravity has no probe).
 
+## More accounts: Antigravity CLI, Codex CLI, Crewly Agent profiles
+
+Settings → Runtimes → Advanced → **More accounts** adds, like Claude Code's
+accounts, the owner's other accounts of other runtimes as fallback targets
+`<runtime>@<name>` (services/harness/runtime-accounts.ts). Names follow the
+Claude account rules; `api` is reserved (`antigravity-cli@api` is the
+fallback Gemini key). Add only accounts that the owner owns.
+
+| Target | What it is | Sign-in | Selected by |
+|---|---|---|---|
+| `antigravity-cli@<name>` | another Google login of agy | `agy login --no-browser` relayed to the owner's Slack DM | its own HOME |
+| `codex-cli@<name>` | another ChatGPT login, or an OpenAI API key | `codex login --device-auth` relayed to Slack, or `codex login --with-api-key` (key on stdin) | its own `CODEX_HOME` |
+| `crewly-agent@<name>` | a profile: provider/model + its own API key | none (key checked with the provider when saved) | its key in the child env, its model at launch |
+
+### Antigravity: an account is a HOME
+
+agy has no flag or variable that moves its login: only HOME does (checked
+2026-12-17 with agy 1.6.0: `ANTIGRAVITY_*_DIR`, `XDG_*` change nothing). An
+account runs with `<CREWLY_HOME>/antigravity-accounts/<name>/home`:
+
+- every entry of the owner's home is a link (git, ssh, `.crewly`, projects
+  keep working in the agent's shells); entries the owner creates later are
+  linked at the next launch;
+- `.gemini` is a real folder linking the owner's entries but
+  `antigravity-cli`, which links the owner's settings, conversations, brain
+  and skills but keeps to itself the login file
+  (`antigravity-oauth-token`) and the server/session state (`daemon`,
+  `presence`, logs, `jetski_state.pbtxt`, `installation_id`, …);
+- macOS: agy also reads its login from the login keychain (service
+  `gemini`), and a keychain login wins over the account's own file (checked:
+  with the keychain in sight a bogus account file still reports the owner's
+  login). So `Library` is a real folder linking everything but `Keychains`.
+  **Caveat:** every keychain login is out of sight in that HOME, e.g. `gh`
+  (stored in the keyring) reports its token invalid. An agy-account agent
+  cannot use `gh` / git's osxkeychain helper unless a token reaches it
+  another way.
+- account sessions run agy with `--no-server` (its embedded server), so a
+  shared `agy server` of another login never serves them; the account's own
+  `daemon` folder keeps its servers apart anyway.
+
+Signed in = the account's login file exists, or `agy login --status` with
+that HOME said so (re-checked at most every 5 minutes at availability time,
+and forgotten after a sign-in). Crewly never reads the file. The default
+login's settings and stored key are left alone by an account sign-in.
+
+### Codex: an account is a CODEX_HOME
+
+`<CREWLY_HOME>/codex-accounts/<name>` links the owner's `~/.codex` entries
+but `auth.json`, the locks, the app-server daemon state, logs and `tmp`;
+`sessions` / `archived_sessions` are linked (created in `~/.codex` when
+missing) so every account resumes the same conversations; `config.toml` is
+copied once. An API-key account is `codex login --with-api-key` on that
+folder: Codex keeps the key there, Crewly stores only a marker
+(`codexApiKeyAccounts`) to show "API key (billed per use)". A session on an
+account gets `CODEX_HOME` and a blank `OPENAI_API_KEY`, so a Settings key
+cannot win over the account's login.
+
+### Crewly Agent profiles
+
+`crewlyAgentProfiles.<name> = { model, apiKey }` in harness-credentials.json
+(0600). A session moved to `crewly-agent@<name>` launches with the profile's
+model (also when the member's own runtime is the Crewly Agent) and its
+child env carries the key under every env name of the provider; other
+sessions keep the Settings keys. The switch-back probe sends one tiny
+request with the profile's own key. Billing top-up links follow the
+profile's provider.
+
+### Everything else is shared with Claude accounts
+
+Availability (installed + signed in + Terms of the runtime), out-of-usage
+marks per target, the chain walk, login expiry of an account session (the
+account is marked signed out and the agent moves on; the notice says to sign
+it in again in Settings), and "a signed-in account joins the order right
+after its runtime's last entry" (last when the runtime is not in the order).
+A Codex API-key account and a profile join the order when saved.
+
+API: `POST /api/system/runtime-fallback/runtime-accounts { runtime, name,
+apiKey?, model? }`, `POST …/runtime-accounts/:runtime/:name/login`,
+`DELETE …/runtime-accounts/:runtime/:name` (409 while an agent runs on it).
+The snapshot lists them as `runtimeAccounts` (never a key).
+
 ## Runtime smoke test
 
 For one runtime, through the backend's own REST API (the same calls the

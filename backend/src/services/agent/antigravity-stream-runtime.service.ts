@@ -26,6 +26,7 @@ import {
   ANTIGRAVITY_CONSTANTS,
   API_SECURITY_CONSTANTS,
   CREWLY_CONSTANTS,
+  RUNTIME_ACCOUNTS_CONSTANTS,
   RUNTIME_TYPES,
   type RuntimeType,
 } from '../../constants.js';
@@ -290,6 +291,12 @@ export interface AntigravityStreamLaunchConfig {
    * and agy's own settings keep their auth mode. `env` must carry the key.
    */
   geminiApiKeyMode?: boolean;
+  /**
+   * Run agy's embedded server (`--no-server`): set for a session on another
+   * of the owner's Antigravity accounts (its own HOME, in `env`), so a shared
+   * `agy server` of another login never serves it.
+   */
+  noServer?: boolean;
   /** Invoked as soon as `agy` reports its `conversation_id` */
   onConversationId?: (conversationId: string) => void;
   /** Invoked after a crashed/wedged `agy` subprocess finishes recycling and is ready again */
@@ -333,6 +340,8 @@ export function buildAntigravityStreamArgs(options: {
   extraFlags?: readonly string[];
   /** Session-only Gemini API key provider (`--settings`), see {@link AntigravityStreamLaunchConfig.geminiApiKeyMode} */
   geminiApiKeyMode?: boolean;
+  /** Embedded server (`--no-server`), see {@link AntigravityStreamLaunchConfig.noServer} */
+  noServer?: boolean;
 }): string[] {
   const args: string[] = [
     '--input-format',
@@ -355,6 +364,9 @@ export function buildAntigravityStreamArgs(options: {
   }
   if (options.geminiApiKeyMode) {
     args.push(ANTIGRAVITY_CONSTANTS.SESSION_SETTINGS_FLAG, ANTIGRAVITY_CONSTANTS.GEMINI_PROVIDER_SESSION_SETTINGS);
+  }
+  if (options.noServer) {
+    args.push(RUNTIME_ACCOUNTS_CONSTANTS.ANTIGRAVITY.NO_SERVER_FLAG);
   }
 
   const seenDirs = new Set<string>();
@@ -870,6 +882,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       resumeSessionId: config.resumeSessionId,
       extraFlags: config.extraFlags,
       geminiApiKeyMode: config.geminiApiKeyMode,
+      noServer: config.noServer,
     });
     const env = this.buildChildEnv(config);
 

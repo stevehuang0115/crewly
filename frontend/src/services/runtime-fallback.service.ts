@@ -24,6 +24,11 @@ export const RUNTIME_FALLBACK_API = {
   claudeAccountApiKey: (name: string) => `/api/system/runtime-fallback/claude-accounts/${encodeURIComponent(name)}/api-key`,
   claudeAccountLogin: (name: string) => `/api/system/runtime-fallback/claude-accounts/${encodeURIComponent(name)}/login`,
   ANTIGRAVITY_API_KEY: '/api/system/runtime-fallback/antigravity-api-key',
+  RUNTIME_ACCOUNTS: '/api/system/runtime-fallback/runtime-accounts',
+  runtimeAccount: (runtime: string, name: string) =>
+    `/api/system/runtime-fallback/runtime-accounts/${encodeURIComponent(runtime)}/${encodeURIComponent(name)}`,
+  runtimeAccountLogin: (runtime: string, name: string) =>
+    `/api/system/runtime-fallback/runtime-accounts/${encodeURIComponent(runtime)}/${encodeURIComponent(name)}/login`,
   TERMS: '/api/system/runtime-terms',
   termsRequest: (runtime: string) => `/api/system/runtime-terms/${encodeURIComponent(runtime)}/request`,
   termsProbe: (runtime: string) => `/api/system/runtime-terms/${encodeURIComponent(runtime)}/probe`,
@@ -115,6 +120,30 @@ export interface ClaudeAccount {
   kind?: 'subscription' | 'api_key';
 }
 
+/** One of the owner's other Antigravity / Codex accounts, or a Crewly Agent profile. */
+export interface RuntimeAccount {
+  /** `antigravity-cli`, `codex-cli` or `crewly-agent` */
+  runtime: string;
+  name: string;
+  /** Fallback order entry (`<runtime>@<name>`) */
+  target: string;
+  signedIn: boolean;
+  /** `api_key`: billed per use */
+  kind: 'subscription' | 'api_key';
+  /** provider/model of a Crewly Agent profile */
+  model?: string;
+}
+
+/** What adding a runtime account sends (keys are sent once and never returned). */
+export interface AddRuntimeAccountInput {
+  runtime: string;
+  name: string;
+  /** A Codex account's OpenAI key (instead of a ChatGPT sign-in), or a profile's key */
+  apiKey?: string;
+  /** A Crewly Agent profile's provider/model */
+  model?: string;
+}
+
 /** `GET /api/system/runtime-fallback`. */
 export interface RuntimeFallbackState {
   settings: RuntimeFallbackSettings;
@@ -125,6 +154,8 @@ export interface RuntimeFallbackState {
   claudeAccounts?: ClaudeAccount[];
   /** Whether the Gemini API key Antigravity CLI falls back to is saved (absent on an older backend) */
   antigravityApiKey?: boolean;
+  /** Antigravity / Codex accounts and Crewly Agent profiles (absent on an older backend) */
+  runtimeAccounts?: RuntimeAccount[];
 }
 
 /** An account sign-in that was started. */
@@ -276,6 +307,43 @@ export const runtimeFallbackService = {
    */
   removeAntigravityApiKey(): Promise<RuntimeFallbackState> {
     return call(() => axios.delete<ApiResponse<RuntimeFallbackState>>(RUNTIME_FALLBACK_API.ANTIGRAVITY_API_KEY), 'Failed to remove the API key');
+  },
+
+  /**
+   * Add an Antigravity / Codex account or a Crewly Agent profile. Without a
+   * key an account's sign-in link goes to the owner's Slack DM (`login` is
+   * then set); with one (Codex, a profile) it is usable at once.
+   *
+   * @param input - Runtime, name, and the key / model when there is one
+   * @returns The new state (with `login` when a sign-in started)
+   */
+  addRuntimeAccount(input: AddRuntimeAccountInput): Promise<RuntimeFallbackState & { login?: ClaudeAccountLogin }> {
+    return call(
+      () => axios.post<ApiResponse<RuntimeFallbackState & { login?: ClaudeAccountLogin }>>(RUNTIME_FALLBACK_API.RUNTIME_ACCOUNTS, input),
+      'Failed to add the account',
+    );
+  },
+
+  /**
+   * Send a fresh sign-in link for an Antigravity / Codex account.
+   *
+   * @param runtime - Runtime id
+   * @param name - Account name
+   * @returns The new state and the sign-in
+   */
+  signInRuntimeAccount(runtime: string, name: string): Promise<RuntimeFallbackStateWithLogin> {
+    return call(() => axios.post<ApiResponse<RuntimeFallbackStateWithLogin>>(RUNTIME_FALLBACK_API.runtimeAccountLogin(runtime, name), {}), 'Failed to start the sign-in');
+  },
+
+  /**
+   * Remove an Antigravity / Codex account or a Crewly Agent profile (and its place in every order).
+   *
+   * @param runtime - Runtime id
+   * @param name - Account name
+   * @returns The new state
+   */
+  removeRuntimeAccount(runtime: string, name: string): Promise<RuntimeFallbackState> {
+    return call(() => axios.delete<ApiResponse<RuntimeFallbackState>>(RUNTIME_FALLBACK_API.runtimeAccount(runtime, name)), 'Failed to remove the account');
   },
 
   /**

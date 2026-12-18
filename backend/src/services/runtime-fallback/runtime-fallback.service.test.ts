@@ -696,6 +696,92 @@ describe('RuntimeFallbackService — Antigravity CLI on the fallback Gemini API 
 	});
 });
 
+describe('RuntimeFallbackService — Antigravity / Codex accounts and Crewly Agent profiles', () => {
+	const AGY_QUOTA = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h18m5s.';
+	const CODEX_LIMIT = "You've hit your usage limit. Try again at 4:05 PM.";
+	const AVAILABLE: RuntimeAvailability[] = [
+		{ runtime: 'antigravity-cli', label: 'Antigravity', selectable: true },
+		{ runtime: 'codex-cli', label: 'Codex', selectable: true },
+		{ runtime: 'crewly-agent', label: 'DeepSeek', selectable: true },
+		{ runtime: 'antigravity-cli@b', label: 'Antigravity (b)', selectable: true },
+		{ runtime: 'codex-cli@b', label: 'Codex (b)', selectable: true },
+		{ runtime: 'crewly-agent@ds2', label: 'Crewly Agent (ds2)', selectable: true },
+	];
+
+	it('moves an agy agent to its other Google account: same runtime, the account for its launch, no Claude account', async () => {
+		const h = make({ availability: AVAILABLE, initial: { settings: { chain: ['antigravity-cli', 'antigravity-cli@b', 'crewly-agent'] } } });
+		expect(h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error')).toBe(true);
+		await settle();
+		expect(h.store.load().overrides['lyra-1']).toMatchObject({ runtime: 'antigravity-cli@b', primary: 'antigravity-cli' });
+		expect(h.service.overrideFor('lyra-1')).toBe('antigravity-cli');
+		expect(h.service.runtimeAccountFor('lyra-1')).toEqual({ runtime: 'antigravity-cli', account: 'b' });
+		expect(h.service.accountFor('lyra-1')).toBeNull();
+		expect(h.service.antigravityApiKeyFor('lyra-1')).toBe(false);
+		await expect(h.service.resolveLaunch({ sessionName: 'lyra-1', configured: 'antigravity-cli', isOrchestrator: false })).resolves.toEqual({
+			runtime: 'antigravity-cli',
+			overridden: true,
+			runtimeAccount: 'b',
+		});
+	});
+
+	it('a limit on the other account marks that account, not the default login', async () => {
+		const h = make({ availability: AVAILABLE, initial: { settings: { chain: ['codex-cli', 'codex-cli@b', 'crewly-agent'] } } });
+		h.service.reportOutput('nova-1', 'codex-cli', CODEX_LIMIT, 'output');
+		await settle();
+		expect(h.store.load().overrides['nova-1']).toMatchObject({ runtime: 'codex-cli@b' });
+		h.service.reportOutput('nova-1', 'codex-cli', CODEX_LIMIT, 'output');
+		await settle();
+		const state = h.store.load();
+		expect(Object.keys(state.exhausted).sort()).toEqual(['codex-cli', 'codex-cli@b']);
+		expect(state.overrides['nova-1']).toMatchObject({ runtime: 'crewly-agent' });
+		expect(h.service.runtimeAccountFor('nova-1')).toBeNull();
+	});
+
+	it("launches a Crewly Agent profile with the profile's model", async () => {
+		const h = make({ availability: AVAILABLE, initial: { settings: { chain: ['claude-code', 'crewly-agent@ds2'] } } });
+		h.deps.crewlyAgentProfileModel = (name) => (name === 'ds2' ? 'deepseek/deepseek-chat' : null);
+		h.service.reportOutput('dev-1', 'claude-code', CLAUDE_LIMIT, 'output');
+		await settle();
+		expect(h.service.overrideFor('dev-1')).toBe('crewly-agent');
+		expect(h.service.runtimeAccountFor('dev-1')).toEqual({ runtime: 'crewly-agent', account: 'ds2' });
+		await expect(h.service.resolveLaunch({ sessionName: 'dev-1', configured: 'claude-code', isOrchestrator: false })).resolves.toEqual({
+			runtime: 'crewly-agent',
+			overridden: true,
+			runtimeAccount: 'ds2',
+			crewlyAgentModel: 'deepseek/deepseek-chat',
+		});
+	});
+
+	it('an expired login on another agy account is the fallback\'s: the account is marked signed out', async () => {
+		const h = make({ availability: AVAILABLE, initial: { settings: { chain: ['antigravity-cli', 'antigravity-cli@b', 'crewly-agent'] } } });
+		h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error');
+		await settle();
+		expect(h.service.reportLoginExpiry('lyra-1')).toBe(true);
+		await settle();
+		expect(h.store.load().exhausted['antigravity-cli@b']).toMatchObject({ kind: 'login' });
+		// Signed in again: no usage probe for agy, so the sign-in clears the mark.
+		h.probe.mockResolvedValue('unsupported');
+		await h.service.onAccountLogin('b', 'antigravity-cli');
+		await settle();
+		expect(h.store.load().exhausted['antigravity-cli@b']).toBeUndefined();
+	});
+
+	it('a signed-in account joins the order after its runtime', async () => {
+		const h = make({
+			availability: AVAILABLE,
+			initial: { settings: { chain: ['claude-code', 'codex-cli', 'crewly-agent'], memberChains: { m4: ['codex-cli', 'crewly-agent'], m1: ['claude-code'] } } },
+		});
+		await h.service.onAccountLogin('b', 'codex-cli');
+		const settings = h.store.load().settings;
+		expect(settings.chain).toEqual(['claude-code', 'codex-cli', 'codex-cli@b', 'crewly-agent']);
+		expect(settings.memberChains).toEqual({ m4: ['codex-cli', 'codex-cli@b', 'crewly-agent'], m1: ['claude-code'] });
+		// A runtime absent from the chain: the account goes last.
+		h.service.addToChains('crewly-agent@ds2');
+		h.service.addToChains('antigravity-cli@b');
+		expect(h.store.load().settings.chain).toEqual(['claude-code', 'codex-cli', 'codex-cli@b', 'crewly-agent', 'crewly-agent@ds2', 'antigravity-cli@b']);
+	});
+});
+
 describe('RuntimeFallbackService — a second Claude Code account (#942)', () => {
 	const CHAIN = ['claude-code', 'claude-code@b', 'crewly-agent'];
 	const WITH_B: RuntimeAvailability[] = [

@@ -70,9 +70,14 @@ describe('labels', () => {
 });
 
 describe('Claude Code accounts in chains (#942)', () => {
-	it('accepts claude-code@<name> entries and refuses other accounts', () => {
+	it('accepts account entries of runtimes that have accounts, and refuses others', () => {
 		expect(isKnownRuntimeTarget('claude-code@work')).toBe(true);
-		expect(isKnownRuntimeTarget('codex-cli@work')).toBe(false);
+		expect(isKnownRuntimeTarget('codex-cli@work')).toBe(true);
+		expect(isKnownRuntimeTarget('antigravity-cli@work')).toBe(true);
+		expect(isKnownRuntimeTarget('crewly-agent@ds2')).toBe(true);
+		expect(isKnownRuntimeTarget('antigravity-cli@api')).toBe(true);
+		expect(isKnownRuntimeTarget('opencode-cli@work')).toBe(false);
+		expect(isKnownRuntimeTarget('codex-cli@api')).toBe(false);
 		expect(isKnownRuntimeTarget('claude-code@../x')).toBe(false);
 		const next = applySettingsPatch(defaultRuntimeFallbackSettings(), { chain: ['claude-code', 'claude-code@work', 'claude-code@work', 'crewly-agent'] });
 		expect(next.chain).toEqual(['claude-code', 'claude-code@work', 'crewly-agent']);
