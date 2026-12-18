@@ -56,6 +56,7 @@ function makeState(overrides: Partial<RuntimeFallbackState> = {}): RuntimeFallba
       chain: ['claude-code', 'crewly-agent', 'antigravity-cli'],
       memberChains: {},
       orcFollows: true,
+      sameRuntimeFirst: true,
       crewlyAgentModel: 'deepseek/deepseek-chat',
       probeIntervalMinutes: 15,
     },
@@ -134,6 +135,18 @@ describe('RuntimeFallbackPanel', () => {
     fireEvent.click(screen.getByLabelText('The orchestrator switches too'));
     fireEvent.click(screen.getByTestId('runtime-fallback-save'));
     await waitFor(() => expect(svc.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ orcFollows: false })));
+  });
+
+  it('turns off trying the agent\'s own runtime first', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.updateSettings.mockImplementation(async (patch) => makeState({ settings: { ...makeState().settings, ...patch } }));
+    render(<RuntimeFallbackPanel />);
+    await screen.findByTestId('runtime-fallback-panel');
+    const toggle = screen.getByLabelText("Try the agent's own runtime's other accounts first");
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByTestId('runtime-fallback-save'));
+    await waitFor(() => expect(svc.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ sameRuntimeFirst: false })));
   });
 
   it('gives an agent its own order', async () => {

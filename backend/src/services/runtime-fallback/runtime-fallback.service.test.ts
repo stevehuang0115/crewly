@@ -5,7 +5,7 @@
  */
 
 import { MemoryRuntimeFallbackStore } from './runtime-fallback.store.js';
-import { RuntimeFallbackService, type FallbackAgentInfo, type ProbeResult, type RuntimeFallbackDeps } from './runtime-fallback.service.js';
+import { RuntimeFallbackService, sameRuntimeFirstOrder, type FallbackAgentInfo, type ProbeResult, type RuntimeFallbackDeps } from './runtime-fallback.service.js';
 import type { RuntimeAvailability } from './runtime-fallback.types.js';
 import { computeRuntimeAvailability } from './runtime-availability.js';
 
@@ -1239,5 +1239,68 @@ describe('RuntimeFallbackService — two Claude accounts: prefer the better targ
 		await h.service.onAccountLogin('steve');
 		await settle();
 		expect(h.store.load().exhausted[STEVE]).toBeUndefined();
+	});
+});
+
+describe('RuntimeFallbackService — the agent\'s own runtime first', () => {
+	const AGY_QUOTA = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h18m5s.';
+	const A = 'claude-code@a';
+	const CHAIN = [A, 'claude-code', 'antigravity-cli', 'antigravity-cli@api', 'crewly-agent'];
+	const AVAIL: RuntimeAvailability[] = [
+		{ runtime: A, label: 'Claude Code (a)', selectable: true },
+		{ runtime: 'claude-code', label: 'Claude Code', selectable: true },
+		{ runtime: 'antigravity-cli', label: 'Antigravity CLI', selectable: true },
+		{ runtime: 'antigravity-cli@api', label: 'Antigravity CLI (Gemini API key)', selectable: true },
+		{ runtime: 'crewly-agent', label: 'DeepSeek', selectable: true },
+	];
+	const makeWith = (settings: Record<string, unknown> = {}) => make({ availability: AVAIL, initial: { settings: { chain: CHAIN, ...settings } } });
+
+	it('orders a chain with the agent\'s runtime first, keeping each part\'s order', () => {
+		expect(sameRuntimeFirstOrder(CHAIN, 'antigravity-cli')).toEqual(['antigravity-cli', 'antigravity-cli@api', A, 'claude-code', 'crewly-agent']);
+		expect(sameRuntimeFirstOrder(CHAIN, 'claude-code@a')).toEqual([A, 'claude-code', 'antigravity-cli', 'antigravity-cli@api', 'crewly-agent']);
+		expect(sameRuntimeFirstOrder(CHAIN, 'codex-cli')).toEqual(CHAIN);
+	});
+
+	it('is on by default and for settings saved before it existed', () => {
+		expect(makeWith().store.load().settings.sameRuntimeFirst).toBe(true);
+	});
+
+	it('moves an Antigravity agent onto its Gemini API key before a Claude account', async () => {
+		const h = makeWith();
+		h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error');
+		await settle();
+		expect(h.store.load().overrides['lyra-1']).toMatchObject({ runtime: 'antigravity-cli@api', primary: 'antigravity-cli' });
+	});
+
+	it('follows the plain order when it is off', async () => {
+		const h = makeWith({ sameRuntimeFirst: false });
+		h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error');
+		await settle();
+		expect(h.store.load().overrides['lyra-1']).toMatchObject({ runtime: A, primary: 'antigravity-cli' });
+	});
+
+	it('moves a Claude agent onto another Claude account before Antigravity', async () => {
+		const h = make({ availability: AVAIL, initial: { settings: { chain: ['antigravity-cli', 'claude-code', A, 'crewly-agent'] } } });
+		h.service.reportOutput('dev-1', 'claude-code', CLAUDE_LIMIT, 'output');
+		await settle();
+		expect(h.store.load().overrides['dev-1']).toMatchObject({ runtime: A, primary: 'claude-code' });
+	});
+
+	it('keeps an agent\'s own order as it is', async () => {
+		const h = makeWith({ memberChains: { m5: [A, 'antigravity-cli@api'] } });
+		h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error');
+		await settle();
+		expect(h.store.load().overrides['lyra-1']).toMatchObject({ runtime: A, primary: 'antigravity-cli' });
+	});
+
+	it('does not move an agent off its API key to a Claude account at an idle boundary', async () => {
+		const h = makeWith();
+		h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error');
+		await settle();
+		h.relaunched.length = 0;
+		await h.service.tick();
+		await settle();
+		expect(h.store.load().overrides['lyra-1'].runtime).toBe('antigravity-cli@api');
+		expect(h.relaunched).toEqual([]);
 	});
 });

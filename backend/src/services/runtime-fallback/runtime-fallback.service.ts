@@ -89,6 +89,22 @@ const LOGIN_RECHECK_MS = 2 * 60_000;
  */
 export type ProbeResult = 'available' | 'limited' | 'unknown' | 'unsupported';
 
+/**
+ * A fallback order with the entries of one runtime moved to the front:
+ * `claude-code@a, antigravity-cli, antigravity-cli@api` for an
+ * `antigravity-cli` agent reads `antigravity-cli, antigravity-cli@api,
+ * claude-code@a`. Order within each part is kept.
+ *
+ * @param chain - Fallback order
+ * @param primary - The agent's configured runtime target
+ * @returns The reordered chain (a new array)
+ */
+export function sameRuntimeFirstOrder(chain: readonly string[], primary: string): string[] {
+	const base = baseRuntimeOf(primary);
+	const same = chain.filter((r) => baseRuntimeOf(r) === base);
+	return [...same, ...chain.filter((r) => baseRuntimeOf(r) !== base)];
+}
+
 /** What the service needs to know about an agent. */
 export interface FallbackAgentInfo {
 	sessionName: string;
@@ -1030,14 +1046,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
-	 * The agent's chain: its own, or the global one.
+	 * The agent's chain: its own, or the global one (its own runtime's
+	 * entries first when `sameRuntimeFirst` is on).
 	 *
 	 * @param agent - Agent
 	 * @returns Chain
 	 */
-	private chainFor(agent: Pick<FallbackAgentInfo, 'memberId'>): string[] {
+	private chainFor(agent: Pick<FallbackAgentInfo, 'memberId' | 'primary'>): string[] {
 		const own = agent.memberId ? this.state.settings.memberChains[agent.memberId] : undefined;
-		return own && own.length > 0 ? own : this.state.settings.chain;
+		if (own && own.length > 0) return own;
+		const { chain, sameRuntimeFirst } = this.state.settings;
+		return sameRuntimeFirst ? sameRuntimeFirstOrder(chain, agent.primary) : chain;
 	}
 
 	/**
