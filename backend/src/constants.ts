@@ -12125,3 +12125,27 @@ export const AUTORUN_CONSTANTS = {
 		WINDOWS_SHADOWS: ['npx.com', 'npx.exe', 'npx.bat', 'npx.cmd', 'node.com', 'node.exe', 'node.bat', 'node.cmd'],
 	},
 } as const;
+
+/**
+ * Claude Code agent definition files Crewly writes
+ * (`{projectPath}/.claude/agents/{sessionName}.md`) and the init prompts of
+ * other runtimes (`CREWLY_HOME/prompts/{sessionName}-init.md`). Every Claude
+ * session in a project lists every agent file there, so files of removed
+ * members are deleted (2026-12-18: 11 of 21 files in one project were stale).
+ */
+export const AGENT_DEFINITION_FILE_CONSTANTS = {
+	/** Text in the frontmatter `description` that marks a file as Crewly's; files without it are never deleted */
+	MARKER: 'agent for Crewly orchestration',
+	/** Folder, under a project, that holds Claude Code agent files */
+	AGENTS_DIR: ['.claude', 'agents'] as readonly string[],
+	/** Folder, under CREWLY_HOME, that holds init prompts */
+	PROMPTS_DIR: 'prompts',
+	/** Suffix of an init prompt file name after the session name */
+	INIT_PROMPT_SUFFIX: '-init.md',
+	/** The sweep leaves files younger than this alone (a session that is being created) (ms) */
+	SWEEP_MIN_AGE_MS: 24 * 60 * 60 * 1000,
+	/** How often the sweep runs after boot (ms) */
+	SWEEP_INTERVAL_MS: 24 * 60 * 60 * 1000,
+	/** Delay after boot before the first sweep, so teams are loaded (ms) */
+	SWEEP_BOOT_DELAY_MS: 5 * 60 * 1000,
+} as const;

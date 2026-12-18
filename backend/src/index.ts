@@ -133,7 +133,7 @@ import { driveCapabilities } from './services/drive/drive-agent.service.js';
 import { canvasCapabilities } from './services/board/canvas/canvas-inbound.service.js';
 import { isBoardPushDisabled } from './services/board/board-push.service.js';
 import { teamMoveCapabilities } from './services/team-move/team-move-driver.service.js';
-import { SUB_AGENT_QUEUE_CONSTANTS, CHAT_CONTEXT_CONSTANTS, SAFE_RESTART, AUTO_UPDATE_CONSTANTS, PROCESS_EXIT_CODES, CLAUDE_STARTUP_CONSTANTS, WEB_CONSTANTS, TICKET_CONSTANTS, UNASSIGNED_ROUTE_CONSTANTS, CLOUD_TALK_CONSTANTS, STANDING_ANSWERS_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS, TICKET_HYGIENE_CONSTANTS, EXPERIMENT_CONSTANTS, WORK_ITEM_DESTINATION_CONSTANTS, CODEX_USAGE_SYNC_CONSTANTS, ANTIGRAVITY_USAGE_SYNC_CONSTANTS, OWNER_AUTH_CONSTANTS, CREWLY_APPS_CONSTANTS, SLACK_AGENT_DM_CONSTANTS, BRIEFING_CONSTANTS, DRIVE_CONSTANTS, MEETING_CONSTANTS, ORC_CONVERSATION_CONSTANTS, POOL_PRUNE_CONSTANTS, STALL_WATCHER_CONSTANTS, VERIFIED_SPOT_CHECK_CONSTANTS, OWNER_RECEIPT_CONSTANTS } from './constants.js';
+import { SUB_AGENT_QUEUE_CONSTANTS, CHAT_CONTEXT_CONSTANTS, SAFE_RESTART, AUTO_UPDATE_CONSTANTS, PROCESS_EXIT_CODES, CLAUDE_STARTUP_CONSTANTS, WEB_CONSTANTS, TICKET_CONSTANTS, UNASSIGNED_ROUTE_CONSTANTS, CLOUD_TALK_CONSTANTS, STANDING_ANSWERS_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS, TICKET_HYGIENE_CONSTANTS, EXPERIMENT_CONSTANTS, WORK_ITEM_DESTINATION_CONSTANTS, CODEX_USAGE_SYNC_CONSTANTS, ANTIGRAVITY_USAGE_SYNC_CONSTANTS, OWNER_AUTH_CONSTANTS, CREWLY_APPS_CONSTANTS, SLACK_AGENT_DM_CONSTANTS, BRIEFING_CONSTANTS, DRIVE_CONSTANTS, MEETING_CONSTANTS, ORC_CONVERSATION_CONSTANTS, POOL_PRUNE_CONSTANTS, AGENT_DEFINITION_FILE_CONSTANTS, STALL_WATCHER_CONSTANTS, VERIFIED_SPOT_CHECK_CONSTANTS, OWNER_RECEIPT_CONSTANTS } from './constants.js';
 import { randomUUID } from 'crypto';
 import { PtyActivityTrackerService } from './services/agent/pty-activity-tracker.service.js';
 import { InFlightTurnTracker } from './services/restart/in-flight-turn-tracker.service.js';
@@ -151,6 +151,7 @@ import { createWorkItem, TERMINAL_WORK_ITEM_STATUSES } from './types/v2/work-ite
 import type { ChatMessageDTO } from './services/chat-v2/types.js';
 import { runPoolArchiveMigration } from './services/task-pool/pool-archive-migration.js';
 import { runPoolPrune } from './services/task-pool/pool-prune.js';
+import { sweepStaleAgentFiles } from './services/agent/agent-definition-files.js';
 import { createPtyTurnProbe } from './services/restart/turn-probe.js';
 import {
 	RestartDrainService,
@@ -1036,6 +1037,36 @@ export class CrewlyServer {
 			.then(pruneOnce);
 		const poolPruneTimer = setInterval(() => void pruneOnce(), POOL_PRUNE_CONSTANTS.INTERVAL_MS);
 		poolPruneTimer.unref?.();
+
+		// Agent files of members that no longer exist: every Claude session in a
+		// project lists every agent file there (2026-12-18: 11 of 21 stale).
+		// First run after teams are loaded, then daily.
+		const agentFileLogger = LoggerService.getInstance().createComponentLogger('AgentFileSweep');
+		const sweepAgentFiles = async (): Promise<void> => {
+			try {
+				const teams = await this.storageService.getTeams();
+				// Only teams make sessions live; without any loaded the sweep must not run.
+				if (teams.length === 0) return;
+				const live = new Set<string>([ORCHESTRATOR_SESSION_NAME]);
+				for (const team of teams) {
+					for (const m of team.members ?? []) {
+						if (m.sessionName) live.add(m.sessionName);
+						if (m.agentId) live.add(m.agentId);
+					}
+				}
+				for (const s of await this.tmuxService.listSessions().catch(() => [])) if (s.sessionName) live.add(s.sessionName);
+				const projectPaths = (await this.storageService.getProjects()).map((p) => p.path).filter((p): p is string => !!p);
+				await sweepStaleAgentFiles({ projectPaths, liveSessionNames: live, crewlyHome: getCrewlyHomePath(), logger: agentFileLogger });
+			} catch (sweepErr) {
+				agentFileLogger.warn('Agent file sweep failed', { error: sweepErr instanceof Error ? sweepErr.message : String(sweepErr) });
+			}
+		};
+		const agentFileBoot = setTimeout(() => {
+			void sweepAgentFiles();
+			const agentFileTimer = setInterval(() => void sweepAgentFiles(), AGENT_DEFINITION_FILE_CONSTANTS.SWEEP_INTERVAL_MS);
+			agentFileTimer.unref?.();
+		}, AGENT_DEFINITION_FILE_CONSTANTS.SWEEP_BOOT_DELAY_MS);
+		agentFileBoot.unref?.();
 
 		// Atlas 2026-05-23 fix: wire the agent-liveness gate so claimFromPool /
 		// claimSpecificItem refuse to put a WI into `running` when the requesting
