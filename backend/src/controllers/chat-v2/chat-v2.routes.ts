@@ -10,6 +10,9 @@
 
 import { Router } from 'express';
 import { requireAuth } from '../../middleware/require-auth.middleware.js';
+import { requireOwner } from '../../middleware/caller-identity.middleware.js';
+import { OpenFileError, type MessageFileOpener } from '../../services/chat-v2/message-file-open.js';
+import { getMessageFileOpener } from '../../services/chat-v2/message-file-open.wiring.js';
 import type { ChatV2Service } from '../../services/chat-v2/chat-v2.service.js';
 import type { NextFunction, Request, Response } from 'express';
 import {
@@ -29,6 +32,34 @@ import {
 function requireChatWriter(req: Request, res: Response, next: NextFunction): void {
   if (rejectUnidentifiedChatWriter(req, res)) return;
   next();
+}
+
+/**
+ * `POST /chat/messages/:id/files/open` `{ name }` → `{ success, data: { handoffId, fileName, mimeType, sizeBytes, expiresAt } }`,
+ * or `{ success: false, code, error }` (`message_not_found`, `file_not_found`,
+ * `file_missing`, `too_large`, `refused`, `upload_failed`).
+ *
+ * @param opener - The opener (lazy, so tests and older callers need no Cloud)
+ * @returns The handler
+ */
+export function openMessageFile(opener: () => Pick<MessageFileOpener, 'open'>) {
+  return async (req: Request, res: Response): Promise<void> => {
+    const id = req.params['id'];
+    const name = (req.body as { name?: unknown } | undefined)?.name;
+    if (typeof id !== 'string' || !id || typeof name !== 'string' || !name || name.length > 512) {
+      res.status(400).json({ success: false, code: 'validation', error: 'A message id and a file name are required.' });
+      return;
+    }
+    try {
+      res.json({ success: true, data: await opener().open(id, name) });
+    } catch (err) {
+      if (err instanceof OpenFileError) {
+        res.status(err.status).json({ success: false, code: err.code, error: err.message });
+        return;
+      }
+      res.status(500).json({ success: false, code: 'internal', error: 'Could not open the file.' });
+    }
+  };
 }
 
 /**
@@ -53,12 +84,12 @@ function requireChatWriter(req: Request, res: Response, next: NextFunction): voi
  * - `GET    /agents/:session/timeline` — one agent's messages across every surface
  *
  * @param service - Configured ChatV2Service
- * @param deps    - Optional gateway + dispatcher for realtime wiring
+ * @param deps    - Optional gateway + dispatcher for realtime wiring; `fileOpener` for tests
  * @returns Express router
  */
 export function createChatV2Router(
   service: ChatV2Service,
-  deps: ChatV2ControllerDeps = {},
+  deps: ChatV2ControllerDeps & { fileOpener?: Pick<MessageFileOpener, 'open'> } = {},
 ): Router {
   const router = Router();
   const handlers = createChatV2Controller(service, deps);
@@ -87,6 +118,10 @@ export function createChatV2Router(
   router.get('/agents', requireAuth, handlers.listAgents);
   router.get('/agents/:session/timeline', requireAuth, handlers.getAgentTimeline);
   router.get('/presence/:agentId', requireAuth, handlers.getAgentPresence);
+
+  // The portal opens a message's file: this machine uploads that one file as a
+  // short-lived Cloud handoff. Owner only; the file is found through the message.
+  router.post('/messages/:id/files/open', requireAuth, requireOwner, openMessageFile(() => deps.fileOpener ?? getMessageFileOpener(service)));
 
   return router;
 }
