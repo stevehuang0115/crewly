@@ -317,22 +317,34 @@ export class FileHandoffService {
    * @param file - Real path
    * @param sizeBytes - Size
    * @param agent - Agent session to attribute the upload to
+   * @param opts - `fileName` / `contentType` to store instead of the defaults;
+   *   `ttlMinutes` shortens how long Cloud keeps it; `timeoutMs` caps the upload
    * @returns The handoff
    * @throws When Cloud or the storage upload fails (the half-made handoff is withdrawn)
    */
-  async uploadFile(file: string, sizeBytes: number, agent?: string): Promise<HandoffAttachment> {
+  async uploadFile(
+    file: string,
+    sizeBytes: number,
+    agent?: string,
+    opts: { fileName?: string; contentType?: string; ttlMinutes?: number; timeoutMs?: number } = {},
+  ): Promise<HandoffAttachment> {
     const api = this.deps.api();
     const attr = agent ? { agent } : { asOwner: true };
-    const fileName = safeName(path.basename(file));
+    const fileName = safeName(opts.fileName || path.basename(file));
     const created = await api.request<{ handoffId?: string; upload?: { url?: string; headers?: Record<string, string> } }>('POST', '/handoffs', {
-      body: { fileName, sizeBytes, contentType: C.DEFAULT_CONTENT_TYPE },
+      body: {
+        fileName,
+        sizeBytes,
+        contentType: opts.contentType || C.DEFAULT_CONTENT_TYPE,
+        ...(opts.ttlMinutes ? { ttlMinutes: opts.ttlMinutes } : {}),
+      },
       ...attr,
     });
     const id = created.handoffId;
     const url = created.upload?.url;
     if (!id || !url) throw new Error('Cloud answered without an upload URL');
     try {
-      await this.putFile({ url, headers: created.upload?.headers ?? {} }, file, sizeBytes, C.UPLOAD_TIMEOUT_MS);
+      await this.putFile({ url, headers: created.upload?.headers ?? {} }, file, sizeBytes, opts.timeoutMs ?? C.UPLOAD_TIMEOUT_MS);
       await api.request('POST', `/handoffs/${id}/complete`, attr);
     } catch (err) {
       await api.request('DELETE', `/handoffs/${id}`, attr).catch(() => undefined);

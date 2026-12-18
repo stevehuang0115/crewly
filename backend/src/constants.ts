@@ -11424,6 +11424,23 @@ export const RECURRING_CHANGE_HANDOFF_CONSTANTS = {
  * travel through Cloud's file-handoff relay (apps SPEC section 18) and land
  * in the receiving agent's project inbox.
  */
+/**
+ * Opening a message's file from the Cloud portal: the machine uploads that one
+ * file as a short-lived handoff and the portal plays or shows it.
+ */
+export const PORTAL_FILE_OPEN_CONSTANTS = {
+	/** Largest file the portal can open (a voice note, a photo, a PDF, a short video) */
+	MAX_FILE_BYTES: 50 * 1024 * 1024,
+	/** Minutes the uploaded copy lives in Cloud before it is deleted */
+	TTL_MINUTES: 15,
+	/** Reuse an upload of the same file while it has at least this long left */
+	REUSE_MIN_LEFT_MS: 3 * 60 * 1000,
+	/** Uploads remembered for reuse */
+	CACHE_MAX: 100,
+	/** Per-file upload ceiling (the portal waits for the answer) */
+	UPLOAD_TIMEOUT_MS: 75 * 1000,
+} as const;
+
 export const FILE_HANDOFF_CONSTANTS = {
 	/** Largest file Cloud accepts for one handoff (2 GB) */
 	MAX_FILE_BYTES: 2 * 1024 * 1024 * 1024,
