@@ -17,6 +17,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import { ensureDir, atomicWriteFile, safeReadJson, atomicWriteJson } from '../../utils/file-io.utils.js';
+import { activeGoalsMarkdown } from '../project-tickets/ticket-autopilot-goal.js';
 import { MEMORY_CONSTANTS, CREWLY_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../core/logger.service.js';
 import { AgentMemoryService } from './agent-memory.service.js';
@@ -299,7 +300,9 @@ export class SessionMemoryService {
 
     // Active goals
     const goalsPath = path.join(crewlyDir, MEMORY_CONSTANTS.PATHS.GOALS_DIR, MEMORY_CONSTANTS.PATHS.GOALS_FILE);
-    const activeGoals = await this.safeReadFile(goalsPath);
+    // Only goals in force: a superseded goal read as current misleads the agent.
+    const goalsRaw = await this.safeReadFile(goalsPath);
+    const activeGoals = goalsRaw === null ? null : activeGoalsMarkdown(goalsRaw) || null;
 
     // Recent failures (tail only)
     const failedPath = path.join(crewlyDir, MEMORY_CONSTANTS.PATHS.LEARNING_DIR, MEMORY_CONSTANTS.PATHS.WHAT_FAILED_FILE);

@@ -146,6 +146,48 @@ export function parseGoalsLog(raw: string): GoalsLogEntry[] {
 }
 
 /**
+ * A goals file with only what is in force, for an agent's startup prompt.
+ *
+ * Drops a `## History …` section (hand-kept files group old entries under
+ * one; an entry there may carry no status word) and every `### …` entry
+ * whose status closes it (reached, superseded, cancelled, or a synonym).
+ * Everything else, headings and hand-written text included, is kept as
+ * written. Old goals stay in the file for anyone who reads it.
+ *
+ * @param raw - goals.md contents
+ * @returns The active part, trimmed ('' when nothing is active)
+ *
+ * @example
+ * ```typescript
+ * activeGoalsMarkdown('### [2026-10-03] ACTIVE — x\nGrow\n\n## History (not active)\n### [2026-10-01] y\nOld\n');
+ * // => '### [2026-10-03] ACTIVE — x\nGrow'
+ * ```
+ */
+export function activeGoalsMarkdown(raw: string): string {
+  const out: string[] = [];
+  let inHistory = false;
+  let closedEntry = false;
+  for (const line of raw.split(/\r?\n/)) {
+    if (/^##\s/.test(line)) {
+      inHistory = /^##\s+history\b/i.test(line);
+      closedEntry = false;
+      if (!inHistory) out.push(line);
+      continue;
+    }
+    if (inHistory) continue;
+    if (/^###\s/.test(line)) {
+      const m = GOAL_ENTRY_HEAD.exec(line.replace(/^###\s+/, '').trim());
+      const word = (m?.[2] ?? '').toLowerCase();
+      closedEntry = CLOSED_GOAL_STATUSES.has(word ? (GOAL_STATUS_SYNONYMS[word] ?? word) : MEMORY_CONSTANTS.GOAL_STATUSES.ACTIVE);
+      if (!closedEntry) out.push(line);
+      continue;
+    }
+    if (!closedEntry) out.push(line);
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').replace(/(?:\n---\s*)+$/, '').trim();
+}
+
+/**
  * The retro's local-day function: {@link localDateKey} of the parsed
  * timestamp; an unparsable one maps to '' (matches no day).
  *

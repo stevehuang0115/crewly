@@ -7,7 +7,7 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs/promises';
-import { StartupBriefingService } from './startup-briefing.service.js';
+import { StartupBriefingService, lessonKey } from './startup-briefing.service.js';
 import type { IAgentMemoryService } from './agent-memory.service.js';
 import type { RoleKnowledgeEntry } from '../../types/memory.types.js';
 import type { OwnerThreadEntry } from '../messaging/owner-thread-sentinel.service.js';
@@ -148,5 +148,17 @@ describe('StartupBriefingService', () => {
     const md = await build().build({ sessionName: AGENT, role: 'developer', projectPath: project });
     expect(md).toContain('lesson without a vault');
     expect(md).not.toContain('### Project wiki index');
+  });
+});
+
+describe('lessonKey', () => {
+  it('treats a tagged vault log body and the same untagged memory text as one lesson', () => {
+    expect(lessonKey('(fact) Claimed WorkItem X (id: 1)')).toBe(lessonKey('Claimed WorkItem X (id: 1)'));
+    expect(lessonKey('(learning)  Read files in parts.')).toBe(lessonKey('read files in parts'));
+  });
+
+  it('keeps different lessons apart, and a parenthesis that is not a leading tag', () => {
+    expect(lessonKey('(fact) A')).not.toBe(lessonKey('(fact) B'));
+    expect(lessonKey('Use (fact) tags')).not.toBe(lessonKey('Use tags'));
   });
 });
