@@ -11,6 +11,8 @@
  */
 
 import { execFile } from 'child_process';
+import { existsSync } from 'fs';
+import os from 'os';
 import path from 'path';
 import { EXPERIMENT_CONSTANTS } from '../../constants.js';
 import type { ExperimentMetric, Measurement, MeasurementDay } from '../../types/experiment.types.js';
@@ -24,12 +26,16 @@ export type ProgramRunner = (file: string, args: string[], timeoutMs: number) =>
 
 /** Options of {@link createSeoOpsMetricFetcher}. */
 export interface SeoOpsMetricFetcherOptions {
-  /** Crewly package root (the script is under it) */
+  /** Crewly package root (holds the bundled script) */
   packageRoot: string;
   python?: string;
   timeoutMs?: number;
   run?: ProgramRunner;
   now?: () => Date;
+  /** Home directory holding the Marketplace install (default: the user's home) */
+  homeDir?: string;
+  /** File existence check (default: fs.existsSync) */
+  exists?: (p: string) => boolean;
 }
 
 /**
@@ -136,16 +142,37 @@ export const execProgram: ProgramRunner = (file, args, timeoutMs) =>
   });
 
 /**
- * A fetcher that runs the bundled seo-ops skill.
+ * Find seo_ops.py. The copy installed from the Marketplace
+ * (`~/.crewly/marketplace/skills/seo-ops/`) wins over the copy bundled under
+ * the package root, so an owner who installed or updated seo-ops gets that
+ * version. Checked on every call, so an install after startup is picked up.
+ *
+ * @param packageRoot - Crewly package root (holds the bundled copy)
+ * @param homeDir - Home directory that holds `.crewly`
+ * @param exists - File existence check (injectable for tests)
+ * @returns Absolute path of the script to run
+ * @throws Error naming both paths and how to install when neither exists
+ */
+export function resolveSeoOpsScript(packageRoot: string, homeDir: string = os.homedir(), exists: (p: string) => boolean = existsSync): string {
+  const installed = path.join(homeDir, EXPERIMENT_CONSTANTS.SEO_OPS_INSTALLED_SCRIPT);
+  const bundled = path.join(packageRoot, EXPERIMENT_CONSTANTS.SEO_OPS_SCRIPT);
+  if (exists(installed)) return installed;
+  if (exists(bundled)) return bundled;
+  throw new Error(`seo_ops.py not found. Looked in ${installed} (Marketplace install) and ${bundled} (bundled). To fix: ${EXPERIMENT_CONSTANTS.SEO_OPS_INSTALL_HINT}.`);
+}
+
+/**
+ * A fetcher that runs the seo-ops skill (Marketplace-installed copy first,
+ * bundled copy as fallback; see {@link resolveSeoOpsScript}).
  *
  * @param options - Package root, runner and clock
  * @returns Fetcher
  */
 export function createSeoOpsMetricFetcher(options: SeoOpsMetricFetcherOptions): MetricFetcher {
-  const script = path.join(options.packageRoot, EXPERIMENT_CONSTANTS.SEO_OPS_SCRIPT);
   const run = options.run ?? execProgram;
   const now = options.now ?? (() => new Date());
   return async (metric, range) => {
+    const script = resolveSeoOpsScript(options.packageRoot, options.homeDir, options.exists);
     const stdout = await run(options.python ?? EXPERIMENT_CONSTANTS.PYTHON_BIN, [script, ...metricArgs(metric, range)], options.timeoutMs ?? EXPERIMENT_CONSTANTS.FETCH_TIMEOUT_MS);
     return parseMetricOutput(stdout, now().toISOString());
   };
