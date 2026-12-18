@@ -41,6 +41,8 @@ export interface RuntimeFallbackSettings {
   chain: string[];
   memberChains: Record<string, string[]>;
   orcFollows: boolean;
+  /** An agent on the global order tries its own runtime's other accounts first */
+  sameRuntimeFirst: boolean;
   crewlyAgentModel: string;
   probeIntervalMinutes: number;
 }

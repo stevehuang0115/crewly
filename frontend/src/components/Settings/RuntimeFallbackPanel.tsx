@@ -246,6 +246,22 @@ export const FallbackOrderSection: React.FC<FallbackPieceProps> = ({ fb }) => {
       </div>
       <FallbackStatus fb={fb} />
       <ChainEditor chain={draft.chain} runtimes={state.runtimes} onChange={(chain) => setDraft({ ...draft, chain })} testIdPrefix="fallback-global" />
+      <div className="flex items-start justify-between gap-4" data-testid="runtime-fallback-same-runtime-row">
+        <div className="min-w-0">
+          <span id="fallback-same-runtime-label" className="text-[15px] font-semibold text-text">
+            Try the agent&apos;s own runtime&apos;s other accounts first
+          </span>
+          <p className="text-[13px] text-text-2">
+            An Antigravity agent uses its Gemini API key, a Claude agent another Claude account, before the rest of this order.
+          </p>
+        </div>
+        <Toggle
+          aria-labelledby="fallback-same-runtime-label"
+          checked={draft.sameRuntimeFirst !== false}
+          onChange={(e) => setDraft({ ...draft, sameRuntimeFirst: e.target.checked })}
+          data-testid="runtime-fallback-same-runtime"
+        />
+      </div>
       <FallbackSaveBar fb={fb} />
     </div>
   );

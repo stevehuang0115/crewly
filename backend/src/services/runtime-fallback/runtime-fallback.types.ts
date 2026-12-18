@@ -105,6 +105,13 @@ export interface RuntimeFallbackSettings {
 	memberChains: Record<string, string[]>;
 	/** The orchestrator switches too */
 	orcFollows: boolean;
+	/**
+	 * An agent on the global order tries its own runtime's other accounts
+	 * first (an Antigravity agent its Gemini API key, a Claude agent another
+	 * Claude account), then the rest of the order. Own per-member orders are
+	 * kept as they are.
+	 */
+	sameRuntimeFirst: boolean;
 	/** provider/model a Crewly Agent fallback runs */
 	crewlyAgentModel: string;
 	probeIntervalMinutes: number;
@@ -144,6 +151,7 @@ export function defaultRuntimeFallbackSettings(): RuntimeFallbackSettings {
 		chain: [...RUNTIME_FALLBACK_CONSTANTS.DEFAULT_CHAIN],
 		memberChains: {},
 		orcFollows: true,
+		sameRuntimeFirst: true,
 		crewlyAgentModel: RUNTIME_FALLBACK_CONSTANTS.DEFAULT_CREWLY_AGENT_MODEL,
 		probeIntervalMinutes: RUNTIME_FALLBACK_CONSTANTS.DEFAULT_PROBE_INTERVAL_MINUTES,
 	};
@@ -227,6 +235,10 @@ export function applySettingsPatch(current: RuntimeFallbackSettings, patch: unkn
 	if ('orcFollows' in p) {
 		if (typeof p.orcFollows !== 'boolean') throw new RuntimeFallbackSettingsError('orcFollows must be true or false');
 		next.orcFollows = p.orcFollows;
+	}
+	if ('sameRuntimeFirst' in p) {
+		if (typeof p.sameRuntimeFirst !== 'boolean') throw new RuntimeFallbackSettingsError('sameRuntimeFirst must be true or false');
+		next.sameRuntimeFirst = p.sameRuntimeFirst;
 	}
 	if ('chain' in p) next.chain = validateChain(p.chain, 'chain');
 	if ('memberChains' in p) {
