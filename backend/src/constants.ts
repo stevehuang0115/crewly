@@ -534,6 +534,10 @@ export const BROWSER_BRIDGE_CONSTANTS = {
 	WS_PATH: '/ws/browser',
 	/** Default timeout for commands sent to Chrome Extension (ms) */
 	COMMAND_TIMEOUT_MS: 30000,
+	/** Extra time the relay waits beyond a caller-requested wait timeout (ms) */
+	REQUESTED_TIMEOUT_MARGIN_MS: 5000,
+	/** Upper bound for a caller-requested command timeout, margin included (ms) */
+	MAX_COMMAND_TIMEOUT_MS: 180000,
 	/**
 	 * Timeout for screenshot / full-page-screenshot (ms). Capturing a heavy
 	 * page (Slack web, long feeds) and relaying a multi-MB base64 image takes

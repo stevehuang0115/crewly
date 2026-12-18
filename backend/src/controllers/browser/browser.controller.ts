@@ -1052,8 +1052,25 @@ export async function getElement(req: Request, res: Response): Promise<void> {
  * @param res - Express response
  */
 export async function waitForSelector(req: Request, res: Response): Promise<void> {
-	const timeout = req.body?.timeout;
-	await sendToolCommand(req, res, 'waitForSelector', req.body || {}, timeout ? timeout + 5000 : undefined);
+	await sendToolCommand(req, res, 'waitForSelector', req.body || {}, commandTimeoutFor(req.body?.timeout));
+}
+
+/**
+ * Relay timeout for a command whose caller asked for its own wait timeout:
+ * max(default, requested + margin), capped at MAX_COMMAND_TIMEOUT_MS, so a
+ * 45 s wait is not cut at the 30 s default.
+ *
+ * @param requested - The caller's timeout in ms (number or numeric string)
+ * @returns Timeout in ms, or undefined to use the default
+ */
+export function commandTimeoutFor(requested: unknown): number | undefined {
+	const ms = typeof requested === 'string' ? Number(requested) : requested;
+	if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return undefined;
+	const wanted = ms + BROWSER_BRIDGE_CONSTANTS.REQUESTED_TIMEOUT_MARGIN_MS;
+	return Math.min(
+		Math.max(BROWSER_BRIDGE_CONSTANTS.COMMAND_TIMEOUT_MS, wanted),
+		BROWSER_BRIDGE_CONSTANTS.MAX_COMMAND_TIMEOUT_MS,
+	);
 }
 
 /**
