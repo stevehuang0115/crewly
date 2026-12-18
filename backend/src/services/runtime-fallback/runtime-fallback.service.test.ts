@@ -782,6 +782,60 @@ describe('RuntimeFallbackService — Antigravity / Codex accounts and Crewly Age
 	});
 });
 
+describe('RuntimeFallbackService — the CLI "Credit balance too low" notice (CREW-1681)', () => {
+	const NOTICE = '  \u23bf \u00a0Credit balance too low \u00b7 Add funds: https://platform.claude.com/spending/billing\r\n';
+	const CHAIN = ['claude-code', 'claude-code@key', 'antigravity-cli'];
+	const AVAILABILITY: RuntimeAvailability[] = [
+		{ runtime: 'claude-code', label: 'Claude Code', selectable: true },
+		{ runtime: 'claude-code@key', label: 'Claude Code (key)', selectable: true },
+		{ runtime: 'antigravity-cli', label: 'Antigravity', selectable: true },
+	];
+
+	it('marks the account billing, moves the agent to the next runtime and tells the owner', async () => {
+		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } } });
+
+		// The default login runs out of credit: the agent moves to the API-key account.
+		expect(h.service.reportOutput('dev-1', 'claude-code', NOTICE, 'output')).toBe(true);
+		await settle();
+		expect(h.store.load().exhausted['claude-code']).toMatchObject({ kind: 'billing', ruleId: 'claude.cli_credit_balance' });
+		expect(h.store.load().exhausted['claude-code'].until).toBeUndefined();
+		expect(h.service.accountFor('dev-1')).toBe('key');
+
+		// The API-key account has no money either: that account (not the default login) is marked
+		// and the agent moves on to the next runtime of the chain.
+		expect(h.service.reportOutput('dev-1', 'claude-code', NOTICE, 'output')).toBe(true);
+		await settle();
+		const state = h.store.load();
+		expect(state.exhausted['claude-code@key']).toMatchObject({ kind: 'billing', ruleId: 'claude.cli_credit_balance' });
+		expect(state.exhausted['claude-code@key'].until).toBeUndefined();
+		expect(state.overrides['dev-1']).toMatchObject({ runtime: 'antigravity-cli', primary: 'claude-code' });
+		expect(h.relaunched).toEqual(['dev-1', 'dev-1']);
+
+		await h.service.flushNotices();
+		h.clock.now += 60_000;
+		await h.service.flushNotices();
+		expect(h.dms.length).toBeGreaterThan(0);
+	});
+
+	it('is not retried on a timer: a billing mark has no reset time', async () => {
+		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } } });
+		h.service.reportOutput('dev-1', 'claude-code', NOTICE, 'output');
+		await settle();
+		h.probe.mockClear();
+		h.clock.now = T0 + 60 * 60_000;
+		await h.service.tick();
+		expect(h.store.load().exhausted['claude-code']).toMatchObject({ kind: 'billing' });
+		expect(h.probe).not.toHaveBeenCalled();
+	});
+
+	it('ignores an agent merely quoting the notice mid-line', async () => {
+		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } } });
+		expect(h.service.reportOutput('dev-1', 'claude-code', `The CLI said "Credit balance too low \u00b7 Add funds: https://platform.claude.com/spending/billing" earlier.\r\n`, 'output')).toBe(false);
+		await settle();
+		expect(h.store.load().exhausted).toEqual({});
+	});
+});
+
 describe('RuntimeFallbackService — a second Claude Code account (#942)', () => {
 	const CHAIN = ['claude-code', 'claude-code@b', 'crewly-agent'];
 	const WITH_B: RuntimeAvailability[] = [
