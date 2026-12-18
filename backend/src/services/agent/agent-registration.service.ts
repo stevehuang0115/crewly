@@ -68,6 +68,7 @@ import {
 	INPUT_BLOCKED_RETRY_CONSTANTS,
 	USAGE_LIMIT_STATE_CONSTANTS,
 	AUTORUN_CONSTANTS,
+	AGENT_DEFINITION_FILE_CONSTANTS,
 } from '../../constants.js';
 import { clearMemoryStop } from './memory-stop-hold.js';
 import { TuiInputGuardError, TuiPasteHoldError, screenShowsTurnInProgress, type TuiInputReading } from '../session/tui-input-guard.js';
@@ -3209,7 +3210,7 @@ Loop until done, blocked, or explicitly reassigned:
 		const yamlSafeName = sessionName.replace(/"/g, '\\"');
 		const yamlSafeRole = (options?.role || 'developer').replace(/"/g, '\\"');
 		const fileContent = isClaudeAgent
-			? `---\nname: "${yamlSafeName}"\ndescription: "${yamlSafeRole} agent for Crewly orchestration"\n---\n\n${prompt}`
+			? `---\nname: "${yamlSafeName}"\ndescription: "${yamlSafeRole} ${AGENT_DEFINITION_FILE_CONSTANTS.MARKER}"\n---\n\n${prompt}`
 			: prompt;
 
 		try {
