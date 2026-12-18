@@ -22,7 +22,12 @@
  *    interval); each agent reverts at its next idle boundary. A runtime that
  *    is out of money/credit (`billing`) has no reset time and is probed at
  *    most every BILLING_PROBE_INTERVAL_MS. A switch-back that fails (the limit
- *    comes straight back) doubles the next probe interval.
+ *    comes back within FAILED_REVERT_WINDOW_MS) doubles the wait before the
+ *    next one (REVERT_BACKOFF_BASE_MS up to MAX_REVERT_BACKOFF_MS). A runtime
+ *    that came back on a clock rather than a passing probe is first tried by
+ *    one agent (the canary); the others follow after CANARY_CONFIRM_MS
+ *    without a limit, so a runtime still out costs one relaunch, not one per
+ *    agent.
  * 7. **Tell the owner once** per event, and once when it is over.
  * 8. **Prefer the better target.** While the configured runtime is still out,
  *    an agent on a fallback moves (at an idle boundary, or when it is next
@@ -88,6 +93,25 @@ const LOGIN_RECHECK_MS = 2 * 60_000;
  * reset time can bring it back).
  */
 export type ProbeResult = 'available' | 'limited' | 'unknown' | 'unsupported';
+
+/**
+ * Wait before switching a runtime back after failed switch-backs:
+ * REVERT_BACKOFF_BASE_MS (or the probe interval, when longer) doubled for each
+ * failed switch-back after the first, at most MAX_REVERT_BACKOFF_MS.
+ *
+ * @param failedReverts - Failed switch-backs in a row (at least 1)
+ * @param probeIntervalMs - The owner's probe interval
+ * @returns Milliseconds
+ * @example
+ * ```ts
+ * revertBackoffMs(1, 15 * 60_000); // 30 minutes
+ * revertBackoffMs(3, 15 * 60_000); // 2 hours
+ * ```
+ */
+export function revertBackoffMs(failedReverts: number, probeIntervalMs: number): number {
+	const base = Math.max(C.REVERT_BACKOFF_BASE_MS, probeIntervalMs);
+	return Math.min(base * 2 ** Math.min(Math.max(failedReverts - 1, 0), 16), Math.max(base, C.MAX_REVERT_BACKOFF_MS));
+}
 
 /**
  * A fallback order with the entries of one runtime moved to the front:
@@ -247,6 +271,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private readonly workingSeen = new Map<string, number>();
 	/** Last switch-back per runtime, to recognise one that failed */
 	private readonly recentRecoveries = new Map<string, { at: number; failedReverts: number; notified: boolean }>();
+	/**
+	 * Runtimes back on a clock, being tried by one agent before the others
+	 * follow: the canary's session (null until one is idle) and when it moved.
+	 */
+	private readonly trials = new Map<string, { canary: string | null; startedAt: number }>();
 	private availability: { at: number; list: RuntimeAvailability[] } | null = null;
 	private timer: NodeJS.Timeout | null = null;
 	private ticking = false;
@@ -639,6 +668,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				// The owner changed the member's runtime: the override is stale.
 				delete this.state.overrides[input.sessionName];
 				this.save();
+			} else if (!this.state.exhausted[existing.primary] && this.trials.has(existing.primary)) {
+				// Its runtime is being tried by one agent first: stay on the fallback until it works.
+				return this.decision(existing.runtime);
 			} else if (existing.revertPending && !this.state.exhausted[existing.primary]) {
 				// A stopped agent being started after its runtime came back.
 				await this.finishRevertOffline(input.sessionName, existing);
@@ -829,6 +861,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				const failedRevert = recent !== undefined && this.now() - recent.at < C.FAILED_REVERT_WINDOW_MS;
 				this.recentRecoveries.delete(runtime);
 				const failedReverts = failedRevert ? recent.failedReverts + 1 : 0;
+				const trial = this.trials.get(runtime);
+				if (trial) {
+					// The canary (or an agent already on it) hit the limit: nobody else moves.
+					this.trials.delete(runtime);
+					this.logger.info('Runtime is still out — the others stay on their fallback', { runtime, canary: trial.canary });
+				}
 				this.state.exhausted[runtime] = {
 					runtime,
 					since: new Date(this.now()).toISOString(),
@@ -1184,7 +1222,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			this.logger.info(entry.kind === 'billing' ? 'Runtime is still out of credit' : 'Runtime is still out of usage', { runtime, probe: result });
 			return;
 		}
-		await this.recover(runtime);
+		// Back on a clock, not on a passing probe: one agent tries it first.
+		await this.recover(runtime, { trial: result !== 'available' });
 	}
 
 	/**
@@ -1194,7 +1233,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * - With a reset time: once it (plus a grace) passed.
 	 * - Otherwise: on the owner's probe interval.
 	 *
-	 * Each failed switch-back doubles the interval (up to MAX_PROBE_BACKOFF_MS).
+	 * After failed switch-backs: {@link revertBackoffMs} (30m, 1h, 2h, … up to
+ * MAX_REVERT_BACKOFF_MS), counted from the last check, and never before a
+ * known reset time.
 	 *
 	 * @param entry - Exhausted runtime
 	 * @param now - Current time
@@ -1203,7 +1244,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private isRecoveryCheckDue(entry: ExhaustedRuntime, now: number): boolean {
 		const lastCheck = Date.parse(entry.lastProbeAt ?? entry.since);
 		const baseMs = entry.kind === 'billing' ? C.BILLING_PROBE_INTERVAL_MS : this.state.settings.probeIntervalMinutes * 60_000;
-		const backoffMs = Math.min(baseMs * 2 ** Math.min(entry.failedReverts ?? 0, 16), Math.max(baseMs, C.MAX_PROBE_BACKOFF_MS));
+		const failed = entry.failedReverts ?? 0;
+		const backoffMs =
+			entry.kind === 'billing' || failed === 0
+				? Math.min(baseMs * 2 ** Math.min(failed, 16), Math.max(baseMs, C.MAX_PROBE_BACKOFF_MS))
+				: revertBackoffMs(failed, baseMs);
 		const sinceLast = now - lastCheck;
 		if (entry.kind === 'login' && !accountOf(entry.runtime)) return sinceLast >= LOGIN_RECHECK_MS;
 		if (entry.kind === 'billing') return sinceLast >= backoffMs;
@@ -1217,10 +1262,14 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 
 	/**
 	 * A runtime has usage again: mark every agent that left it for revert and tell the owner.
+	 * With `trial` (it came back on a clock, no probe proved it) and more than
+	 * one agent to move, one agent goes first and the others wait for it
+	 * ({@link CANARY_CONFIRM_MS}).
 	 *
 	 * @param runtime - Runtime
+	 * @param opts - `trial`: try it with one agent first
 	 */
-	async recover(runtime: string): Promise<void> {
+	async recover(runtime: string, opts: { trial?: boolean } = {}): Promise<void> {
 		const entry = this.state.exhausted[runtime];
 		if (!entry) return;
 		delete this.state.exhausted[runtime];
@@ -1233,16 +1282,68 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				reverting.push(override);
 			}
 		}
+		const trial = opts.trial === true && reverting.length > 1;
+		if (trial) this.trials.set(runtime, { canary: null, startedAt: this.now() });
+		else this.trials.delete(runtime);
 		this.save();
-		this.logger.info('Runtime has usage again', { runtime, agentsToRevert: reverting.length });
+		this.logger.info('Runtime has usage again', { runtime, agentsToRevert: reverting.length, ...(trial ? { canaryFirst: true } : {}) });
 		if (entry.notified && reverting.length > 0) {
 			const fallbacks = [...new Set(reverting.map((o) => this.label(o.runtime)))];
 			await this.notify(
 				`${this.label(runtime)} is available again on ${this.deps.machineName()}. ` +
-					`${agents(reverting.length)} ${reverting.length === 1 ? 'is' : 'are'} switching back from ${fallbacks.join(' / ')} as ${reverting.length === 1 ? 'it finishes its' : 'they finish their'} current turn.`,
+					(trial
+						? `One agent tries it first; the other ${reverting.length - 1} switch back from ${fallbacks.join(' / ')} once it works.`
+						: `${agents(reverting.length)} ${reverting.length === 1 ? 'is' : 'are'} switching back from ${fallbacks.join(' / ')} as ${reverting.length === 1 ? 'it finishes its' : 'they finish their'} current turn.`),
 			);
 		}
 		await this.revertIdle();
+	}
+
+	/**
+	 * Advance each canary trial: pick the canary when none has moved yet (an
+	 * idle, running agent; not the orchestrator when another will do), and end
+	 * the trial once the canary has run on the runtime for CANARY_CONFIRM_MS
+	 * without a limit. A canary that hits the limit ends the trial in
+	 * {@link onUsageLimit} instead (a failed switch-back).
+	 */
+	private async runTrials(): Promise<void> {
+		for (const [runtime, trial] of [...this.trials]) {
+			if (this.state.exhausted[runtime]) {
+				this.trials.delete(runtime);
+				continue;
+			}
+			const waiting = Object.entries(this.state.overrides).filter(([, o]) => o.primary === runtime);
+			if (waiting.length === 0) {
+				this.trials.delete(runtime);
+				continue;
+			}
+			if (trial.canary) {
+				if (!this.deps.isLive(trial.canary)) {
+					// It stopped before it proved anything: try another.
+					trial.canary = null;
+				} else if (this.now() - trial.startedAt >= C.CANARY_CONFIRM_MS) {
+					this.trials.delete(runtime);
+					this.logger.info('The first agent works on the runtime again — the others follow', { runtime, canary: trial.canary, agents: waiting.length });
+				}
+				continue;
+			}
+			const candidates: Array<{ sessionName: string; orc: boolean }> = [];
+			for (const [sessionName] of waiting) {
+				if (this.switching.has(sessionName) || !this.deps.isLive(sessionName)) continue;
+				if (await this.deps.isBusy(sessionName).catch(() => true)) continue;
+				const agent = await this.deps.getAgent(sessionName).catch(() => null);
+				if (agent) candidates.push({ sessionName, orc: agent.isOrchestrator });
+			}
+			candidates.sort((a, b) => Number(a.orc) - Number(b.orc));
+			for (const { sessionName } of candidates) {
+				if ((await this.revertSession(sessionName)) === 'reverted') {
+					trial.canary = sessionName;
+					trial.startedAt = this.now();
+					this.logger.info('Trying the runtime with one agent first', { runtime, canary: sessionName, waiting: waiting.length - 1 });
+					break;
+				}
+			}
+		}
 	}
 
 	/**
@@ -1251,11 +1352,14 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * entry of its chain ({@link betterTarget}).
 	 */
 	private async revertIdle(): Promise<void> {
+		await this.runTrials();
 		for (const [sessionName, override] of Object.entries(this.state.overrides)) {
 			if (this.state.exhausted[override.primary]) {
 				await this.upgradeIfBetter(sessionName, override);
 				continue;
 			}
+			// Waiting for the canary on this runtime (the canary itself has no override left).
+			if (this.trials.has(override.primary)) continue;
 			if (!override.revertPending) {
 				// State from before a restart whose primary is no longer marked out of usage.
 				override.revertPending = true;

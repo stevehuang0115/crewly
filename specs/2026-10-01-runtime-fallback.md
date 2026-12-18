@@ -78,9 +78,19 @@ machine and only notices when nothing gets done.
    - **Out of credit (`billing`)** — DeepSeek 402 `Insufficient Balance`,
      "credit balance is too low", `insufficient_quota` — is its own kind:
      no reset time, never retried on a timer, probed at most every 6 h.
-   - **Backoff:** a limit seen again within 30 min of a switch-back counts
-     as a failed switch-back; each one doubles the next probe interval (up
-     to 24 h) and does not re-notify the owner.
+   - **Backoff:** a limit seen again within 3 h of a switch-back counts
+     as a failed switch-back, so the count only starts over after one that
+     sticks. After failed switch-backs the next one waits 30 min, 1 h, 2 h,
+     4 h, then 8 h at most (billing keeps its own 6 h probe, up to 24 h), never
+     before a known reset time, and the owner is not notified again.
+   - **One agent first:** a runtime that comes back on a clock (no probe
+     could prove it) is tried by one idle agent, not the orchestrator when
+     another will do. The others, running or stopped, stay on their fallback
+     until it has run there for 10 min without a limit; if it hits one, that
+     is a failed switch-back and nobody else moves. (Fixes 2026-12-18:
+     Antigravity's rate limit came back 48 min after each switch-back, the
+     30-min window reset the count, and every Antigravity agent flapped
+     with it: 110 switches, the orchestrator relaunched 29 times in 2 days.)
    (Fixes the 2026-10-01 flap: the orc on DeepSeek with no balance was
    switched back after 15 min on an "unknown" probe, failed again with 402
    8 s later, and switched away again.) When

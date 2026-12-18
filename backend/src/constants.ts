@@ -9882,8 +9882,25 @@ export const RUNTIME_FALLBACK_CONSTANTS = {
 	 * at most this often, can bring the runtime back.
 	 */
 	BILLING_PROBE_INTERVAL_MS: 6 * 60 * 60_000,
-	/** A limit seen again this soon after a switch-back counts as a failed switch-back */
-	FAILED_REVERT_WINDOW_MS: 30 * 60_000,
+	/**
+	 * A limit seen again this soon after a switch-back counts as a failed
+	 * switch-back, so the count only starts over after one that sticks. It was
+	 * 30 minutes: Antigravity's rate limit came back 48 minutes after a
+	 * switch-back, the count started over, and agents flapped every half hour
+	 * (110 switches on 2026-12-18).
+	 */
+	FAILED_REVERT_WINDOW_MS: 3 * 60 * 60_000,
+	/** Wait before switching back after the first failed switch-back; it doubles with each further one */
+	REVERT_BACKOFF_BASE_MS: 30 * 60_000,
+	/** Longest wait before switching back after failed switch-backs (not for billing) */
+	MAX_REVERT_BACKOFF_MS: 8 * 60 * 60_000,
+	/**
+	 * A runtime that came back on a clock (no probe could prove it) is tried by
+	 * one agent first; the others follow once it has run on it this long
+	 * without hitting a limit (it is relaunched with a kickoff note, so it takes
+	 * a turn at once).
+	 */
+	CANARY_CONFIRM_MS: 10 * 60_000,
 	/** Each failed switch-back doubles the probe interval, up to this */
 	MAX_PROBE_BACKOFF_MS: 24 * 60 * 60_000,
 	/** Where the owner tops up, by billing provider */

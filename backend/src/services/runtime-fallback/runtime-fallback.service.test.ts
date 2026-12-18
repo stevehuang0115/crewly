@@ -5,7 +5,7 @@
  */
 
 import { MemoryRuntimeFallbackStore } from './runtime-fallback.store.js';
-import { RuntimeFallbackService, sameRuntimeFirstOrder, type FallbackAgentInfo, type ProbeResult, type RuntimeFallbackDeps } from './runtime-fallback.service.js';
+import { RuntimeFallbackService, revertBackoffMs, sameRuntimeFirstOrder, type FallbackAgentInfo, type ProbeResult, type RuntimeFallbackDeps } from './runtime-fallback.service.js';
 import type { RuntimeAvailability } from './runtime-fallback.types.js';
 import { computeRuntimeAvailability } from './runtime-availability.js';
 
@@ -1302,5 +1302,109 @@ describe('RuntimeFallbackService — the agent\'s own runtime first', () => {
 		await settle();
 		expect(h.store.load().overrides['lyra-1'].runtime).toBe('antigravity-cli@api');
 		expect(h.relaunched).toEqual([]);
+	});
+});
+
+describe('RuntimeFallbackService — no flapping: back-off and one agent first', () => {
+	const QUOTA = 'Error 429, Message: You exceeded your current quota, Status: RESOURCE_EXHAUSTED';
+	const AG: Record<string, FallbackAgentInfo> = {
+		'ag-orc': { sessionName: 'ag-orc', name: 'Orc', primary: 'antigravity-cli', isOrchestrator: true },
+		'ag-1': { sessionName: 'ag-1', name: 'Lyra', primary: 'antigravity-cli', memberId: 'a1', teamId: 't1', isOrchestrator: false },
+		'ag-2': { sessionName: 'ag-2', name: 'Luna', primary: 'antigravity-cli', memberId: 'a2', teamId: 't1', isOrchestrator: false },
+	};
+
+	/** Three Antigravity agents (one the orchestrator) moved off it by a quota limit; no probe can prove it is back. */
+	async function allMoved(): Promise<Harness> {
+		const h = make({ probe: 'unsupported' });
+		h.deps.getAgent = async (s) => AG[s] ?? null;
+		for (const s of Object.keys(AG)) h.live.add(s);
+		h.service.reportOutput('ag-orc', 'antigravity-cli', QUOTA, 'error');
+		await settle();
+		h.service.beforeDelivery('ag-1', 'antigravity-cli');
+		h.service.beforeDelivery('ag-2', 'antigravity-cli');
+		await settle();
+		for (const s of Object.keys(AG)) expect(h.service.overrideFor(s)).toBe('claude-code');
+		h.relaunched.length = 0;
+		return h;
+	}
+
+	it('waits 30m, 1h, 2h, 4h … up to 8h before switching back after failed switch-backs', () => {
+		const p = 15 * 60_000;
+		expect([1, 2, 3, 4, 5, 6, 20].map((n) => revertBackoffMs(n, p) / 60_000)).toEqual([30, 60, 120, 240, 480, 480, 480]);
+		expect(revertBackoffMs(1, 60 * 60_000) / 60_000).toBe(60);
+	});
+
+	it('moves one agent back first (not the orchestrator) and the others only after it has worked for 10 minutes', async () => {
+		const h = await allMoved();
+		h.clock.now += 20 * 60_000;
+		await h.service.tick();
+		expect(h.relaunched).toEqual(['ag-1']);
+		expect(h.service.overrideFor('ag-1')).toBeNull();
+		expect(h.service.overrideFor('ag-orc')).toBe('claude-code');
+		expect(h.service.overrideFor('ag-2')).toBe('claude-code');
+
+		// A stopped agent started meanwhile stays on its fallback too.
+		expect((await h.service.resolveLaunch({ sessionName: 'ag-2', configured: 'antigravity-cli' } as never)).runtime).toBe('claude-code');
+
+		h.clock.now += 5 * 60_000;
+		await h.service.tick();
+		expect(h.relaunched).toEqual(['ag-1']);
+
+		h.clock.now += 5 * 60_000;
+		await h.service.tick();
+		expect(h.relaunched.slice(1).sort()).toEqual(['ag-2', 'ag-orc']);
+		expect(h.service.overrideFor('ag-orc')).toBeNull();
+		expect(h.service.overrideFor('ag-2')).toBeNull();
+	});
+
+	it('a canary that hits the limit keeps everyone else where they are, and the next try waits longer', async () => {
+		const h = await allMoved();
+		h.clock.now += 20 * 60_000;
+		await h.service.tick();
+		expect(h.relaunched).toEqual(['ag-1']);
+
+		h.clock.now += 60_000;
+		h.service.reportOutput('ag-1', 'antigravity-cli', QUOTA, 'error');
+		await settle();
+		expect(h.store.load().exhausted['antigravity-cli'].failedReverts).toBe(1);
+		expect(h.service.overrideFor('ag-1')).toBe('claude-code');
+
+		// Well past the 10-minute canary window: nobody else moved.
+		h.clock.now += 20 * 60_000;
+		await h.service.tick();
+		expect(h.relaunched.filter((s) => s !== 'ag-1')).toEqual([]);
+		expect(h.service.overrideFor('ag-orc')).toBe('claude-code');
+
+		// The next try comes 30 minutes after the limit came back, with one agent again.
+		h.clock.now += 10 * 60_000;
+		h.relaunched.length = 0;
+		await h.service.tick();
+		expect(h.relaunched).toHaveLength(1);
+		expect(h.relaunched[0]).not.toBe('ag-orc');
+	});
+
+	it('counts a limit that returns within 3 hours of a switch-back as a failed one, so the wait keeps growing', async () => {
+		const h = await allMoved();
+		h.clock.now += 20 * 60_000;
+		await h.service.tick();
+		h.clock.now += 10 * 60_000;
+		await h.service.tick();
+		expect(Object.keys(AG).every((s) => h.service.overrideFor(s) === null)).toBe(true);
+
+		// It worked for 48 minutes (the 2026-12-18 case), then the limit came back.
+		h.clock.now += 48 * 60_000;
+		h.service.reportOutput('ag-2', 'antigravity-cli', QUOTA, 'error');
+		await settle();
+		expect(h.store.load().exhausted['antigravity-cli'].failedReverts).toBe(1);
+
+		// A limit 3+ hours after a switch-back that stuck starts the count over.
+		h.clock.now += 30 * 60_000;
+		await h.service.tick();
+		h.clock.now += 10 * 60_000;
+		await h.service.tick();
+		h.clock.now += 4 * 60 * 60_000;
+		h.service.reportOutput('ag-2', 'antigravity-cli', QUOTA, 'error');
+		await settle();
+		expect(h.store.load().exhausted['antigravity-cli'].failedReverts).toBeUndefined();
 	});
 });
