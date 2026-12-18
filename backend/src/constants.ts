@@ -10288,6 +10288,10 @@ export const EXPERIMENT_CONSTANTS = {
 	FETCH_BACKOFF_MS: 24 * 60 * 60 * 1000,
 	/** seo-ops script, relative to the package root */
 	SEO_OPS_SCRIPT: 'config/skills/agent/marketplace/seo-ops/seo_ops.py',
+	/** seo-ops script installed from the Marketplace, relative to the home directory */
+	SEO_OPS_INSTALLED_SCRIPT: '.crewly/marketplace/skills/seo-ops/seo_ops.py',
+	/** Command that installs seo-ops from the Marketplace (shown when no copy is found) */
+	SEO_OPS_INSTALL_HINT: 'install the seo-ops skill from the Marketplace (Skills > Marketplace > seo-ops), or reinstall Crewly to restore the bundled copy',
 	/** Python used to run it */
 	PYTHON_BIN: 'python3',
 	/** seo-ops metric timeout */
