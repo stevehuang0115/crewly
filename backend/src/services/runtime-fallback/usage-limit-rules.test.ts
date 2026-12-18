@@ -63,6 +63,49 @@ describe('detectUsageLimit — Claude Code usage limits', () => {
 		expect(match).toMatchObject({ runtime: 'claude-code', ruleId: 'claude.api_credit_balance', kind: 'billing', resetAt: null });
 	});
 
+	describe("the CLI's bare 'Credit balance too low' notice (CREW-1681)", () => {
+		const URL = 'https://platform.claude.com/spending/billing';
+		const NOTICE = `Credit balance too low · Add funds: ${URL}`;
+
+		it.each([
+			['bare', NOTICE],
+			['with the ⎿ prefix', `  ⎿  ${NOTICE}`],
+			['spaceless', 'Creditbalancetoolow·Addfunds:https://platform.claude.com/spending/billing'],
+			['spaceless with the prefix', '⎿Creditbalancetoolow·Addfunds:https://platform.claude.com/spending/billing'],
+			['after other output lines', `Working...\r\n  ⎿  ${NOTICE}\r\n`],
+		])('reads the notice (%s) as billing with no reset time', (_label, output) => {
+			expect(detectUsageLimit(output, 'claude-code', NOW)).toMatchObject({
+				runtime: 'claude-code',
+				ruleId: 'claude.cli_credit_balance',
+				kind: 'billing',
+				resetAt: null,
+			});
+		});
+
+		it('reads a TUI line whose words are placed with cursor moves', () => {
+			const raw = tuiLine(['⎿', 'Credit', 'balance', 'too', 'low', '·', 'Add', 'funds:', URL]);
+			expect(detectUsageLimit(raw, 'claude-code', NOW)).toMatchObject({ ruleId: 'claude.cli_credit_balance', kind: 'billing', resetAt: null });
+		});
+
+		it('keeps the raw API Error JSON on its own rule', () => {
+			const raw = 'API Error: 400 {"type":"error","error":{"message":"Your credit balance is too low to access the Anthropic API."}}';
+			expect(detectUsageLimit(raw, 'claude-code', NOW)?.ruleId).toBe('claude.api_credit_balance');
+		});
+
+		it.each([
+			['ordinary talk of a low balance', 'The credit balance is too low on the staging account, so I will skip the paid tests.'],
+			['the words without the Add funds part', 'Credit balance too low'],
+			['a log line quoting the notice', `2026-12-18T01:02:03Z agent stalled: Credit balance too low · Add funds: ${URL}`],
+			['a sentence quoting the notice', `The CLI printed "Credit balance too low · Add funds: ${URL}" and stopped.`],
+			['an inline-code quote', `\`Credit balance too low · Add funds: ${URL}\``],
+			['a JSON string holding the notice', `{"text":"Credit balance too low · Add funds: ${URL}"}`],
+			['another runtime', NOTICE],
+		])('does not match %s', (_label, output) => {
+			const runtime = _label === 'another runtime' ? 'codex-cli' : 'claude-code';
+			expect(detectUsageLimit(output, runtime, NOW)).toBeNull();
+		});
+	});
+
 	it('parses the reset time of a Claude limit', () => {
 		const match = detectUsageLimit("You've hit your limit · resets 3pm (America/Los_Angeles)", 'claude-code', NOW);
 		expect(match?.resetAt).toBe(Date.UTC(2026, 9, 1, 22, 0));
