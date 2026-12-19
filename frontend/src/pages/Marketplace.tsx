@@ -82,10 +82,27 @@ const LIST_LIMIT = 5;
 /** Which Marketplace panel to render. */
 export type MarketplaceView = 'browse' | 'submissions';
 
+/** Which library a Browse panel shows: Crewly official, or Team & community. */
+export type MarketplaceLibrary = 'official' | 'community';
+
+/**
+ * Whether an item belongs to the Crewly official library. Uses the backend
+ * flag only; a missing flag means not official, and the author text is never
+ * consulted (a local submission can copy "Crewly Team" into its manifest).
+ *
+ * @param item - Registry item
+ * @returns True for official items
+ */
+export function isOfficialItem(item: { official?: boolean }): boolean {
+  return item.official === true;
+}
+
 /** Props for {@link Marketplace}. */
 export interface MarketplaceProps {
   /** Panel to render (default Browse) */
   view?: MarketplaceView;
+  /** Library shown by the Browse panel (default Crewly official) */
+  library?: MarketplaceLibrary;
   /** Reports the number of pending submissions (for the tab pill) */
   onPendingCount?: (count: number) => void;
 }
@@ -96,11 +113,11 @@ export interface MarketplaceProps {
  * @param props - {@link MarketplaceProps}
  * @returns The panel
  */
-export default function Marketplace({ view = 'browse', onPendingCount }: MarketplaceProps = {}) {
+export default function Marketplace({ view = 'browse', library = 'official', onPendingCount }: MarketplaceProps = {}) {
   const { toasts, addToast, dismissToast } = useToast();
   return (
     <>
-      {view === 'browse' ? <BrowsePanel addToast={addToast} /> : <SubmissionsPanel addToast={addToast} onPendingCount={onPendingCount} />}
+      {view === 'browse' ? <BrowsePanel addToast={addToast} library={library} /> : <SubmissionsPanel addToast={addToast} onPendingCount={onPendingCount} />}
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </>
   );
@@ -113,7 +130,7 @@ type AddToast = ReturnType<typeof useToast>['addToast'];
 // =============================================================================
 
 /** The registry list with search, Filter (type, sort) and refresh. */
-function BrowsePanel({ addToast }: { addToast: AddToast }) {
+function BrowsePanel({ addToast, library }: { addToast: AddToast; library: MarketplaceLibrary }) {
   const navigate = useNavigate();
   const [items, setItems] = useState<MarketplaceItemWithStatus[]>([]);
   const [loading, setLoading] = useState(true);
@@ -122,6 +139,8 @@ function BrowsePanel({ addToast }: { addToast: AddToast }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [operatingOn, setOperatingOn] = useState<string | null>(null);
 
+  const typeOptions = library === 'official' ? TYPE_OPTIONS : TYPE_OPTIONS.filter((o) => o.value !== CONNECTORS_TYPE);
+  const visibleItems = items.filter((item) => isOfficialItem(item) === (library === 'official'));
   const activeType: TypeFilter = (filters.type?.[0] as TypeFilter | undefined) ?? 'all';
   const sortBy: SortOption = (filters.sort?.[0] as SortOption | undefined) ?? 'popular';
 
@@ -204,7 +223,7 @@ function BrowsePanel({ addToast }: { addToast: AddToast }) {
           value={filters}
           onChange={setFilters}
           groups={[
-            { id: 'type', label: 'Type', single: true, options: TYPE_OPTIONS },
+            { id: 'type', label: 'Type', single: true, options: typeOptions },
             { id: 'sort', label: 'Sort', single: true, options: SORT_OPTIONS },
           ]}
         />
@@ -217,7 +236,7 @@ function BrowsePanel({ addToast }: { addToast: AddToast }) {
         />
       </div>
 
-      {activeType === CONNECTORS_TYPE ? (
+      {activeType === CONNECTORS_TYPE && library === 'official' ? (
         <div className="space-y-6" data-testid="marketplace-connectors">
           <p className="text-[13px] text-text-2">
             Connectors are not installed — you authorise them against your own account, and can revoke them at any
@@ -261,12 +280,15 @@ function BrowsePanel({ addToast }: { addToast: AddToast }) {
         <LoadingSpinner size="md" text="Loading marketplace..." className="py-16" />
       ) : error ? (
         <Alert variant="error">{error}</Alert>
-      ) : items.length === 0 ? (
-        <EmptyState icon={Package} title="No items found." />
+      ) : visibleItems.length === 0 ? (
+        <EmptyState
+          icon={Package}
+          title={library === 'official' ? 'No Crewly official items found.' : 'Nothing from your team or other authors yet.'}
+        />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-border-soft bg-surface">
           <ShowAll limit={LIST_LIMIT}>
-            {items.map((item) => (
+            {visibleItems.map((item) => (
               <ItemRow
                 key={item.id}
                 item={item}
@@ -334,6 +356,11 @@ function ItemRow({ item, busy, onOpen, onInstall, onUninstall, onUpdate }: ItemR
           <span>{ITEM_TYPE_LABEL[item.type] ?? item.type}</span>
           <span aria-hidden="true"> · </span>
           <span>by {item.author}</span>
+          {isOfficialItem(item) ? (
+            <StatusLabel tone="primary" size="sm" className="ml-1.5" data-testid={`marketplace-official-${item.id}`}>Crewly official</StatusLabel>
+          ) : (
+            <StatusLabel tone="neutral" size="sm" className="ml-1.5" data-testid={`marketplace-third-party-${item.id}`}>Third-party</StatusLabel>
+          )}
           {item.description && (
             <>
               <span aria-hidden="true"> · </span>
@@ -411,11 +438,6 @@ function SubmissionsPanel({ addToast, onPendingCount }: { addToast: AddToast; on
 
   return (
     <div className="space-y-5" data-testid="marketplace-submissions">
-      <p className="text-[13px] text-text-2">
-        Submit skills via CLI:{' '}
-        <code className="rounded bg-surface-2 px-2 py-0.5 font-mono text-xs text-text">crewly publish path/to/skill --submit</code>
-      </p>
-
       {loading ? (
         <LoadingSpinner size="md" text="Loading submissions..." className="py-16" />
       ) : error ? (
@@ -465,6 +487,11 @@ function SubmissionsPanel({ addToast, onPendingCount }: { addToast: AddToast; on
           </ShowAll>
         </div>
       )}
+
+      <p className="text-[13px] text-text-2">
+        Submit skills via CLI:{' '}
+        <code className="rounded bg-surface-2 px-2 py-0.5 font-mono text-xs text-text">crewly publish path/to/skill --submit</code>
+      </p>
     </div>
   );
 }

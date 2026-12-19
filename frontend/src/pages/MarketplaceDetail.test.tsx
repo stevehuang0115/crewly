@@ -90,6 +90,22 @@ describe('MarketplaceDetail Page', () => {
     mockFetchItem.mockResolvedValue(createMockItem());
   });
 
+  describe('Provenance', () => {
+    it('marks an official item and says it comes from the Crewly library', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ official: true, author: 'Crewly Team' }));
+      render(<TestWrapper />);
+      await waitFor(() => expect(screen.getByTestId('item-official')).toHaveTextContent('Crewly official'));
+      expect(screen.getByTestId('item-provenance')).toHaveTextContent('official Crewly library');
+    });
+
+    it('names the author of a community item and shows no official mark, even if it claims Crewly Team', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ official: false, author: 'Crewly Team' }));
+      render(<TestWrapper />);
+      await waitFor(() => expect(screen.getByTestId('item-provenance')).toHaveTextContent('Third-party skill by Crewly Team'));
+      expect(screen.queryByTestId('item-official')).not.toBeInTheDocument();
+    });
+  });
+
   describe('Rendering', () => {
     it('should render item name and description', async () => {
       render(<TestWrapper />);

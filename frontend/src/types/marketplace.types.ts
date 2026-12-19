@@ -87,6 +87,12 @@ export interface MarketplaceItemWithStatus extends MarketplaceItem {
   installStatus: 'not_installed' | 'installed' | 'update_available';
   /** Version currently installed locally, if any */
   installedVersion?: string;
+  /**
+   * Set by the backend (`registryOfficial()`): true only for an item from the
+   * official registry with a Crewly author or a verified flag. The UI must use
+   * this and never decide from the author text. Missing means not official.
+   */
+  official?: boolean;
 }
 
 /**

@@ -5,15 +5,20 @@
  */
 
 import React from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within, cleanup } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
-import { InstalledSkills, skillMeta } from './InstalledSkills';
+import { InstalledSkills, skillMeta, isOfficialSkill } from './InstalledSkills';
 import { browserAutomationSummary } from './BrowserAutomationSettings';
 import * as useSkillsHook from '../../hooks/useSkills';
 import type { SkillSummary } from '../../types/skill.types';
 import type { CrewlySettings } from '../../types/settings.types';
 
 vi.mock('../../hooks/useSkills');
+
+const mockFetchMarketplaceItems = vi.fn();
+vi.mock('../../services/marketplace.service', () => ({
+  fetchMarketplaceItems: (...args: unknown[]) => mockFetchMarketplaceItems(...args),
+}));
 
 const mockUpdateSettings = vi.fn();
 let mockSettings: { skills: CrewlySettings['skills'] } | null = null;
@@ -68,6 +73,8 @@ describe('InstalledSkills', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockSettings = null;
+    mockFetchMarketplaceItems.mockReset();
+    mockFetchMarketplaceItems.mockResolvedValue([]);
     vi.mocked(useSkillsHook.useSkills).mockReturnValue({ ...hook });
   });
 
@@ -197,6 +204,69 @@ describe('InstalledSkills', () => {
         skills: expect.objectContaining({ browserProfile: expect.objectContaining({ stealth: true }) }),
       }),
     );
+  });
+});
+
+describe('InstalledSkills grouping', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSettings = null;
+    mockFetchMarketplaceItems.mockReset();
+    mockFetchMarketplaceItems.mockResolvedValue([]);
+  });
+
+  function renderWith(skills: SkillSummary[]) {
+    vi.mocked(useSkillsHook.useSkills).mockReturnValue({ ...hook, skills });
+    return render(<InstalledSkills />);
+  }
+
+  it('puts built-in skills in Crewly official and the rest in Team & community, with counts', async () => {
+    renderWith(mockSkills);
+    await waitFor(() => expect(mockFetchMarketplaceItems).toHaveBeenCalled());
+    expect(screen.getByTestId('installed-group-count-official')).toHaveTextContent('2');
+    expect(screen.getByTestId('installed-group-count-community')).toHaveTextContent('1');
+    expect(within(screen.getByTestId('installed-group-official')).getByText('file-operations')).toBeInTheDocument();
+    expect(within(screen.getByTestId('installed-group-community')).getByText('my-scraper')).toBeInTheDocument();
+  });
+
+  it('shows an empty state for a group with nothing in it', async () => {
+    renderWith([skill({ id: 'my-scraper', name: 'my-scraper', isBuiltin: false })]);
+    expect(screen.getByTestId('installed-group-empty-official')).toBeInTheDocument();
+    expect(screen.queryByTestId('installed-group-empty-community')).not.toBeInTheDocument();
+    cleanup();
+    renderWith([skill({ id: 'file-operations', name: 'file-operations' })]);
+    expect(screen.getByTestId('installed-group-empty-community')).toHaveTextContent('Nothing installed from your team or other authors yet');
+  });
+
+  it('moves a registry install into Crewly official only when the backend flags it official', async () => {
+    mockFetchMarketplaceItems.mockResolvedValue([
+      { id: 'ops-view', official: true, installStatus: 'installed' },
+      { id: 'claims-crewly', official: false, author: 'Crewly Team', installStatus: 'installed' },
+    ]);
+    renderWith([
+      skill({ id: 'ops-view', name: 'ops-view', isBuiltin: false }),
+      skill({ id: 'claims-crewly', name: 'claims-crewly', isBuiltin: false }),
+    ]);
+    await waitFor(() => expect(screen.getByTestId('installed-group-count-official')).toHaveTextContent('1'));
+    expect(within(screen.getByTestId('installed-group-official')).getByText('ops-view')).toBeInTheDocument();
+    expect(within(screen.getByTestId('installed-group-community')).getByText('claims-crewly')).toBeInTheDocument();
+  });
+
+  it('treats every non-built-in skill as community when the marketplace cannot be read', async () => {
+    mockFetchMarketplaceItems.mockRejectedValue(new Error('offline'));
+    renderWith([skill({ id: 'ops-view', name: 'ops-view', isBuiltin: false })]);
+    await waitFor(() => expect(mockFetchMarketplaceItems).toHaveBeenCalled());
+    expect(screen.getByTestId('installed-group-count-community')).toHaveTextContent('1');
+  });
+});
+
+describe('isOfficialSkill', () => {
+  it('is official for built-in skills or ids the backend flagged, never by name', () => {
+    expect(isOfficialSkill(skill({ id: 'a', isBuiltin: true }), new Set())).toBe(true);
+    expect(isOfficialSkill(skill({ id: 'a', isBuiltin: false }), new Set(['a']))).toBe(true);
+    expect(isOfficialSkill(skill({ id: 'skill-ai-studio', isBuiltin: false }), new Set(['ai-studio']))).toBe(true);
+    expect(isOfficialSkill(skill({ id: 'skill-acme-notes', isBuiltin: false }), new Set(['ai-studio']))).toBe(false);
+    expect(isOfficialSkill(skill({ id: 'Crewly Team', isBuiltin: false }), new Set())).toBe(false);
   });
 });
 

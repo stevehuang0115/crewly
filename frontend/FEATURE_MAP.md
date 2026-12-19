@@ -38,7 +38,7 @@ anchors are `data-testid` values; `${...}` marks a per-item id.
 | `/wiki` | `src/pages/Wiki.tsx` | sidebar Wiki; `/teams` row › wiki | Browse and edit the vaults (global / team / project) |
 | `/triggers` | `src/pages/Triggers.tsx` | sidebar Schedules | Scheduled work: schedules and cron tasks by team |
 | `/browser` | `src/pages/BrowserView.tsx` | sidebar Browser | Watch or take over agent browsing |
-| `/marketplace` | `src/pages/hubs/MarketplaceHub.tsx` | sidebar Marketplace | Browse · Installed · Submissions tabs |
+| `/marketplace` | `src/pages/hubs/MarketplaceHub.tsx` | sidebar Marketplace | Crewly official · Team & community · Installed · Submissions tabs |
 | `/marketplace/:id` | `src/pages/MarketplaceDetail.tsx` | Marketplace row | One registry item: README, install / uninstall |
 | `/connections` | `src/pages/Connections.tsx` | sidebar Connections | Every account this instance is connected to |
 | `/usage` | `src/pages/Usage.tsx` | sidebar Usage | Tokens by team, agent and runtime; daily caps |
@@ -187,11 +187,11 @@ keep their query string (OAuth returns).
 - **Backend**: `GET /api/browser/sessions[?active=1]`, `GET /api/browser/sessions/:id/frame?t=`, `POST /api/browser/sessions/:id/input`, `POST /api/browser/sessions/:id/stop`, `POST /api/browser/sessions/:id/pending/:pendingId`, `POST /api/browser/sessions/:id/<action>` (take over / hand back) — all in `src/services/browser-session.service.ts`.
 - **Source**: `src/pages/BrowserView.tsx`, `src/components/Browser/`.
 
-### Marketplace (`/marketplace`, tabs `browse` · `installed` · `submissions`; detail `/marketplace/:id`)
+### Marketplace (`/marketplace`, tabs `official` · `community` · `installed` · `submissions` (old `?tab=browse` opens `official`); detail `/marketplace/:id`)
 
 - **Reach**: sidebar › Marketplace. Installed is the former Settings › Skills.
-- **Expected**: Browse = registry items (skills, 3D models, roles, MCP tools) as compact rows with the install state as a word and at most two actions; Installed = the installed skills with a summary and per-skill detail; Submissions = skills submitted for review with a pending count. The detail page shows name, description, meta, README and Install / Uninstall.
-- **Elements**: `marketplace-panel-${tab}`, `installed-skills`, `installed-summary`, `installed-skill-${id}`, `installed-skill-detail-${id}`, `browser-automation-settings`, `item-name`, `item-description`, `item-meta`, `readme-section`, `install-btn`, `uninstall-btn`, `back-to-marketplace`.
+- **Expected**: Crewly official and Team & community = registry items (skills, 3D models, roles, MCP tools) split by the backend `official` flag (never by author text), as compact rows with the install state as a word and at most two actions; other authors' rows carry a Third-party label; Installed = the installed skills grouped Crewly official (built-in or official registry installs) / Team & community, each with a count and an empty state; Submissions = skills submitted for review with a pending count. The detail page shows name, description, meta, README and Install / Uninstall.
+- **Elements**: `marketplace-panel-${tab}`, `marketplace-official-${id}`, `marketplace-third-party-${id}`, `installed-skills`, `installed-group-official`, `installed-group-community`, `installed-group-count-${key}`, `installed-group-empty-${key}`, `installed-summary`, `installed-skill-${id}`, `installed-skill-detail-${id}`, `browser-automation-settings`, `item-name`, `item-description`, `item-meta`, `item-official`, `item-provenance`, `readme-section`, `install-btn`, `uninstall-btn`, `back-to-marketplace`.
 - **Backend**: `/api/marketplace/*` (`src/services/marketplace.service.ts`), `/api/skills/*` (`src/services/skills.service.ts`).
 - **Source**: `src/pages/hubs/MarketplaceHub.tsx`, `src/pages/Marketplace.tsx`, `src/pages/MarketplaceDetail.tsx`, `src/components/Marketplace/`.
 
