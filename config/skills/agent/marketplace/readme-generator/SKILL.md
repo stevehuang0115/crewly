@@ -1,7 +1,7 @@
 ---
 name: README Generator
 description: Auto-generate a README.md from package.json and project structure.
-version: 1.0.0
+version: 1.0.1
 category: documentation
 skillType: claude-skill
 assignableRoles:
