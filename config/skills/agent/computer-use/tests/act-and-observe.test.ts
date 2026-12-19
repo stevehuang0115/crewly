@@ -156,10 +156,15 @@ function run(input: Record<string, unknown>, env: Record<string, string> = {}) {
   return { code: result.status, json: parsed, out, err: result.stderr };
 }
 
-/** Lines the helper was asked to run. */
+/**
+ * Lines the helper was asked to run to read the screen. The lookups the
+ * irreversible-action rail makes before an action (what is under the point,
+ * what a ref is called, where a key would land) are not screen reads.
+ */
 function perceiveLog(): string[] {
   const log = join(crewlyHome, 'perceive.log');
-  return existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n') : [];
+  if (!existsSync(log)) return [];
+  return readFileSync(log, 'utf-8').trim().split('\n').filter((line) => line && !/^(at |resolve |key-context$)/.test(line));
 }
 
 /** Screen-changing actions that need no lookup first (click-text has its own case). */

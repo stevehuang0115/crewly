@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "lastUpdated": "2026-12-09T17:25:42.618Z",
+  "lastUpdated": "2026-12-19T22:49:51.292Z",
   "cdnBaseUrl": "https://raw.githubusercontent.com/stevehuang0115/crewly/main",
   "source": "github",
   "items": [
@@ -324,12 +324,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-19T22:49:51.292Z",
       "source": "config/skills/agent/marketplace/computer-use",
       "assets": {
         "archive": "config/skills/agent/marketplace/computer-use",
         "checksum": "",
-        "sizeBytes": 24786
+        "sizeBytes": 24953
       },
       "metadata": {
         "skillType": "claude-skill",
