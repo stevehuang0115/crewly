@@ -11,6 +11,8 @@
 import { homedir } from 'os';
 import path from 'path';
 import { readFile, writeFile, mkdir } from 'fs/promises';
+import { readFileSync } from 'fs';
+import { findPackageRoot } from '../../utils/package-root.js';
 import {
   MarketplaceRegistry,
   MarketplaceItem,
@@ -100,31 +102,19 @@ async function doFetchRegistry(now: number): Promise<MarketplaceRegistry> {
     fetchPremiumRegistry(),
   ]);
 
-  const publicItems = publicResult.status === 'fulfilled' ? publicResult.value : [];
+  const fetchedPublic = publicResult.status === 'fulfilled' ? publicResult.value : [];
   const premiumItems = premiumResult.status === 'fulfilled' ? premiumResult.value : [];
 
   // If both failed and we have a cache, return cache
-  if (publicItems.length === 0 && premiumItems.length === 0 && cachedRegistry) {
+  if (fetchedPublic.length === 0 && premiumItems.length === 0 && cachedRegistry) {
     return cachedRegistry;
   }
 
-  // Merge: public + premium (premium overwrites by ID if conflict)
-  const mergedMap = new Map<string, MarketplaceItem>();
-  for (const item of publicItems) {
-    mergedMap.set(item.id, { ...item, registrySource: 'public' });
-  }
-  for (const item of premiumItems) {
-    // Keep the public entry a premium one replaces: premium archives can be
-    // missing from the CDN while the public copy of the same skill installs.
-    const replaced = mergedMap.get(item.id);
-    const sameSource =
-      replaced && (replaced.assets.archive ?? replaced.assets.model) === (item.assets.archive ?? item.assets.model);
-    mergedMap.set(item.id, {
-      ...item,
-      registrySource: 'premium',
-      ...(replaced && !sameSource ? { fallback: replaced } : {}),
-    });
-  }
+  // When GitHub is unreachable, the registry shipped with this install still
+  // says which skills are free, so they never turn Paid because of an outage.
+  const publicItems = fetchedPublic.length > 0 ? fetchedPublic : loadBundledPublicRegistry();
+
+  const mergedMap = mergeRegistries(publicItems, premiumItems);
 
   // Merge locally published skills
   const localItems = await loadLocalRegistry();
@@ -148,6 +138,55 @@ async function doFetchRegistry(now: number): Promise<MarketplaceRegistry> {
   }
 
   return registry;
+}
+
+/**
+ * Merges the public and Cloud registries. An id in the public registry is
+ * free and its entry wins (so a newer public version is never hidden); the
+ * Cloud copy of the same skill is kept as `fallback` for installs and never
+ * marks it premium. An id only the Cloud lists stays premium.
+ *
+ * @param publicItems - Entries of the public registry (fetched or bundled)
+ * @param premiumItems - Entries of the Cloud registry, already flagged premium
+ * @returns Merged items by id
+ */
+export function mergeRegistries(
+  publicItems: MarketplaceItem[],
+  premiumItems: MarketplaceItem[],
+): Map<string, MarketplaceItem> {
+  const mergedMap = new Map<string, MarketplaceItem>();
+  for (const item of publicItems) {
+    mergedMap.set(item.id, { ...item, registrySource: 'public' });
+  }
+  for (const item of premiumItems) {
+    const free = mergedMap.get(item.id);
+    if (!free) {
+      mergedMap.set(item.id, { ...item, registrySource: 'premium' });
+      continue;
+    }
+    const sameSource = (free.assets.archive ?? free.assets.model) === (item.assets.archive ?? item.assets.model);
+    if (!sameSource) {
+      const { premium: _premium, ...metadata } = item.metadata ?? {};
+      mergedMap.set(item.id, { ...free, fallback: { ...item, metadata } });
+    }
+  }
+  return mergedMap;
+}
+
+/**
+ * Reads the public registry shipped inside the Crewly package
+ * (config/skills/registry.json), used when GitHub cannot be reached.
+ *
+ * @returns Bundled public items, empty when the file is missing or unreadable
+ */
+function loadBundledPublicRegistry(): MarketplaceItem[] {
+  try {
+    const root = findPackageRoot(__dirname);
+    const data = JSON.parse(readFileSync(path.join(root, 'config', 'skills', 'registry.json'), 'utf-8')) as MarketplaceRegistry;
+    return data.items || [];
+  } catch {
+    return [];
+  }
 }
 
 /**

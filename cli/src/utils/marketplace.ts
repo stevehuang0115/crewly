@@ -73,8 +73,8 @@ export interface MarketplaceItem {
   };
   metadata?: Record<string, unknown>;
   /**
-   * The public-registry entry this item replaced, when a premium entry with
-   * the same id took priority. Installed instead if the premium source fails.
+   * The Cloud-registry copy of this free skill, when its archive differs.
+   * Installed instead if the public source fails.
    * Set by fetchRegistry; never present in registry JSON.
    */
   fallback?: MarketplaceItem;
@@ -133,7 +133,7 @@ export interface InstalledItemsManifest {
 
 /**
  * Fetches the marketplace registry from both public (GitHub) and premium (stevesprompt) sources.
- * Merges results, with premium items taking priority on ID conflict.
+ * Merges results; an id in the public registry is free and the public entry wins.
  * Both sources are fetched in parallel for efficiency.
  *
  * @returns The full marketplace registry
@@ -152,22 +152,25 @@ export async function fetchRegistry(): Promise<MarketplaceRegistry> {
       .then(async (res) => (res.ok ? ((await res.json()) as MarketplaceRegistry) : null)),
   ]);
 
-  // Process public registry results first (so premium overrides on conflict)
+  // Public registry first: an id listed there is free and its entry wins, so a
+  // newer public version is never hidden. The Cloud copy of the same skill is
+  // kept as a fallback (premium archives can install when the CDN copy is
+  // missing). Only ids the Cloud alone lists stay premium.
   if (publicResult.status === 'fulfilled' && publicResult.value) {
     for (const item of publicResult.value.items || []) {
       items.set(item.id, item);
     }
   }
 
-  // Process premium registry results (takes priority). Keep the public entry
-  // it replaces as a fallback: premium archives can be missing from the CDN
-  // while the public copy of the same skill installs fine.
   if (premiumResult.status === 'fulfilled' && premiumResult.value) {
     for (const item of premiumResult.value.items || []) {
-      const replaced = items.get(item.id);
-      const sameSource = replaced
-        && (replaced.assets.archive ?? replaced.assets.model) === (item.assets.archive ?? item.assets.model);
-      items.set(item.id, replaced && !sameSource ? { ...item, fallback: replaced } : item);
+      const free = items.get(item.id);
+      if (!free) {
+        items.set(item.id, item);
+        continue;
+      }
+      const sameSource = (free.assets.archive ?? free.assets.model) === (item.assets.archive ?? item.assets.model);
+      if (!sameSource) items.set(item.id, { ...free, fallback: item });
     }
   }
 
@@ -275,12 +278,12 @@ export async function downloadAndInstall(item: MarketplaceItem): Promise<{ succe
   if (fallback.success) {
     return {
       success: true,
-      message: `${fallback.message} (from the public registry; premium source failed: ${primary.message})`,
+      message: `${fallback.message} (from the Cloud copy; public source failed: ${primary.message})`,
     };
   }
   return {
     success: false,
-    message: `premium source failed: ${primary.message}; public source failed: ${fallback.message}`,
+    message: `public source failed: ${primary.message}; Cloud copy failed: ${fallback.message}`,
   };
 }
 
