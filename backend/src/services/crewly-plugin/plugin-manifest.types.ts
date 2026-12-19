@@ -11,8 +11,8 @@
 /** Platforms a plugin may declare. */
 export type PluginPlatform = 'darwin' | 'linux' | 'win32';
 
-/** Where a plugin sidecar page may be shown. */
-export type PluginUiPlacement = 'plugin-page' | 'team-dashboard' | 'chat';
+/** Where a plugin sidecar page may be shown: the local dashboard, the Cloud portal. */
+export type PluginUiPlacement = 'dashboard' | 'portal';
 
 /** A skill a plugin installs and depends on. */
 export interface PluginSkillRef {
@@ -62,7 +62,7 @@ export interface PluginPermissions {
   secrets?: string[];
   spendsMoney?: boolean;
   system?: string[];
-  ui?: { appData?: boolean; comments?: boolean };
+  ui?: { appData?: string[]; comments?: boolean };
 }
 
 /** Standalone skills this plugin takes over from already installed copies. */

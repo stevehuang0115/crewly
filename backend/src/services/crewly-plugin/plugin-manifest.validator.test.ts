@@ -1,7 +1,10 @@
+import { existsSync, readFileSync } from 'fs';
+import path from 'path';
 import {
   validatePluginManifest,
   isPluginManifest,
   findSecretLookingKeys,
+  checkPluginChecksum,
 } from './plugin-manifest.validator.js';
 
 const SKILLS = new Set(['video-brief', 'video-render', 'video-publish']);
@@ -29,7 +32,7 @@ function full(): Record<string, unknown> {
       skills: ['video-publish'],
       tools: [{ name: 'ffmpeg', check: 'ffmpeg -version' }],
     },
-    ui: { entry: 'ui/index.html', title: 'Clip board', icon: 'film', placement: ['plugin-page'] },
+    ui: { entry: 'ui/index.html', title: 'Clip board', icon: 'film', placement: ['dashboard'] },
     settings: { schema: 'settings.schema.json', defaults: { language: 'en', clips: { max: 5 } } },
     permissions: {
       agentRoles: ['developer'],
@@ -39,7 +42,7 @@ function full(): Record<string, unknown> {
       spendsMoney: false,
       browser: { sites: ['example.com'] },
       filesystem: { read: ['~/Videos'], write: ['~/Videos/out'] },
-      ui: { appData: true, comments: false },
+      ui: { appData: ['clips'], comments: false },
     },
     migrates: { fromSkills: [{ id: 'video-brief', minVersion: '1.0.0' }] },
   };
@@ -150,6 +153,24 @@ describe('validatePluginManifest', () => {
       expect(fields(with_((m) => { m.requires = { tools: [{ name: 'ffmpeg' }] }; }))).toEqual(['requires.tools[0]']);
     });
 
+    it('rejects requires.skills and requires.tools that are not arrays', () => {
+      expect(fields(with_((m) => { m.requires = { skills: 'x' }; }))).toEqual(['requires.skills']);
+      expect(fields(with_((m) => { m.requires = { tools: 'x' }; }))).toEqual(['requires.tools']);
+    });
+
+    it('accepts a required skill that Crewly ships outside the bundled lookup', () => {
+      const m = with_((x) => { x.requires = { skills: ['remote-browser'] }; });
+      expect(validatePluginManifest(m, options).errors.map((e) => e.field)).toEqual(['requires.skills[0]']);
+      const ok = validatePluginManifest(m, { ...options, shippedSkillExists: (id: string) => id === 'remote-browser' });
+      expect(ok.errors).toEqual([]);
+    });
+
+    it('keeps bundled skills on the bundled lookup only', () => {
+      const m = with_((x) => { x.skills = [{ id: 'remote-browser', version: '1.0.0', required: true }]; });
+      const r = validatePluginManifest(m, { ...options, shippedSkillExists: () => true });
+      expect(r.errors.map((e) => e.field)).toEqual(['skills[0].id']);
+    });
+
     it('rejects a non-object requires', () => {
       expect(fields(with_((m) => { m.requires = 3; }))).toEqual(['requires']);
     });
@@ -157,17 +178,26 @@ describe('validatePluginManifest', () => {
 
   describe('ui', () => {
     it.each(['../outside.html', '/etc/passwd', 'C:\\x.html', 'ui/../../x'])('rejects ui.entry %p', (entry) => {
-      expect(fields(with_((m) => { m.ui = { entry, title: 'T', placement: ['plugin-page'] }; }))).toEqual(['ui.entry']);
+      expect(fields(with_((m) => { m.ui = { entry, title: 'T', placement: ['dashboard'] }; }))).toEqual(['ui.entry']);
+    });
+
+    it('rejects ui that is not an object and a non-string ui.icon', () => {
+      expect(fields(with_((m) => { m.ui = 'x'; }))).toEqual(['ui']);
+      expect(fields(with_((m) => { m.ui = { entry: 'ui/index.html', title: 'T', icon: 3, placement: ['dashboard'] }; }))).toEqual(['ui.icon']);
     });
 
     it('rejects a missing title and an unknown placement', () => {
-      expect(fields(with_((m) => { m.ui = { entry: 'ui/index.html', placement: ['plugin-page'] }; }))).toEqual(['ui.title']);
+      expect(fields(with_((m) => { m.ui = { entry: 'ui/index.html', placement: ['dashboard'] }; }))).toEqual(['ui.title']);
       expect(fields(with_((m) => { m.ui = { entry: 'ui/index.html', title: 'T', placement: ['moon'] }; }))).toEqual(['ui.placement[0]']);
       expect(fields(with_((m) => { m.ui = { entry: 'ui/index.html', title: 'T', placement: [] }; }))).toEqual(['ui.placement']);
     });
   });
 
   describe('settings', () => {
+    it('rejects settings that are not an object', () => {
+      expect(fields(with_((m) => { m.settings = 'x'; }))).toEqual(['settings']);
+    });
+
     it('rejects an unsafe schema path and non-object defaults', () => {
       expect(fields(with_((m) => { m.settings = { schema: '../s.json', defaults: {} }; }))).toEqual(['settings.schema']);
       expect(fields(with_((m) => { m.settings = { schema: 's.json', defaults: [] }; }))).toEqual(['settings.defaults']);
@@ -193,7 +223,9 @@ describe('validatePluginManifest', () => {
       expect(fields(with_((m) => { m.permissions = { spendsMoney: 'no' }; }))).toEqual(['permissions.spendsMoney']);
       expect(fields(with_((m) => { m.permissions = { browser: { sites: 'a' } }; }))).toEqual(['permissions.browser']);
       expect(fields(with_((m) => { m.permissions = { filesystem: { read: 'a' } }; }))).toEqual(['permissions.filesystem']);
-      expect(fields(with_((m) => { m.permissions = { ui: { appData: 1 } }; }))).toEqual(['permissions.ui']);
+      expect(fields(with_((m) => { m.permissions = { ui: { appData: true } }; }))).toEqual(['permissions.ui']);
+      expect(fields(with_((m) => { m.permissions = { ui: { appData: [1] } }; }))).toEqual(['permissions.ui']);
+      expect(fields(with_((m) => { m.permissions = { ui: { comments: 'yes' } }; }))).toEqual(['permissions.ui']);
       expect(fields(with_((m) => { m.permissions = 'all'; }))).toEqual(['permissions']);
     });
   });
@@ -222,5 +254,40 @@ describe('findSecretLookingKeys', () => {
   it('finds keys at any depth and ignores clean ones', () => {
     const found = findSecretLookingKeys({ ok: 1, nested: [{ apiKey: 'x' }] }, 'root');
     expect(found).toEqual([{ key: 'apiKey', where: 'root.nested[0].apiKey' }]);
+  });
+});
+
+describe('checkPluginChecksum', () => {
+  const good = `sha256:${'a'.repeat(64)}`;
+
+  it('accepts a sha256:<64 hex> checksum', () => {
+    expect(checkPluginChecksum({ assets: { checksum: good } })).toBeNull();
+  });
+
+  it.each([
+    ['a missing assets block', {}],
+    ['a missing checksum', { assets: {} }],
+    ['an empty checksum', { assets: { checksum: '' } }],
+    ['a non-string checksum', { assets: { checksum: 5 } }],
+    ['no prefix', { assets: { checksum: 'a'.repeat(64) } }],
+    ['too short', { assets: { checksum: 'sha256:abc' } }],
+    ['uppercase hex', { assets: { checksum: `sha256:${'A'.repeat(64)}` } }],
+    ['not an object', 'x'],
+  ])('refuses %s', (_label, item) => {
+    expect(checkPluginChecksum(item)).not.toBeNull();
+  });
+});
+
+describe('the manifests in the approved spec (verbatim fixtures)', () => {
+  const repo = path.resolve(__dirname, '../../../..');
+  const shipped = (id: string): boolean =>
+    ['agent', 'agent/core', 'agent/marketplace'].some((d) => existsSync(path.join(repo, 'config/skills', d, id)));
+  const bundled = (id: string): boolean => existsSync(path.join(repo, 'config/skills/agent/marketplace', id));
+
+  it.each(['video-studio', 'rednote'])('%s validates against the real skill folders', (name) => {
+    const manifest = JSON.parse(readFileSync(path.join(__dirname, 'fixtures', `${name}.plugin.json`), 'utf-8'));
+    const r = validatePluginManifest(manifest, { skillExists: bundled, shippedSkillExists: shipped });
+    expect(r.errors).toEqual([]);
+    expect(r.valid).toBe(true);
   });
 });

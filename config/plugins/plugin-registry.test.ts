@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { buildPluginRegistry } from './plugin-registry.js';
@@ -46,6 +46,8 @@ describe('buildPluginRegistry', () => {
 		expect(r.registry.items).toHaveLength(1);
 		const item = r.registry.items[0];
 		expect(item.type).toBe('plugin');
+		expect(item.assets.archive).toBe('config/plugins/demo');
+		expect(item.source).toBe('config/plugins/demo');
 		expect(item.assets.checksum).toBe(treeHash(path.join(root, 'config/plugins/demo')).checksum);
 		expect(item.metadata.includesSkills).toEqual(['real-skill']);
 		expect(item.metadata.hasUi).toBe(false);
@@ -104,5 +106,45 @@ describe('committed registries', () => {
 		expect(skills.items.filter((i: { type: string }) => i.type === 'plugin')).toHaveLength(0);
 		expect(skills.schemaVersion).toBe(2);
 		for (const i of skills.items) expect(['skill', 'model', 'role', 'mcp_tool']).toContain(i.type);
+	});
+});
+
+describe('buildPluginRegistry with the approved spec manifests', () => {
+	it('lists video-studio against the real skill folders, including requires.skills outside marketplace', () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), 'plugin-spec-'));
+		try {
+			const dir = path.join(root, 'config/plugins/video-studio');
+			mkdirSync(path.join(dir, 'ui'), { recursive: true });
+			const fixture = path.join(repoRoot, 'backend/src/services/crewly-plugin/fixtures/video-studio.plugin.json');
+			writeFileSync(path.join(dir, 'plugin.json'), readFileSync(fixture, 'utf-8'));
+			writeFileSync(path.join(dir, 'settings.schema.json'), '{"properties":{"model":{}}}');
+			writeFileSync(path.join(dir, 'ui/index.html'), '<html></html>');
+			symlinkSync(path.join(repoRoot, 'config/skills'), path.join(root, 'config/skills'));
+			const r = buildPluginRegistry(root, null, NOW, validator);
+			expect(r.skipped).toEqual([]);
+			expect(r.registry.items.map((i) => i.id)).toEqual(['video-studio']);
+			const item = r.registry.items[0];
+			expect(item.assets.archive).toBe('config/plugins/video-studio');
+			expect(item.assets.checksum).toMatch(/^sha256:[0-9a-f]{64}$/);
+			expect(item.metadata.includesSkills).toEqual(['flow-generate-video', 'video-clip-judge', 'video-seamless-stitch']);
+			expect(item.metadata.hasUi).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('skips a plugin whose checksum check fails', () => {
+		const root = mkdtempSync(path.join(os.tmpdir(), 'plugin-sum-'));
+		try {
+			mkdirSync(path.join(root, 'config/plugins/demo'), { recursive: true });
+			mkdirSync(path.join(root, 'config/skills/agent/marketplace/real-skill'), { recursive: true });
+			writeFileSync(path.join(root, 'config/plugins/demo/plugin.json'), JSON.stringify(manifest()));
+			const refusing = { ...validator, checkPluginChecksum: () => 'plugin registry item has no checksum' };
+			const r = buildPluginRegistry(root, null, NOW, refusing);
+			expect(r.registry.items).toEqual([]);
+			expect(r.skipped[0].reason).toContain('no checksum');
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });

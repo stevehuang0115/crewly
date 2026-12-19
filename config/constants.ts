@@ -1904,7 +1904,7 @@ export const CREWLY_PLUGIN_CONSTANTS = {
 	/** Platforms a manifest may declare. */
 	PLATFORMS: ['darwin', 'linux', 'win32'],
 	/** Placements a sidecar page may declare. */
-	UI_PLACEMENTS: ['plugin-page', 'team-dashboard', 'chat'],
+	UI_PLACEMENTS: ['dashboard', 'portal'],
 	/** Settings keys matching this are refused: secrets never live in settings. */
 	SECRET_KEY_PATTERN: /token|secret|password|api[-_]?key/i,
 	/** Prefix of every checksum string. */

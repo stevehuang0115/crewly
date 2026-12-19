@@ -17,8 +17,14 @@ import type {
 
 /** Options for validatePluginManifest. */
 export interface ValidatePluginOptions {
-  /** Returns true when a marketplace skill with this id exists. */
+  /** Returns true when a marketplace skill (bundled in `skills[]`) with this id exists. */
   skillExists: (skillId: string) => boolean;
+  /**
+   * Returns true when Crewly ships a skill with this id anywhere (agent/<id>,
+   * agent/core/<id> or agent/marketplace/<id>). Used for `requires.skills`.
+   * Defaults to `skillExists` when omitted.
+   */
+  shippedSkillExists?: (skillId: string) => boolean;
 }
 
 const SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -192,8 +198,8 @@ function validateRequires(
       fail('requires.skills', 'requires.skills must be an array of skill ids');
     } else {
       requires.skills.forEach((id, i) => {
-        if (!options.skillExists(id)) {
-          fail(`requires.skills[${i}]`, `skill "${id}" does not exist in the marketplace skills`);
+        if (!(options.shippedSkillExists ?? options.skillExists)(id)) {
+          fail(`requires.skills[${i}]`, `skill "${id}" is not a skill Crewly ships`);
         }
       });
     }
@@ -303,10 +309,10 @@ function validatePermissions(permissions: unknown, fail: (field: string, message
     const ui = permissions.ui;
     if (
       !isRecord(ui) ||
-      (ui.appData !== undefined && typeof ui.appData !== 'boolean') ||
+      (ui.appData !== undefined && !isStringArray(ui.appData)) ||
       (ui.comments !== undefined && typeof ui.comments !== 'boolean')
     ) {
-      fail('permissions.ui', 'permissions.ui must be { appData?: boolean; comments?: boolean }');
+      fail('permissions.ui', 'permissions.ui must be { appData?: string[] (collection names); comments?: boolean }');
     }
   }
 }
@@ -340,4 +346,23 @@ function validateMigrates(migrates: unknown, fail: (field: string, message: stri
  */
 export function isPluginManifest(manifest: unknown, options: ValidatePluginOptions): manifest is PluginManifest {
   return validatePluginManifest(manifest, options).valid;
+}
+
+/**
+ * Checks a plugin registry item's checksum (spec 4.6). T2's installer calls
+ * this same function, so a registry entry without a real checksum is never installed.
+ *
+ * @param item - A registry item (or anything with an `assets.checksum`)
+ * @returns A problem description, or null when the checksum is `sha256:<64 hex>`
+ */
+export function checkPluginChecksum(item: unknown): string | null {
+  const assets = isRecord(item) ? item.assets : undefined;
+  const checksum = isRecord(assets) ? assets.checksum : undefined;
+  if (checksum === undefined || checksum === null || checksum === '') {
+    return 'plugin registry item has no checksum';
+  }
+  if (typeof checksum !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(checksum)) {
+    return 'plugin checksum must be sha256:<64 hex characters>';
+  }
+  return null;
 }

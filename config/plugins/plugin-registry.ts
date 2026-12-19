@@ -19,11 +19,14 @@ import type { PluginManifest, PluginRegistry, PluginRegistryItem } from '../../b
 /** Repo-relative folder holding marketplace skills a plugin may reference. */
 const SKILLS_REL_DIR = 'config/skills/agent/marketplace';
 
+/** Repo-relative folders of every skill Crewly ships, for `requires.skills`. */
+const SHIPPED_SKILL_REL_DIRS = ['config/skills/agent', 'config/skills/agent/core', 'config/skills/agent/marketplace'];
+
 /**
  * The validator functions, passed in because `backend/` is a CommonJS package
  * and a tsx script cannot name-import from it (see scripts/generate-plugin-registry.ts).
  */
-export type PluginValidator = Pick<typeof Validator, 'validatePluginManifest' | 'findSecretLookingKeys'>;
+export type PluginValidator = Pick<typeof Validator, 'validatePluginManifest' | 'findSecretLookingKeys' | 'checkPluginChecksum'>;
 
 /** A plugin folder that could not be listed, and why. */
 export interface SkippedPlugin {
@@ -61,6 +64,8 @@ export function buildPluginRegistry(
 	const pluginsDir = path.join(projectRoot, CREWLY_PLUGIN_CONSTANTS.SOURCE_REL_DIR);
 	const skillsDir = path.join(projectRoot, SKILLS_REL_DIR);
 	const skillExists = (id: string): boolean => existsSync(path.join(skillsDir, id));
+	const shippedSkillExists = (id: string): boolean =>
+	  SHIPPED_SKILL_REL_DIRS.some((d) => existsSync(path.join(projectRoot, d, id)));
 
 	const items: PluginRegistryItem[] = [];
 	const skipped: SkippedPlugin[] = [];
@@ -82,7 +87,7 @@ export function buildPluginRegistry(
 	    skipped.push({ dir: name, reason: `plugin.json is not valid JSON: ${(err as Error).message}` });
 	    continue;
 	  }
-	  const result = validator.validatePluginManifest(manifest, { skillExists });
+	  const result = validator.validatePluginManifest(manifest, { skillExists, shippedSkillExists });
 	  if (!result.valid) {
 	    skipped.push({ dir: name, reason: result.errors.map((e) => `${e.field}: ${e.message}`).join('; ') });
 	    continue;
@@ -98,7 +103,8 @@ export function buildPluginRegistry(
 	    continue;
 	  }
 	  const tree = treeHash(dir);
-	  items.push({
+	  const source = `${CREWLY_PLUGIN_CONSTANTS.SOURCE_REL_DIR}/${m.id}`;
+	  const item: PluginRegistryItem = {
 	    id: m.id,
 	    type: 'plugin',
 	    name: m.name,
@@ -108,15 +114,21 @@ export function buildPluginRegistry(
 	    category: m.category,
 	    tags: m.tags,
 	    license: m.license,
-	    source: `${CREWLY_PLUGIN_CONSTANTS.SOURCE_REL_DIR}/${m.id}`,
-	    assets: { archive: '', checksum: tree.checksum, sizeBytes: tree.sizeBytes },
+	    source,
+	    assets: { archive: source, checksum: tree.checksum, sizeBytes: tree.sizeBytes },
 	    metadata: {
 	      platforms: m.platforms,
 	      includesSkills: m.skills.map((s) => s.id),
 	      hasUi: m.ui !== undefined,
 	      spendsMoney: m.permissions?.spendsMoney === true,
 	    },
-	  });
+	  };
+	  const checksumProblem = validator.checkPluginChecksum(item);
+	  if (checksumProblem) {
+	    skipped.push({ dir: name, reason: checksumProblem });
+	    continue;
+	  }
+	  items.push(item);
 	}
 
 	const unchanged = previous !== null && JSON.stringify(previous.items) === JSON.stringify(items);
