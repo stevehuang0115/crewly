@@ -4645,6 +4645,24 @@ export const BROWSER_APPROVAL_CONSTANTS = {
 	AGENT_SAYS: "I've asked the owner with a card in this thread; wait for their answer.",
 } as const;
 
+/** Owner approval of an irreversible desktop action (computer-use skill). */
+export const DESKTOP_APPROVAL_CONSTANTS = {
+	/** Held desktop actions under CREWLY_HOME */
+	STORE_FILENAME: 'desktop-pending-actions.json',
+	/** Hold ids start with this, so a `browser_action` card can be told apart */
+	ID_PREFIX: 'desktop:',
+	/** The owner has this long to answer; then the answer is No (ms) */
+	DEADLINE_MS: 2 * 60 * 60 * 1000,
+	/** After "Let it", the agent has this long to retry the same action, once (ms) */
+	GRANT_TTL_MS: 15 * 60 * 1000,
+	/** After "No", the same action is refused without a new card for this long (ms) */
+	REFUSAL_MEMORY_MS: 10 * 60 * 1000,
+	/** A pass for the owner's own remote input lives this long (ms) */
+	OWNER_PASS_TTL_MS: 90 * 1000,
+	/** Text fields of a check request are cut to this length */
+	MAX_FIELD_CHARS: 200,
+} as const;
+
 export const BROWSER_SESSION_CONSTANTS = {
 	/** How long a writing action waits to read its tab's current URL (ms) */
 	TAB_URL_LOOKUP_TIMEOUT_MS: 3000,
