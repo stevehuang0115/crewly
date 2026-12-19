@@ -1,7 +1,7 @@
 ---
 name: Environment Setup Checker
 description: Validate Node/Python versions, check dependencies, and verify .env variables are set.
-version: 1.0.0
+version: 1.0.1
 category: devops
 skillType: claude-skill
 assignableRoles:

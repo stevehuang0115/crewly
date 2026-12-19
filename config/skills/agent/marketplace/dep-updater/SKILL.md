@@ -1,7 +1,7 @@
 ---
 name: Dependency Updater
 description: Check for outdated npm packages and show available updates with change type.
-version: 1.0.0
+version: 1.0.1
 category: development
 skillType: claude-skill
 assignableRoles:

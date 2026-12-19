@@ -1,6 +1,8 @@
 #!/bin/bash
 # Test Runner - Detect test framework and run tests with coverage
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/../../_common/lib.sh"
 
 INPUT=$(read_json_input "${1:-}")
 [ -z "$INPUT" ] && echo '{"error":"Usage: execute.sh \"{\\\"projectPath\\\":\\\".\\\",\\\"pattern\\\":\\\"src/\\\",\\\"coverage\\\":true}\""}' >&2 && exit 1

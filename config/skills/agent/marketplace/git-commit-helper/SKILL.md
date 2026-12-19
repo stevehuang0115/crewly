@@ -1,7 +1,7 @@
 ---
 name: Git Commit Helper
 description: Analyze staged changes and create a well-formatted conventional commit message.
-version: 1.0.0
+version: 1.0.1
 category: development
 skillType: claude-skill
 assignableRoles:

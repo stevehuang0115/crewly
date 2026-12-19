@@ -1,6 +1,8 @@
 #!/bin/bash
 # Environment Setup Checker - Validate runtime versions, deps, and env vars
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/../../_common/lib.sh"
 
 INPUT=$(read_json_input "${1:-}")
 [ -z "$INPUT" ] && echo '{"error":"Usage: execute.sh \"{\\\"projectPath\\\":\\\".\\\"}\""}' >&2 && exit 1

@@ -1,7 +1,7 @@
 ---
 name: Test Runner
 description: Detect the test framework and run tests with coverage reporting.
-version: 1.0.0
+version: 1.0.1
 category: testing
 skillType: claude-skill
 assignableRoles:

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "lastUpdated": "2026-12-09T17:25:42.618Z",
+  "lastUpdated": "2026-12-19T10:09:13.455Z",
   "cdnBaseUrl": "https://raw.githubusercontent.com/stevehuang0115/crewly/main",
   "source": "github",
   "items": [
@@ -456,7 +456,7 @@
       "name": "Dependency Updater",
       "description": "Check for outdated npm packages and show available updates with change type.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "development",
       "tags": [
         "dependencies",
@@ -469,12 +469,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-19T10:09:13.455Z",
       "source": "config/skills/agent/marketplace/dep-updater",
       "assets": {
         "archive": "config/skills/agent/marketplace/dep-updater",
         "checksum": "",
-        "sizeBytes": 4530
+        "sizeBytes": 4633
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -550,7 +550,7 @@
       "name": "Environment Setup Checker",
       "description": "Validate Node/Python versions, check dependencies, and verify .env variables are set.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "development",
       "tags": [
         "environment",
@@ -564,12 +564,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-19T10:09:13.455Z",
       "source": "config/skills/agent/marketplace/env-setup-checker",
       "assets": {
         "archive": "config/skills/agent/marketplace/env-setup-checker",
         "checksum": "",
-        "sizeBytes": 5447
+        "sizeBytes": 5550
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -735,7 +735,7 @@
       "name": "Git Commit Helper",
       "description": "Analyze staged changes and create a well-formatted conventional commit message.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "development",
       "tags": [
         "git",
@@ -747,12 +747,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-19T10:09:13.455Z",
       "source": "config/skills/agent/marketplace/git-commit-helper",
       "assets": {
         "archive": "config/skills/agent/marketplace/git-commit-helper",
         "checksum": "",
-        "sizeBytes": 4080
+        "sizeBytes": 4183
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -1259,7 +1259,7 @@
       "name": "README Generator",
       "description": "Auto-generate a README.md from package.json and project structure.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "development",
       "tags": [
         "readme",
@@ -1271,12 +1271,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-19T10:09:13.455Z",
       "source": "config/skills/agent/marketplace/readme-generator",
       "assets": {
         "archive": "config/skills/agent/marketplace/readme-generator",
         "checksum": "",
-        "sizeBytes": 4574
+        "sizeBytes": 4677
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -1555,7 +1555,7 @@
       "name": "Test Runner",
       "description": "Detect the test framework and run tests with coverage reporting.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "category": "development",
       "tags": [
         "testing",
@@ -1569,12 +1569,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-19T10:09:13.455Z",
       "source": "config/skills/agent/marketplace/test-runner",
       "assets": {
         "archive": "config/skills/agent/marketplace/test-runner",
         "checksum": "",
-        "sizeBytes": 4794
+        "sizeBytes": 4897
       },
       "metadata": {
         "skillType": "claude-skill",
