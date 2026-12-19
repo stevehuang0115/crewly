@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "rednote",
+  "name": "RedNote",
+  "description": "Read RedNote posts from the desktop app without any network request that could put the account at risk, and download the media of a shared note. Includes a saved-notes board.",
+  "version": "1.0.0",
+  "author": "Crewly Team",
+  "license": "MIT",
+  "category": "automation",
+  "tags": ["rednote", "xiaohongshu", "accessibility", "download", "macos"],
+  "crewly": { "minVersion": "1.49.0" },
+  "platforms": ["darwin"],
+  "skills": [
+    { "id": "rednote-reader", "version": "3.1.0", "required": true },
+    { "id": "xhs-downloader", "version": "1.0.0", "required": false }
+  ],
+  "requires": {
+    "skills": [],
+    "tools": [
+      { "name": "python3", "check": "python3 --version" },
+      { "name": "screencapture", "check": "command -v screencapture" }
+    ]
+  },
+  "ui": { "entry": "ui/index.html", "title": "RedNote notes", "icon": "bookmark", "placement": ["dashboard", "portal"] },
+  "settings": {
+    "schema": "settings.schema.json",
+    "defaults": { "downloadDir": "$PROJECT/rednote/downloads", "keepScreenshots": true }
+  },
+  "permissions": {
+    "agentRoles": ["generalist", "product-manager", "researcher"],
+    "browser": { "sites": [] },
+    "network": ["xhslink.com", "www.xiaohongshu.com"],
+    "filesystem": { "read": ["$PROJECT/rednote/**"], "write": ["$PROJECT/rednote/**"] },
+    "secrets": [],
+    "spendsMoney": false,
+    "system": ["macos-accessibility", "macos-screen-recording"],
+    "ui": { "appData": ["notes"], "comments": true }
+  },
+  "migrates": {
+    "fromSkills": [
+      { "id": "rednote-reader", "minVersion": "3.0.0" },
+      { "id": "xhs-downloader", "minVersion": "1.0.0" }
+    ]
+  }
+}

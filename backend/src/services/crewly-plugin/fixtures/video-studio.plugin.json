@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "id": "video-studio",
+  "name": "Video Studio",
+  "description": "Make a short film from AI-generated clips in Google Flow (Veo): keyframes, one clip per pair of keyframes, a judge step per clip with re-draws, and a pixel-matched stitch. Includes a clip board that shows every clip, its verdict and its credit cost.",
+  "version": "1.0.0",
+  "author": "Crewly Team",
+  "license": "MIT",
+  "category": "video",
+  "tags": ["video", "veo", "flow", "ffmpeg", "browser"],
+  "crewly": { "minVersion": "1.49.0" },
+  "platforms": ["darwin", "linux"],
+  "skills": [
+    { "id": "flow-generate-video",   "version": "1.0.0", "required": true },
+    { "id": "video-clip-judge",      "version": "1.0.0", "required": true },
+    { "id": "video-seamless-stitch", "version": "1.0.0", "required": true }
+  ],
+  "requires": {
+    "skills": ["remote-browser"],
+    "tools": [
+      { "name": "ffmpeg",  "check": "ffmpeg -version" },
+      { "name": "python3", "check": "python3 --version" }
+    ]
+  },
+  "ui": { "entry": "ui/index.html", "title": "Video Studio", "icon": "film", "placement": ["dashboard", "portal"] },
+  "settings": {
+    "schema": "settings.schema.json",
+    "defaults": { "flowAccountIndex": 0, "model": "veo-3.1-fast", "clipSeconds": 8, "creditBudgetPerFilm": 100, "maxRedrawsPerClip": 2 }
+  },
+  "permissions": {
+    "agentRoles": ["*"],
+    "browser": { "sites": ["https://flow.google.com/*"] },
+    "network": [],
+    "filesystem": { "read": ["$PROJECT/video/**"], "write": ["$PROJECT/video/**"] },
+    "secrets": [],
+    "spendsMoney": true,
+    "ui": { "appData": ["clips", "films"], "comments": true }
+  },
+  "migrates": {
+    "fromSkills": [
+      { "id": "flow-generate-video",   "minVersion": "1.0.0" },
+      { "id": "video-clip-judge",      "minVersion": "1.0.0" },
+      { "id": "video-seamless-stitch", "minVersion": "1.0.0" }
+    ]
+  }
+}

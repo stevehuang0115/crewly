@@ -216,6 +216,15 @@ describe('submitSkill', () => {
     expect(result.message).toContain('kebab-case');
   });
 
+  it('rejects a submission whose type is plugin and queues nothing', async () => {
+    const archivePath = await createSkillArchive({ type: 'plugin' }, 'plugin-1.0.0.tar.gz');
+    const result = await submitSkill(archivePath);
+
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('plugin is not supported');
+    expect((await listSubmissions()).length).toBe(0);
+  });
+
   it('rejects archive missing required fields', async () => {
     // Create a minimal archive without version, assignableRoles, tags
     const srcDir = path.join(TEMP_ROOT, `bad-skill-${Date.now()}`);
