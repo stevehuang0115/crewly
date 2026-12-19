@@ -149,6 +149,31 @@ describe('fetchRegistry', () => {
     expect(registry.items.every((i) => i.registrySource === 'public')).toBe(true);
   });
 
+  it('finds the bundled registry from the entry script path, not from __dirname (ES build)', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crewly-pkg-'));
+    fs.mkdirSync(path.join(root, 'config', 'skills'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'dist', 'backend', 'backend', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'crewly' }));
+    fs.writeFileSync(
+      path.join(root, 'config', 'skills', 'registry.json'),
+      JSON.stringify({ ...sampleRegistry, items: [makeItem({ id: 'anchored-skill' })] }),
+    );
+    const savedArgv1 = process.argv[1];
+    process.argv[1] = path.join(root, 'dist', 'backend', 'backend', 'src', 'index.js');
+    try {
+      mockFetch.mockRejectedValue(new Error('offline'));
+      readFile.mockRejectedValue(new Error('ENOENT'));
+      const registry = await fetchRegistry();
+      expect(registry.items.map((i) => i.id)).toEqual(['anchored-skill']);
+    } finally {
+      process.argv[1] = savedArgv1;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('should return cached registry within TTL', async () => {
     await fetchRegistry();
     await fetchRegistry();

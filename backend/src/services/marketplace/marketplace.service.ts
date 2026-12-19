@@ -12,7 +12,7 @@ import { homedir } from 'os';
 import path from 'path';
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import { readFileSync } from 'fs';
-import { findPackageRoot } from '../../utils/package-root.js';
+import { resolveRunningPackageRoot, safeProcessCwd } from '../system/auto-update.utils.js';
 import {
   MarketplaceRegistry,
   MarketplaceItem,
@@ -23,6 +23,9 @@ import {
   type MarketplaceItemType,
 } from '../../types/marketplace.types.js';
 import { MARKETPLACE_CONSTANTS } from '../../constants.js';
+import { LoggerService } from '../core/logger.service.js';
+
+const logger = LoggerService.getInstance().createComponentLogger('MarketplaceService');
 
 const CREWLY_HOME = path.join(homedir(), '.crewly');
 const MARKETPLACE_DIR = path.join(CREWLY_HOME, MARKETPLACE_CONSTANTS.DIR_NAME);
@@ -181,10 +184,17 @@ export function mergeRegistries(
  */
 function loadBundledPublicRegistry(): MarketplaceItem[] {
   try {
-    const root = findPackageRoot(__dirname);
+    // Anchored on the entry script, not __dirname: the build is ES modules,
+    // where __dirname does not exist (it would throw and silently return []).
+    const root = resolveRunningPackageRoot(process.argv[1], safeProcessCwd());
+    if (!root) {
+      logger.warn('Bundled public registry not found: package root could not be located');
+      return [];
+    }
     const data = JSON.parse(readFileSync(path.join(root, 'config', 'skills', 'registry.json'), 'utf-8')) as MarketplaceRegistry;
     return data.items || [];
-  } catch {
+  } catch (err) {
+    logger.warn('Bundled public registry could not be read', { error: err instanceof Error ? err.message : String(err) });
     return [];
   }
 }

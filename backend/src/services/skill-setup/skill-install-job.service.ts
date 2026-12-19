@@ -409,8 +409,8 @@ export class SkillInstallJobService {
 				let installed = item;
 				let res = await this.installMarketplaceItem(item);
 				if (!res.success && item.fallback) {
-					// Premium archives can be missing from the CDN; the public copy of the same skill installs.
-					this.append(record, `${res.message}; trying the public registry copy…\n`);
+					// The public archive can be unavailable; the Cloud copy of the same skill (same id, never paid) may still install.
+					this.append(record, `${res.message}; trying the Crewly Cloud copy…\n`);
 					installed = item.fallback;
 					res = await this.installMarketplaceItem(item.fallback);
 				}
