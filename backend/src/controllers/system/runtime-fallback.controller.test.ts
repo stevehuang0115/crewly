@@ -252,7 +252,7 @@ describe('runtime-fallback routes', () => {
 		const view = { state: 'awaiting_user' as const, url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234', needsInput: false, message: null, screen: null };
 		const makeLogins = () => ({
 			status: jest.fn(() => view),
-			submit: jest.fn((_h: string, _a: string, code: string) => {
+			submit: jest.fn((_h: string, _a: string | null, code: string) => {
 				if (code === 'late') throw new OwnerLoginInputError('not_active', 'This sign-in has already finished. Start it again.');
 				return { ...view, state: 'verifying' as const };
 			}),
@@ -289,6 +289,37 @@ describe('runtime-fallback routes', () => {
 			const late = await request(server).post('/api/system/runtime-fallback/logins/claude-code/b/code').send({ code: 'late' });
 			expect(late.status).toBe(409);
 			expect(late.body.code).toBe('not_active');
+		});
+
+		it('starts, follows and cancels the main sign-in of a runtime (`_main`)', async () => {
+			const logins = { ...makeLogins(), startMain: jest.fn(() => ({ status: 'started' as const, harnessId: 'codex-cli' as never, dmAvailable: true })) };
+			const server = app({ ...deps, logins: () => logins });
+			const started = await request(server).post('/api/system/runtime-fallback/logins/codex-cli/_main');
+			expect(started.status).toBe(200);
+			expect(logins.startMain).toHaveBeenCalledWith('codex-cli');
+			expect(started.body.data).toEqual({ status: 'started', progress: view });
+			expect(logins.status).toHaveBeenCalledWith('codex-cli', null);
+			expect((await request(server).get('/api/system/runtime-fallback/logins/antigravity-cli/_main')).status).toBe(200);
+			expect(logins.status).toHaveBeenLastCalledWith('antigravity-cli', null);
+			await request(server).post('/api/system/runtime-fallback/logins/claude-code/_main/code').send({ code: 'abc' });
+			expect(logins.submit).toHaveBeenCalledWith('claude-code', null, 'abc');
+			await request(server).delete('/api/system/runtime-fallback/logins/claude-code/_main');
+			expect(logins.cancel).toHaveBeenCalledWith('claude-code', null);
+		});
+
+		it('starts only main sign-ins, only for runtimes that have one', async () => {
+			const logins = {
+				...makeLogins(),
+				startMain: jest.fn(() => ({ status: 'no_broker_login' as const, harnessId: 'claude-code' as never, message: 'Claude Code is not installed here.' })),
+			};
+			const server = app({ ...deps, logins: () => logins });
+			expect((await request(server).post('/api/system/runtime-fallback/logins/codex-cli/work')).status).toBe(400);
+			expect((await request(server).post('/api/system/runtime-fallback/logins/opencode-cli/_main')).status).toBe(400);
+			expect((await request(server).get('/api/system/runtime-fallback/logins/crewly-agent/_main')).status).toBe(400);
+			expect(logins.startMain).not.toHaveBeenCalled();
+			const refused = await request(server).post('/api/system/runtime-fallback/logins/claude-code/_main');
+			expect(refused.status).toBe(400);
+			expect(refused.body.error).toBe('Claude Code is not installed here.');
 		});
 
 		it('cancels a sign-in', async () => {

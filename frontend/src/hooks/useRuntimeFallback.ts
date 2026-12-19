@@ -74,6 +74,8 @@ export interface UseRuntimeFallbackResult {
   addRuntimeAccount: (input: AddRuntimeAccountInput) => Promise<string | null>;
   /** Send a fresh sign-in link for an Antigravity / Codex account */
   signInRuntimeAccount: (runtime: string, name: string) => Promise<string | null>;
+  /** Start a runtime's main (default) sign-in on the page; resolves null once started, else why it could not start (shown on its card) */
+  signInMain: (runtime: string) => Promise<string | null>;
   /** Remove an Antigravity / Codex account or a Crewly Agent profile */
   removeRuntimeAccount: (runtime: string, name: string) => Promise<void>;
 }
@@ -298,6 +300,15 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     [adopt],
   );
 
+  const signInMain = useCallback(async (runtime: string): Promise<string | null> => {
+    try {
+      await runtimeFallbackService.startMainSignIn(runtime);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }, []);
+
   const removeRuntimeAccount = useCallback(
     async (runtime: string, name: string): Promise<void> => {
       try {
@@ -335,6 +346,7 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     removeAntigravityApiKey,
     addRuntimeAccount,
     signInRuntimeAccount,
+    signInMain,
     removeRuntimeAccount,
   };
 }

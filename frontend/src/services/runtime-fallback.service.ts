@@ -179,6 +179,23 @@ export interface ClaudeAccountLogin {
   next: string;
 }
 
+/**
+ * Name of a runtime's main (default) sign-in in the `/logins/:runtime/:name`
+ * routes; never an account name (those start with a letter or digit).
+ */
+export const MAIN_LOGIN_NAME = '_main';
+
+/** Runtimes whose main sign-in can be started on this page. */
+export const MAIN_SIGN_IN_RUNTIMES: readonly string[] = ['claude-code', 'codex-cli', 'antigravity-cli'];
+
+/** Answer to starting a main sign-in. */
+export interface MainSignInStart {
+  /** `started`, or `restarted` when one was already running */
+  status: string;
+  /** Its progress right away */
+  progress: LoginProgress;
+}
+
 /** How a sign-in started on this page is going. */
 export interface LoginProgress {
   /** `none`: nothing is running for this login, or it has just ended */
@@ -312,6 +329,18 @@ export const runtimeFallbackService = {
    */
   loginStatus(runtime: string, name: string): Promise<LoginProgress> {
     return call(() => axios.get<ApiResponse<LoginProgress>>(RUNTIME_FALLBACK_API.login(runtime, name)), 'Failed to read the sign-in');
+  },
+
+  /**
+   * Start a runtime's main (default) sign-in on this page. Nothing about it
+   * goes to Slack; follow it with {@link runtimeFallbackService.loginStatus}
+   * and {@link MAIN_LOGIN_NAME}.
+   *
+   * @param runtime - `claude-code`, `codex-cli` or `antigravity-cli`
+   * @returns How it started
+   */
+  startMainSignIn(runtime: string): Promise<MainSignInStart> {
+    return call(() => axios.post<ApiResponse<MainSignInStart>>(RUNTIME_FALLBACK_API.login(runtime, MAIN_LOGIN_NAME), {}), 'Failed to start the sign-in');
   },
 
   /**
