@@ -131,6 +131,21 @@ describe('Marketplace Page: two libraries', () => {
     expect(screen.queryByTestId('marketplace-official-liar')).not.toBeInTheDocument();
   });
 
+  it('puts the source mark before the type and author so a long author name cannot push it out of view', async () => {
+    mockFetchItems.mockResolvedValue([
+      createMockItem({ id: 'long', name: 'Long Author', author: 'A Very Long Author Name That Keeps Going And Going', official: false, registrySource: 'public', installStatus: 'update_available' }),
+      createMockItem({ id: 'mine', name: 'Mine', author: 'Jamie Rivera', official: false, registrySource: 'local', installStatus: 'installed' }),
+    ]);
+    render(<TestWrapper><Marketplace view="browse" library="community" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByText('Long Author')).toBeInTheDocument());
+    for (const id of ['marketplace-third-party-long', 'marketplace-local-mine']) {
+      const mark = screen.getByTestId(id);
+      const authorSpan = mark.parentElement?.querySelector('span:not([data-testid])') as HTMLElement;
+      expect(mark.parentElement?.textContent?.indexOf(mark.textContent ?? '')).toBe(0);
+      expect(authorSpan).toBeTruthy();
+    }
+  });
+
   it('with a search active and no community match, says nothing matches and where the match is', async () => {
     mockFetchItems.mockResolvedValue([createMockItem({ id: 'o1', name: 'Official One', official: true })]);
     render(<TestWrapper><Marketplace view="browse" library="community" /></TestWrapper>);

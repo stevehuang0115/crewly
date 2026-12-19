@@ -367,16 +367,16 @@ function ItemRow({ item, busy, onOpen, onInstall, onUninstall, onUpdate }: ItemR
       primary={item.name}
       meta={
         <>
+          {isOfficialItem(item) ? (
+            <StatusLabel tone="primary" size="sm" className="mr-1.5" data-testid={`marketplace-official-${item.id}`}>Crewly official</StatusLabel>
+          ) : item.registrySource === 'local' ? (
+            <StatusLabel tone="neutral" size="sm" className="mr-1.5" data-testid={`marketplace-local-${item.id}`}>Made on this machine</StatusLabel>
+          ) : (
+            <StatusLabel tone="neutral" size="sm" className="mr-1.5" data-testid={`marketplace-third-party-${item.id}`}>Third-party</StatusLabel>
+          )}
           <span>{ITEM_TYPE_LABEL[item.type] ?? item.type}</span>
           <span aria-hidden="true"> · </span>
           <span>by {item.author}</span>
-          {isOfficialItem(item) ? (
-            <StatusLabel tone="primary" size="sm" className="ml-1.5" data-testid={`marketplace-official-${item.id}`}>Crewly official</StatusLabel>
-          ) : item.registrySource === 'local' ? (
-            <StatusLabel tone="neutral" size="sm" className="ml-1.5" data-testid={`marketplace-local-${item.id}`}>Made on this machine</StatusLabel>
-          ) : (
-            <StatusLabel tone="neutral" size="sm" className="ml-1.5" data-testid={`marketplace-third-party-${item.id}`}>Third-party</StatusLabel>
-          )}
           {item.description && (
             <>
               <span aria-hidden="true"> · </span>
