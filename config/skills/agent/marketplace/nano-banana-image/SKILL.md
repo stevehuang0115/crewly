@@ -1,7 +1,8 @@
 ---
-name: Nano Banana Image Generation
-description: "Generate images using Google's Gemini Nano Banana API. Supports standard (flash) and pro models. Use --pro flag for higher quality output with gemini-3-pro-image-preview."
-version: 1.1.1
+name: nano-banana-image
+title: Nano Banana Image Generation
+description: "Generate images using Google's Gemini Nano Banana API. Supports standard (flash) and pro models. Use --pro flag for higher quality output with gemini-3-pro-image."
+version: 1.1.2
 category: design
 skillType: claude-skill
 assignableRoles:
@@ -56,11 +57,13 @@ To generate an image, provide a detailed text description of what you want to cr
 
 ## API Configuration
 
-This skill requires a Gemini API key to function. The API key should be stored in the skill's `.env` file:
+This skill requires a Gemini API key to function. The script reads the key from the `GEMINI_API_KEY` environment variable (it does not read a `.env` file):
 
 ```
-GEMINI_API_KEY=your_api_key_here
+export GEMINI_API_KEY=your_api_key_here
 ```
+
+Models: standard is `gemini-3.1-flash-image`; `--pro` is `gemini-3-pro-image`.
 
 ### Getting an API Key
 
@@ -86,6 +89,6 @@ GEMINI_API_KEY=your_api_key_here
 
 This skill is a self-contained folder. It works in Claude Code, Codex or a plain shell; Crewly is optional.
 
-- **Install:** copy this folder to `~/.claude/skills/nano-banana-image/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/nano-banana-image/` (Codex; or `.agents/skills/` in a repo). See `config/skills/agent/STANDALONE-SKILLS.md` for the full steps.
+- **Install:** copy this folder to `~/.claude/skills/nano-banana-image/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/nano-banana-image/` (Codex; or `.agents/skills/` in a repo). Full steps: https://github.com/stevehuang0115/crewly/blob/main/config/skills/agent/STANDALONE-SKILLS.md.
 - **Requirements:** Needs `bash`, `curl`, `jq` and the `GEMINI_API_KEY` environment variable (get one at https://aistudio.google.com/apikey; it is read from the environment, not a `.env` file). Run `bash <skill-folder>/generate.sh "a red bicycle" --out bike.png` (add `--pro` for the higher-quality model).
-- **Inside Crewly** nothing changes: the same script also reads keys from Crewly settings and finds tools Crewly installed.
+- **Inside Crewly** nothing changes. The script reads `GEMINI_API_KEY` from the environment in both cases; it does not look in Crewly settings.

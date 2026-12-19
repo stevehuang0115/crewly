@@ -4,7 +4,7 @@
 # curl and jq, and the GEMINI_API_KEY environment variable (no Crewly).
 #
 # Usage: generate.sh "<prompt>" [--pro] [--out FILE]
-#   --pro       Use gemini-3-pro-image-preview (higher quality)
+#   --pro       Use gemini-3-pro-image (higher quality)
 #   --out FILE  Also decode the first returned image and save it to FILE
 #   default     Print the raw API JSON response on stdout
 
@@ -23,13 +23,13 @@ if [ -z "${GEMINI_API_KEY:-}" ]; then
     exit 1
 fi
 
-MODEL="gemini-2.5-flash-image"
+MODEL="gemini-3.1-flash-image"
 PROMPT=""
 OUT_FILE=""
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --pro) MODEL="gemini-3-pro-image-preview" ;;
+        --pro) MODEL="gemini-3-pro-image" ;;
         --out)
             shift
             if [ $# -eq 0 ]; then echo "Error: --out needs a file path" >&2; exit 1; fi
@@ -47,6 +47,19 @@ fi
 if [ -z "$PROMPT" ]; then
     echo "Error: No prompt provided" >&2
     exit 1
+fi
+
+# Fail before the paid API call if the output file cannot be written
+if [ -n "$OUT_FILE" ]; then
+    OUT_DIR=$(dirname "$OUT_FILE")
+    if [ ! -d "$OUT_DIR" ]; then
+        echo "Error: --out folder does not exist: $OUT_DIR (create it first, e.g. mkdir -p \"$OUT_DIR\")" >&2
+        exit 1
+    fi
+    if [ ! -w "$OUT_DIR" ]; then
+        echo "Error: --out folder is not writable: $OUT_DIR" >&2
+        exit 1
+    fi
 fi
 
 API_URL="https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent"

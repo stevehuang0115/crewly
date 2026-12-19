@@ -38,8 +38,8 @@ done
 GEMINI_API_BASE="https://generativelanguage.googleapis.com"
 GEMINI_UPLOAD_URL="${GEMINI_API_BASE}/upload/v1beta/files"
 GEMINI_CONTENT_URL="${GEMINI_API_BASE}/v1beta/models"
-MODEL_STANDARD="gemini-2.0-flash"
-MODEL_ADVANCED="gemini-2.5-flash"
+MODEL_STANDARD="gemini-3.6-flash"
+MODEL_ADVANCED="gemini-3.8-flash"
 MAX_UPLOAD_BYTES=2147483648  # 2GB
 SUPPORTED_EXTENSIONS="mp4|webm|mov|avi|mkv|flv"
 

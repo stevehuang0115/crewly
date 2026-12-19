@@ -1,7 +1,8 @@
 ---
-name: SEO Ops
+name: seo-ops
+title: SEO Ops
 description: "Search Console-driven SEO operations for any site: query patterns (low-CTR top-3, near-miss 4-20, rising queries, keyword cannibalization), per-URL report cards, pre-publish SEO/AEO checks, a gated programmatic-page queue, and a live-diff gate that stops agents from removing things from live pages. Use when auditing organic search, deciding what to rewrite, or before changing a live page. For writing posts use seo-blog-writer instead."
-version: 1.2.1
+version: 1.2.2
 category: productivity
 skillType: claude-skill
 author: Crewly
@@ -153,6 +154,6 @@ Exit `0` when all were inspected, `4` when some failed or were skipped, the erro
 
 This skill is a self-contained folder. It works in Claude Code, Codex or a plain shell; Crewly is optional.
 
-- **Install:** copy this folder to `~/.claude/skills/seo-ops/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/seo-ops/` (Codex; or `.agents/skills/` in a repo). See `config/skills/agent/STANDALONE-SKILLS.md` for the full steps.
+- **Install:** copy this folder to `~/.claude/skills/seo-ops/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/seo-ops/` (Codex; or `.agents/skills/` in a repo). Full steps: https://github.com/stevehuang0115/crewly/blob/main/config/skills/agent/STANDALONE-SKILLS.md.
 - **Requirements:** Needs `bash`, `python3` (3.8+) and `openssl`. Set `SEO_OPS_GOOGLE_CREDENTIALS=/path/to/service-account.json` (a Google service account with Search Console access) and copy `seo-ops.config.example.json` to `seo-ops.config.json`. Run `bash <skill-folder>/execute.sh --config seo-ops.config.json <command>`.
-- **Inside Crewly** nothing changes: the same script also reads keys from Crewly settings and finds tools Crewly installed.
+- **Inside Crewly** nothing changes. The script uses no Crewly settings or installed tools; it reads `SEO_OPS_GOOGLE_CREDENTIALS` from the environment in both cases.

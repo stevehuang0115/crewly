@@ -45,7 +45,7 @@ needs_setup() {
   if [ -n "${CREWLY_API_URL:-}${CREWLY_AGENT_BADGE:-}${CREWLY_SESSION_NAME:-}" ]; then
     hint="Run install-skill --id ${SKILL_ID} (installs in the background and messages you when done), then retry."
   else
-    hint="Install what is missing, then retry: python3 -m pip install pypdf markdown weasyprint (WeasyPrint also needs pango; on macOS: brew install pango) or install Google Chrome/Chromium; PDF reading also uses pdftotext (brew install poppler / apt install poppler-utils)."
+    hint="Install what is missing, then retry: python3 -m pip install pypdf markdown (always needed for Markdown input), and for the PDF engine either install Google Chrome/Chromium or python3 -m pip install weasyprint (WeasyPrint also needs pango; on macOS: brew install pango); PDF reading also uses pdftotext (brew install poppler / apt install poppler-utils)."
   fi
   jq -cn --arg e "$msg" --arg s "$SKILL_ID" --arg h "$hint" --args '{success:false,error:$e,needsSetup:true,skill:$s,missing:$ARGS.positional,hint:$h}' "$@"
   exit 1

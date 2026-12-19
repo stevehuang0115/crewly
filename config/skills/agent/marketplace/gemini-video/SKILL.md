@@ -1,7 +1,8 @@
 ---
-name: Gemini Video Understanding
+name: gemini-video
+title: Gemini Video Understanding
 description: "Analyze videos using Google's Gemini API. Supports YouTube URLs (direct analysis) and local video files (upload via Files API). Produces summaries, key points, transcript highlights, and answers questions about video content."
-version: 1.0.1
+version: 1.0.2
 category: content
 skillType: claude-skill
 assignableRoles:
@@ -87,7 +88,7 @@ bash execute.sh '{"url": "https://youtu.be/xxx", "prompt": "Full summary", "outp
 | `url`     | Yes*     | YouTube URL to analyze |
 | `file`    | Yes*     | Path to local video file (mp4, webm, mov, avi) |
 | `prompt`  | No       | Custom analysis prompt (default: comprehensive summary) |
-| `model`   | No       | `standard` (gemini-2.0-flash) or `advanced` (gemini-2.5-flash). Default: standard |
+| `model`   | No       | `standard` (gemini-3.6-flash) or `advanced` (gemini-3.8-flash). Default: standard |
 | `output`  | No       | File path to save the analysis output |
 
 *One of `url` or `file` is required.
@@ -112,6 +113,6 @@ Requires `GEMINI_API_KEY` environment variable. Get one at [Google AI Studio](ht
 
 This skill is a self-contained folder. It works in Claude Code, Codex or a plain shell; Crewly is optional.
 
-- **Install:** copy this folder to `~/.claude/skills/gemini-video/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/gemini-video/` (Codex; or `.agents/skills/` in a repo). See `config/skills/agent/STANDALONE-SKILLS.md` for the full steps.
+- **Install:** copy this folder to `~/.claude/skills/gemini-video/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/gemini-video/` (Codex; or `.agents/skills/` in a repo). Full steps: https://github.com/stevehuang0115/crewly/blob/main/config/skills/agent/STANDALONE-SKILLS.md.
 - **Requirements:** Needs `bash`, `curl`, `jq` and the `GEMINI_API_KEY` environment variable (get one at https://aistudio.google.com/apikey). Run `bash <skill-folder>/execute.sh '{"url":"https://youtu.be/xxx","prompt":"Summarize"}'` (or `{"file":"/path/video.mp4"}`).
-- **Inside Crewly** nothing changes: the same script also reads keys from Crewly settings and finds tools Crewly installed.
+- **Inside Crewly** nothing changes. The script reads `GEMINI_API_KEY` from the environment in both cases; it does not look in Crewly settings.

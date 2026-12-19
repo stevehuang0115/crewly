@@ -4,7 +4,7 @@ description: Transcribe a local audio (or video) file — Slack voice messages /
 category: content-creation
 assignableRoles:
   - "*"
-version: "1.1.1"
+version: "1.1.2"
 author: Crewly Team
 tags:
   - audio
@@ -150,7 +150,7 @@ Manual details:
 
 This skill is a self-contained folder. It works in Claude Code, Codex or a plain shell; Crewly is optional.
 
-- **Install:** copy this folder to `~/.claude/skills/transcribe-audio/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/transcribe-audio/` (Codex; or `.agents/skills/` in a repo). See `config/skills/agent/STANDALONE-SKILLS.md` for the full steps.
+- **Install:** copy this folder to `~/.claude/skills/transcribe-audio/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/transcribe-audio/` (Codex; or `.agents/skills/` in a repo). Full steps: https://github.com/stevehuang0115/crewly/blob/main/config/skills/agent/STANDALONE-SKILLS.md.
 - **Requirements:** Needs `bash`, `jq`, `curl` and `ffmpeg`. Engine 1 (free, offline): `whisper-cli` on PATH (`brew install whisper-cpp`) plus the `ggml-large-v3-turbo-q5_0.bin` model in `~/.cache/whisper-models/` (override with `FLOPOST_WHISPER_BIN` / `FLOPOST_WHISPER_MODEL`). Engine 2: set `OPENAI_API_KEY` and it uses the OpenAI Whisper API. Without either, it prints `needsSetup` JSON that names what is missing.
-- **Inside Crewly** nothing changes: the same script also reads keys from Crewly settings and finds tools Crewly installed.
+- **Inside Crewly** the script also reads the OpenAI key from Crewly settings when `OPENAI_API_KEY` is not set, and finds tools Crewly installed under `~/.crewly/bin`.
 - In the examples above, `{{AGENT_SKILLS_PATH}}/transcribe-audio` is the folder of this skill; outside Crewly use the folder you copied it to.
