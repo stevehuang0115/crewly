@@ -264,7 +264,16 @@ function removeFromChains(
 		const next = chain.filter((r) => r !== target);
 		memberChains[memberId] = next.length > 0 ? next : null;
 	}
-	fallback.updateSettings({ chain: settings.chain.filter((r) => r !== target), memberChains });
+	const runtimeChains: Record<string, string[] | null> = {};
+	for (const [runtime, chain] of Object.entries(settings.runtimeChains ?? {})) {
+		const next = chain.filter((r) => r !== target);
+		runtimeChains[runtime] = next.length > 0 ? next : null;
+	}
+	fallback.updateSettings({
+		chain: settings.chain.filter((r) => r !== target),
+		memberChains,
+		...(Object.keys(runtimeChains).length > 0 ? { runtimeChains } : {}),
+	});
 }
 
 /**
