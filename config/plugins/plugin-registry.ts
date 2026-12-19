@@ -121,6 +121,7 @@ export function buildPluginRegistry(
 	      includesSkills: m.skills.map((s) => s.id),
 	      hasUi: m.ui !== undefined,
 	      spendsMoney: m.permissions?.spendsMoney === true,
+	      files: tree.files,
 	    },
 	  };
 	  const checksumProblem = validator.checkPluginChecksum(item);

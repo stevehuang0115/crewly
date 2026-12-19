@@ -104,6 +104,16 @@ async function downloadAndExtractAsset(
 }
 
 /**
+ * Extra behaviour for one install, used by the plugin installer.
+ */
+export interface InstallItemOptions {
+  /** Skip refreshSkillRegistrations (the caller refreshes once after a batch). */
+  skipRefresh?: boolean;
+  /** Fields merged into the installed-items record (plugin, installedBy, contentHash). */
+  recordExtras?: Partial<InstalledItemRecord>;
+}
+
+/**
  * Downloads and installs a marketplace item.
  *
  * Performs the following steps:
@@ -116,7 +126,10 @@ async function downloadAndExtractAsset(
  * @param item - The marketplace item to install
  * @returns Operation result indicating success or failure with a message
  */
-export async function installItem(item: MarketplaceItem): Promise<MarketplaceOperationResult> {
+export async function installItem(
+  item: MarketplaceItem,
+  options: InstallItemOptions = {},
+): Promise<MarketplaceOperationResult> {
   const installPath = getInstallPath(item.type, item.id);
 
   try {
@@ -138,7 +151,7 @@ export async function installItem(item: MarketplaceItem): Promise<MarketplaceOpe
     }
 
     // Post-install: update manifest, ensure common libs, refresh registrations
-    return await finalizeInstall(item, installPath);
+    return await finalizeInstall(item, installPath, options);
   } catch (error) {
     // Clean up partial install on failure
     await rm(installPath, { recursive: true, force: true }).catch(() => {});
@@ -273,6 +286,7 @@ async function installFromGitHub(
 async function finalizeInstall(
   item: MarketplaceItem,
   installPath: string,
+  options: InstallItemOptions = {},
 ): Promise<MarketplaceOperationResult> {
   if (item.type === 'skill') {
     await ensureCommonLibs();
@@ -286,6 +300,7 @@ async function finalizeInstall(
     installedAt: new Date().toISOString(),
     installPath,
     checksum: item.assets.checksum,
+    ...options.recordExtras,
   };
 
   const manifest = await loadManifest();
@@ -293,7 +308,7 @@ async function finalizeInstall(
   manifest.items.push(record);
   await saveManifest(manifest);
 
-  if (item.type === 'skill') {
+  if (item.type === 'skill' && !options.skipRefresh) {
     await refreshSkillRegistrations();
   }
 
@@ -327,7 +342,7 @@ export async function registerExternalSkill(record: InstalledItemRecord): Promis
  * @param options - Optional flags (skipRefresh: skip skill registration refresh)
  * @returns Operation result indicating success or failure with a message
  */
-async function uninstallItemInternal(
+export async function uninstallItemInternal(
   id: string,
   options?: { skipRefresh?: boolean }
 ): Promise<MarketplaceOperationResult> {
@@ -384,7 +399,10 @@ export async function uninstallItem(id: string): Promise<MarketplaceOperationRes
  * @param item - The marketplace item with the latest version info
  * @returns Operation result indicating success or failure with a message
  */
-export async function updateItem(item: MarketplaceItem): Promise<MarketplaceOperationResult> {
+export async function updateItem(
+  item: MarketplaceItem,
+  options: InstallItemOptions = {},
+): Promise<MarketplaceOperationResult> {
   const finalPath = getInstallPath(item.type, item.id);
   const tempPath = finalPath + '-update-tmp';
 
@@ -413,6 +431,17 @@ export async function updateItem(item: MarketplaceItem): Promise<MarketplaceOper
       return { success: false, message: `Update failed during install: ${installResult.message}` };
     }
 
+    // Keep the plugin ownership of the record across the update, so an updated
+    // skill does not lose `plugin` / `installedBy` (the new hash is recorded).
+    const previous = (await loadManifest()).items.find((r) => r.id === item.id);
+    const carried: Partial<InstalledItemRecord> = {};
+    if (previous?.plugin !== undefined) carried.plugin = previous.plugin;
+    if (previous?.installedBy !== undefined) carried.installedBy = previous.installedBy;
+    const finalOptions: InstallItemOptions = {
+      ...options,
+      recordExtras: { ...carried, ...options.recordExtras },
+    };
+
     // New version installed successfully to temp path
     // Now uninstall the old version (removes old dir + manifest entry)
     const uninstallResult = await uninstallItemInternal(item.id, { skipRefresh: true });
@@ -430,7 +459,7 @@ export async function updateItem(item: MarketplaceItem): Promise<MarketplaceOper
     await rename(tempPath, finalPath);
 
     // Finalize: update manifest and refresh registrations
-    return await finalizeInstall(item, finalPath);
+    return await finalizeInstall(item, finalPath, finalOptions);
   } catch (error) {
     await rm(tempPath, { recursive: true, force: true }).catch(() => {});
     const msg = error instanceof Error ? error.message : String(error);
@@ -491,7 +520,7 @@ export async function ensureCommonLibs(): Promise<void> {
  * This ensures newly installed skills are immediately available to agents
  * without requiring a server restart.
  */
-async function refreshSkillRegistrations(): Promise<void> {
+export async function refreshSkillRegistrations(): Promise<void> {
   try {
     const skillService = getSkillService();
     await skillService.refresh();

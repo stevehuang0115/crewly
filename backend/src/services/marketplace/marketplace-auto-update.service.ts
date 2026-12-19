@@ -14,6 +14,8 @@
 import { LoggerService } from '../core/logger.service.js';
 import { fetchRegistry, getInstalledItems, listItems } from './marketplace.service.js';
 import { updateItem } from './marketplace-installer.service.js';
+import { createDefaultDeps, installPlugin } from '../crewly-plugin/plugin-installer.service.js';
+import type { PluginRegistryItem } from '../crewly-plugin/plugin-manifest.types.js';
 import type { MarketplaceItemWithStatus } from '../../types/marketplace.types.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('MarketplaceAutoUpdate');
@@ -52,7 +54,13 @@ export async function checkAndApplyUpdates(): Promise<{
 
     // Find installed items with available updates
     const allItems = await listItems();
-    const updatable = allItems.filter((i) => i.installStatus === 'update_available');
+    // A skill that belongs to a plugin is never updated alone: the plugin is
+    // updated as a unit, after the edit check (spec 4.2).
+    const installed = await getInstalledItems();
+    const inPlugin = new Set(installed.filter((r) => r.type === 'skill' && r.plugin).map((r) => r.id));
+    const candidates = allItems.filter((i) => i.installStatus === 'update_available');
+    const updatable = candidates.filter((i) => !(i.type === 'skill' && inPlugin.has(i.id)));
+    result.skipped += candidates.length - updatable.length;
     result.checked = allItems.filter((i) => i.installStatus !== 'not_installed').length;
 
     if (updatable.length === 0) {
@@ -68,7 +76,10 @@ export async function checkAndApplyUpdates(): Promise<{
     // Apply updates sequentially (avoid concurrent file operations)
     for (const item of updatable) {
       try {
-        const updateResult = await updateItem(item);
+        const updateResult =
+          (item.type as string) === 'plugin'
+            ? await installPlugin(item as unknown as PluginRegistryItem, await createDefaultDeps())
+            : await updateItem(item);
         if (updateResult.success) {
           result.updated.push(`${item.id}@${item.version}`);
           logger.info('Auto-updated marketplace item', {

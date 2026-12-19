@@ -72,6 +72,37 @@ export function listTreeFiles(root: string): string[] {
 }
 
 /**
+ * Computes the treeHash of files already held in memory (for example files
+ * fetched from the CDN), with the same result `treeHash` gives for a folder
+ * holding those files. Entries on the fixed ignore list are skipped.
+ *
+ * @param entries - Map of `/`-separated relative path to file content
+ * @returns The checksum, the files it covers and their total size
+ * @throws Error if no entry is hashable (an empty hash proves nothing)
+ */
+export function treeHashFromEntries(entries: ReadonlyMap<string, Buffer>): TreeHashResult {
+	const files = [...entries.keys()]
+		.filter((rel) => !rel.split('/').some((part) => isTreeHashExcluded(part)))
+		.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+	if (files.length === 0) {
+		throw new Error('treeHash found no files');
+	}
+	const hash = createHash('sha256');
+	let sizeBytes = 0;
+	for (const rel of files) {
+		const data = entries.get(rel) as Buffer;
+		sizeBytes += data.length;
+		const fileHash = createHash('sha256').update(data).digest('hex');
+		hash.update(`${rel}\0${fileHash}\n`);
+	}
+	return {
+		checksum: `${CREWLY_PLUGIN_CONSTANTS.CHECKSUM_PREFIX}${hash.digest('hex')}`,
+		files,
+		sizeBytes,
+	};
+}
+
+/**
  * Computes the treeHash of a folder.
  *
  * @param root - Absolute folder path
@@ -89,17 +120,9 @@ export function treeHash(root: string): TreeHashResult {
 	if (files.length === 0) {
 		throw new Error(`treeHash found no files under ${root}`);
 	}
-	const hash = createHash('sha256');
-	let sizeBytes = 0;
+	const entries = new Map<string, Buffer>();
 	for (const rel of files) {
-		const data = readFileSync(path.join(root, ...rel.split('/')));
-		sizeBytes += data.length;
-		const fileHash = createHash('sha256').update(data).digest('hex');
-		hash.update(`${rel}\0${fileHash}\n`);
+		entries.set(rel, readFileSync(path.join(root, ...rel.split('/'))));
 	}
-	return {
-		checksum: `${CREWLY_PLUGIN_CONSTANTS.CHECKSUM_PREFIX}${hash.digest('hex')}`,
-		files,
-		sizeBytes,
-	};
+	return treeHashFromEntries(entries);
 }

@@ -22,7 +22,7 @@ import * as path from 'path';
 import { existsSync, mkdirSync } from 'fs';
 import * as os from 'os';
 import { LoggerService } from '../core/logger.service.js';
-import { CREWLY_CONSTANTS } from '../../constants.js';
+import { CREWLY_CONSTANTS, CREWLY_PLUGIN_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import { parseSkillMd } from '../../utils/skill-md-parser.js';
 
 // =============================================================================
@@ -120,6 +120,8 @@ interface LoadedSkill {
   disabled?: boolean;
   /** False when the skill has no `execute.sh`: its SKILL.md is the instructions */
   hasScript?: boolean;
+  /** Id of the Crewly Plugin this skill belongs to, when it has one */
+  plugin?: string;
 }
 
 /**
@@ -352,6 +354,13 @@ export class SkillCatalogService {
         marketplacePath,
         { absolute: true, setBasePath: true },
       );
+
+      // Tell each marketplace skill which plugin it belongs to (settings line).
+      const pluginBySkill = await this.readPluginLinks();
+      for (const s of marketplaceSkills) {
+        const plugin = pluginBySkill.get(s.dirName);
+        if (plugin) s.plugin = plugin;
+      }
 
       // Scan addon-installed skills at ~/.crewly/skills/agent/ (e.g. from crewly-pro)
       const addonSkillsPath = path.join(os.homedir(), '.crewly', 'skills', 'agent');
@@ -865,6 +874,13 @@ export class SkillCatalogService {
     );
     lines.push('');
 
+    if (skill.plugin) {
+      lines.push(
+        `Part of plugin ${skill.plugin}; settings at ${path.join(os.homedir(), '.crewly', CREWLY_PLUGIN_CONSTANTS.DATA_DIR_NAME, skill.plugin, 'settings.json')}`
+      );
+      lines.push('');
+    }
+
     // Extract and include Parameters section from instructions.md if available
     const parametersSection = this.extractParametersSection(skill.instructions);
     if (parametersSection) {
@@ -877,6 +893,26 @@ export class SkillCatalogService {
     lines.push('');
 
     return lines;
+  }
+
+  /**
+   * Reads the installed-items manifest and maps each skill id to the plugin it
+   * belongs to. A missing or unreadable manifest gives an empty map.
+   *
+   * @returns Map of skill id to plugin id
+   */
+  private async readPluginLinks(): Promise<Map<string, string>> {
+    const links = new Map<string, string>();
+    try {
+      const file = path.join(os.homedir(), '.crewly', 'marketplace', MARKETPLACE_CONSTANTS.MANIFEST_FILE);
+      const manifest = JSON.parse(await fs.readFile(file, 'utf-8')) as { items?: Array<{ id: string; type: string; plugin?: string }> };
+      for (const item of manifest.items ?? []) {
+        if (item.type === 'skill' && item.plugin) links.set(item.id, item.plugin);
+      }
+    } catch {
+      // No manifest yet: no plugin links.
+    }
+    return links;
   }
 
   /**
