@@ -13,7 +13,7 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { mkdir, rm, copyFile, readFile, writeFile, rename } from 'fs/promises';
+import { mkdir, rm, copyFile, readFile, writeFile, rename, chmod } from 'fs/promises';
 import { existsSync } from 'fs';
 import { createHash } from 'crypto';
 import { Readable } from 'stream';
@@ -481,6 +481,17 @@ export async function ensureCommonLibs(): Promise<void> {
   if (existsSync(rootCommonSrc)) {
     await mkdir(rootCommonDest, { recursive: true });
     await copyFile(rootCommonSrc, path.join(rootCommonDest, 'lib.sh'));
+  }
+
+  // Crewly Plugin settings/prompt helpers sit next to lib.sh, so a skill that
+  // sources _common/lib.sh can also reach plugin_setting / plugin_prompt.
+  for (const file of ['plugin-data.sh', 'plugin-setting', 'plugin-prompt']) {
+    const src = path.join(rootCommonSrc, '..', file);
+    if (existsSync(src)) {
+      await mkdir(rootCommonDest, { recursive: true });
+      await copyFile(src, path.join(rootCommonDest, file));
+      await chmod(path.join(rootCommonDest, file), 0o755);
+    }
   }
 }
 
