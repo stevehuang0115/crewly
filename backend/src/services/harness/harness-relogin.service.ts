@@ -375,6 +375,8 @@ interface FlowOptions {
 	account?: string | null;
 	/** Started from the dashboard: nothing is sent to Slack */
 	quiet?: boolean;
+	/** On success restart every live session of the harness (default true; false: only the stuck ones) */
+	restartAll?: boolean;
 }
 
 /**
@@ -1715,12 +1717,18 @@ export class HarnessReloginService {
 			restarted,
 			answersInThread: Boolean(options.replyTarget),
 		});
+		// The main sign-in, started on the dashboard while the harness still
+		// works (the owner is switching accounts, or checking): agents in the
+		// middle of a turn are not restarted on success, only stuck ones. When
+		// the harness is signed out, every agent on it is waiting, so all restart.
+		const dashboardMain = options.requestedBy === 'dashboard' && !account;
 		this.replaceAndStart(harnessId, existing ?? null, {
 			trigger: 'owner',
 			switchAccount: options.switchAccount === true,
 			replyTarget: options.replyTarget ?? existing?.replyTarget ?? null,
 			account,
 			quiet: options.quiet === true,
+			...(dashboardMain ? { restartAll: this.isSignedOut(harnessId) } : {}),
 		});
 		const dmAvailable = this.notifier ? (this.notifier.isAvailable?.() ?? true) : false;
 		return { status: restarted ? 'restarted' : 'started', harnessId, ...(account ? { account } : {}), dmAvailable };
@@ -2322,7 +2330,7 @@ export class HarnessReloginService {
 			linkChannelId: null,
 			lastOutcome: null,
 			remind: false,
-			restartAll: true,
+			restartAll: options.restartAll ?? true,
 			quiet: options.quiet === true,
 		};
 	}

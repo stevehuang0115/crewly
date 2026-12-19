@@ -124,11 +124,17 @@ export interface AntigravityApiKeyDeps {
 /** Dependencies (tests inject fakes). */
 /** Sign-ins started from the dashboard: their link and code, a pasted code, Cancel. */
 export interface DashboardLoginsDeps {
-	status: (harnessId: HarnessId, account: string) => OwnerLoginView;
+	/** Account null: the runtime's main (default) sign-in */
+	status: (harnessId: HarnessId, account: string | null) => OwnerLoginView;
 	/** Type a pasted code into the sign-in (throws OwnerLoginInputError when none runs) */
-	submit: (harnessId: HarnessId, account: string, code: string) => OwnerLoginView;
-	cancel: (harnessId: HarnessId, account: string) => OwnerLoginView;
+	submit: (harnessId: HarnessId, account: string | null, code: string) => OwnerLoginView;
+	cancel: (harnessId: HarnessId, account: string | null) => OwnerLoginView;
+	/** Start the main sign-in of a runtime from the page (quiet: nothing goes to Slack) */
+	startMain?: (harnessId: HarnessId) => OwnerLoginResult;
 }
+
+/** Runtimes whose main (default) sign-in can be started from the page. */
+export const MAIN_LOGIN_RUNTIMES: readonly string[] = [RUNTIME_TYPES.CLAUDE_CODE, RUNTIME_TYPES.CODEX_CLI, RUNTIME_TYPES.ANTIGRAVITY_CLI];
 
 /** What the page says once a sign-in started: it shows the link itself. */
 export const IN_PAGE_LOGIN_NEXT = 'Open the link below and sign in with that account.';
@@ -208,6 +214,7 @@ function defaultDeps(): RuntimeFallbackControllerDeps {
 			status: (harnessId, account) => getHarnessReloginService().ownerLoginStatus(harnessId, account),
 			submit: (harnessId, account, code) => getHarnessReloginService().submitOwnerLoginCode(harnessId, account, code),
 			cancel: (harnessId, account) => getHarnessReloginService().cancelOwnerLogin(harnessId, account),
+			startMain: (harnessId) => getHarnessReloginService().startOwnerLogin(harnessId, { requestedBy: 'dashboard', quiet: true }),
 		}),
 		antigravityApiKey: () => ({
 			has: () => getHarnessCredentialsStore().getAntigravityFallbackApiKey() !== null,
@@ -661,13 +668,15 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 	 * @param res - Response
 	 * @returns Harness, account and the sign-in service, or null
 	 */
-	const loginParams = (req: Request, res: Response): { harnessId: HarnessId; account: string; logins: DashboardLoginsDeps } | null => {
+	const loginParams = (req: Request, res: Response): { harnessId: HarnessId; account: string | null; logins: DashboardLoginsDeps } | null => {
 		const logins = deps.logins?.();
 		if (!logins) {
 			res.status(503).json({ success: false, error: 'Sign-in is not ready yet — Crewly is still starting.' });
 			return null;
 		}
 		const runtime = String(req.params.runtime ?? '');
+		const isMain = req.params.name === RUNTIME_FALLBACK_CONSTANTS.MAIN_LOGIN_NAME;
+		if (isMain && MAIN_LOGIN_RUNTIMES.includes(runtime)) return { harnessId: runtime as HarnessId, account: null, logins };
 		try {
 			if (runtime === RUNTIME_TYPES.CLAUDE_CODE) return { harnessId: runtime as HarnessId, account: requireClaudeAccountName(req.params.name), logins };
 			if (runtime === RUNTIME_TYPES.CODEX_CLI || runtime === RUNTIME_TYPES.ANTIGRAVITY_CLI) {
@@ -680,6 +689,33 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		res.status(400).json({ success: false, error: 'Only Claude Code, Codex and Antigravity accounts sign in here.' });
 		return null;
 	};
+
+	// Start a runtime's main (default) sign-in from the page. Accounts start
+	// through their own routes; this one is only for `_main`. Nothing about it
+	// goes to Slack: the page polls GET .../logins/:runtime/_main for the link.
+	router.post('/system/runtime-fallback/logins/:runtime/:name', (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'POST /system/runtime-fallback/logins')) return;
+		if (req.params.name !== RUNTIME_FALLBACK_CONSTANTS.MAIN_LOGIN_NAME) {
+			res.status(400).json({ success: false, error: 'Accounts sign in through their own route; this starts the main sign-in only.' });
+			return;
+		}
+		const p = loginParams(req, res);
+		if (!p) return;
+		if (!p.logins.startMain) {
+			res.status(503).json({ success: false, error: 'Sign-in is not ready yet — Crewly is still starting.' });
+			return;
+		}
+		try {
+			const login = p.logins.startMain(p.harnessId);
+			if (login.status === 'no_broker_login') {
+				res.status(400).json({ success: false, error: login.message });
+				return;
+			}
+			res.json({ success: true, data: { status: login.status, progress: p.logins.status(p.harnessId, null) } });
+		} catch (err) {
+			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	});
 
 	// How a dashboard sign-in is going: its link, its code, or how it ended.
 	router.get('/system/runtime-fallback/logins/:runtime/:name', (req: Request, res: Response) => {
