@@ -181,3 +181,21 @@ export const marketplaceService = {
 };
 
 export default marketplaceService;
+
+/**
+ * The text to show when a marketplace request fails: the server's own
+ * `error` (for example the plan reason on a refused install) when it sent one,
+ * else the plain Error message, else the fallback. Never the axios status text.
+ *
+ * @param err - The value caught from a service call
+ * @param fallback - Text to use when nothing better is available
+ * @returns A message safe to show in a toast
+ */
+export function marketplaceErrorMessage(err: unknown, fallback: string): string {
+  if (axios.isAxiosError(err)) {
+    const serverError = (err.response?.data as { error?: unknown } | undefined)?.error;
+    if (typeof serverError === 'string' && serverError.trim()) return serverError;
+    return fallback;
+  }
+  return err instanceof Error && err.message ? err.message : fallback;
+}
