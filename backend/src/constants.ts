@@ -9888,6 +9888,8 @@ export const PLANNED_RELAUNCH_CONSTANTS = {
 } as const;
 
 export const RUNTIME_FALLBACK_CONSTANTS = {
+	/** Longest sign-in code the dashboard types into a login (Claude's is about 100 characters) */
+	MAX_LOGIN_CODE_LENGTH: 512,
 	/** State + settings file under CREWLY_HOME */
 	STATE_FILE: 'runtime-fallback.json',
 	/** Default global fallback chain */

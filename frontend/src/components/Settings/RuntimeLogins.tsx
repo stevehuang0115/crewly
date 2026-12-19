@@ -20,6 +20,7 @@ import { ArrowDown, ArrowUp, LogIn, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@crewly/ui';
 import type { RuntimeAvailability, RuntimeFallbackSettings, RuntimeFallbackState } from '../../services/runtime-fallback.service';
 import type { UseRuntimeFallbackResult } from '../../hooks/useRuntimeFallback';
+import { RuntimeSignIn } from './RuntimeSignIn';
 
 /** Where an entry of an agent's order comes from. */
 export type ChainSource = 'agent' | 'runtime' | 'default';
@@ -276,8 +277,12 @@ interface AddLoginFormProps {
   fb: UseRuntimeFallbackResult;
   def: LoginRuntimeDef;
   kind: LoginKind;
-  onDone: (notice: string | null) => void;
+  /** Called with the notice, and the account whose sign-in started (shown on the page) */
+  onDone: (notice: string | null, signingIn?: string) => void;
 }
+
+/** Runtimes whose accounts sign in on this page. */
+const SIGN_IN_RUNTIMES = ['claude-code', 'codex-cli', 'antigravity-cli'];
 
 /**
  * The form for one new login of a runtime.
@@ -318,7 +323,7 @@ const AddLoginForm: React.FC<AddLoginFormProps> = ({ fb, def, kind, onDone }) =>
           ...(needsKey ? { apiKey: apiKey.trim() } : {}),
           ...(isProfile ? { model: model.trim() } : {}),
         });
-      onDone(notice);
+      onDone(notice, notice !== null && kind === 'subscription' && SIGN_IN_RUNTIMES.includes(runtime) ? normalised : undefined);
     } finally {
       setBusy(false);
     }
@@ -398,8 +403,17 @@ const RuntimeLoginCard: React.FC<RuntimeLoginCardProps> = ({ fb, def, targets })
   const [adding, setAdding] = useState<null | 'choose' | LoginKind>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The account whose sign-in this card shows */
+  const [signingIn, setSigningIn] = useState<string | null>(null);
+  /** Bumped to restart the panel when the same account signs in again */
+  const [signInRun, setSignInRun] = useState(0);
   const state = fb.state;
   if (!state) return null;
+  const showSignIn = (account: string): void => {
+    setSigningIn(account);
+    setSignInRun((n) => n + 1);
+    setNotice(null);
+  };
   const logins = targets.map((t) => loginView(t, state));
   const run = async (action: () => Promise<string | null | void>): Promise<void> => {
     setBusy(true);
@@ -444,7 +458,12 @@ const RuntimeLoginCard: React.FC<RuntimeLoginCardProps> = ({ fb, def, targets })
                   disabled={busy}
                   onClick={() => {
                     const account = l.remove?.name ?? '';
-                    void run(() => (def.runtime === 'claude-code' ? fb.signInClaudeAccount(account) : fb.signInRuntimeAccount(def.runtime, account)));
+                    void run(async () => {
+                      const next = await (def.runtime === 'claude-code' ? fb.signInClaudeAccount(account) : fb.signInRuntimeAccount(def.runtime, account));
+                      if (next === null) return null;
+                      showSignIn(account);
+                      return null;
+                    });
                   }}
                 >
                   <LogIn className="h-4 w-4" />
@@ -487,10 +506,21 @@ const RuntimeLoginCard: React.FC<RuntimeLoginCardProps> = ({ fb, def, targets })
           fb={fb}
           def={def}
           kind={adding}
-          onDone={(next) => {
+          onDone={(next, account) => {
             setNotice(next);
             if (next) setAdding(null);
+            if (account) showSignIn(account);
           }}
+        />
+      )}
+      {signingIn && SIGN_IN_RUNTIMES.includes(def.runtime) && (
+        <RuntimeSignIn
+          key={`${signingIn}:${signInRun}`}
+          runtime={def.runtime}
+          account={signingIn}
+          label={`${def.name} · ${signingIn}`}
+          onSignedIn={() => void fb.load()}
+          onClose={() => setSigningIn(null)}
         />
       )}
       <button
