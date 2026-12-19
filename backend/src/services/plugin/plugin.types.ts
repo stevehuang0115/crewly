@@ -99,7 +99,7 @@ export interface HookPayloadMap {
 export type HookHandler<T = unknown> = (payload: T) => void | Promise<void>;
 
 /** Plugin registration interface */
-export interface CrewlyPlugin {
+export interface HookExtension {
   /** Unique plugin identifier */
   id: string;
   /** Human-readable plugin name */
@@ -111,3 +111,9 @@ export interface CrewlyPlugin {
     [K in HookName]: HookHandler<HookPayloadMap[K]>;
   }>;
 }
+
+/**
+ * @deprecated Renamed to {@link HookExtension}. Alias kept for one release;
+ * "Plugin" now means a Crewly Plugin (see specs/2026-12-19-crewly-plugin.md).
+ */
+export type CrewlyPlugin = HookExtension;

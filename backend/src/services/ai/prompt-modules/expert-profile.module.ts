@@ -36,7 +36,7 @@ export class ExpertProfileModule {
    * Build the expert profile prompt section.
    *
    * Loading priority:
-   * 1. crewly-pro/data/experts/{expertId}.md (Pro library — checked via PluginService)
+   * 1. crewly-pro/data/experts/{expertId}.md (Pro library — checked via HookExtensionService)
    * 2. {projectRoot}/config/experts/{expertId}.md (OSS user-defined)
    * 3. Returns empty string if not found (non-fatal)
    */
