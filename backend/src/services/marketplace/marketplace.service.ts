@@ -22,7 +22,7 @@ import {
   InstalledItemRecord,
   type MarketplaceItemType,
 } from '../../types/marketplace.types.js';
-import { MARKETPLACE_CONSTANTS } from '../../constants.js';
+import { MARKETPLACE_CONSTANTS, CREWLY_PLUGIN_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../core/logger.service.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('MarketplaceService');
@@ -422,6 +422,7 @@ function enrichWithStatusFromMap(
  * - 'skill' -> 'skills'
  * - 'model' -> 'models'
  * - 'role'  -> 'roles'
+ * - 'plugin' -> 'plugins'
  *
  * @param type - The marketplace item type
  * @param id - The marketplace item ID
@@ -433,6 +434,7 @@ const TYPE_DIR_MAP: Record<MarketplaceItemType, string> = {
   model: 'models',
   role: 'roles',
   mcp_tool: 'mcp-tools',
+  plugin: CREWLY_PLUGIN_CONSTANTS.INSTALL_DIR_NAME,
 };
 
 export function getInstallPath(type: MarketplaceItemType, id: string): string {

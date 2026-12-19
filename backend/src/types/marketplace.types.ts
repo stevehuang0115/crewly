@@ -3,7 +3,7 @@
  * marketplace items (skills, roles, 3D models) from the Crewly registry.
  */
 
-export type MarketplaceItemType = 'skill' | 'model' | 'role' | 'mcp_tool';
+export type MarketplaceItemType = 'skill' | 'model' | 'role' | 'mcp_tool' | 'plugin';
 
 export type MarketplaceCategory =
   | 'development'
@@ -93,6 +93,18 @@ export interface InstalledItemRecord {
   installedAt: string;
   installPath: string;
   checksum?: string;
+  /** Crewly Plugin id this record belongs to (set on a plugin record and on skills it installed). */
+  plugin?: string;
+  /** Crewly Apps id of a plugin's sidecar, once it is published. */
+  pluginAppId?: string;
+  /** True while a sidecar publish still has to be retried (offline or signed out). */
+  publishPending?: boolean;
+  /** Who installed the item: the user directly, or a plugin install. */
+  installedBy?: 'user' | 'plugin';
+  /** treeHash of the installed folder at install time, used to detect user edits. */
+  contentHash?: string;
+  /** True when the installed folder no longer matches contentHash. */
+  modified?: boolean;
 }
 
 export interface InstalledItemsManifest {

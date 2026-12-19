@@ -52,7 +52,7 @@ function getManifestPath(): string {
 /** A single item in the marketplace registry */
 export interface MarketplaceItem {
   id: string;
-  type: 'skill' | 'model' | 'role';
+  type: 'skill' | 'model' | 'role' | 'plugin';
   name: string;
   description: string;
   author: string;
@@ -215,19 +215,31 @@ export async function saveManifest(manifest: InstalledItemsManifest): Promise<vo
 
 // ========================= Install =========================
 
+/** Folder under the marketplace dir for each item type this client can install. */
+const INSTALL_TYPE_DIRS: Partial<Record<string, string>> = Object.freeze({
+  skill: 'skills',
+  model: 'models',
+  role: 'roles',
+  plugin: 'plugins',
+});
+
 /**
  * Returns the local install path for a marketplace item.
  *
- * @param type - Item type (skill, model, role)
+ * @param type - Item type (skill, model, role, plugin)
  * @param id - Item ID (must be lowercase alphanumeric with hyphens)
  * @returns Absolute path to the install directory
  * @throws Error if id contains invalid characters (path traversal prevention)
+ * @throws Error if the type is not one this client knows (never falls back to roles)
  */
-export function getInstallPath(type: 'skill' | 'model' | 'role', id: string): string {
+export function getInstallPath(type: 'skill' | 'model' | 'role' | 'plugin', id: string): string {
   if (!VALID_ID_PATTERN.test(id)) {
     throw new Error(`Invalid marketplace item ID: "${id}". IDs must match /^[a-z0-9][a-z0-9\\-]*$/.`);
   }
-  const typeDir = type === 'skill' ? 'skills' : type === 'model' ? 'models' : 'roles';
+  const typeDir = Object.prototype.hasOwnProperty.call(INSTALL_TYPE_DIRS, type) ? INSTALL_TYPE_DIRS[type] : undefined;
+  if (typeDir === undefined) {
+    throw new Error(`Unsupported marketplace item type: "${String(type)}". Update Crewly to install it.`);
+  }
   return path.join(getMarketplaceDir(), typeDir, id);
 }
 
