@@ -1,6 +1,7 @@
 /**
- * Marketplace (specs/2026-10-02-ui-redesign.md §Marketplace): Browse,
- * Installed (former Settings › Skills) and Submissions, in `?tab=`.
+ * Marketplace (specs/2026-10-02-ui-redesign.md §Marketplace): two libraries
+ * (Crewly official, Team & community), Installed (former Settings › Skills)
+ * and Submissions, in `?tab=`. The old `?tab=browse` opens Crewly official.
  *
  * Item details live at `/marketplace/:id` (MarketplaceDetail), which a
  * Browse row opens.
@@ -13,13 +14,13 @@ import Marketplace from '../Marketplace';
 import { InstalledSkills } from '../../components/Marketplace/InstalledSkills';
 import { useTabParam } from '../../hooks/useTabParam';
 import { fetchSubmissions } from '../../services/marketplace.service';
-import { MARKETPLACE_TABS, type MarketplaceTab } from '../../constants/routes.constants';
+import { MARKETPLACE_TABS, MARKETPLACE_TAB_ALIASES, type MarketplaceTab } from '../../constants/routes.constants';
 
-const LABELS: Record<MarketplaceTab, string> = { browse: 'Browse', installed: 'Installed', submissions: 'Submissions' };
+const LABELS: Record<MarketplaceTab, string> = { official: 'Crewly official', community: 'Team & community', installed: 'Installed', submissions: 'Submissions' };
 
 /** Marketplace page with its three tabs. */
 export const MarketplaceHub: React.FC = () => {
-	const [tab, setTab] = useTabParam(MARKETPLACE_TABS);
+	const [tab, setTab] = useTabParam(MARKETPLACE_TABS, MARKETPLACE_TAB_ALIASES);
 	const [installedCount, setInstalledCount] = useState<number | undefined>(undefined);
 	const [pendingCount, setPendingCount] = useState<number | undefined>(undefined);
 
@@ -60,7 +61,8 @@ export const MarketplaceHub: React.FC = () => {
 				}
 			/>
 			<div role="tabpanel" id={`marketplace-panel-${tab}`} aria-labelledby={`marketplace-tab-${tab}`} data-testid={`marketplace-panel-${tab}`}>
-				{tab === 'browse' && <Marketplace view="browse" />}
+				{tab === 'official' && <Marketplace view="browse" library="official" />}
+				{tab === 'community' && <Marketplace view="browse" library="community" />}
 				{tab === 'installed' && <InstalledSkills onCountChange={setInstalledCount} />}
 				{tab === 'submissions' && <Marketplace view="submissions" onPendingCount={setPendingCount} />}
 			</div>
