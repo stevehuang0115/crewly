@@ -37,6 +37,11 @@ function makeSync() {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('isAllowedMobileApiCall', () => {
+  it('allows the portal to open a message file, and nothing else under /chat/messages', () => {
+    expect(isAllowedMobileApiCall('POST', '/chat/messages/m-1/files/open')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/chat/messages/m-1/delete')).toBe(false);
+  });
+
   it('allows the owner Upgrade / Restart controls but not other system mutations', () => {
     expect(isAllowedMobileApiCall('GET', '/system/update-status')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/system/upgrade')).toBe(true);

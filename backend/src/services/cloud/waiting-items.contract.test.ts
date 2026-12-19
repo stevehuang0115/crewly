@@ -54,6 +54,18 @@ describe('toWaitingIngestItem', () => {
     });
   });
 
+  it('carries the conversation the ticket was asked in', () => {
+    const origin = { channel: 'slack-channel' as const, ref: 'r1', author: 'U1', threadRef: 'slack:C0ABC:1765.000100' };
+    expect(toWaitingIngestItem(row({ origin })).threadRef).toBe('slack:C0ABC:1765.000100');
+    expect(toWaitingIngestItem(row({ origin: { ...origin, threadRef: 'chatv2:ch-1:m-9' } })).threadRef).toBe('chatv2:ch-1:m-9');
+  });
+
+  it('leaves out a missing or unknown conversation ref', () => {
+    expect(toWaitingIngestItem(row()).threadRef).toBeUndefined();
+    const origin = { channel: 'cron' as const, ref: 'r1', author: 'x', threadRef: 'cron:nightly' };
+    expect(toWaitingIngestItem(row({ origin })).threadRef).toBeUndefined();
+  });
+
   it('falls back to the assignee, the description and updatedAt', () => {
     const item = toWaitingIngestItem(row({ reply: null, submittedAt: null, tkt: null, autoAcceptAt: null }));
     expect(item).toMatchObject({ agentSession: 'dev-sam', excerpt: 'The login button does nothing', since: '2026-09-28T10:30:00.000Z', autoAcceptAt: null });

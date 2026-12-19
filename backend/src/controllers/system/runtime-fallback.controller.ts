@@ -14,8 +14,25 @@
  *   make an account run on an Anthropic API key (pay per use)
  * - `DELETE /api/system/runtime-fallback/claude-accounts/:name` — remove it
  *   (its login, its config dir, and its entries in the fallback orders)
+ * - `PUT /api/system/runtime-fallback/antigravity-api-key { apiKey }` — save
+ *   the Gemini API key Antigravity CLI falls back to when its Google login
+ *   runs out of quota (`antigravity-cli@api`, pay per use), and put that
+ *   target in the fallback order right after Antigravity CLI
+ * - `DELETE /api/system/runtime-fallback/antigravity-api-key` — forget it
+ *   (and take `antigravity-cli@api` out of every fallback order)
  *
- * The snapshot routes also return `claudeAccounts` (issue #942).
+ * - `POST /api/system/runtime-fallback/runtime-accounts { runtime, name, apiKey?, model? }` —
+ *   add one of the owner's other Antigravity / Codex accounts (its sign-in
+ *   link goes to the owner's Slack DM; a Codex account may instead sign in
+ *   with an OpenAI API key) or a Crewly Agent profile (`model` + `apiKey`)
+ *   (also: `…/runtime-accounts/:runtime/:name/login` to sign in again)
+ * - `DELETE /api/system/runtime-fallback/runtime-accounts/:runtime/:name` —
+ *   remove it (its folder or profile, and its entries in the fallback orders)
+ *
+ * The snapshot routes also return `claudeAccounts` (issue #942),
+ * `runtimeAccounts` (Antigravity / Codex accounts, Crewly Agent profiles —
+ * never a key) and `antigravityApiKey` (whether that key is saved; the key
+ * itself never).
  *
  * specs/2026-10-01-runtime-fallback.md
  *
@@ -25,6 +42,7 @@
 import type { Request, Response, Router } from 'express';
 import { RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import { HarnessApiKeyError, HarnessApiKeyService } from '../../services/harness/harness-api-key.service.js';
+import { getHarnessCredentialsStore } from '../../services/harness/harness-credentials.store.js';
 import {
 	ClaudeAccountNameError,
 	describeClaudeAccounts,
@@ -35,7 +53,25 @@ import {
 	runtimeTarget,
 	type ClaudeAccountInfo,
 } from '../../services/harness/claude-accounts.js';
-import { getHarnessReloginService, type OwnerLoginOptions, type OwnerLoginResult } from '../../services/harness/harness-relogin.service.js';
+import {
+	getHarnessReloginService,
+	OwnerLoginInputError,
+	type OwnerLoginOptions,
+	type OwnerLoginResult,
+	type OwnerLoginView,
+} from '../../services/harness/harness-relogin.service.js';
+import {
+	describeRuntimeAccounts,
+	ensureAntigravityAccountHome,
+	ensureCodexAccountHome,
+	keyProviderOfModel,
+	removeRuntimeAccount,
+	requireAccountRuntime,
+	requireRuntimeAccountName,
+	RuntimeAccountError,
+	type RuntimeAccountInfo,
+} from '../../services/harness/runtime-accounts.js';
+import { testApiKey } from '../settings/settings.controller.js';
 import type { HarnessId } from '../../services/harness/harness.types.js';
 import { getApiToken } from '../../services/core/api-token.service.js';
 import { ensureOwnerCaller } from './system-control.controller.js';
@@ -61,14 +97,56 @@ export interface ClaudeAccountsDeps {
 	startLogin: (harnessId: HarnessId, options: OwnerLoginOptions) => OwnerLoginResult;
 }
 
+/** The owner's other Antigravity / Codex accounts and Crewly Agent profiles. */
+export interface RuntimeAccountsDeps {
+	list: () => RuntimeAccountInfo[];
+	/** Create (or refresh) an Antigravity / Codex account's folder */
+	ensure: (runtime: string, name: string) => void;
+	remove: (runtime: string, name: string) => void;
+	/** Start the phone sign-in of an Antigravity / Codex account (the re-login coordinator) */
+	startLogin: (harnessId: HarnessId, options: OwnerLoginOptions) => OwnerLoginResult;
+	/** Sign a Codex account in with an OpenAI API key (throws HarnessApiKeyError on a bad key) */
+	setCodexApiKey: (name: string, rawKey: unknown) => Promise<void>;
+	/** Check a Crewly Agent profile's key with its provider and save the profile (throws HarnessApiKeyError on a bad key) */
+	setProfile: (name: string, model: string, rawKey: unknown) => Promise<void>;
+}
+
+/** The Gemini API key Antigravity CLI falls back to (`antigravity-cli@api`). */
+export interface AntigravityApiKeyDeps {
+	/** Whether one is saved */
+	has: () => boolean;
+	/** Check the key with the Gemini API and save it (throws HarnessApiKeyError on a bad key) */
+	set: (rawKey: unknown) => Promise<void>;
+	/** Forget it */
+	clear: () => void;
+}
+
 /** Dependencies (tests inject fakes). */
+/** Sign-ins started from the dashboard: their link and code, a pasted code, Cancel. */
+export interface DashboardLoginsDeps {
+	status: (harnessId: HarnessId, account: string) => OwnerLoginView;
+	/** Type a pasted code into the sign-in (throws OwnerLoginInputError when none runs) */
+	submit: (harnessId: HarnessId, account: string, code: string) => OwnerLoginView;
+	cancel: (harnessId: HarnessId, account: string) => OwnerLoginView;
+}
+
+/** What the page says once a sign-in started: it shows the link itself. */
+export const IN_PAGE_LOGIN_NEXT = 'Open the link below and sign in with that account.';
+
 export interface RuntimeFallbackControllerDeps {
 	fallback: () =>
-		| (Pick<RuntimeFallbackService, 'snapshot' | 'updateSettings'> & Partial<Pick<RuntimeFallbackService, 'getSettings' | 'invalidateAvailability'>>)
+		| (Pick<RuntimeFallbackService, 'snapshot' | 'updateSettings'> &
+				Partial<Pick<RuntimeFallbackService, 'getSettings' | 'invalidateAvailability' | 'addToChains'>>)
 		| null;
+	/** Antigravity / Codex accounts and Crewly Agent profiles (absent in tests that do not need them) */
+	runtimeAccounts?: () => RuntimeAccountsDeps;
 	/** Claude Code accounts (absent in tests that do not need them) */
 	accounts?: () => ClaudeAccountsDeps;
+	/** The fallback Gemini API key of Antigravity CLI (absent in tests that do not need it) */
+	antigravityApiKey?: () => AntigravityApiKeyDeps;
 	smoke: () => Pick<RuntimeSmokeTestService, 'start' | 'get'>;
+	/** Dashboard sign-ins (absent in tests that do not need them) */
+	logins?: () => DashboardLoginsDeps;
 	/** Runtime Terms consent (absent in tests that do not need it) */
 	terms?: () => Pick<RuntimeTermsConsentService, 'reportTermsScreen' | 'supports' | 'blockedReason'> | null;
 }
@@ -104,6 +182,38 @@ function defaultDeps(): RuntimeFallbackControllerDeps {
 			setApiKey: async (name, rawKey) => setClaudeAccountApiKey(name, await new HarnessApiKeyService().checkClaudeAccountKey(rawKey)),
 			startLogin: (harnessId, options) => getHarnessReloginService().startOwnerLogin(harnessId, options),
 		}),
+		runtimeAccounts: () => ({
+			list: () => describeRuntimeAccounts(),
+			ensure: (runtime, name) => {
+				if (runtime === RUNTIME_TYPES.ANTIGRAVITY_CLI) ensureAntigravityAccountHome(name);
+				else if (runtime === RUNTIME_TYPES.CODEX_CLI) ensureCodexAccountHome(name);
+			},
+			remove: (runtime, name) => removeRuntimeAccount(runtime, name),
+			startLogin: (harnessId, options) => getHarnessReloginService().startOwnerLogin(harnessId, options),
+			setCodexApiKey: async (name, rawKey) => {
+				await new HarnessApiKeyService().loginCodexAccountWithKey(ensureCodexAccountHome(name), rawKey);
+				getHarnessCredentialsStore().setCodexApiKeyAccount(name, true);
+			},
+			setProfile: async (name, model, rawKey) => {
+				const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+				const provider = keyProviderOfModel(model);
+				if (!provider) throw new HarnessApiKeyError('invalid_key', `${model} has no API key provider`);
+				if (key.length < 8 || /\s/.test(key)) throw new HarnessApiKeyError('invalid_key', 'That does not look like an API key');
+				const check = await testApiKey(provider, key);
+				if (!check.valid) throw new HarnessApiKeyError('invalid_key', `The key did not work: ${check.error ?? 'rejected'}`);
+				getHarnessCredentialsStore().setCrewlyAgentProfile(name, model, key);
+			},
+		}),
+		logins: () => ({
+			status: (harnessId, account) => getHarnessReloginService().ownerLoginStatus(harnessId, account),
+			submit: (harnessId, account, code) => getHarnessReloginService().submitOwnerLoginCode(harnessId, account, code),
+			cancel: (harnessId, account) => getHarnessReloginService().cancelOwnerLogin(harnessId, account),
+		}),
+		antigravityApiKey: () => ({
+			has: () => getHarnessCredentialsStore().getAntigravityFallbackApiKey() !== null,
+			set: async (rawKey) => getHarnessCredentialsStore().setAntigravityFallbackApiKey(await new HarnessApiKeyService().checkAntigravityFallbackKey(rawKey)),
+			clear: () => getHarnessCredentialsStore().clearAntigravityFallbackApiKey(),
+		}),
 	};
 }
 
@@ -117,14 +227,77 @@ function defaultDeps(): RuntimeFallbackControllerDeps {
 async function fullSnapshot(
 	fallback: Pick<RuntimeFallbackService, 'snapshot'>,
 	deps: RuntimeFallbackControllerDeps,
-): Promise<Awaited<ReturnType<RuntimeFallbackService['snapshot']>> & { claudeAccounts: Array<Omit<ClaudeAccountInfo, 'configDir'>> }> {
+): Promise<
+	Awaited<ReturnType<RuntimeFallbackService['snapshot']>> & {
+		claudeAccounts: Array<Omit<ClaudeAccountInfo, 'configDir'>>;
+		runtimeAccounts: RuntimeAccountInfo[];
+		antigravityApiKey: boolean;
+	}
+> {
 	let claudeAccounts: Array<Omit<ClaudeAccountInfo, 'configDir'>> = [];
 	try {
 		claudeAccounts = (deps.accounts?.().list() ?? []).map(({ name, target, signedIn, kind }) => ({ name, target, signedIn, kind }));
 	} catch {
 		claudeAccounts = [];
 	}
-	return { ...(await fallback.snapshot()), claudeAccounts };
+	let antigravityApiKey = false;
+	try {
+		antigravityApiKey = deps.antigravityApiKey?.().has() ?? false;
+	} catch {
+		antigravityApiKey = false;
+	}
+	let runtimeAccounts: RuntimeAccountInfo[] = [];
+	try {
+		runtimeAccounts = deps.runtimeAccounts?.().list() ?? [];
+	} catch {
+		runtimeAccounts = [];
+	}
+	return { ...(await fallback.snapshot()), claudeAccounts, runtimeAccounts, antigravityApiKey };
+}
+
+/**
+ * A chain with `antigravity-cli@api` right after its last Antigravity CLI
+ * entry (at the end when it has none).
+ *
+ * @param chain - Fallback order
+ * @returns The same array when the target is already in it, else a new one
+ */
+export function withAntigravityApiTarget(chain: readonly string[]): string[] {
+	const target = RUNTIME_FALLBACK_CONSTANTS.ANTIGRAVITY_API_TARGET;
+	if (chain.includes(target)) return chain as string[];
+	const at = chain.lastIndexOf(RUNTIME_TYPES.ANTIGRAVITY_CLI);
+	const next = [...chain];
+	next.splice(at < 0 ? next.length : at + 1, 0, target);
+	return next;
+}
+
+/**
+ * Take a target out of every fallback order.
+ *
+ * @param fallback - The service
+ * @param target - Runtime target
+ */
+function removeFromChains(
+	fallback: Pick<RuntimeFallbackService, 'updateSettings'> & Partial<Pick<RuntimeFallbackService, 'getSettings'>>,
+	target: string,
+): void {
+	const settings = fallback.getSettings?.();
+	if (!settings) return;
+	const memberChains: Record<string, string[] | null> = {};
+	for (const [memberId, chain] of Object.entries(settings.memberChains)) {
+		const next = chain.filter((r) => r !== target);
+		memberChains[memberId] = next.length > 0 ? next : null;
+	}
+	const runtimeChains: Record<string, string[] | null> = {};
+	for (const [runtime, chain] of Object.entries(settings.runtimeChains ?? {})) {
+		const next = chain.filter((r) => r !== target);
+		runtimeChains[runtime] = next.length > 0 ? next : null;
+	}
+	fallback.updateSettings({
+		chain: settings.chain.filter((r) => r !== target),
+		memberChains,
+		...(Object.keys(runtimeChains).length > 0 ? { runtimeChains } : {}),
+	});
 }
 
 /**
@@ -204,7 +377,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		try {
 			accounts.ensure(name);
 			fallback.invalidateAvailability?.();
-			const login = accounts.startLogin(RUNTIME_TYPES.CLAUDE_CODE as HarnessId, { account: name, requestedBy: 'dashboard' });
+			const login = accounts.startLogin(RUNTIME_TYPES.CLAUDE_CODE as HarnessId, { account: name, requestedBy: 'dashboard', quiet: true });
 			const dmAvailable = login.status !== 'no_broker_login' && login.dmAvailable;
 			res.status(status).json({
 				success: true,
@@ -215,9 +388,8 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 						target: runtimeTarget(RUNTIME_TYPES.CLAUDE_CODE, name),
 						status: login.status,
 						dmAvailable,
-						next: dmAvailable
-							? 'The sign-in link is in your Slack DM. Open it on your phone and reply with the code.'
-							: 'Slack is not connected, so the sign-in link cannot reach you. Connect Slack, then sign the account in again.',
+						inPage: login.status !== 'no_broker_login',
+						next: login.status === 'no_broker_login' ? login.message : IN_PAGE_LOGIN_NEXT,
 					},
 				},
 			});
@@ -320,6 +492,286 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 				fallback.updateSettings({ chain: settings.chain.filter((r) => r !== target), memberChains });
 			}
 			accounts.remove(name);
+			fallback.invalidateAvailability?.();
+			res.json({ success: true, data: await fullSnapshot(fallback, deps) });
+		} catch (err) {
+			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	});
+
+	/**
+	 * Validate `:runtime` / `:name` (or body fields) of a runtime-account route.
+	 *
+	 * @param res - Response (answered with 400 when invalid)
+	 * @param rawRuntime - Runtime as given
+	 * @param rawName - Name as given
+	 * @returns The runtime and name, or null when answered
+	 */
+	const accountParams = (res: Response, rawRuntime: unknown, rawName: unknown): { runtime: string; name: string } | null => {
+		try {
+			return { runtime: requireAccountRuntime(rawRuntime), name: requireRuntimeAccountName(rawName) };
+		} catch (err) {
+			res.status(400).json({ success: false, error: err instanceof RuntimeAccountError ? err.message : String(err) });
+			return null;
+		}
+	};
+
+	/**
+	 * Start the phone sign-in of an Antigravity / Codex account and answer with the snapshot.
+	 *
+	 * @param res - Response
+	 * @param runtime - `antigravity-cli` or `codex-cli`
+	 * @param name - Account name (valid)
+	 * @param status - HTTP status on success
+	 */
+	const signInRuntimeAccount = async (res: Response, runtime: string, name: string, status: number): Promise<void> => {
+		const fallback = deps.fallback();
+		const accounts = deps.runtimeAccounts?.();
+		if (!fallback || !accounts) {
+			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			return;
+		}
+		try {
+			accounts.ensure(runtime, name);
+			fallback.invalidateAvailability?.();
+			const login = accounts.startLogin(runtime as HarnessId, { account: name, requestedBy: 'dashboard', quiet: true });
+			const dmAvailable = login.status !== 'no_broker_login' && login.dmAvailable;
+			res.status(status).json({
+				success: true,
+				data: {
+					...(await fullSnapshot(fallback, deps)),
+					login: {
+						account: name,
+						target: runtimeTarget(runtime, name),
+						status: login.status,
+						dmAvailable,
+						inPage: login.status !== 'no_broker_login',
+						next: login.status === 'no_broker_login' ? login.message : IN_PAGE_LOGIN_NEXT,
+					},
+				},
+			});
+		} catch (err) {
+			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	};
+
+	// Add an Antigravity / Codex account (sign-in link to Slack, or a Codex
+	// API key) or a Crewly Agent profile. Keys are never echoed back or logged.
+	router.post('/system/runtime-fallback/runtime-accounts', async (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'POST /system/runtime-fallback/runtime-accounts')) return;
+		const params = accountParams(res, req.body?.runtime, req.body?.name);
+		if (!params) return;
+		const { runtime, name } = params;
+		const apiKey: unknown = req.body?.apiKey;
+		const hasKey = typeof apiKey === 'string' && apiKey.trim().length > 0;
+		if (runtime === RUNTIME_TYPES.CREWLY_AGENT || (runtime === RUNTIME_TYPES.CODEX_CLI && hasKey)) {
+			const fallback = deps.fallback();
+			const accounts = deps.runtimeAccounts?.();
+			if (!fallback || !accounts) {
+				res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+				return;
+			}
+			let model = '';
+			if (runtime === RUNTIME_TYPES.CREWLY_AGENT) {
+				model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+				if (!/^[a-z0-9-]+\/[A-Za-z0-9._:/-]+$/.test(model) || !keyProviderOfModel(model)) {
+					res.status(400).json({ success: false, error: 'model must look like provider/model, with a provider that takes an API key' });
+					return;
+				}
+				if (!hasKey) {
+					res.status(400).json({ success: false, error: 'A profile needs its API key' });
+					return;
+				}
+			}
+			try {
+				if (runtime === RUNTIME_TYPES.CREWLY_AGENT) await accounts.setProfile(name, model, apiKey);
+				else await accounts.setCodexApiKey(name, apiKey);
+			} catch (err) {
+				if (err instanceof HarnessApiKeyError) {
+					res.status(400).json({ success: false, error: err.message });
+					return;
+				}
+				res.status(500).json({ success: false, error: 'Could not save the account.' });
+				return;
+			}
+			try {
+				// Usable at once: in the fallback order after its runtime's last entry.
+				fallback.addToChains?.(runtimeTarget(runtime, name));
+				fallback.invalidateAvailability?.();
+				res.status(201).json({ success: true, data: await fullSnapshot(fallback, deps) });
+			} catch (err) {
+				res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+			}
+			return;
+		}
+		await signInRuntimeAccount(res, runtime, name, 201);
+	});
+
+	router.post('/system/runtime-fallback/runtime-accounts/:runtime/:name/login', async (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'POST /system/runtime-fallback/runtime-accounts/:runtime/:name/login')) return;
+		const params = accountParams(res, req.params.runtime, req.params.name);
+		if (!params) return;
+		if (params.runtime === RUNTIME_TYPES.CREWLY_AGENT) {
+			res.status(400).json({ success: false, error: 'A Crewly Agent profile has no sign-in: save its key again instead.' });
+			return;
+		}
+		if (!(deps.runtimeAccounts?.().list() ?? []).some((a) => a.runtime === params.runtime && a.name === params.name)) {
+			res.status(404).json({ success: false, error: `No ${params.runtime} account "${params.name}"` });
+			return;
+		}
+		await signInRuntimeAccount(res, params.runtime, params.name, 202);
+	});
+
+	router.delete('/system/runtime-fallback/runtime-accounts/:runtime/:name', async (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'DELETE /system/runtime-fallback/runtime-accounts/:runtime/:name')) return;
+		const fallback = deps.fallback();
+		const accounts = deps.runtimeAccounts?.();
+		if (!fallback || !accounts) {
+			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			return;
+		}
+		const params = accountParams(res, req.params.runtime, req.params.name);
+		if (!params) return;
+		try {
+			const target = runtimeTarget(params.runtime, params.name);
+			const on = (await fallback.snapshot()).overrides.filter((o) => o.runtime === target);
+			if (on.length > 0) {
+				res.status(409).json({
+					success: false,
+					error: `${on.length} agent${on.length === 1 ? ' runs' : 's run'} on this account right now (${on.map((o) => o.sessionName).join(', ')}). Remove it once they have switched back.`,
+				});
+				return;
+			}
+			// Out of every fallback order first, so no agent is moved onto it meanwhile.
+			removeFromChains(fallback, target);
+			accounts.remove(params.runtime, params.name);
+			fallback.invalidateAvailability?.();
+			res.json({ success: true, data: await fullSnapshot(fallback, deps) });
+		} catch (err) {
+			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	});
+
+	/**
+	 * The login a dashboard sign-in is for, from the route (`claude-code`,
+	 * `codex-cli` or `antigravity-cli`, and an account name); answers 400/503
+	 * itself and returns null when it cannot.
+	 *
+	 * @param req - Request
+	 * @param res - Response
+	 * @returns Harness, account and the sign-in service, or null
+	 */
+	const loginParams = (req: Request, res: Response): { harnessId: HarnessId; account: string; logins: DashboardLoginsDeps } | null => {
+		const logins = deps.logins?.();
+		if (!logins) {
+			res.status(503).json({ success: false, error: 'Sign-in is not ready yet — Crewly is still starting.' });
+			return null;
+		}
+		const runtime = String(req.params.runtime ?? '');
+		try {
+			if (runtime === RUNTIME_TYPES.CLAUDE_CODE) return { harnessId: runtime as HarnessId, account: requireClaudeAccountName(req.params.name), logins };
+			if (runtime === RUNTIME_TYPES.CODEX_CLI || runtime === RUNTIME_TYPES.ANTIGRAVITY_CLI) {
+				return { harnessId: runtime as HarnessId, account: requireRuntimeAccountName(req.params.name), logins };
+			}
+		} catch (err) {
+			res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+			return null;
+		}
+		res.status(400).json({ success: false, error: 'Only Claude Code, Codex and Antigravity accounts sign in here.' });
+		return null;
+	};
+
+	// How a dashboard sign-in is going: its link, its code, or how it ended.
+	router.get('/system/runtime-fallback/logins/:runtime/:name', (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'GET /system/runtime-fallback/logins')) return;
+		const p = loginParams(req, res);
+		if (!p) return;
+		res.json({ success: true, data: p.logins.status(p.harnessId, p.account) });
+	});
+
+	// A code the owner pasted on the page (Claude's sign-in asks for one). Never logged.
+	router.post('/system/runtime-fallback/logins/:runtime/:name/code', (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'POST /system/runtime-fallback/logins/code')) return;
+		const p = loginParams(req, res);
+		if (!p) return;
+		const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+		if (!code || code.length > RUNTIME_FALLBACK_CONSTANTS.MAX_LOGIN_CODE_LENGTH || /[\r\n]/.test(code)) {
+			res.status(400).json({ success: false, error: 'Paste the code the sign-in page showed.' });
+			return;
+		}
+		try {
+			res.json({ success: true, data: p.logins.submit(p.harnessId, p.account, code) });
+		} catch (err) {
+			if (err instanceof OwnerLoginInputError) {
+				res.status(409).json({ success: false, error: err.message, code: err.code });
+				return;
+			}
+			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	});
+
+	// Cancel a dashboard sign-in.
+	router.delete('/system/runtime-fallback/logins/:runtime/:name', (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'DELETE /system/runtime-fallback/logins')) return;
+		const p = loginParams(req, res);
+		if (!p) return;
+		res.json({ success: true, data: p.logins.cancel(p.harnessId, p.account) });
+	});
+
+	// The Gemini API key Antigravity CLI falls back to when its Google login
+	// runs out of quota (pay per use). Never echoed back or logged.
+	router.put('/system/runtime-fallback/antigravity-api-key', async (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'PUT /system/runtime-fallback/antigravity-api-key')) return;
+		const fallback = deps.fallback();
+		const key = deps.antigravityApiKey?.();
+		if (!fallback || !key) {
+			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			return;
+		}
+		try {
+			await key.set(req.body?.apiKey);
+		} catch (err) {
+			if (err instanceof HarnessApiKeyError) {
+				res.status(400).json({ success: false, error: err.message });
+				return;
+			}
+			res.status(500).json({ success: false, error: 'Could not save the API key.' });
+			return;
+		}
+		try {
+			// Usable at once: in the global order right after Antigravity CLI.
+			const settings = fallback.getSettings?.();
+			if (settings) {
+				const chain = withAntigravityApiTarget(settings.chain);
+				if (chain !== settings.chain) fallback.updateSettings({ chain });
+			}
+			fallback.invalidateAvailability?.();
+			res.json({ success: true, data: await fullSnapshot(fallback, deps) });
+		} catch (err) {
+			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	});
+
+	router.delete('/system/runtime-fallback/antigravity-api-key', async (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'DELETE /system/runtime-fallback/antigravity-api-key')) return;
+		const fallback = deps.fallback();
+		const key = deps.antigravityApiKey?.();
+		if (!fallback || !key) {
+			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			return;
+		}
+		try {
+			const target = RUNTIME_FALLBACK_CONSTANTS.ANTIGRAVITY_API_TARGET;
+			const on = (await fallback.snapshot()).overrides.filter((o) => o.runtime === target);
+			if (on.length > 0) {
+				res.status(409).json({
+					success: false,
+					error: `${on.length} agent${on.length === 1 ? ' runs' : 's run'} on this key right now (${on.map((o) => o.sessionName).join(', ')}). Remove it once they have switched back.`,
+				});
+				return;
+			}
+			removeFromChains(fallback, target);
+			key.clear();
 			fallback.invalidateAvailability?.();
 			res.json({ success: true, data: await fullSnapshot(fallback, deps) });
 		} catch (err) {

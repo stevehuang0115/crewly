@@ -38,7 +38,8 @@ import {
   type RuntimeType,
 } from '../../../constants.js';
 import { getLocalApiBaseUrl } from '../../../utils/local-api-url.utils.js';
-import { reportRuntimeOutput } from '../../runtime-fallback/effective-runtime.js';
+import { effectiveRuntimeAccount, reportRuntimeOutput } from '../../runtime-fallback/effective-runtime.js';
+import { crewlyAgentProfileEnv } from '../../harness/runtime-accounts.js';
 import { detectUsageLimit } from '../../runtime-fallback/usage-limit-rules.js';
 import { mintAgentBadge } from '../../core/owner-auth.service.js';
 import { credentialGuardEnvFor } from '../credential-guard.service.js';
@@ -542,6 +543,11 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
         env[envVar] = key;
       }
     }
+
+    // Moved by the runtime fallback onto a Crewly Agent profile
+    // (`crewly-agent@<name>`): that profile's own key wins for its provider.
+    const profile = effectiveRuntimeAccount(config.sessionName, RUNTIME_TYPES.CREWLY_AGENT);
+    if (profile) Object.assign(env, crewlyAgentProfileEnv(profile));
 
     // Bridge configured Ollama base URL (local or LAN server) to crewly-agent.
     try {

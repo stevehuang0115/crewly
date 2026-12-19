@@ -1,0 +1,18 @@
+{
+  "tech_focus": true,
+  "title": "",
+  "tagline": "",
+  "focus": "AI agents and developer tools",
+  "language": "English",
+  "format": "html",
+  "max_picks": 3,
+  "schedule": {"hour": 8, "minute": 30, "timezone": "America/New_York"},
+  "sections": [
+    {"id": "news", "title": "Tech news", "kinds": ["google_news", "hn_search"], "keywords": ["AI agent"]},
+    {"id": "papers", "title": "Papers", "kinds": ["arxiv_search"], "keywords": ["LLM agent"]},
+    {"id": "github", "title": "New on GitHub", "kinds": ["github_new"], "keywords": ["agent"]},
+    {"id": "launches", "title": "Product launches", "kinds": [], "keywords": []},
+    {"id": "videos", "title": "Videos", "kinds": [], "keywords": []}
+  ],
+  "sources": []
+}

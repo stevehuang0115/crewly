@@ -59,6 +59,19 @@ export interface StartupBriefingDeps {
 }
 
 /** Sections of the briefing, in trim order (see {@link StartupBriefingService.fitToBudget}). */
+/**
+ * Dedupe key of a lesson. A vault log body may start with its kind tag
+ * (`(fact) Claimed WorkItem …`) while the same lesson in agent memory has
+ * none; both are one lesson, so the tag is ignored. Before this, every
+ * such lesson was listed twice in the startup prompt.
+ *
+ * @param text - Lesson text
+ * @returns Key shared by the tagged and untagged forms
+ */
+export function lessonKey(text: string): string {
+  return logBodyKey(text.replace(/^\s*\([a-z-]+\)\s+/i, ''));
+}
+
 type BriefingPartKey = 'index' | 'pages' | 'work' | 'lessons' | 'threads';
 
 /** One lesson line. */
@@ -286,7 +299,7 @@ export class StartupBriefingService {
     const lessons: Lesson[] = [];
     const seen = new Set<string>();
     const push = (l: Lesson): void => {
-      const key = logBodyKey(l.text);
+      const key = lessonKey(l.text);
       if (seen.has(key)) return;
       seen.add(key);
       lessons.push(l);

@@ -93,6 +93,21 @@ describe('TeamNormsModule', () => {
     it('should return true when norms directory exists', () => {
       expect(mod.shouldInclude(makeConfig({ teamNormsPath: normsDir }))).toBe(true);
     });
+
+    it('is left out when team_references already prints the same team norms folder', () => {
+      const home = process.env['HOME'];
+      process.env['HOME'] = tempDir;
+      try {
+        const own = path.join(tempDir, '.crewly', 'teams', 't1', 'norms');
+        fs.mkdirSync(own, { recursive: true });
+        expect(mod.shouldInclude(makeConfig({ teamNormsPath: own, teamId: 't1' }))).toBe(false);
+        // A different folder (or no team) is still this module's to print.
+        expect(mod.shouldInclude(makeConfig({ teamNormsPath: normsDir, teamId: 't1' }))).toBe(true);
+        expect(mod.shouldInclude(makeConfig({ teamNormsPath: own }))).toBe(true);
+      } finally {
+        process.env['HOME'] = home;
+      }
+    });
   });
 
   describe('build', () => {

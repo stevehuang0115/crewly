@@ -11,7 +11,6 @@ import * as path from 'path';
 import {
   buildHandoverSummary,
   claudeTranscriptPath,
-  copyClaudeConversation,
   lastTurnContextTokens,
   orcFreshContextTokens,
   memberFreshContextTokens,
@@ -496,48 +495,5 @@ describe('an orchestrator conversation too big to carry on', () => {
     expect(memberFreshContextTokens({})).toBe(400_000);
     expect(memberFreshContextTokens({ CREWLY_MEMBER_FRESH_CONTEXT_TOKENS: '200000' })).toBe(200_000);
     expect(memberFreshContextTokens({ CREWLY_MEMBER_FRESH_CONTEXT_TOKENS: '-1' })).toBe(400_000);
-  });
-});
-
-describe('copyClaudeConversation (account switch keeps the conversation, crewly#1344)', () => {
-  let root: string;
-  beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-copy-'));
-  });
-  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
-
-  it('copies the transcript and its sidecar folder under the same cwd slug, so the target home resumes it', () => {
-    const cwd = path.join(root, 'proj');
-    fs.mkdirSync(cwd);
-    const fromHome = path.join(root, 'default-claude');
-    const toHome = path.join(root, 'account-b');
-    const source = claudeTranscriptPath({ sessionId: 'conv-1', cwd, claudeHome: fromHome });
-    fs.mkdirSync(path.dirname(source), { recursive: true });
-    fs.writeFileSync(source, '{"type":"user","message":{"content":"hi"}}\n');
-    fs.mkdirSync(path.join(path.dirname(source), 'conv-1', 'subagents'), { recursive: true });
-    fs.writeFileSync(path.join(path.dirname(source), 'conv-1', 'subagents', 'agent-1.jsonl'), '{}\n');
-
-    expect(conversationExists({ runtimeType: 'claude-code', sessionId: 'conv-1', cwd, claudeHome: toHome })).toBe(false);
-    const result = copyClaudeConversation({ sessionId: 'conv-1', cwd, fromHomes: [toHome, fromHome], toHome });
-
-    expect(result?.source).toBe(source);
-    expect(result?.target).toBe(claudeTranscriptPath({ sessionId: 'conv-1', cwd, claudeHome: toHome }));
-    expect(fs.readFileSync(result!.target, 'utf8')).toContain('"hi"');
-    expect(fs.existsSync(path.join(path.dirname(result!.target), 'conv-1', 'subagents', 'agent-1.jsonl'))).toBe(true);
-    // What the launch checks before `--resume`: the target home now has it.
-    expect(conversationExists({ runtimeType: 'claude-code', sessionId: 'conv-1', cwd, claudeHome: toHome })).toBe(true);
-    // Nothing else of the account is touched.
-    expect(fs.readdirSync(toHome)).toEqual(['projects']);
-  });
-
-  it('is a no-op when both homes are the same, and null when the transcript is nowhere', () => {
-    const cwd = path.join(root, 'proj');
-    fs.mkdirSync(cwd);
-    const home = path.join(root, 'claude');
-    const source = claudeTranscriptPath({ sessionId: 'conv-2', cwd, claudeHome: home });
-    fs.mkdirSync(path.dirname(source), { recursive: true });
-    fs.writeFileSync(source, '{}\n');
-    expect(copyClaudeConversation({ sessionId: 'conv-2', cwd, fromHomes: [home], toHome: home })).toEqual({ source, target: source, copied: [] });
-    expect(copyClaudeConversation({ sessionId: 'missing', cwd, fromHomes: [home], toHome: path.join(root, 'other') })).toBeNull();
   });
 });

@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   runtimeFallbackService,
+  type AddRuntimeAccountInput,
   type RuntimeFallbackSettings,
   type RuntimeFallbackState,
   type SmokeTestJob,
@@ -31,6 +32,8 @@ export const SMOKE_POLL_MS = 3000;
 export interface FallbackMemberOption {
   id: string;
   label: string;
+  /** Its configured runtime target, when known */
+  runtime?: string;
 }
 
 /** A runtime's smoke test: the job, or the error that stopped it. */
@@ -63,6 +66,16 @@ export interface UseRuntimeFallbackResult {
   signInClaudeAccount: (name: string) => Promise<string | null>;
   /** Remove an account */
   removeClaudeAccount: (name: string) => Promise<void>;
+  /** Save the Gemini API key Antigravity CLI falls back to; resolves to a notice, or null on failure */
+  saveAntigravityApiKey: (apiKey: string) => Promise<string | null>;
+  /** Forget that key */
+  removeAntigravityApiKey: () => Promise<void>;
+  /** Add an Antigravity / Codex account or a Crewly Agent profile; resolves to what the owner does next, or null on failure */
+  addRuntimeAccount: (input: AddRuntimeAccountInput) => Promise<string | null>;
+  /** Send a fresh sign-in link for an Antigravity / Codex account */
+  signInRuntimeAccount: (runtime: string, name: string) => Promise<string | null>;
+  /** Remove an Antigravity / Codex account or a Crewly Agent profile */
+  removeRuntimeAccount: (runtime: string, name: string) => Promise<void>;
 }
 
 /**
@@ -107,7 +120,7 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
       .getTeams()
       .then((teams) =>
         setMembers(
-          teams.flatMap((t) => (t.members ?? []).filter((m) => m.id !== 'orchestrator-member').map((m) => ({ id: m.id, label: `${m.name} (${t.name})` }))),
+          teams.flatMap((t) => (t.members ?? []).filter((m) => m.id !== 'orchestrator-member').map((m) => ({ id: m.id, label: `${m.name} (${t.name})`, runtime: m.runtimeType ?? undefined }))),
         ),
       )
       .catch(() => setMembers([]));
@@ -235,6 +248,67 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     [adopt],
   );
 
+  const saveAntigravityApiKey = useCallback(
+    async (apiKey: string): Promise<string | null> => {
+      try {
+        adopt(await runtimeFallbackService.setAntigravityApiKey(apiKey));
+        return 'Saved. When Antigravity CLI runs out of quota, its agents move to your Gemini API key (billed per use) until it resets.';
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [adopt],
+  );
+
+  const removeAntigravityApiKey = useCallback(async (): Promise<void> => {
+    try {
+      adopt(await runtimeFallbackService.removeAntigravityApiKey());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [adopt]);
+
+  const addRuntimeAccount = useCallback(
+    async (input: AddRuntimeAccountInput): Promise<string | null> => {
+      try {
+        const next = await runtimeFallbackService.addRuntimeAccount(input);
+        adopt(next);
+        if (next.login) return next.login.next;
+        return `Added ${input.name}. It is billed per use and is in the fallback order now.`;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [adopt],
+  );
+
+  const signInRuntimeAccount = useCallback(
+    async (runtime: string, name: string): Promise<string | null> => {
+      try {
+        const next = await runtimeFallbackService.signInRuntimeAccount(runtime, name);
+        adopt(next);
+        return next.login.next;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [adopt],
+  );
+
+  const removeRuntimeAccount = useCallback(
+    async (runtime: string, name: string): Promise<void> => {
+      try {
+        adopt(await runtimeFallbackService.removeRuntimeAccount(runtime, name));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [adopt],
+  );
+
   const labelOf = useCallback((runtime: string): string => state?.runtimes.find((r) => r.runtime === runtime)?.label ?? runtime, [state]);
   const memberName = useCallback((id: string): string => members.find((m) => m.id === id)?.label ?? id, [members]);
 
@@ -257,5 +331,10 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     addClaudeApiKeyAccount,
     signInClaudeAccount,
     removeClaudeAccount,
+    saveAntigravityApiKey,
+    removeAntigravityApiKey,
+    addRuntimeAccount,
+    signInRuntimeAccount,
+    removeRuntimeAccount,
   };
 }

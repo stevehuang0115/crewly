@@ -59,6 +59,34 @@ export interface HarnessCredentials {
 	 * `claudeAccounts`, which the token migration prunes.
 	 */
 	claudeApiKeyAccounts?: Record<string, { apiKey?: string; updatedAt?: string }>;
+	/**
+	 * The Gemini API key Antigravity CLI falls back to (the
+	 * `antigravity-cli@api` runtime fallback target) when the Google
+	 * subscription login runs out. It goes only to sessions the fallback
+	 * moved there, with `modelProvider: "gemini"` for that session alone;
+	 * unlike `antigravity.geminiApiKey` it never switches agy as a whole.
+	 */
+	antigravityFallbackApiKey?: { apiKey?: string; updatedAt?: string };
+	/**
+	 * The owner's Codex accounts that run on an OpenAI API key, keyed by
+	 * account name. Only a marker: Codex keeps the key itself, in that
+	 * account's own `CODEX_HOME/auth.json` (`codex login --with-api-key`).
+	 */
+	codexApiKeyAccounts?: Record<string, { updatedAt?: string }>;
+	/**
+	 * Crewly Agent profiles (`crewly-agent@<name>` fallback targets): a
+	 * provider/model and the API key it runs on, keyed by profile name. Each
+	 * key goes only to sessions running on that profile.
+	 */
+	crewlyAgentProfiles?: Record<string, { model?: string; apiKey?: string; updatedAt?: string }>;
+}
+
+/** A Crewly Agent profile as stored (the key never leaves the backend). */
+export interface CrewlyAgentProfileRecord {
+	name: string;
+	/** provider/model */
+	model: string;
+	apiKey: string;
 }
 
 /** Which stored Claude credential is active. */
@@ -259,6 +287,123 @@ export class HarnessCredentialsStore {
 			...current,
 			claudeApiKeyAccounts: { ...(current.claudeApiKeyAccounts ?? {}), [account]: { apiKey: key.trim(), updatedAt: new Date().toISOString() } },
 		});
+	}
+
+	/**
+	 * The Gemini API key Antigravity CLI falls back to (pay per use).
+	 *
+	 * @returns The key, or null when none is stored
+	 */
+	getAntigravityFallbackApiKey(): string | null {
+		const key = this.read().antigravityFallbackApiKey?.apiKey;
+		return isNonEmptyString(key) ? key : null;
+	}
+
+	/**
+	 * Store the Gemini API key Antigravity CLI falls back to (replaces an earlier one).
+	 *
+	 * @param key - Gemini API key
+	 * @throws Error when the key is empty
+	 */
+	setAntigravityFallbackApiKey(key: string): void {
+		if (!isNonEmptyString(key)) throw new Error('Gemini API key is empty');
+		this.write({ ...this.read(), antigravityFallbackApiKey: { apiKey: key.trim(), updatedAt: new Date().toISOString() } });
+	}
+
+	/** Forget the Gemini API key Antigravity CLI falls back to. */
+	clearAntigravityFallbackApiKey(): void {
+		const current = this.read();
+		if (!current.antigravityFallbackApiKey) return;
+		const next = { ...current };
+		delete next.antigravityFallbackApiKey;
+		this.write(next);
+	}
+
+	/**
+	 * Codex account names that run on an OpenAI API key.
+	 *
+	 * @returns Names
+	 */
+	listCodexApiKeyAccounts(): string[] {
+		return Object.keys(this.read().codexApiKeyAccounts ?? {});
+	}
+
+	/**
+	 * Record (or forget) that a Codex account runs on an API key. The key
+	 * itself is Codex's, in the account's CODEX_HOME.
+	 *
+	 * @param account - Account name
+	 * @param apiKey - True to mark it, false to forget it
+	 */
+	setCodexApiKeyAccount(account: string, apiKey: boolean): void {
+		const current = this.read();
+		const marks = { ...(current.codexApiKeyAccounts ?? {}) };
+		if (apiKey) marks[account] = { updatedAt: new Date().toISOString() };
+		else if (marks[account]) delete marks[account];
+		else return;
+		const next: HarnessCredentials = { ...current, codexApiKeyAccounts: marks };
+		if (Object.keys(marks).length === 0) delete next.codexApiKeyAccounts;
+		this.write(next);
+	}
+
+	/**
+	 * Every Crewly Agent profile with a model and a key.
+	 *
+	 * @returns Profiles, sorted by name
+	 */
+	listCrewlyAgentProfiles(): CrewlyAgentProfileRecord[] {
+		const profiles = this.read().crewlyAgentProfiles ?? {};
+		return Object.keys(profiles)
+			.sort()
+			.flatMap((name) => {
+				const p = profiles[name];
+				return p && isNonEmptyString(p.model) && isNonEmptyString(p.apiKey) ? [{ name, model: p.model, apiKey: p.apiKey }] : [];
+			});
+	}
+
+	/**
+	 * One Crewly Agent profile.
+	 *
+	 * @param name - Profile name
+	 * @returns The profile, or null
+	 */
+	getCrewlyAgentProfile(name: string): CrewlyAgentProfileRecord | null {
+		return this.listCrewlyAgentProfiles().find((p) => p.name === name) ?? null;
+	}
+
+	/**
+	 * Save a Crewly Agent profile (replaces one of the same name).
+	 *
+	 * @param name - Profile name
+	 * @param model - provider/model
+	 * @param apiKey - The provider's API key
+	 * @throws Error when the model or key is empty
+	 */
+	setCrewlyAgentProfile(name: string, model: string, apiKey: string): void {
+		if (!isNonEmptyString(model) || !isNonEmptyString(apiKey)) throw new Error('A profile needs a model and an API key');
+		const current = this.read();
+		this.write({
+			...current,
+			crewlyAgentProfiles: {
+				...(current.crewlyAgentProfiles ?? {}),
+				[name]: { model: model.trim(), apiKey: apiKey.trim(), updatedAt: new Date().toISOString() },
+			},
+		});
+	}
+
+	/**
+	 * Forget a Crewly Agent profile.
+	 *
+	 * @param name - Profile name
+	 */
+	clearCrewlyAgentProfile(name: string): void {
+		const current = this.read();
+		if (!current.crewlyAgentProfiles?.[name]) return;
+		const profiles = { ...current.crewlyAgentProfiles };
+		delete profiles[name];
+		const next: HarnessCredentials = { ...current, crewlyAgentProfiles: profiles };
+		if (Object.keys(profiles).length === 0) delete next.crewlyAgentProfiles;
+		this.write(next);
 	}
 
 	/**

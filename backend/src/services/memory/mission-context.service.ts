@@ -30,6 +30,7 @@ import {
 } from '../../types/v2/mission.types.js';
 import { MEMORY_CONSTANTS } from '../../constants.js';
 import { getMissionsDir } from '../v3/mission-paths.js';
+import { activeGoalsMarkdown } from '../project-tickets/ticket-autopilot-goal.js';
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -211,7 +212,8 @@ export class MissionContextService {
     try {
       const raw = await this.goalService.getGoals(projectPath);
       if (!raw) return [];
-      return extractMeaningfulLines(raw, GOALS_MAX_LINES);
+      // Superseded / reached goals are history, not the mission.
+      return extractMeaningfulLines(activeGoalsMarkdown(raw), GOALS_MAX_LINES);
     } catch (err) {
       this.logger.warn('Failed to load project goals.md', {
         projectPath,

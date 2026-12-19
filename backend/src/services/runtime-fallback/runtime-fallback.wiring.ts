@@ -10,12 +10,13 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { ORC_CONVERSATION_CONSTANTS, ORCHESTRATOR_SESSION_NAME, RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
+import { ORC_CONVERSATION_CONSTANTS, ORCHESTRATOR_SESSION_NAME, RUNTIME_ACCOUNTS_CONSTANTS, RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import { COMPATIBLE_BASE_URL_ENV_VARS, type ApiKeyProvider } from '../../types/settings.types.js';
 import { withHandoverPointers } from '../agent/handover-pointers.js';
-import { buildHandoverSummary, chainedHandoverBlock, claudeTranscriptPath, copyClaudeConversation, defaultClaudeHome, latestHandoverFile } from '../agent/runtime-session-recovery.js';
+import { buildHandoverSummary, chainedHandoverBlock, claudeTranscriptPath, latestHandoverFile } from '../agent/runtime-session-recovery.js';
 import { claudeAccountConfigDir, describeClaudeAccounts, listClaudeAccounts, parseRuntimeTarget } from '../harness/claude-accounts.js';
 import { refreshClaudeNativeLogins } from '../harness/claude-native-login.js';
+import { crewlyAgentProfileModel, describeRuntimeAccounts, forgetAntigravityAccountLogin, refreshAntigravityAccountLogins } from '../harness/runtime-accounts.js';
 import { setRuntimeFallbackHooks } from './effective-runtime.js';
 import { computeRuntimeAvailability } from './runtime-availability.js';
 import { FileRuntimeFallbackStore } from './runtime-fallback.store.js';
@@ -28,6 +29,20 @@ import {
 	type HandoverRequest,
 } from './runtime-fallback.service.js';
 import { runtimeLabel } from './runtime-fallback.types.js';
+
+/**
+ * Whether the fallback Gemini API key for Antigravity CLI is stored.
+ *
+ * @returns True when one is stored (false when the store cannot be read)
+ */
+async function hasAntigravityFallbackKey(): Promise<boolean> {
+	try {
+		const { getHarnessCredentialsStore } = await import('../harness/harness-credentials.store.js');
+		return getHarnessCredentialsStore().getAntigravityFallbackApiKey() !== null;
+	} catch {
+		return false;
+	}
+}
 import { createRuntimeUsageProbe, type CrewlyAgentProbeTarget } from './runtime-usage-probe.js';
 import { clearPlannedRelaunch, markPlannedRelaunch } from '../agent/planned-relaunch.registry.js';
 import { isAgentBusy, startMemberSession, stopForRelaunch } from '../agent/member-relaunch.js';
@@ -155,36 +170,6 @@ export function writeRuntimeHandover(crewlyHome: string, req: HandoverRequest, c
 }
 
 /**
- * The Claude home a runtime target keeps its conversations in: another of
- * the owner's accounts has its own config dir, the default login `~/.claude`.
- *
- * @param target - Runtime target (`claude-code` or `claude-code@<account>`)
- * @returns Absolute path
- */
-export function claudeHomeOfTarget(target: string): string {
-	const { account } = parseRuntimeTarget(target);
-	return account ? claudeAccountConfigDir(account) : defaultClaudeHome();
-}
-
-/**
- * Carry a Claude Code conversation between two Claude Code targets so the
- * agent resumes it on the target account instead of starting fresh
- * (crewly#1344). Same home on both sides: nothing to copy, resumable.
- *
- * @param args - Session, the two targets, the conversation id and the agent's cwd
- * @returns True when the transcript is in place under the target's home
- */
-export function carryClaudeConversation(args: { sessionName: string; from: string; to: string; conversationId: string; cwd: string | undefined }): boolean {
-	if (!args.cwd) return false;
-	const fromHome = claudeHomeOfTarget(args.from);
-	const toHome = claudeHomeOfTarget(args.to);
-	if (path.resolve(fromHome) === path.resolve(toHome)) return true;
-	// The transcript may still be under the default home from before an
-	// earlier hop, so both homes are searched, the current one first.
-	return copyClaudeConversation({ sessionId: args.conversationId, cwd: args.cwd, fromHomes: [fromHome, defaultClaudeHome()], toHome }) !== null;
-}
-
-/**
  * Build the probe targets for the providers the Crewly Agent runtime uses.
  *
  * A provider without a saved key is skipped. The base URL is the one the agent
@@ -233,6 +218,17 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 				getApiKey: (keyProvider) => settings.getApiKey(keyProvider, { runtime: RUNTIME_TYPES.CREWLY_AGENT }).catch(() => undefined),
 				env: process.env,
 			});
+		},
+		crewlyAgentProfileTarget: async (name: string): Promise<CrewlyAgentProbeTarget | null> => {
+			const { getHarnessCredentialsStore } = await import('../harness/harness-credentials.store.js');
+			const profile = getHarnessCredentialsStore().getCrewlyAgentProfile(name);
+			if (!profile) return null;
+			const { getSettingsService } = await import('../settings/settings.service.js');
+			const [provider, ...rest] = profile.model.split('/');
+			const savedBaseUrls = (await getSettingsService().getSettings().catch(() => null))?.general?.compatibleBaseUrls ?? {};
+			const envVar = (COMPATIBLE_BASE_URL_ENV_VARS as Record<string, string | undefined>)[provider ?? ''];
+			const baseUrl = ((savedBaseUrls as Record<string, string | undefined>)[provider ?? ''] ?? '').trim() || (envVar ? (process.env[envVar] ?? '').trim() : '');
+			return { provider: provider ?? '', apiKey: profile.apiKey, model: rest.join('/'), ...(baseUrl ? { baseUrl } : {}) };
 		},
 	});
 
@@ -292,6 +288,7 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 	const service = new RuntimeFallbackService({
 		store: new FileRuntimeFallbackStore(path.join(ctx.crewlyHome, RUNTIME_FALLBACK_CONSTANTS.STATE_FILE)),
 		getAgent,
+		crewlyAgentProfileModel: (name) => crewlyAgentProfileModel(name),
 		listSessions: async () => {
 			const names: string[] = [ORCHESTRATOR_SESSION_NAME];
 			for (const team of await ctx.storage.getTeams()) {
@@ -328,12 +325,24 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 			const terms = getRuntimeTermsConsentService();
 			// Claude Code's own record of which account dirs are signed in (a keychain login leaves no file).
 			await refreshClaudeNativeLogins(listClaudeAccounts().map((name) => ({ account: name, configDir: claudeAccountConfigDir(name) })));
+			// agy's own answer for each Antigravity account (its login may live where Crewly does not look).
+			const { buildHarnessPath, resolveExecutable, runCommand } = await import('../harness/harness-exec.utils.js');
+			const agyPath = harnesses.some((h) => h.id === RUNTIME_TYPES.ANTIGRAVITY_CLI && h.installed)
+				? resolveExecutable('agy', buildHarnessPath(process.env.PATH))
+				: null;
+			if (agyPath) {
+				await refreshAntigravityAccountLogins(
+					async (env) => (await runCommand(agyPath, ['login', '--status'], { env, timeoutMs: RUNTIME_ACCOUNTS_CONSTANTS.ANTIGRAVITY.LOGIN_STATUS_TIMEOUT_MS })).code,
+				);
+			}
 			return computeRuntimeAvailability({
 				...(terms ? { termsBlocked: (runtime: string) => terms.blockedReason(runtime) } : {}),
 				harnesses,
 				crewlyAgentModel: settings.crewlyAgentModel,
 				hasProviderKey: (p) => p === provider && Boolean(key && key.trim()),
 				claudeAccounts: describeClaudeAccounts(),
+				antigravityApiKey: await hasAntigravityFallbackKey(),
+				runtimeAccounts: describeRuntimeAccounts(),
 			});
 		},
 		probe,
@@ -355,12 +364,6 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 			get: (s) => persistenceSync?.getSessionId(s),
 			set: (s, id) => persistenceSync?.updateSessionId(s, id),
 			clear: (s) => persistenceSync?.clearSessionId(s),
-		},
-		carryConversation: async ({ sessionName, from, to, conversationId }) => {
-			const cwd = (await persistence().catch(() => null))?.getSessionMetadata(sessionName)?.cwd;
-			const ok = carryClaudeConversation({ sessionName, from, to, conversationId, cwd });
-			if (!ok) ctx.logger.warn('Conversation transcript not found or not copied; the target account starts fresh', { sessionName, from, to, conversationId });
-			return ok;
 		},
 		relaunch: async (agent) => {
 			const reg = ctx.registration();
@@ -401,7 +404,10 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 	void import('../harness/harness-relogin.service.js')
 		.then(({ getHarnessReloginService }) => {
 			const relogin = getHarnessReloginService();
-			relogin.setAccountLoginHandler((account) => service.onAccountLogin(account));
+			relogin.setAccountLoginHandler((account, harnessId) => {
+				if (harnessId === RUNTIME_TYPES.ANTIGRAVITY_CLI) forgetAntigravityAccountLogin(account);
+				return service.onAccountLogin(account, harnessId);
+			});
 			relogin.setHarnessLoginHandler((harnessId) => service.onRuntimeLogin(harnessId));
 		})
 		.catch((err) => ctx.logger.warn('Could not wire Claude Code account sign-ins', { error: err instanceof Error ? err.message : String(err) }));

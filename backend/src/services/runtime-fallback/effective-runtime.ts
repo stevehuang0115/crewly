@@ -27,6 +27,10 @@ export interface LaunchRuntimeDecision {
 	crewlyAgentModel?: string;
 	/** One of the owner's other Claude Code accounts to run on (issue #942) */
 	claudeAccount?: string;
+	/** Run Antigravity CLI on the fallback Gemini API key (`antigravity-cli@api`) */
+	antigravityApiKey?: boolean;
+	/** One of the owner's other Antigravity / Codex accounts, or a Crewly Agent profile (runtime-accounts.ts) */
+	runtimeAccount?: string;
 }
 
 /** Input of a launch decision. */
@@ -45,6 +49,10 @@ export interface RuntimeFallbackHooks {
 	overrideFor(sessionName: string): string | null;
 	/** The owner's other Claude Code account a session runs on, or null (its runtime's default login) */
 	accountFor(sessionName: string): string | null;
+	/** Whether a session runs Antigravity CLI on the fallback Gemini API key (optional) */
+	antigravityApiKeyFor?(sessionName: string): boolean;
+	/** The Antigravity / Codex account or Crewly Agent profile a session runs on (optional) */
+	runtimeAccountFor?(sessionName: string): { runtime: string; account: string } | null;
 	/** A session's login expired: true when the fallback owns it (the session runs on another account) */
 	reportLoginExpiry(sessionName: string): boolean;
 	/** Runtime to launch a session on (may start a fallback for an exhausted runtime) */
@@ -108,6 +116,51 @@ export function effectiveClaudeAccount(sessionName: string | undefined | null): 
 		return hooks.accountFor(sessionName);
 	} catch {
 		return null;
+	}
+}
+
+/**
+ * The owner's other Antigravity / Codex account, or the Crewly Agent
+ * profile, a session runs on (services/harness/runtime-accounts.ts).
+ *
+ * @param sessionName - Session name
+ * @param runtime - Only an account of this runtime counts
+ * @returns Account / profile name, or null (the runtime's default login)
+ *
+ * @example
+ * ```ts
+ * const account = effectiveRuntimeAccount(sessionName, RUNTIME_TYPES.CODEX_CLI); // 'work' on codex-cli@work
+ * ```
+ */
+export function effectiveRuntimeAccount(sessionName: string | undefined | null, runtime: string): string | null {
+	if (!hooks?.runtimeAccountFor || !sessionName) return null;
+	try {
+		const found = hooks.runtimeAccountFor(sessionName);
+		return found && found.runtime === runtime ? found.account : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Whether a session runs Antigravity CLI on the fallback Gemini API key
+ * (`antigravity-cli@api`): its launch then gets that key and
+ * `modelProvider: "gemini"` for this session alone.
+ *
+ * @param sessionName - Session name
+ * @returns True while the fallback has it there
+ *
+ * @example
+ * ```ts
+ * if (effectiveAntigravityApiKey(sessionName)) env.GEMINI_API_KEY = fallbackKey;
+ * ```
+ */
+export function effectiveAntigravityApiKey(sessionName: string | undefined | null): boolean {
+	if (!hooks?.antigravityApiKeyFor || !sessionName) return false;
+	try {
+		return hooks.antigravityApiKeyFor(sessionName);
+	} catch {
+		return false;
 	}
 }
 

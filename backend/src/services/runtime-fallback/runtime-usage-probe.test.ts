@@ -347,3 +347,21 @@ describe('open vendors (Qwen, Kimi, GLM, MiniMax, OpenRouter): probe a blocked a
 		await expect(probe('crewly-agent')).resolves.toBe('limited');
 	});
 });
+
+describe('createRuntimeUsageProbe — Crewly Agent profiles', () => {
+	it("probes a profile with its own key, not the agents' providers", async () => {
+		const fetch = jest.fn(async () => ({ status: 200, text: async () => '{"choices":[]}' })) as unknown as jest.Mock & ProbeFetch;
+		const crewlyAgentTargets = jest.fn(async () => [{ provider: 'openai', apiKey: 'sk-other', model: 'gpt-5' }]);
+		const probe = createRuntimeUsageProbe({
+			fetch,
+			crewlyAgentTargets,
+			crewlyAgentProfileTarget: async (name) => (name === 'ds2' ? { provider: 'deepseek', apiKey: 'sk-ds2', model: 'deepseek-chat' } : null),
+		});
+		await expect(probe('crewly-agent@ds2')).resolves.toBe('available');
+		const [url, init] = fetch.mock.calls[0] as [string, { headers: Record<string, string> }];
+		expect(url).toBe('https://api.deepseek.com/chat/completions');
+		expect(init.headers.authorization).toBe('Bearer sk-ds2');
+		expect(crewlyAgentTargets).not.toHaveBeenCalled();
+		await expect(probe('crewly-agent@gone')).resolves.toBe('unknown');
+	});
+});

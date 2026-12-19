@@ -223,6 +223,16 @@ describe('AntigravityStreamRuntimeService helpers', () => {
     });
   });
 
+  describe('buildAntigravityStreamArgs: session-only Gemini API key mode', () => {
+    it('passes the provider in --settings only when asked', () => {
+      const withKey = buildAntigravityStreamArgs({ addDirs: [], geminiApiKeyMode: true });
+      const i = withKey.indexOf('--settings');
+      expect(i).toBeGreaterThan(-1);
+      expect(JSON.parse(withKey[i + 1])).toEqual({ modelProvider: 'gemini' });
+      expect(buildAntigravityStreamArgs({ addDirs: [] })).not.toContain('--settings');
+    });
+  });
+
   describe('buildAntigravityStreamArgs & extractAntigravityModelFlags', () => {
     it('builds stream-json args with deduplicated --add-dir, model, effort, and conversation', () => {
       const args = buildAntigravityStreamArgs({

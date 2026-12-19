@@ -20,7 +20,7 @@
  * @module services/harness/harness-api-key.service
  */
 
-import { ANTIGRAVITY_CONSTANTS, HARNESS_CONSTANTS } from '../../constants.js';
+import { ANTIGRAVITY_CONSTANTS, HARNESS_CONSTANTS, RUNTIME_ACCOUNTS_CONSTANTS } from '../../constants.js';
 import { ensureAntigravityApiKeyProvider, type AntigravityProviderResult } from '../../utils/antigravity-settings.utils.js';
 import { prepareClaudeConfigForCrewlyLogin } from './claude-config.utils.js';
 import { HarnessCredentialsStore, getHarnessCredentialsStore } from './harness-credentials.store.js';
@@ -232,6 +232,68 @@ export class HarnessApiKeyService {
 		}
 		if ((await this.checkAnthropicKey(key)) === 'invalid') throw new HarnessApiKeyError('invalid_key', 'Anthropic rejected this API key');
 		return key;
+	}
+
+	/**
+	 * Check the Gemini key Antigravity CLI falls back to when its Google
+	 * login runs out of quota. Nothing is stored here: the caller saves it.
+	 *
+	 * @param rawKey - The key as pasted
+	 * @returns The trimmed key
+	 * @throws HarnessApiKeyError invalid_key
+	 */
+	async checkAntigravityFallbackKey(rawKey: unknown): Promise<string> {
+		const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+		if (!isPlausibleApiKey(key)) throw new HarnessApiKeyError('invalid_key', 'That does not look like an API key');
+		if ((await this.checkGeminiKey(key)) === 'invalid') throw new HarnessApiKeyError('invalid_key', 'The Gemini API rejected this key');
+		return key;
+	}
+
+	/**
+	 * Check an OpenAI key with a models-list call.
+	 *
+	 * @param key - The key
+	 * @returns valid | invalid (401/403) | unverified (network error, other status)
+	 */
+	async checkOpenAiKey(key: string): Promise<KeyCheckResult> {
+		try {
+			const response = await this.fetchFn(RUNTIME_ACCOUNTS_CONSTANTS.CODEX.OPENAI_MODELS_URL, {
+				method: 'GET',
+				headers: { authorization: `Bearer ${key}` },
+				signal: AbortSignal.timeout(RUNTIME_ACCOUNTS_CONSTANTS.CODEX.KEY_CHECK_TIMEOUT_MS),
+			});
+			if (response.status >= 200 && response.status < 300) return 'valid';
+			if (response.status === 401 || response.status === 403) return 'invalid';
+			return 'unverified';
+		} catch {
+			return 'unverified';
+		}
+	}
+
+	/**
+	 * Sign one of the owner's other Codex accounts in with an OpenAI API key:
+	 * the key is checked, then `codex login --with-api-key` (key on stdin)
+	 * runs on that account's CODEX_HOME, where Codex keeps it. Crewly stores
+	 * nothing.
+	 *
+	 * @param codexHome - The account's CODEX_HOME (created)
+	 * @param rawKey - The key as pasted
+	 * @throws HarnessApiKeyError invalid_key | not_installed | login_failed
+	 */
+	async loginCodexAccountWithKey(codexHome: string, rawKey: unknown): Promise<void> {
+		const key = typeof rawKey === 'string' ? rawKey.trim() : '';
+		if (!isPlausibleApiKey(key)) throw new HarnessApiKeyError('invalid_key', 'That does not look like an API key');
+		if ((await this.checkOpenAiKey(key)) === 'invalid') throw new HarnessApiKeyError('invalid_key', 'OpenAI rejected this API key');
+		const binary = this.resolveCommand('codex');
+		if (!binary) throw new HarnessApiKeyError('not_installed', 'Codex is not installed');
+		const env: NodeJS.ProcessEnv = { ...this.env, PATH: buildHarnessPath(this.env.PATH), [HARNESS_CONSTANTS.CODEX.HOME_ENV]: codexHome };
+		delete env.OPENAI_API_KEY;
+		const result = await this.run(binary, ['login', '--with-api-key'], { env, stdin: `${key}\n`, timeoutMs: HARNESS_CONSTANTS.LOGIN.VERIFY_TIMEOUT_MS });
+		if (result.code !== 0) {
+			const detail = redactSecrets(`${result.stdout}\n${result.stderr}\n${result.error ?? ''}`, [key]).trim();
+			throw new HarnessApiKeyError('login_failed', detail ? `Codex did not accept the key: ${detail}` : 'Codex did not accept the key');
+		}
+		this.logger.info('Codex account signed in with an API key');
 	}
 
 	/**

@@ -11,6 +11,16 @@ import { PromptModule, ModuleConfig } from './prompt-module.interface.js';
  *
  * Sources: Path A Step 7, Path B Sections 4+5.
  */
+/**
+ * The norms folder this module renders for a team (`~/.crewly/teams/<id>/norms`).
+ *
+ * @param teamId - Team ID
+ * @returns Absolute folder path
+ */
+export function teamNormsDirOf(teamId: string): string {
+	return path.join(process.env['HOME'] || '/tmp', '.crewly', 'teams', teamId, 'norms');
+}
+
 export class TeamReferenceModule implements PromptModule {
 	name = 'team_references';
 	priority = 6;
@@ -133,8 +143,7 @@ ${workerList}
 		try {
 			const { existsSync, readdirSync, readFileSync } = await import('fs');
 
-			const crewlyHome = path.join(process.env['HOME'] || '/tmp', '.crewly');
-			const normsDir = path.join(crewlyHome, 'teams', teamId, 'norms');
+			const normsDir = teamNormsDirOf(teamId);
 
 			if (!existsSync(normsDir)) return '';
 

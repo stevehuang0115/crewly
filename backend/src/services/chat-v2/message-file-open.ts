@@ -1,0 +1,308 @@
+/**
+ * Open a message's file from the Cloud portal.
+ *
+ * Cloud keeps only a file's name, type and size; the bytes stay on this
+ * machine. When the owner taps a file card in the portal, the portal asks
+ * this machine (over the relay, as the owner) to open that file. The machine
+ * finds the file through the MESSAGE — never through a path the caller sends —
+ * checks it, and uploads that one file as a short-lived Cloud handoff
+ * (15 minutes). The portal then plays or shows it from a signed URL.
+ *
+ * Where a message's files come from:
+ *  - `[Slack File: PATH (NAME, MIME, SIZE)]` markers in the text: a file
+ *    someone posted in Slack, downloaded to `~/.crewly/tmp/slack-files`. Text
+ *    can be typed by anyone in Slack, so these must resolve inside that folder.
+ *  - `metadata.files[]`: a file an agent shared to Slack (`Shared report.pdf`).
+ *    Written by the backend only; the file may be in a project or a temp dir.
+ *  - `chat_attachments` rows: a file uploaded into chat, under the
+ *    attachments folder.
+ *
+ * Every file is resolved with realpath (so a link cannot escape its folder),
+ * must be a regular file under the size cap, and is refused when it looks
+ * like a secret.
+ *
+ * @module services/chat-v2/message-file-open
+ */
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { PORTAL_FILE_OPEN_CONSTANTS as C } from '../../constants.js';
+import { isSecretPath } from '../file-handoff/file-handoff.service.js';
+
+/** Where a file of a message came from. */
+export type MessageFileOrigin = 'slack' | 'shared' | 'upload';
+
+/** One file a message refers to. */
+export interface MessageFileRef {
+  /** Name the portal shows (and asks for) */
+  name: string;
+  /** Local path as recorded */
+  path: string;
+  mimeType: string;
+  origin: MessageFileOrigin;
+}
+
+/** What the portal needs to fetch the uploaded copy. */
+export interface OpenedFile {
+  handoffId: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** When Cloud deletes the copy (ISO) */
+  expiresAt: string;
+}
+
+/** Why a file could not be opened. */
+export type OpenFileErrorCode = 'message_not_found' | 'file_not_found' | 'file_missing' | 'too_large' | 'refused' | 'upload_failed';
+
+/** A refusal with a code the portal can word. */
+export class OpenFileError extends Error {
+  constructor(
+    readonly code: OpenFileErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'OpenFileError';
+  }
+
+  /** HTTP status for the code. */
+  get status(): number {
+    switch (this.code) {
+      case 'message_not_found':
+      case 'file_not_found':
+      case 'file_missing':
+        return 404;
+      case 'too_large':
+        return 413;
+      case 'refused':
+        return 403;
+      default:
+        return 502;
+    }
+  }
+}
+
+/** The message lookup this module needs (ChatV2Service). */
+export interface MessageFileSources {
+  content: string;
+  metadata: Record<string, unknown> | null;
+  attachments: Array<{ name: string | null; mimeType: string; path: string }>;
+}
+
+/** Dependencies (injectable for tests). */
+export interface MessageFileOpenerDeps {
+  getSources: (messageId: string) => MessageFileSources | null;
+  /** Upload one checked file as a short-lived handoff (FileHandoffService.uploadFile) */
+  upload: (file: string, sizeBytes: number, opts: { fileName: string; contentType: string; ttlMinutes: number; timeoutMs: number }) => Promise<{ handoffId: string }>;
+  /** `~/.crewly/tmp/slack-files` */
+  slackFilesDir: () => string;
+  /** chat-v2 attachments folder */
+  attachmentsDir: () => string;
+  /** Crewly's home folders (nothing else inside them may be opened) */
+  crewlyHomes: () => string[];
+  /** Project folders an agent's shared file may live in */
+  projectDirs: () => Promise<string[]>;
+  /** Temp folders an agent's shared file may live in */
+  tempDirs?: () => string[];
+  now?: () => number;
+}
+
+const SLACK_FILE = /\[Slack File:\s*([^\]\n]*)\]/g;
+/** `PATH (NAME, MIME, SIZE)`: the path ends at its extension, the name may hold parentheses. */
+const SLACK_FILE_INNER = /^(.*?\.[A-Za-z0-9]{1,6}) \((.*), ([^,()]+), ([^,()]+)\)$/;
+
+/** Content types by extension, for a file recorded without one. */
+const EXT_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  heic: 'image/heic',
+  svg: 'image/svg+xml',
+  pdf: 'application/pdf',
+  m4a: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
+  webm: 'video/webm',
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  txt: 'text/plain',
+  md: 'text/markdown',
+  csv: 'text/csv',
+  json: 'application/json',
+  zip: 'application/zip',
+};
+
+const MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+
+/**
+ * A usable content type: the recorded one when it looks right, else by extension.
+ *
+ * @param recorded - Type as recorded (may be empty)
+ * @param name - File name
+ * @returns A content type
+ */
+export function contentTypeFor(recorded: string, name: string): string {
+  const r = recorded.trim().toLowerCase();
+  if (MIME_RE.test(r) && r !== 'application/octet-stream') return r;
+  const ext = path.extname(name).slice(1).toLowerCase();
+  return EXT_MIME[ext] ?? 'application/octet-stream';
+}
+
+/**
+ * Every file a message refers to, by the name the portal shows.
+ *
+ * @param src - The message's text, metadata and attachments
+ * @returns The files, first mention wins for a repeated name
+ */
+export function listMessageFiles(src: MessageFileSources): MessageFileRef[] {
+  const out: MessageFileRef[] = [];
+  const add = (ref: MessageFileRef): void => {
+    if (ref.name && ref.path && !out.some((f) => f.name === ref.name)) out.push(ref);
+  };
+  for (const a of src.attachments) {
+    add({ name: a.name || path.basename(a.path), path: a.path, mimeType: a.mimeType, origin: 'upload' });
+  }
+  for (const m of src.content.matchAll(SLACK_FILE)) {
+    const inner = m[1].trim();
+    const parts = inner.match(SLACK_FILE_INNER);
+    if (parts) add({ name: parts[2].trim(), path: parts[1].trim(), mimeType: parts[3].trim(), origin: 'slack' });
+    else add({ name: path.basename(inner), path: inner, mimeType: '', origin: 'slack' });
+  }
+  const files = src.metadata?.['files'];
+  if (Array.isArray(files)) {
+    for (const f of files) {
+      if (!f || typeof f !== 'object') continue;
+      const rec = f as Record<string, unknown>;
+      const p = typeof rec['path'] === 'string' ? rec['path'] : '';
+      const name = typeof rec['name'] === 'string' && rec['name'] ? rec['name'] : path.basename(p);
+      if (p) add({ name, path: p, mimeType: '', origin: 'shared' });
+    }
+  }
+  return out;
+}
+
+function within(child: string, parent: string): boolean {
+  return child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+}
+
+function real(p: string): string | null {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opens files of messages for the portal, reusing an upload of the same file
+ * while it has a few minutes left.
+ */
+export class MessageFileOpener {
+  private readonly cache = new Map<string, { opened: OpenedFile; expiresAtMs: number }>();
+  private readonly inFlight = new Map<string, Promise<OpenedFile>>();
+  private readonly now: () => number;
+
+  constructor(private readonly deps: MessageFileOpenerDeps) {
+    this.now = deps.now ?? Date.now;
+  }
+
+  /**
+   * Upload one file of a message for the portal.
+   *
+   * @param messageId - The chat-v2 message id (Cloud's `localId`)
+   * @param name - The file's name, as the portal shows it
+   * @returns Where the portal fetches it
+   * @throws OpenFileError
+   */
+  async open(messageId: string, name: string): Promise<OpenedFile> {
+    const key = `${messageId}\u0000${name}`;
+    const hit = this.cache.get(key);
+    if (hit && hit.expiresAtMs - this.now() >= C.REUSE_MIN_LEFT_MS) return hit.opened;
+    const running = this.inFlight.get(key);
+    if (running) return running;
+    const work = this.upload(messageId, name).finally(() => this.inFlight.delete(key));
+    this.inFlight.set(key, work);
+    const opened = await work;
+    this.cache.set(key, { opened, expiresAtMs: Date.parse(opened.expiresAt) });
+    while (this.cache.size > C.CACHE_MAX) this.cache.delete(this.cache.keys().next().value as string);
+    return opened;
+  }
+
+  private async upload(messageId: string, name: string): Promise<OpenedFile> {
+    const src = this.deps.getSources(messageId);
+    if (!src) throw new OpenFileError('message_not_found', 'That message is not on this machine.');
+    const ref = listMessageFiles(src).find((f) => f.name === name);
+    if (!ref) throw new OpenFileError('file_not_found', 'That message has no such file.');
+    const checked = await this.check(ref);
+    const contentType = contentTypeFor(ref.mimeType, ref.name);
+    let handoffId: string;
+    try {
+      ({ handoffId } = await this.deps.upload(checked.real, checked.size, {
+        fileName: ref.name,
+        contentType,
+        ttlMinutes: C.TTL_MINUTES,
+        timeoutMs: C.UPLOAD_TIMEOUT_MS,
+      }));
+    } catch (err) {
+      throw new OpenFileError('upload_failed', `Could not upload the file to Cloud: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return {
+      handoffId,
+      fileName: ref.name,
+      mimeType: contentType,
+      sizeBytes: checked.size,
+      expiresAt: new Date(this.now() + C.TTL_MINUTES * 60_000).toISOString(),
+    };
+  }
+
+  /**
+   * Resolve and check one file: it must still exist, be a regular file under
+   * the cap, sit in a folder its origin allows, and not look like a secret.
+   */
+  private async check(ref: MessageFileRef): Promise<{ real: string; size: number }> {
+    if (!path.isAbsolute(ref.path)) throw new OpenFileError('refused', 'The file has no absolute path.');
+    const r = real(ref.path);
+    if (!r) throw new OpenFileError('file_missing', 'The file is no longer on this machine.');
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(r);
+    } catch {
+      throw new OpenFileError('file_missing', 'The file is no longer on this machine.');
+    }
+    if (!st.isFile()) throw new OpenFileError('refused', 'Not a regular file.');
+    if (st.size === 0) throw new OpenFileError('file_missing', 'The file is empty.');
+    if (st.size > C.MAX_FILE_BYTES) throw new OpenFileError('too_large', `The file is larger than ${Math.round(C.MAX_FILE_BYTES / 1024 / 1024)} MB.`);
+
+    const resolveDir = (d: string): string | null => (d ? real(d) : null);
+    const slackDir = resolveDir(this.deps.slackFilesDir());
+    const uploadDir = resolveDir(this.deps.attachmentsDir());
+    const managed = [slackDir, uploadDir].filter((d): d is string => !!d);
+    let allowed: boolean;
+    let base: string | null = null;
+    if (ref.origin === 'slack') {
+      base = slackDir && within(r, slackDir) ? slackDir : null;
+      allowed = !!base;
+    } else if (ref.origin === 'upload') {
+      base = uploadDir && within(r, uploadDir) ? uploadDir : null;
+      allowed = !!base;
+    } else {
+      // An agent's shared file: inside Crewly's own folders only where Crewly keeps files people sent.
+      const homes = this.deps.crewlyHomes().map(resolveDir).filter((d): d is string => !!d);
+      const inHome = homes.some((h) => within(r, h));
+      const temps = (this.deps.tempDirs?.() ?? [os.tmpdir(), '/tmp']).map(resolveDir).filter((d): d is string => !!d);
+      const projects = (await this.deps.projectDirs()).map(resolveDir).filter((d): d is string => !!d);
+      base = managed.find((d) => within(r, d)) ?? null;
+      if (!base && !inHome) base = [...projects, ...temps].find((d) => within(r, d)) ?? null;
+      allowed = !!base;
+    }
+    if (!allowed || !base) throw new OpenFileError('refused', 'The file is not in a folder the portal may open.');
+    if (isSecretPath(path.relative(base, r)) || isSecretPath(path.basename(r))) {
+      throw new OpenFileError('refused', 'The file looks like a secret and is never sent.');
+    }
+    return { real: r, size: st.size };
+  }
+}
