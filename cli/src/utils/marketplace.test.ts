@@ -152,7 +152,7 @@ describe('cli/utils/marketplace', () => {
       await expect(fetchRegistry()).rejects.toThrow('Failed to fetch registry');
     });
 
-    it('merges registries with premium items taking priority', async () => {
+    it('merges registries: the public entry wins for an id both list', async () => {
       global.fetch = jest.fn()
         // First call: public registry (fetched in parallel)
         .mockResolvedValueOnce({
@@ -186,10 +186,10 @@ describe('cli/utils/marketplace', () => {
       // Should have 3 total items (1 public, 1 premium, 1 shared)
       expect(result.items.length).toBe(3);
 
-      // Premium version of shared skill should override public
+      // The public entry of a shared skill wins (it is free)
       const sharedSkill = result.items.find(i => i.id === 'skill-shared');
-      expect(sharedSkill?.name).toBe('Premium Version');
-      expect(sharedSkill?.version).toBe('2.0.0');
+      expect(sharedSkill?.name).toBe('Public Version');
+      expect(sharedSkill?.version).toBe('1.0.0');
 
       // Other skills should be present
       expect(result.items.find(i => i.id === 'skill-public')).toBeDefined();
@@ -747,25 +747,41 @@ describe('marketplace skill installs: SKILL.md, skill.json, fallback, loud failu
     expect(await installedFiles('ai-studio')).toEqual(['SKILL.md']);
   });
 
-  it('falls back to the public copy when the premium archive 404s, and says so', async () => {
+  it('keeps the public entry, newer version included, over the Cloud copy of the same id', async () => {
+    const publicItem = makeFakeItem({ id: 'rednote-reader', version: '3.1.0', assets: { archive: 'config/skills/agent/rednote-reader' } });
+    const cloudItem = makeFakeItem({ id: 'rednote-reader', version: '3.0.0', assets: { archive: 'skills/rednote/rednote-3.0.0.tar.gz' } });
+    const cloudOnly = makeFakeItem({ id: 'cloud-only', assets: { archive: 'skills/cloud-only/c-1.0.0.tar.gz' } });
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce(makeRegistryResponse([publicItem]))
+      .mockResolvedValueOnce(makeRegistryResponse([cloudItem, cloudOnly]));
+    const registry = await fetchRegistry();
+    const merged = registry.items.find((i) => i.id === 'rednote-reader')!;
+    expect(merged.version).toBe('3.1.0');
+    expect(merged.assets.archive).toBe('config/skills/agent/rednote-reader');
+    expect(merged.fallback?.assets.archive).toBe('skills/rednote/rednote-3.0.0.tar.gz');
+    expect(registry.items.find((i) => i.id === 'cloud-only')?.fallback).toBeUndefined();
+  });
+
+  it('falls back to the Cloud copy when the public source fails, and says so', async () => {
     const dir = 'config/skills/agent/code-review';
+    const cloudDir = 'config/skills/agent/code-review-cloud';
     const publicItem = makeFakeItem({ id: 'code-review', name: 'Code Review', assets: { archive: dir } });
-    const premiumItem = makeFakeItem({ id: 'code-review', name: 'Code Review', assets: { archive: 'skills/code-review/code-review-1.0.0.tar.gz' } });
+    const cloudItem = makeFakeItem({ id: 'code-review', name: 'Code Review', assets: { archive: cloudDir } });
 
     global.fetch = jest.fn()
       .mockResolvedValueOnce(makeRegistryResponse([publicItem]))
-      .mockResolvedValueOnce(makeRegistryResponse([premiumItem]));
+      .mockResolvedValueOnce(makeRegistryResponse([cloudItem]));
     const registry = await fetchRegistry();
     const merged = registry.items.find((i) => i.id === 'code-review')!;
-    expect(merged.assets.archive).toBe('skills/code-review/code-review-1.0.0.tar.gz');
-    expect(merged.fallback?.assets.archive).toBe(dir);
+    expect(merged.assets.archive).toBe(dir);
+    expect(merged.fallback?.assets.archive).toBe(cloudDir);
 
-    serve({ [`${CDN}/${dir}/SKILL.md`]: '# Code review', [`${CDN}/${dir}/execute.sh`]: '#!/bin/bash' });
+    serve({ [`${CDN}/${cloudDir}/SKILL.md`]: '# Code review', [`${CDN}/${cloudDir}/execute.sh`]: '#!/bin/bash' });
     const result = await downloadAndInstall(merged);
 
     expect(result.success).toBe(true);
-    expect(result.message).toContain('from the public registry');
-    expect(result.message).toContain('premium source failed: Download failed: 404');
+    expect(result.message).toContain('from the Cloud copy');
+    expect(result.message).toContain('public source failed: No skill manifest');
     expect(await installedFiles('code-review')).toEqual(['SKILL.md', 'execute.sh']);
   });
 
