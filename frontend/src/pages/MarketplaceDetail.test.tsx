@@ -98,10 +98,20 @@ describe('MarketplaceDetail Page', () => {
       expect(screen.getByTestId('item-provenance')).toHaveTextContent('official Crewly library');
     });
 
-    it('names the author of a community item and shows no official mark, even if it claims Crewly Team', async () => {
-      mockFetchItem.mockResolvedValue(createMockItem({ official: false, author: 'Crewly Team' }));
+    it('names the author of a public third-party item and shows no official mark', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ official: false, author: 'Acme Labs', registrySource: 'public' }));
       render(<TestWrapper />);
-      await waitFor(() => expect(screen.getByTestId('item-provenance')).toHaveTextContent('Third-party skill by Crewly Team'));
+      await waitFor(() => expect(screen.getByTestId('item-provenance')).toHaveTextContent('Third-party skill by Acme Labs'));
+      expect(screen.queryByTestId('item-official')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('item-local')).not.toBeInTheDocument();
+    });
+
+    it('says "Made on this machine" for a local entry, also when it claims Crewly Team', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ official: false, author: 'Crewly Team', registrySource: 'local' }));
+      render(<TestWrapper />);
+      await waitFor(() => expect(screen.getByTestId('item-provenance')).toHaveTextContent('Made on this machine'));
+      expect(screen.getByTestId('item-provenance')).not.toHaveTextContent('Third-party');
+      expect(screen.getByTestId('item-local')).toHaveTextContent('Made on this machine');
       expect(screen.queryByTestId('item-official')).not.toBeInTheDocument();
     });
   });

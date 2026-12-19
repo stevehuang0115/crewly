@@ -93,6 +93,11 @@ export interface MarketplaceItemWithStatus extends MarketplaceItem {
    * this and never decide from the author text. Missing means not official.
    */
   official?: boolean;
+  /**
+   * Which registry the entry came from: `local` means it was published on this
+   * machine. Used to say "Made on this machine" instead of "Third-party".
+   */
+  registrySource?: 'public' | 'premium' | 'local';
 }
 
 /**

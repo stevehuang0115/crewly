@@ -98,8 +98,9 @@ describe('Marketplace Page: two libraries', () => {
     vi.clearAllMocks();
     mockFetchItems.mockResolvedValue([
       createMockItem({ id: 'o1', name: 'Official One', author: 'Crewly Team', official: true }),
-      createMockItem({ id: 'c1', name: 'Community One', author: 'Somebody Else', official: false }),
-      createMockItem({ id: 'liar', name: 'Local Liar', author: 'Crewly Team', official: false }),
+      createMockItem({ id: 'c1', name: 'Community One', author: 'Somebody Else', official: false, registrySource: 'public' }),
+      createMockItem({ id: 'liar', name: 'Local Liar', author: 'Crewly Team', official: false, registrySource: 'local' }),
+      createMockItem({ id: 'mine', name: 'My Skill', author: 'Acme Labs', official: false, registrySource: 'local' }),
       createMockItem({ id: 'noflag', name: 'No Flag', author: 'Crewly', official: undefined }),
     ]);
   });
@@ -114,14 +115,19 @@ describe('Marketplace Page: two libraries', () => {
     expect(screen.queryByTestId('marketplace-third-party-o1')).not.toBeInTheDocument();
   });
 
-  it('Team & community tab lists the rest with a Third-party label, even a local one claiming Crewly Team', async () => {
+  it('Team & community tab lists the rest: Third-party for other authors, Made on this machine for local entries (even one claiming Crewly Team)', async () => {
     render(<TestWrapper><Marketplace view="browse" library="community" /></TestWrapper>);
     await waitFor(() => expect(screen.getByText('Community One')).toBeInTheDocument());
     expect(screen.queryByText('Official One')).not.toBeInTheDocument();
     expect(screen.getByText('Local Liar')).toBeInTheDocument();
     expect(screen.getByText('No Flag')).toBeInTheDocument();
-    expect(screen.getByTestId('marketplace-third-party-liar')).toHaveTextContent('Third-party');
+    expect(screen.getByTestId('marketplace-third-party-c1')).toHaveTextContent('Third-party');
     expect(screen.getByTestId('marketplace-third-party-noflag')).toBeInTheDocument();
+    // Made on this machine: decided from registrySource, never from the author text
+    expect(screen.getByTestId('marketplace-local-liar')).toHaveTextContent('Made on this machine');
+    expect(screen.getByTestId('marketplace-local-mine')).toHaveTextContent('Made on this machine');
+    expect(screen.queryByTestId('marketplace-third-party-liar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('marketplace-third-party-mine')).not.toBeInTheDocument();
     expect(screen.queryByTestId('marketplace-official-liar')).not.toBeInTheDocument();
   });
 

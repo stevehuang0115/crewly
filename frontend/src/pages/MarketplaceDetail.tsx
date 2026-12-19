@@ -171,6 +171,9 @@ export default function MarketplaceDetail() {
         {item.official === true && (
           <StatusLabel tone="primary" size="sm" data-testid="item-official">Crewly official</StatusLabel>
         )}
+        {item.official !== true && item.registrySource === 'local' && (
+          <StatusLabel tone="neutral" size="sm" data-testid="item-local">Made on this machine</StatusLabel>
+        )}
         {item.installStatus === 'installed' && <StatusLabel tone="success" size="sm">Installed</StatusLabel>}
         {item.installStatus === 'update_available' && <StatusLabel tone="attention" size="sm">Update available</StatusLabel>}
         <span>{ITEM_TYPE_LABEL[item.type] ?? item.type}</span>
@@ -186,7 +189,9 @@ export default function MarketplaceDetail() {
       <p className="mb-3 text-[13px] text-text-2" data-testid="item-provenance">
         {item.official === true
           ? 'From the official Crewly library.'
-          : `Third-party skill by ${item.author}. It is not from the official Crewly library.`}
+          : item.registrySource === 'local'
+            ? 'Made on this machine. It is not from the official Crewly library.'
+            : `Third-party skill by ${item.author}. It is not from the official Crewly library.`}
       </p>
 
       {item.tags && item.tags.length > 0 && (

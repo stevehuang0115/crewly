@@ -358,6 +358,8 @@ function ItemRow({ item, busy, onOpen, onInstall, onUninstall, onUpdate }: ItemR
           <span>by {item.author}</span>
           {isOfficialItem(item) ? (
             <StatusLabel tone="primary" size="sm" className="ml-1.5" data-testid={`marketplace-official-${item.id}`}>Crewly official</StatusLabel>
+          ) : item.registrySource === 'local' ? (
+            <StatusLabel tone="neutral" size="sm" className="ml-1.5" data-testid={`marketplace-local-${item.id}`}>Made on this machine</StatusLabel>
           ) : (
             <StatusLabel tone="neutral" size="sm" className="ml-1.5" data-testid={`marketplace-third-party-${item.id}`}>Third-party</StatusLabel>
           )}
