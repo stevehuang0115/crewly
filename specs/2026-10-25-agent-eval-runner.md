@@ -146,3 +146,7 @@ ignores the flag, every mark has date + reason), `baseline-diff.test.ts`
 - `cd eval && npm ci && npm run build && npm test` pass from a clean clone.
 - Root `npm run build`, `npm run lint`, root typecheck and CI unchanged.
 - The 2026-04-01 results are readable from the repo without the old folder.
+
+## Addendum 2026-12-17: instruction benchmark
+
+`eval/src/bench/` compares two sets of agent instructions on Claude Code: repeats, interleaved variants, usage as reported by the CLI, lead and safety tasks with fakes and macOS sandboxing. Usage and isolation gaps: `eval/README.md`, "Instruction benchmark".

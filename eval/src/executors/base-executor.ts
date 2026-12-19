@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EvalTask, RuntimeType } from '../types/eval.types.js';
+import type { ClaudeRunReport } from './claude-usage.js';
 
 /** Result returned by an executor after running a task */
 export interface ExecutionResult {
@@ -22,6 +23,23 @@ export interface ExecutionResult {
   logPath: string;
   /** Error message if completionType is 'error' */
   error?: string;
+  /** What the CLI itself reported; absent for runtimes that report nothing. */
+  report?: ClaudeRunReport;
+}
+
+/** How to run an agent for the instruction benchmark. */
+export interface AgentSession {
+  /** First message, sent verbatim. */
+  prompt: string;
+  /** Instruction file appended to the system prompt. */
+  instructionFile: string;
+  model: string;
+  /** Extra CLI arguments. */
+  extraArgs: string[];
+  /** Complete environment of the agent process. */
+  env: NodeJS.ProcessEnv;
+  /** Command put in front of the CLI, e.g. a sandbox; may be empty. */
+  wrapper: string[];
 }
 
 /** Options passed to executors */
@@ -32,6 +50,8 @@ export interface ExecutorOptions {
   logDir: string;
   /** Time limit in minutes */
   timeLimitMinutes: number;
+  /** Set for benchmark runs. */
+  session?: AgentSession;
 }
 
 /**
@@ -57,19 +77,22 @@ export abstract class BaseExecutor {
    * @param args - Command arguments
    * @param cwd - Working directory
    * @param timeLimitMs - Timeout in milliseconds
+   * @param env - Environment of the process
    * @returns Process output, exit code, and whether it timed out
    */
   protected spawnWithTimeout(
     command: string,
     args: string[],
     cwd: string,
-    timeLimitMs: number
+    timeLimitMs: number,
+    env: NodeJS.ProcessEnv = { ...process.env, FORCE_COLOR: '0' }
   ): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }> {
     return new Promise((resolve) => {
       const proc = spawn(command, args, {
         cwd,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        env: { ...process.env, FORCE_COLOR: '0' },
+        // No stdin: the CLIs otherwise wait for piped input that never comes.
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env,
       });
 
       let stdout = '';
