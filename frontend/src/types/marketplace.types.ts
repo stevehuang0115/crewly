@@ -94,6 +94,12 @@ export interface MarketplaceItemWithStatus extends MarketplaceItem {
    */
   official?: boolean;
   /**
+   * Set by the backend: false when the item is paid and this machine's plan
+   * cannot install it. The UI follows it and never decides from the item
+   * itself. Missing means accessible.
+   */
+  accessible?: boolean;
+  /**
    * Which registry the entry came from: `local` means it was published on this
    * machine. Used to say "Made on this machine" instead of "Third-party".
    */
