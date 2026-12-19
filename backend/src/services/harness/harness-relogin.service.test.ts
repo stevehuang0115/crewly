@@ -1298,6 +1298,38 @@ describe('HarnessReloginService — sign-ins started on the dashboard', () => {
 		expect(ctx.dms.filter((d) => d.includes('Invalid code'))).toEqual([]);
 	});
 
+	it('the main sign-in of a working runtime: shown on the page, no DM, agents mid-turn are not restarted', async () => {
+		const ctx = setup();
+		const before = ctx.dms.length;
+		ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'dashboard', quiet: true });
+		const id = [...ctx.broker.sessions.keys()][0];
+		ctx.broker.patch(id, { state: 'awaiting_user', url: 'https://auth.openai.com/codex/device', userCode: 'WXYZ-9876' });
+		await flush();
+		expect(ctx.service.ownerLoginStatus('codex-cli', null)).toMatchObject({ state: 'awaiting_user', userCode: 'WXYZ-9876' });
+		ctx.broker.finish(id, 'succeeded', 'Logged in.');
+		await flush();
+		expect(ctx.service.ownerLoginStatus('codex-cli', null)).toMatchObject({ state: 'succeeded' });
+		expect(ctx.resumer.resume).not.toHaveBeenCalled();
+		expect(ctx.dms.length).toBe(before);
+	});
+
+	it('the main sign-in of a signed-out runtime restarts every agent waiting on it, still without a DM', async () => {
+		const ctx = setup();
+		await signOutClaude(ctx);
+		const before = ctx.dms.length;
+		ctx.service.startOwnerLogin('claude-code', { requestedBy: 'dashboard', quiet: true });
+		const id = [...ctx.broker.sessions.keys()].pop() as string;
+		ctx.broker.patch(id, { state: 'awaiting_user', url: CLAUDE_URL, needsInput: true });
+		await flush();
+		expect(ctx.service.submitOwnerLoginCode('claude-code', null, AUTH_CODE).state).toBe('verifying');
+		ctx.login.probe = 'logged_in';
+		ctx.broker.finish(id, 'succeeded', 'Logged in.');
+		await flush();
+		expect(ctx.service.ownerLoginStatus('claude-code', null)).toMatchObject({ state: 'succeeded' });
+		expect(ctx.resumer.resume).toHaveBeenCalledWith(expect.arrayContaining(['crewly-orc', 'ella-1']));
+		expect(ctx.dms.length).toBe(before);
+	});
+
 	it('cancels a sign-in; a sign-in Slack started still goes to Slack', async () => {
 		const ctx = setup();
 		ctx.service.startOwnerLogin('antigravity-cli', { requestedBy: 'dashboard', account: 'work', quiet: true });

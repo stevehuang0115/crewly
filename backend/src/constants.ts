@@ -9890,6 +9890,12 @@ export const PLANNED_RELAUNCH_CONSTANTS = {
 export const RUNTIME_FALLBACK_CONSTANTS = {
 	/** Longest sign-in code the dashboard types into a login (Claude's is about 100 characters) */
 	MAX_LOGIN_CODE_LENGTH: 512,
+	/**
+	 * Name the dashboard uses for a runtime's main (default) sign-in in the
+	 * `/logins/:runtime/:name` routes. The leading "_" keeps it out of the
+	 * account-name space, so it can never collide with an account.
+	 */
+	MAIN_LOGIN_NAME: '_main',
 	/** State + settings file under CREWLY_HOME */
 	STATE_FILE: 'runtime-fallback.json',
 	/** Default global fallback chain */

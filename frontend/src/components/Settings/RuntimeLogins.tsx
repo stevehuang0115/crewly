@@ -19,6 +19,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowDown, ArrowUp, LogIn, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@crewly/ui';
 import type { RuntimeAvailability, RuntimeFallbackSettings, RuntimeFallbackState } from '../../services/runtime-fallback.service';
+import { MAIN_LOGIN_NAME, MAIN_SIGN_IN_RUNTIMES } from '../../services/runtime-fallback.service';
 import type { UseRuntimeFallbackResult } from '../../hooks/useRuntimeFallback';
 import { RuntimeSignIn } from './RuntimeSignIn';
 
@@ -139,6 +140,10 @@ export interface LoginView {
   skip: string | null;
   /** An account that can be signed in again */
   canSignIn: boolean;
+  /** The runtime's main (default) sign-in */
+  isMain: boolean;
+  /** Why this login cannot be signed in from the page (the button shows, disabled), or null */
+  signInDisabled: string | null;
   /** How to remove it, when it can be removed */
   remove: { kind: 'claude' | 'runtime' | 'antigravity-key'; name: string } | null;
 }
@@ -162,6 +167,8 @@ export function loginView(target: string, state: RuntimeFallbackState): LoginVie
   let kind: LoginKind;
   let remove: LoginView['remove'] = null;
   let canSignIn = false;
+  let isMain = false;
+  let signInDisabled: string | null = null;
   let signedIn = true;
   if (target === 'antigravity-cli@api') {
     name = 'Gemini API key';
@@ -188,6 +195,9 @@ export function loginView(target: string, state: RuntimeFallbackState): LoginVie
   } else {
     name = 'Main sign-in';
     kind = 'subscription';
+    isMain = true;
+    canSignIn = MAIN_SIGN_IN_RUNTIMES.includes(runtime);
+    if (!canSignIn) signInDisabled = `${def?.name ?? avail?.label ?? runtime} signs in on this computer, not from this page yet`;
   }
   let status: string;
   let tone: LoginView['tone'];
@@ -216,7 +226,7 @@ export function loginView(target: string, state: RuntimeFallbackState): LoginVie
     tone = avail?.termsBlocked ? 'warn' : 'muted';
     skip = `Skipped: ${status.charAt(0).toLowerCase()}${status.slice(1)}`;
   }
-  return { target, runtime, name, fullName: `${def?.name ?? avail?.label ?? runtime} · ${name}`, kind, status, tone, skip, canSignIn, remove };
+  return { target, runtime, name, fullName: `${def?.name ?? avail?.label ?? runtime} · ${name}`, kind, status, tone, skip, canSignIn, isMain, signInDisabled, remove };
 }
 
 /**
@@ -450,13 +460,24 @@ const RuntimeLoginCard: React.FC<RuntimeLoginCardProps> = ({ fb, def, targets })
                 <span className={`truncate text-[12px] ${TONE[l.tone]}`}>{l.status}</span>
               </div>
               <KindChip kind={l.kind} />
-              {l.canSignIn && (
+              {(l.canSignIn || l.signInDisabled) && (
                 <button
                   type="button"
                   className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-text disabled:opacity-30"
                   aria-label={`Sign in ${l.fullName} again`}
-                  disabled={busy}
+                  title={l.signInDisabled ?? undefined}
+                  disabled={busy || !l.canSignIn}
+                  data-testid={`sign-in-button-${l.target}`}
                   onClick={() => {
+                    if (l.isMain) {
+                      void run(async () => {
+                        const failed = await fb.signInMain(def.runtime);
+                        if (failed) return failed;
+                        showSignIn(MAIN_LOGIN_NAME);
+                        return null;
+                      });
+                      return;
+                    }
                     const account = l.remove?.name ?? '';
                     void run(async () => {
                       const next = await (def.runtime === 'claude-code' ? fb.signInClaudeAccount(account) : fb.signInRuntimeAccount(def.runtime, account));
@@ -518,7 +539,7 @@ const RuntimeLoginCard: React.FC<RuntimeLoginCardProps> = ({ fb, def, targets })
           key={`${signingIn}:${signInRun}`}
           runtime={def.runtime}
           account={signingIn}
-          label={`${def.name} · ${signingIn}`}
+          label={`${def.name} · ${signingIn === MAIN_LOGIN_NAME ? 'Main sign-in' : signingIn}`}
           onSignedIn={() => void fb.load()}
           onClose={() => setSigningIn(null)}
         />

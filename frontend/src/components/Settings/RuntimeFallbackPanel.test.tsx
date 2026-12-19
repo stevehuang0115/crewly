@@ -33,6 +33,7 @@ vi.mock('../../services/runtime-fallback.service', async (importOriginal) => ({
     loginStatus: vi.fn(),
     submitLoginCode: vi.fn(),
     cancelLogin: vi.fn(),
+    startMainSignIn: vi.fn(),
   },
 }));
 
@@ -387,6 +388,43 @@ describe('Logins', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Remove Claude Code · b' }));
     await waitFor(() => expect(screen.queryByTestId('login-claude-code@b')).not.toBeInTheDocument());
     expect(svc.removeClaudeAccount).toHaveBeenCalledWith('b');
+  });
+
+  it('signs a runtime\'s main login in on the page', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.startMainSignIn.mockResolvedValue({ status: 'started', progress: { state: 'starting', url: null, userCode: null, needsInput: false, message: null, screen: null } });
+    svc.loginStatus.mockResolvedValue({ state: 'awaiting_user', url: 'https://accounts.google.com/o/oauth2/x', userCode: null, needsInput: false, message: null, screen: null });
+    svc.cancelLogin.mockResolvedValue({ state: 'cancelled', url: null, userCode: null, needsInput: false, message: null, screen: null });
+    render(<RuntimeFallbackPanel />);
+    expect(await screen.findByTestId('login-antigravity-cli')).toHaveTextContent('Main sign-in');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in Antigravity · Main sign-in again' }));
+    await waitFor(() => expect(svc.startMainSignIn).toHaveBeenCalledWith('antigravity-cli'));
+    const panel = await screen.findByTestId('sign-in-antigravity-cli@_main');
+    expect(panel).toHaveTextContent('Antigravity · Main sign-in');
+    expect(await within(panel).findByTestId('sign-in-link')).toHaveAttribute('href', 'https://accounts.google.com/o/oauth2/x');
+    expect(svc.loginStatus).toHaveBeenCalledWith('antigravity-cli', '_main');
+    fireEvent.click(within(panel).getByTestId('sign-in-cancel'));
+    await waitFor(() => expect(svc.cancelLogin).toHaveBeenCalledWith('antigravity-cli', '_main'));
+  });
+
+  it('keeps the panel closed when the main sign-in could not start', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.startMainSignIn.mockRejectedValue(new Error('Antigravity CLI is not installed'));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in Claude Code · Main sign-in again' }));
+    await waitFor(() => expect(svc.startMainSignIn).toHaveBeenCalledWith('claude-code'));
+    expect(await screen.findByText('Antigravity CLI is not installed')).toBeInTheDocument();
+    expect(screen.queryByTestId('sign-in-claude-code@_main')).not.toBeInTheDocument();
+  });
+
+  it('shows why a main login without a page sign-in cannot sign in here', async () => {
+    const state = makeState();
+    state.settings = { ...state.settings, chain: [...state.settings.chain, 'opencode-cli'] };
+    svc.getState.mockResolvedValue(state);
+    render(<RuntimeFallbackPanel />);
+    const button = await screen.findByRole('button', { name: 'Sign in OpenCode · Main sign-in again' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'OpenCode signs in on this computer, not from this page yet');
   });
 
   it('saves and removes the Gemini API key of Antigravity', async () => {
