@@ -38,6 +38,7 @@ anchors are `data-testid` values; `${...}` marks a per-item id.
 | `/wiki` | `src/pages/Wiki.tsx` | sidebar Wiki; `/teams` row › wiki | Browse and edit the vaults (global / team / project) |
 | `/triggers` | `src/pages/Triggers.tsx` | sidebar Schedules | Scheduled work: schedules and cron tasks by team |
 | `/browser` | `src/pages/BrowserView.tsx` | sidebar Browser | Watch or take over agent browsing |
+| `/browser/scripts` | `src/pages/BrowserScripts.tsx` | Browser page › Scripts link | Fixed page scripts that run on a schedule: read, approve, pause, run, trace |
 | `/marketplace` | `src/pages/hubs/MarketplaceHub.tsx` | sidebar Marketplace | Crewly official · Team & community · Installed · Submissions tabs |
 | `/marketplace/:id` | `src/pages/MarketplaceDetail.tsx` | Marketplace row | One registry item: README, install / uninstall |
 | `/connections` | `src/pages/Connections.tsx` | sidebar Connections | Every account this instance is connected to |
@@ -186,6 +187,14 @@ keep their query string (OAuth returns).
 - **Elements**: `browser-page`, `browser-live-count`, `browser-session-card`, `browser-surface`, `frame-stage`, `frame-image`, `tap-ripple`, `reset-zoom`, `browser-owner-controls`, `take-control-hint`, `driving-hint`.
 - **Backend**: `GET /api/browser/sessions[?active=1]`, `GET /api/browser/sessions/:id/frame?t=`, `POST /api/browser/sessions/:id/input`, `POST /api/browser/sessions/:id/stop`, `POST /api/browser/sessions/:id/pending/:pendingId`, `POST /api/browser/sessions/:id/<action>` (take over / hand back) — all in `src/services/browser-session.service.ts`.
 - **Source**: `src/pages/BrowserView.tsx`, `src/components/Browser/`.
+
+### Browser scripts (`/browser/scripts`)
+
+- **Reach**: Browser page › Scripts link (`browser-scripts-link`).
+- **Expected**: every fixed script Crewly runs on a schedule in Chrome with no agent. A submitted script is read and approved or rejected; a running one can be paused, resumed, run by hand or removed; each run shows its steps, logs and the line that threw. A stop-all switch halts every script.
+- **Elements**: `browser-scripts-page`, `scripts-stop-all`, `scripts-stopped-note`, `scripts-waiting`, `scripts-error`, `script-${id}`, `script-last-run`, `script-review`, `script-code`, `script-approve`, `script-reject`, `script-run`, `script-pause`, `script-resume`, `script-toggle-code`, `script-toggle-runs`, `script-delete`, `script-delete-confirm`, `script-runs`.
+- **Backend**: `/api/browser-scripts` (`src/services/browser-scripts.service.ts`).
+- **Source**: `src/pages/BrowserScripts.tsx`.
 
 ### Marketplace (`/marketplace`, tabs `official` · `community` · `installed` · `submissions` (old `?tab=browse` opens `official`); detail `/marketplace/:id`)
 
