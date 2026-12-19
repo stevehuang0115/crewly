@@ -1427,6 +1427,39 @@ export const AUTO_UPDATE_CONSTANTS = {
  * Used by marketplace services (backend + CLI) to resolve API endpoints,
  * cache settings, schema versions, and local file paths.
  */
+/**
+ * Crewly Plugin customisation store (specs/2026-12-19-crewly-plugin.md section 3).
+ * Lives outside the plugin's install folder so updates never touch it.
+ */
+export const CREWLY_PLUGIN_DATA_CONSTANTS = {
+	/** Directory under CREWLY_HOME holding one folder per plugin id */
+	DIR_NAME: 'plugin-data',
+	/** The user's current setting values */
+	SETTINGS_FILE: 'settings.json',
+	/** Copy of the plugin's settings schema + defaults, written on install/update */
+	SCHEMA_FILE: 'settings-schema.json',
+	/** Folder of the user's prompt overrides (`<name>.md`) */
+	PROMPTS_DIR: 'prompts',
+	/** Mirror of the plugin's shipped prompts, so helpers and diffs need no install path */
+	DEFAULT_PROMPTS_DIR: 'prompts-default',
+	/** Per-prompt hash of the default the user edited from */
+	PROMPT_META_FILE: 'prompts-meta.json',
+	/** Valid plugin id: lowercase letters, digits, hyphens */
+	ID_PATTERN: /^[a-z0-9][a-z0-9-]{0,63}$/,
+	/** Valid prompt name: lowercase letters, digits, hyphens, underscores */
+	PROMPT_NAME_PATTERN: /^[a-z0-9][a-z0-9_-]{0,63}$/,
+	/** Valid setting key */
+	SETTING_KEY_PATTERN: /^[A-Za-z][A-Za-z0-9_]{0,63}$/,
+	/** Setting keys that look like credentials are refused (spec section 6.5) */
+	SECRET_KEY_PATTERN: /(token|secret|password|passwd|api[-_]?key|credential|private[-_]?key)/i,
+	/** Largest prompt override accepted (bytes) */
+	MAX_PROMPT_BYTES: 100000,
+	/** Longest string setting value */
+	MAX_STRING_LENGTH: 10000,
+	/** Largest number of settings per plugin */
+	MAX_SETTINGS: 200,
+} as const;
+
 export const MARKETPLACE_CONSTANTS = {
 	/** GitHub raw content URL for the public skills registry index */
 	PUBLIC_REGISTRY_URL: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main/config/skills/registry.json',

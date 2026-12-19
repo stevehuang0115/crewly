@@ -77,6 +77,7 @@ import { createDriveLogsRouter } from '../controllers/drive-logs/drive-logs.cont
 import { createBriefingRouter } from '../controllers/briefing/briefing.controller.js';
 import { createCanvaRouter } from '../controllers/canva/canva.routes.js';
 import { createAppsRouter } from '../controllers/apps/apps.routes.js';
+import { createCrewlyPluginRouter } from '../controllers/crewly-plugin/crewly-plugin.routes.js';
 import { createMicrosoftTodoRouter } from '../controllers/microsoft/microsoft-todo.routes.js';
 import { createConnectorRouter } from '../controllers/connector/connector.routes.js';
 import { createAgentSelfImprovementRouter } from '../controllers/agent-self-improvement/agent-self-improvement.controller.js';
@@ -335,6 +336,8 @@ export function createApiRoutes(apiController: ApiController): Router {
   // Crewly Apps: agents publish small web apps to apps.crewlyai.com and read/write
   // their data through this instance's Cloud login. Backs publish-app / app-data.
   router.use('/apps', createAppsRouter());
+  // Crewly Plugin settings and prompt overrides (plugin-data store)
+  router.use('/crewly-plugins', createCrewlyPluginRouter());
 
   // Microsoft To Do on the owner's account — Cloud holds the `microsoft` grant. Backs the todo-* skills.
   router.use('/microsoft-todo', createMicrosoftTodoRouter());
