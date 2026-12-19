@@ -7,6 +7,7 @@ import { EventEmitter } from 'events';
 import { HARNESS_CONSTANTS } from '../../constants.js';
 import {
 	HarnessReloginService,
+	OwnerLoginInputError,
 	describeWaitingAgents,
 	formatFailureDm,
 	formatInstallFailedDm,
@@ -1253,6 +1254,63 @@ describe("HarnessReloginService — another of the owner's Claude Code accounts 
 		await flush();
 		expect(onAccountLogin).toHaveBeenCalledWith('b', 'claude-code');
 		expect(ctx.resumer.resume).not.toHaveBeenCalled();
+	});
+});
+
+describe('HarnessReloginService — sign-ins started on the dashboard', () => {
+	it('shows the link and code on the page and sends nothing to Slack', async () => {
+		const ctx = setup();
+		const onAccountLogin = jest.fn();
+		ctx.service.setAccountLoginHandler(onAccountLogin);
+		const before = ctx.dms.length;
+		ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'dashboard', account: 'work', quiet: true });
+		const id = [...ctx.broker.sessions.keys()][0];
+		expect(ctx.service.ownerLoginStatus('codex-cli', 'work')).toMatchObject({ state: 'starting', url: null });
+		ctx.broker.patch(id, { state: 'awaiting_user', url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234' });
+		await flush();
+		expect(ctx.service.ownerLoginStatus('codex-cli', 'work')).toEqual({
+			state: 'awaiting_user',
+			url: 'https://auth.openai.com/codex/device',
+			userCode: 'ABCD-1234',
+			needsInput: false,
+			message: null,
+			screen: null,
+		});
+		ctx.broker.finish(id, 'succeeded', 'Logged in.');
+		await flush();
+		expect(ctx.dms.length).toBe(before);
+		expect(onAccountLogin).toHaveBeenCalledWith('work', 'codex-cli');
+		expect(ctx.service.ownerLoginStatus('codex-cli', 'work')).toMatchObject({ state: 'succeeded' });
+	});
+
+	it('types a pasted code in, and reports a sign-in that ended', async () => {
+		const ctx = setup();
+		ctx.service.startOwnerLogin('claude-code', { requestedBy: 'dashboard', account: 'b', quiet: true });
+		const id = [...ctx.broker.sessions.keys()][0];
+		ctx.broker.patch(id, { state: 'awaiting_user', url: CLAUDE_URL, needsInput: true });
+		await flush();
+		expect(ctx.service.submitOwnerLoginCode('claude-code', 'b', ` ${AUTH_CODE} `).state).toBe('verifying');
+		expect(ctx.broker.inputs).toEqual([{ id, text: AUTH_CODE }]);
+		ctx.broker.finish(id, 'failed', 'Invalid code.');
+		await flush();
+		expect(ctx.service.ownerLoginStatus('claude-code', 'b')).toMatchObject({ state: 'failed', message: 'Invalid code.' });
+		expect(() => ctx.service.submitOwnerLoginCode('claude-code', 'b', AUTH_CODE)).toThrow(OwnerLoginInputError);
+		expect(ctx.dms.filter((d) => d.includes('Invalid code'))).toEqual([]);
+	});
+
+	it('cancels a sign-in; a sign-in Slack started still goes to Slack', async () => {
+		const ctx = setup();
+		ctx.service.startOwnerLogin('antigravity-cli', { requestedBy: 'dashboard', account: 'work', quiet: true });
+		const id = [...ctx.broker.sessions.keys()][0];
+		expect(ctx.service.cancelOwnerLogin('antigravity-cli', 'work').state).toBe('cancelled');
+		expect(ctx.broker.get(id).state).toBe('cancelled');
+		expect(ctx.service.ownerLoginStatus('codex-cli', 'other').state).toBe('none');
+		const before = ctx.dms.length;
+		ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'orchestrator', account: 'work' });
+		const slackId = [...ctx.broker.sessions.keys()].pop() as string;
+		ctx.broker.patch(slackId, { state: 'awaiting_user', url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234' });
+		await flush();
+		expect(ctx.dms.length).toBe(before + 1);
 	});
 });
 

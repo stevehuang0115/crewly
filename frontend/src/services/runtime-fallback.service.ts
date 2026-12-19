@@ -29,6 +29,8 @@ export const RUNTIME_FALLBACK_API = {
     `/api/system/runtime-fallback/runtime-accounts/${encodeURIComponent(runtime)}/${encodeURIComponent(name)}`,
   runtimeAccountLogin: (runtime: string, name: string) =>
     `/api/system/runtime-fallback/runtime-accounts/${encodeURIComponent(runtime)}/${encodeURIComponent(name)}/login`,
+  login: (runtime: string, name: string) => `/api/system/runtime-fallback/logins/${encodeURIComponent(runtime)}/${encodeURIComponent(name)}`,
+  loginCode: (runtime: string, name: string) => `/api/system/runtime-fallback/logins/${encodeURIComponent(runtime)}/${encodeURIComponent(name)}/code`,
   TERMS: '/api/system/runtime-terms',
   termsRequest: (runtime: string) => `/api/system/runtime-terms/${encodeURIComponent(runtime)}/request`,
   termsProbe: (runtime: string) => `/api/system/runtime-terms/${encodeURIComponent(runtime)}/probe`,
@@ -169,10 +171,28 @@ export interface ClaudeAccountLogin {
   account: string;
   target: string;
   status: string;
-  /** The link reached the owner's Slack DM */
-  dmAvailable: boolean;
+  /** The link reached the owner's Slack DM (older backends; newer ones show it on the page) */
+  dmAvailable?: boolean;
+  /** The page shows the sign-in itself ({@link runtimeFallbackService.loginStatus}) */
+  inPage?: boolean;
   /** What the owner does next */
   next: string;
+}
+
+/** How a sign-in started on this page is going. */
+export interface LoginProgress {
+  /** `none`: nothing is running for this login, or it has just ended */
+  state: 'none' | 'starting' | 'awaiting_user' | 'verifying' | 'succeeded' | 'failed' | 'timed_out' | 'cancelled';
+  /** The page to open */
+  url: string | null;
+  /** The code to enter on that page, or null */
+  userCode: string | null;
+  /** The sign-in waits for a code pasted back here */
+  needsInput: boolean;
+  /** What it said last (a rejected code, why it failed) */
+  message: string | null;
+  /** Its screen while it shows no link yet */
+  screen: string | null;
 }
 
 /** State after adding / signing in an account. */
@@ -281,6 +301,40 @@ export const runtimeFallbackService = {
    */
   signInClaudeAccount(name: string): Promise<RuntimeFallbackStateWithLogin> {
     return call(() => axios.post<ApiResponse<RuntimeFallbackStateWithLogin>>(RUNTIME_FALLBACK_API.claudeAccountLogin(name), {}), 'Failed to start the sign-in');
+  },
+
+  /**
+   * How the sign-in of an account started on this page is going.
+   *
+   * @param runtime - `claude-code`, `codex-cli` or `antigravity-cli`
+   * @param name - Account name
+   * @returns Its progress
+   */
+  loginStatus(runtime: string, name: string): Promise<LoginProgress> {
+    return call(() => axios.get<ApiResponse<LoginProgress>>(RUNTIME_FALLBACK_API.login(runtime, name)), 'Failed to read the sign-in');
+  },
+
+  /**
+   * Type the code the sign-in page showed into the sign-in.
+   *
+   * @param runtime - Runtime
+   * @param name - Account name
+   * @param code - The code (never stored)
+   * @returns Its progress
+   */
+  submitLoginCode(runtime: string, name: string, code: string): Promise<LoginProgress> {
+    return call(() => axios.post<ApiResponse<LoginProgress>>(RUNTIME_FALLBACK_API.loginCode(runtime, name), { code }), 'Failed to send the code');
+  },
+
+  /**
+   * Stop a sign-in started on this page.
+   *
+   * @param runtime - Runtime
+   * @param name - Account name
+   * @returns Its progress
+   */
+  cancelLogin(runtime: string, name: string): Promise<LoginProgress> {
+    return call(() => axios.delete<ApiResponse<LoginProgress>>(RUNTIME_FALLBACK_API.login(runtime, name)), 'Failed to cancel the sign-in');
   },
 
   /**

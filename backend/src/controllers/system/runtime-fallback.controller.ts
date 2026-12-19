@@ -53,7 +53,13 @@ import {
 	runtimeTarget,
 	type ClaudeAccountInfo,
 } from '../../services/harness/claude-accounts.js';
-import { getHarnessReloginService, type OwnerLoginOptions, type OwnerLoginResult } from '../../services/harness/harness-relogin.service.js';
+import {
+	getHarnessReloginService,
+	OwnerLoginInputError,
+	type OwnerLoginOptions,
+	type OwnerLoginResult,
+	type OwnerLoginView,
+} from '../../services/harness/harness-relogin.service.js';
 import {
 	describeRuntimeAccounts,
 	ensureAntigravityAccountHome,
@@ -116,6 +122,17 @@ export interface AntigravityApiKeyDeps {
 }
 
 /** Dependencies (tests inject fakes). */
+/** Sign-ins started from the dashboard: their link and code, a pasted code, Cancel. */
+export interface DashboardLoginsDeps {
+	status: (harnessId: HarnessId, account: string) => OwnerLoginView;
+	/** Type a pasted code into the sign-in (throws OwnerLoginInputError when none runs) */
+	submit: (harnessId: HarnessId, account: string, code: string) => OwnerLoginView;
+	cancel: (harnessId: HarnessId, account: string) => OwnerLoginView;
+}
+
+/** What the page says once a sign-in started: it shows the link itself. */
+export const IN_PAGE_LOGIN_NEXT = 'Open the link below and sign in with that account.';
+
 export interface RuntimeFallbackControllerDeps {
 	fallback: () =>
 		| (Pick<RuntimeFallbackService, 'snapshot' | 'updateSettings'> &
@@ -128,6 +145,8 @@ export interface RuntimeFallbackControllerDeps {
 	/** The fallback Gemini API key of Antigravity CLI (absent in tests that do not need it) */
 	antigravityApiKey?: () => AntigravityApiKeyDeps;
 	smoke: () => Pick<RuntimeSmokeTestService, 'start' | 'get'>;
+	/** Dashboard sign-ins (absent in tests that do not need them) */
+	logins?: () => DashboardLoginsDeps;
 	/** Runtime Terms consent (absent in tests that do not need it) */
 	terms?: () => Pick<RuntimeTermsConsentService, 'reportTermsScreen' | 'supports' | 'blockedReason'> | null;
 }
@@ -184,6 +203,11 @@ function defaultDeps(): RuntimeFallbackControllerDeps {
 				if (!check.valid) throw new HarnessApiKeyError('invalid_key', `The key did not work: ${check.error ?? 'rejected'}`);
 				getHarnessCredentialsStore().setCrewlyAgentProfile(name, model, key);
 			},
+		}),
+		logins: () => ({
+			status: (harnessId, account) => getHarnessReloginService().ownerLoginStatus(harnessId, account),
+			submit: (harnessId, account, code) => getHarnessReloginService().submitOwnerLoginCode(harnessId, account, code),
+			cancel: (harnessId, account) => getHarnessReloginService().cancelOwnerLogin(harnessId, account),
 		}),
 		antigravityApiKey: () => ({
 			has: () => getHarnessCredentialsStore().getAntigravityFallbackApiKey() !== null,
@@ -353,7 +377,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		try {
 			accounts.ensure(name);
 			fallback.invalidateAvailability?.();
-			const login = accounts.startLogin(RUNTIME_TYPES.CLAUDE_CODE as HarnessId, { account: name, requestedBy: 'dashboard' });
+			const login = accounts.startLogin(RUNTIME_TYPES.CLAUDE_CODE as HarnessId, { account: name, requestedBy: 'dashboard', quiet: true });
 			const dmAvailable = login.status !== 'no_broker_login' && login.dmAvailable;
 			res.status(status).json({
 				success: true,
@@ -364,9 +388,8 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 						target: runtimeTarget(RUNTIME_TYPES.CLAUDE_CODE, name),
 						status: login.status,
 						dmAvailable,
-						next: dmAvailable
-							? 'The sign-in link is in your Slack DM. Open it on your phone and reply with the code.'
-							: 'Slack is not connected, so the sign-in link cannot reach you. Connect Slack, then sign the account in again.',
+						inPage: login.status !== 'no_broker_login',
+						next: login.status === 'no_broker_login' ? login.message : IN_PAGE_LOGIN_NEXT,
 					},
 				},
 			});
@@ -511,7 +534,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		try {
 			accounts.ensure(runtime, name);
 			fallback.invalidateAvailability?.();
-			const login = accounts.startLogin(runtime as HarnessId, { account: name, requestedBy: 'dashboard' });
+			const login = accounts.startLogin(runtime as HarnessId, { account: name, requestedBy: 'dashboard', quiet: true });
 			const dmAvailable = login.status !== 'no_broker_login' && login.dmAvailable;
 			res.status(status).json({
 				success: true,
@@ -522,9 +545,8 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 						target: runtimeTarget(runtime, name),
 						status: login.status,
 						dmAvailable,
-						next: dmAvailable
-							? 'The sign-in link is in your Slack DM. Open it, sign in with that account, and reply with the code.'
-							: 'Slack is not connected, so the sign-in link cannot reach you. Connect Slack, then sign the account in again.',
+						inPage: login.status !== 'no_broker_login',
+						next: login.status === 'no_broker_login' ? login.message : IN_PAGE_LOGIN_NEXT,
 					},
 				},
 			});
@@ -628,6 +650,72 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		} catch (err) {
 			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
 		}
+	});
+
+	/**
+	 * The login a dashboard sign-in is for, from the route (`claude-code`,
+	 * `codex-cli` or `antigravity-cli`, and an account name); answers 400/503
+	 * itself and returns null when it cannot.
+	 *
+	 * @param req - Request
+	 * @param res - Response
+	 * @returns Harness, account and the sign-in service, or null
+	 */
+	const loginParams = (req: Request, res: Response): { harnessId: HarnessId; account: string; logins: DashboardLoginsDeps } | null => {
+		const logins = deps.logins?.();
+		if (!logins) {
+			res.status(503).json({ success: false, error: 'Sign-in is not ready yet — Crewly is still starting.' });
+			return null;
+		}
+		const runtime = String(req.params.runtime ?? '');
+		try {
+			if (runtime === RUNTIME_TYPES.CLAUDE_CODE) return { harnessId: runtime as HarnessId, account: requireClaudeAccountName(req.params.name), logins };
+			if (runtime === RUNTIME_TYPES.CODEX_CLI || runtime === RUNTIME_TYPES.ANTIGRAVITY_CLI) {
+				return { harnessId: runtime as HarnessId, account: requireRuntimeAccountName(req.params.name), logins };
+			}
+		} catch (err) {
+			res.status(400).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+			return null;
+		}
+		res.status(400).json({ success: false, error: 'Only Claude Code, Codex and Antigravity accounts sign in here.' });
+		return null;
+	};
+
+	// How a dashboard sign-in is going: its link, its code, or how it ended.
+	router.get('/system/runtime-fallback/logins/:runtime/:name', (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'GET /system/runtime-fallback/logins')) return;
+		const p = loginParams(req, res);
+		if (!p) return;
+		res.json({ success: true, data: p.logins.status(p.harnessId, p.account) });
+	});
+
+	// A code the owner pasted on the page (Claude's sign-in asks for one). Never logged.
+	router.post('/system/runtime-fallback/logins/:runtime/:name/code', (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'POST /system/runtime-fallback/logins/code')) return;
+		const p = loginParams(req, res);
+		if (!p) return;
+		const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+		if (!code || code.length > RUNTIME_FALLBACK_CONSTANTS.MAX_LOGIN_CODE_LENGTH || /[\r\n]/.test(code)) {
+			res.status(400).json({ success: false, error: 'Paste the code the sign-in page showed.' });
+			return;
+		}
+		try {
+			res.json({ success: true, data: p.logins.submit(p.harnessId, p.account, code) });
+		} catch (err) {
+			if (err instanceof OwnerLoginInputError) {
+				res.status(409).json({ success: false, error: err.message, code: err.code });
+				return;
+			}
+			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	});
+
+	// Cancel a dashboard sign-in.
+	router.delete('/system/runtime-fallback/logins/:runtime/:name', (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'DELETE /system/runtime-fallback/logins')) return;
+		const p = loginParams(req, res);
+		if (!p) return;
+		res.json({ success: true, data: p.logins.cancel(p.harnessId, p.account) });
 	});
 
 	// The Gemini API key Antigravity CLI falls back to when its Google login
