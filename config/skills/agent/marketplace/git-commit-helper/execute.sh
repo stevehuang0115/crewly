@@ -1,6 +1,8 @@
 #!/bin/bash
 # Git Commit Helper - Analyze staged changes and create a conventional commit
 set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/../../_common/lib.sh"
 
 INPUT=$(read_json_input "${1:-}")
 [ -z "$INPUT" ] && echo '{"error":"Usage: execute.sh \"{\\\"message\\\":\\\"feat: add login\\\",\\\"scope\\\":\\\"auth\\\",\\\"dryRun\\\":true}\""}' >&2 && exit 1
