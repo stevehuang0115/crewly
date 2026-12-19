@@ -5,7 +5,9 @@
  * usage", "Update available", "Not installed") and its one action (Sign in,
  * Update, Install); the rest of a runtime's actions sit behind "⋯" (sign in
  * again, test it, install log, details). Then which runtime the orchestrator
- * runs on, and the fallback order. Terms, per-agent orders, the orchestrator
+ * runs on, each runtime's logins (subscriptions and API keys, see
+ * RuntimeLogins), and "When a login runs out" (default order, per-runtime
+ * orders, preview). Terms, per-agent orders, the orchestrator
  * rule and the runtime test are under Advanced.
  *
  * A runtime whose Terms wait for the owner shows "Accept terms…" as its row
@@ -37,10 +39,8 @@ import { LINKS } from '../../constants/routes.constants';
 import type { HarnessId, HarnessStatus } from '../../types/harness.types';
 import type { RuntimeAvailability, RuntimeFallbackState, RuntimeTermsView } from '../../services/runtime-fallback.service';
 import { RuntimeTermsPanel } from './RuntimeTermsPanel';
+import { RuntimeLoginsSection } from './RuntimeLogins';
 import {
-  AntigravityApiKeySection,
-  ClaudeAccountsSection,
-  RuntimeAccountsSection,
   FallbackOrderSection,
   FallbackSaveBar,
   OrcFollowsToggle,
@@ -409,9 +409,11 @@ export const RuntimesTab: React.FC<RuntimesTabProps> = ({ smokePollMs }) => {
         </div>
       </section>
 
+      {fb.state && fb.draft && <RuntimeLoginsSection fb={fb} />}
+
       <section aria-labelledby="fallback-heading">
         {fb.state && fb.draft ? (
-          <FallbackOrderSection fb={fb} />
+          <FallbackOrderSection fb={fb} onManageAgents={() => setAdvancedOpen(true)} />
         ) : fb.error ? (
           <Alert variant="error" title="Couldn't load the fallback settings">
             <div className="space-y-2">
@@ -433,7 +435,7 @@ export const RuntimesTab: React.FC<RuntimesTabProps> = ({ smokePollMs }) => {
 
       <CollapsibleSection
         title="Advanced"
-        summary="Terms, more Claude accounts, per-agent order, orchestrator fallback, test a runtime"
+        summary="Terms, per-agent orders, orchestrator fallback, test a runtime"
         open={advancedOpen}
         onOpenChange={setAdvancedOpen}
         data-testid="runtimes-advanced"
@@ -448,9 +450,6 @@ export const RuntimesTab: React.FC<RuntimesTabProps> = ({ smokePollMs }) => {
           </div>
           {fb.state && fb.draft && (
             <>
-              <ClaudeAccountsSection fb={fb} />
-              <RuntimeAccountsSection fb={fb} />
-              <AntigravityApiKeySection fb={fb} />
               <PerAgentOrderSection fb={fb} />
               <OrcFollowsToggle fb={fb} />
               <RuntimeSmokeTest fb={fb} />

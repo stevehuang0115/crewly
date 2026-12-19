@@ -1347,6 +1347,29 @@ describe('RuntimeFallbackService — the agent\'s own runtime first', () => {
 		expect(h.store.load().overrides['lyra-1']).toMatchObject({ runtime: A, primary: 'antigravity-cli' });
 	});
 
+	it('follows the runtime\'s own order: Gemini API key first, then the Google sign-in, then the default order', async () => {
+		const h = makeWith({ runtimeChains: { 'antigravity-cli': ['antigravity-cli@api', 'antigravity-cli'] } });
+		h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error');
+		await settle();
+		expect(h.store.load().overrides['lyra-1']).toMatchObject({ runtime: 'antigravity-cli@api', primary: 'antigravity-cli' });
+	});
+
+	it('stops after the runtime\'s own order when "continue with the default order" is off', async () => {
+		const h = makeWith({ runtimeChains: { 'antigravity-cli': ['antigravity-cli', 'antigravity-cli@api'] }, continueWithDefault: false });
+		h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error');
+		await settle();
+		h.service.reportOutput('lyra-1', 'antigravity-cli@api', AGY_QUOTA, 'error');
+		await settle();
+		const state = h.store.load();
+		expect(state.overrides['lyra-1']?.runtime).not.toBe(A);
+	});
+
+	it('adds a new login of a runtime to that runtime\'s own order', () => {
+		const h = makeWith({ runtimeChains: { 'claude-code': ['claude-code'] } });
+		h.service.addToChains(A);
+		expect(h.store.load().settings.runtimeChains['claude-code']).toEqual(['claude-code', A]);
+	});
+
 	it('does not move an agent off its API key to a Claude account at an idle boundary', async () => {
 		const h = makeWith();
 		h.service.reportOutput('lyra-1', 'antigravity-cli', AGY_QUOTA, 'error');

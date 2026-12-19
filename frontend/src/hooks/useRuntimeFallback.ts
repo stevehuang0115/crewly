@@ -32,6 +32,8 @@ export const SMOKE_POLL_MS = 3000;
 export interface FallbackMemberOption {
   id: string;
   label: string;
+  /** Its configured runtime target, when known */
+  runtime?: string;
 }
 
 /** A runtime's smoke test: the job, or the error that stopped it. */
@@ -118,7 +120,7 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
       .getTeams()
       .then((teams) =>
         setMembers(
-          teams.flatMap((t) => (t.members ?? []).filter((m) => m.id !== 'orchestrator-member').map((m) => ({ id: m.id, label: `${m.name} (${t.name})` }))),
+          teams.flatMap((t) => (t.members ?? []).filter((m) => m.id !== 'orchestrator-member').map((m) => ({ id: m.id, label: `${m.name} (${t.name})`, runtime: m.runtimeType ?? undefined }))),
         ),
       )
       .catch(() => setMembers([]));

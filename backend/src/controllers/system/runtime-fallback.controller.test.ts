@@ -346,5 +346,22 @@ describe('runtime-fallback routes', () => {
 			expect(fb.updateSettings).toHaveBeenCalledWith({ chain: ['claude-code', 'crewly-agent'], memberChains: { m1: null } });
 			expect(accounts.remove).toHaveBeenCalledWith('codex-cli', 'work');
 		});
+
+		it('takes a removed account out of its runtime\'s own order too', async () => {
+			const accounts = makeAccounts();
+			const fb = makeFallback();
+			fb.getSettings.mockReturnValue({
+				chain: ['claude-code'],
+				memberChains: {},
+				runtimeChains: { 'codex-cli': ['codex-cli@work', 'codex-cli'], 'claude-code': ['claude-code'] },
+			} as never);
+			const idle = app({ ...deps, fallback: () => fb, runtimeAccounts: () => accounts });
+			expect((await request(idle).delete('/api/system/runtime-fallback/runtime-accounts/codex-cli/work')).status).toBe(200);
+			expect(fb.updateSettings).toHaveBeenCalledWith({
+				chain: ['claude-code'],
+				memberChains: {},
+				runtimeChains: { 'codex-cli': ['codex-cli'], 'claude-code': ['claude-code'] },
+			});
+		});
 	});
 });

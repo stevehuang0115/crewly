@@ -7,7 +7,7 @@
  */
 
 import { RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
-import { isClaudeAccountTarget, parseRuntimeTarget } from '../harness/claude-accounts.js';
+import { baseRuntimeOf, isClaudeAccountTarget, parseRuntimeTarget } from '../harness/claude-accounts.js';
 import { isRuntimeAccountTarget } from '../harness/runtime-accounts.js';
 
 /** Every runtime id Crewly knows. */
@@ -106,10 +106,20 @@ export interface RuntimeFallbackSettings {
 	/** The orchestrator switches too */
 	orcFollows: boolean;
 	/**
-	 * An agent on the global order tries its own runtime's other accounts
-	 * first (an Antigravity agent its Gemini API key, a Claude agent another
-	 * Claude account), then the rest of the order. Own per-member orders are
-	 * kept as they are.
+	 * Per-runtime orders, keyed by runtime id (`antigravity-cli`): the order
+	 * an agent of that runtime tries that runtime's logins in
+	 * (`antigravity-cli@api`, then `antigravity-cli`), before the default
+	 * order. Every entry belongs to that runtime.
+	 */
+	runtimeChains: Record<string, string[]>;
+	/** After its runtime's order, an agent goes on with the default order (`chain`) */
+	continueWithDefault: boolean;
+	/**
+	 * A runtime with no order of its own in `runtimeChains` takes one from the
+	 * default order: its entries there, in that order (then its other logins).
+	 * Off: such a runtime has no order of its own and its agents use the
+	 * default order alone. (Before per-runtime orders this was the "try the
+	 * agent's own runtime's other accounts first" switch.)
 	 */
 	sameRuntimeFirst: boolean;
 	/** provider/model a Crewly Agent fallback runs */
@@ -151,6 +161,8 @@ export function defaultRuntimeFallbackSettings(): RuntimeFallbackSettings {
 		chain: [...RUNTIME_FALLBACK_CONSTANTS.DEFAULT_CHAIN],
 		memberChains: {},
 		orcFollows: true,
+		runtimeChains: {},
+		continueWithDefault: true,
 		sameRuntimeFirst: true,
 		crewlyAgentModel: RUNTIME_FALLBACK_CONSTANTS.DEFAULT_CREWLY_AGENT_MODEL,
 		probeIntervalMinutes: RUNTIME_FALLBACK_CONSTANTS.DEFAULT_PROBE_INTERVAL_MINUTES,
@@ -227,7 +239,12 @@ export function applySettingsPatch(current: RuntimeFallbackSettings, patch: unkn
 		throw new RuntimeFallbackSettingsError('Settings must be an object');
 	}
 	const p = patch as Record<string, unknown>;
-	const next: RuntimeFallbackSettings = { ...current, chain: [...current.chain], memberChains: { ...current.memberChains } };
+	const next: RuntimeFallbackSettings = {
+		...current,
+		chain: [...current.chain],
+		memberChains: { ...current.memberChains },
+		runtimeChains: { ...current.runtimeChains },
+	};
 	if ('enabled' in p) {
 		if (typeof p.enabled !== 'boolean') throw new RuntimeFallbackSettingsError('enabled must be true or false');
 		next.enabled = p.enabled;
@@ -240,7 +257,26 @@ export function applySettingsPatch(current: RuntimeFallbackSettings, patch: unkn
 		if (typeof p.sameRuntimeFirst !== 'boolean') throw new RuntimeFallbackSettingsError('sameRuntimeFirst must be true or false');
 		next.sameRuntimeFirst = p.sameRuntimeFirst;
 	}
+	if ('continueWithDefault' in p) {
+		if (typeof p.continueWithDefault !== 'boolean') throw new RuntimeFallbackSettingsError('continueWithDefault must be true or false');
+		next.continueWithDefault = p.continueWithDefault;
+	}
 	if ('chain' in p) next.chain = validateChain(p.chain, 'chain');
+	if ('runtimeChains' in p) {
+		const raw = p.runtimeChains;
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new RuntimeFallbackSettingsError('runtimeChains must be an object');
+		const chains: Record<string, string[]> = {};
+		for (const [runtime, chain] of Object.entries(raw as Record<string, unknown>)) {
+			if (!KNOWN_RUNTIMES.includes(runtime)) throw new RuntimeFallbackSettingsError(`runtimeChains has an unknown runtime: ${runtime}`);
+			// null / empty clears a runtime's own order (it then takes one from the default order)
+			if (chain === null || (Array.isArray(chain) && chain.length === 0)) continue;
+			const clean = validateChain(chain, `runtimeChains.${runtime}`);
+			const foreign = clean.find((r) => baseRuntimeOf(r) !== runtime);
+			if (foreign) throw new RuntimeFallbackSettingsError(`runtimeChains.${runtime} has a login of another runtime: ${foreign}`);
+			chains[runtime] = clean;
+		}
+		next.runtimeChains = chains;
+	}
 	if ('memberChains' in p) {
 		const raw = p.memberChains;
 		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new RuntimeFallbackSettingsError('memberChains must be an object');
@@ -287,4 +323,73 @@ export function normalizeSettings(raw: unknown): RuntimeFallbackSettings {
 		}
 	}
 	return out;
+}
+
+/** Where an entry of an agent's resolved order comes from. */
+export type ChainSource = 'agent' | 'runtime' | 'default';
+
+/**
+ * The order an agent of `runtime` tries that runtime's logins in: its own
+ * order in `runtimeChains`, or (with `sameRuntimeFirst`) the runtime's
+ * entries of the default order. Logins of that runtime in `known` that the
+ * order leaves out follow, in `known`'s order, so a login added later is
+ * still tried.
+ *
+ * @param settings - Fallback settings
+ * @param runtime - Runtime id (`antigravity-cli`)
+ * @param known - Every login target Crewly knows (availability list), optional
+ * @returns Targets of that runtime
+ * @example
+ * ```ts
+ * runtimeOrderFor({ ...s, runtimeChains: { 'antigravity-cli': ['antigravity-cli@api', 'antigravity-cli'] } }, 'antigravity-cli');
+ * // ['antigravity-cli@api', 'antigravity-cli']
+ * ```
+ */
+export function runtimeOrderFor(settings: RuntimeFallbackSettings, runtime: string, known: readonly string[] = []): string[] {
+	const own = settings.runtimeChains?.[runtime];
+	let order: string[];
+	if (own && own.length > 0) order = [...own];
+	else if (settings.sameRuntimeFirst !== false) order = settings.chain.filter((r) => baseRuntimeOf(r) === runtime);
+	else return [];
+	for (const r of known) if (baseRuntimeOf(r) === runtime && !order.includes(r)) order.push(r);
+	return order;
+}
+
+/**
+ * An agent's resolved order: its own order when it has one; else its
+ * runtime's order, then (with `continueWithDefault`) the default order.
+ * Each target once, in the first place it appears. Whether a target is out of
+ * usage or not signed in is not looked at here: the caller skips those.
+ *
+ * @param settings - Fallback settings
+ * @param agent - The agent's member id (optional) and configured runtime target
+ * @param known - Every login target Crewly knows (availability list), optional
+ * @returns Targets with where each comes from
+ */
+export function resolveChainWithSources(
+	settings: RuntimeFallbackSettings,
+	agent: { memberId?: string; primary: string },
+	known: readonly string[] = [],
+): Array<{ runtime: string; source: ChainSource }> {
+	const own = agent.memberId ? settings.memberChains[agent.memberId] : undefined;
+	if (own && own.length > 0) return own.map((runtime) => ({ runtime, source: 'agent' as const }));
+	const out: Array<{ runtime: string; source: ChainSource }> = [];
+	const add = (runtime: string, source: ChainSource): void => {
+		if (!out.some((e) => e.runtime === runtime)) out.push({ runtime, source });
+	};
+	runtimeOrderFor(settings, baseRuntimeOf(agent.primary), known).forEach((r) => add(r, 'runtime'));
+	if (settings.continueWithDefault !== false || out.length === 0) settings.chain.forEach((r) => add(r, 'default'));
+	return out;
+}
+
+/**
+ * {@link resolveChainWithSources} without the sources.
+ *
+ * @param settings - Fallback settings
+ * @param agent - Member id and configured runtime target
+ * @param known - Every login target Crewly knows, optional
+ * @returns Targets, in order
+ */
+export function resolveChain(settings: RuntimeFallbackSettings, agent: { memberId?: string; primary: string }, known: readonly string[] = []): string[] {
+	return resolveChainWithSources(settings, agent, known).map((e) => e.runtime);
 }

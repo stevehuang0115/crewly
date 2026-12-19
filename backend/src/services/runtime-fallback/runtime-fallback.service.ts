@@ -73,6 +73,7 @@ import {
 	applySettingsPatch,
 	isAntigravityApiTarget,
 	runtimeLabel,
+	resolveChain,
 	runtimeShortLabel,
 	type ExhaustedRuntime,
 	type RuntimeAvailability,
@@ -473,6 +474,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				settings.memberChains[memberId] = next;
 				changed = true;
 			}
+		}
+		const runtimeOwn = settings.runtimeChains?.[base];
+		if (runtimeOwn && !runtimeOwn.includes(target)) {
+			settings.runtimeChains[base] = [...runtimeOwn, target];
+			changed = true;
 		}
 		if (changed) this.save();
 		return changed;
@@ -1084,17 +1090,26 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
-	 * The agent's chain: its own, or the global one (its own runtime's
-	 * entries first when `sameRuntimeFirst` is on).
+	 * The agent's chain: its own order, or its runtime's order and then the
+	 * default order ({@link resolveChain}). Logins Crewly knows of (cached
+	 * availability) that a runtime's order leaves out follow that order.
 	 *
 	 * @param agent - Agent
 	 * @returns Chain
 	 */
 	private chainFor(agent: Pick<FallbackAgentInfo, 'memberId' | 'primary'>): string[] {
-		const own = agent.memberId ? this.state.settings.memberChains[agent.memberId] : undefined;
-		if (own && own.length > 0) return own;
-		const { chain, sameRuntimeFirst } = this.state.settings;
-		return sameRuntimeFirst ? sameRuntimeFirstOrder(chain, agent.primary) : chain;
+		const known = this.availability?.list.map((a) => a.runtime) ?? [];
+		return resolveChain(this.state.settings, agent, known);
+	}
+
+	/**
+	 * Every target any order names (default, per-runtime, per-agent).
+	 *
+	 * @returns Targets (may repeat)
+	 */
+	private allChainTargets(): string[] {
+		const { chain, memberChains, runtimeChains } = this.state.settings;
+		return [...chain, ...Object.values(memberChains).flat(), ...Object.values(runtimeChains ?? {}).flat()];
 	}
 
 	/**
@@ -1130,9 +1145,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * @returns True when a candidate exists
 	 */
 	private hasCandidateSync(current: string): boolean {
-		const candidates = this.state.settings.chain.filter((r) => r !== current && !this.state.exhausted[r]);
-		const memberCandidates = Object.values(this.state.settings.memberChains).flat().filter((r) => r !== current && !this.state.exhausted[r]);
-		const all = [...candidates, ...memberCandidates];
+		const all = this.allChainTargets().filter((r) => r !== current && !this.state.exhausted[r]);
 		if (!this.availability) return all.length > 0;
 		const selectable = new Set(this.availability.list.filter((a) => a.selectable).map((a) => a.runtime));
 		return all.some((r) => selectable.has(r));
@@ -1385,8 +1398,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private async upgradeIfBetter(sessionName: string, override: RuntimeOverride): Promise<void> {
 		if (this.switching.has(sessionName) || this.isExempt(sessionName) || !this.deps.isLive(sessionName)) return;
 		// Cheap filter before reading the agent: some other chain entry must be open.
-		const { chain, memberChains } = this.state.settings;
-		const open = [...chain, ...Object.values(memberChains).flat()].some((r) => r !== override.runtime && r !== override.primary && !this.state.exhausted[r]);
+		const open = this.allChainTargets().some((r) => r !== override.runtime && r !== override.primary && !this.state.exhausted[r]);
 		if (!open) return;
 		const agent = await this.deps.getAgent(sessionName).catch(() => null);
 		if (!agent || agent.primary !== override.primary) return;

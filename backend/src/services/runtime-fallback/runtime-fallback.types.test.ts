@@ -8,7 +8,9 @@ import {
 	defaultRuntimeFallbackSettings,
 	isKnownRuntimeTarget,
 	normalizeSettings,
+	resolveChainWithSources,
 	runtimeLabel,
+	runtimeOrderFor,
 	runtimeShortLabel,
 } from './runtime-fallback.types.js';
 
@@ -88,5 +90,49 @@ describe('Claude Code accounts in chains (#942)', () => {
 	it('labels an account', () => {
 		expect(runtimeLabel('claude-code@work')).toBe('Claude Code (work)');
 		expect(runtimeShortLabel('claude-code@work')).toBe('Claude (work)');
+	});
+});
+
+describe('per-runtime orders', () => {
+	const base = (patch: Record<string, unknown> = {}) =>
+		applySettingsPatch(defaultRuntimeFallbackSettings(), { chain: ['claude-code', 'claude-code@work', 'antigravity-cli', 'antigravity-cli@api', 'crewly-agent'], ...patch });
+
+	it('defaults to no own orders and continuing with the default order', () => {
+		expect(defaultRuntimeFallbackSettings()).toMatchObject({ runtimeChains: {}, continueWithDefault: true });
+	});
+
+	it('accepts a runtime\'s own logins and refuses another runtime\'s', () => {
+		expect(base({ runtimeChains: { 'antigravity-cli': ['antigravity-cli@api', 'antigravity-cli'] } }).runtimeChains).toEqual({
+			'antigravity-cli': ['antigravity-cli@api', 'antigravity-cli'],
+		});
+		expect(() => base({ runtimeChains: { 'antigravity-cli': ['claude-code'] } })).toThrow(RuntimeFallbackSettingsError);
+		expect(() => base({ runtimeChains: { nope: ['claude-code'] } })).toThrow(RuntimeFallbackSettingsError);
+		expect(base({ runtimeChains: { 'antigravity-cli': null } }).runtimeChains).toEqual({});
+	});
+
+	it('takes a runtime\'s order from the default order when it has none (settings from before per-runtime orders)', () => {
+		const s = normalizeSettings({ chain: ['antigravity-cli', 'claude-code', 'antigravity-cli@api'], sameRuntimeFirst: true });
+		expect(runtimeOrderFor(s, 'antigravity-cli')).toEqual(['antigravity-cli', 'antigravity-cli@api']);
+		expect(runtimeOrderFor({ ...s, sameRuntimeFirst: false }, 'antigravity-cli')).toEqual([]);
+	});
+
+	it('puts a known login the order leaves out after it', () => {
+		const s = base({ runtimeChains: { 'claude-code': ['claude-code@work'] } });
+		expect(runtimeOrderFor(s, 'claude-code', ['claude-code', 'claude-code@home', 'antigravity-cli'])).toEqual(['claude-code@work', 'claude-code', 'claude-code@home']);
+	});
+
+	it('resolves agent order, then runtime order, then the default order', () => {
+		const s = base({ runtimeChains: { 'antigravity-cli': ['antigravity-cli@api', 'antigravity-cli'] }, memberChains: { m9: ['crewly-agent'] } });
+		expect(resolveChainWithSources(s, { primary: 'antigravity-cli' })).toEqual([
+			{ runtime: 'antigravity-cli@api', source: 'runtime' },
+			{ runtime: 'antigravity-cli', source: 'runtime' },
+			{ runtime: 'claude-code', source: 'default' },
+			{ runtime: 'claude-code@work', source: 'default' },
+			{ runtime: 'crewly-agent', source: 'default' },
+		]);
+		expect(resolveChainWithSources(s, { memberId: 'm9', primary: 'antigravity-cli' })).toEqual([{ runtime: 'crewly-agent', source: 'agent' }]);
+		expect(resolveChainWithSources({ ...s, continueWithDefault: false }, { primary: 'antigravity-cli' }).map((e) => e.runtime)).toEqual(['antigravity-cli@api', 'antigravity-cli']);
+		// A runtime with no order of its own still has the default order.
+		expect(resolveChainWithSources({ ...s, continueWithDefault: false, sameRuntimeFirst: false }, { primary: 'codex-cli' }).map((e) => e.runtime)).toEqual(s.chain);
 	});
 });
