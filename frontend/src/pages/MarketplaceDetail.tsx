@@ -21,6 +21,9 @@ import { Alert, Button, LoadingSpinner, PageHeader, StatusLabel } from '@crewly/
 import { ITEM_TYPE_LABEL, formatDownloads } from '../components/Marketplace/marketplace-format';
 import { ROUTES } from '../constants/routes.constants';
 
+/** Item type as it reads inside a sentence. */
+const TYPE_NOUN: Record<string, string> = { skill: 'skill', model: '3D model', role: 'role', mcp_tool: 'MCP tool' };
+
 /**
  * Marketplace detail page component.
  *
@@ -191,7 +194,7 @@ export default function MarketplaceDetail() {
           ? 'From the official Crewly library.'
           : item.registrySource === 'local'
             ? 'Made on this machine. It is not from the official Crewly library.'
-            : `Third-party skill by ${item.author}. It is not from the official Crewly library.`}
+            : `Third-party ${TYPE_NOUN[item.type] ?? 'item'} by ${item.author}. It is not from the official Crewly library.`}
       </p>
 
       {item.tags && item.tags.length > 0 && (

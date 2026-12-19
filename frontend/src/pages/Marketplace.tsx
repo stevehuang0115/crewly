@@ -141,8 +141,21 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
 
   const typeOptions = library === 'official' ? TYPE_OPTIONS : TYPE_OPTIONS.filter((o) => o.value !== CONNECTORS_TYPE);
   const visibleItems = items.filter((item) => isOfficialItem(item) === (library === 'official'));
+  const otherLibraryCount = items.length - visibleItems.length;
+  const otherLibraryName = library === 'official' ? 'Team & community' : 'Crewly official';
   const activeType: TypeFilter = (filters.type?.[0] as TypeFilter | undefined) ?? 'all';
   const sortBy: SortOption = (filters.sort?.[0] as SortOption | undefined) ?? 'popular';
+
+  const isFiltered = searchQuery.trim() !== '' || activeType !== 'all';
+  const emptyTitle = isFiltered
+    ? 'Nothing here matches your search or filter.'
+    : library === 'official'
+      ? 'No Crewly official items found.'
+      : 'Nothing from your team or other authors yet.';
+  const otherLibraryNote =
+    isFiltered && otherLibraryCount > 0
+      ? `${otherLibraryCount} ${otherLibraryCount === 1 ? 'match is' : 'matches are'} in the ${otherLibraryName} tab.`
+      : undefined;
 
   const loadItems = useCallback(async () => {
     try {
@@ -283,7 +296,8 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
       ) : visibleItems.length === 0 ? (
         <EmptyState
           icon={Package}
-          title={library === 'official' ? 'No Crewly official items found.' : 'Nothing from your team or other authors yet.'}
+          title={emptyTitle}
+          description={otherLibraryNote}
         />
       ) : (
         <div className="overflow-hidden rounded-2xl border border-border-soft bg-surface">

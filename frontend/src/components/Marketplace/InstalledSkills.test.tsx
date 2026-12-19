@@ -286,3 +286,49 @@ describe('helpers', () => {
     ).toBe('On · headless · stealth');
   });
 });
+
+describe('InstalledSkills list stability and empty texts', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockSettings = null;
+    mockFetchMarketplaceItems.mockReset();
+    mockFetchMarketplaceItems.mockResolvedValue([]);
+  });
+
+  it('keeps the groups and an expanded Show all on screen while a refetch runs', () => {
+    const many = Array.from({ length: 8 }, (_, i) => skill({ id: `s${i}`, name: `skill-${i}` }));
+    vi.mocked(useSkillsHook.useSkills).mockReturnValue({ ...hook, skills: many });
+    const { rerender } = render(<InstalledSkills />);
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 8' }));
+    expect(screen.getByText('skill-7')).toBeInTheDocument();
+    vi.mocked(useSkillsHook.useSkills).mockReturnValue({ ...hook, skills: many, loading: true });
+    rerender(<InstalledSkills />);
+    expect(screen.getByTestId('installed-group-official')).toBeInTheDocument();
+    expect(screen.getByText('skill-7')).toBeInTheDocument();
+  });
+
+  it('keeps the groups after a failed refetch while skills are known', () => {
+    vi.mocked(useSkillsHook.useSkills).mockReturnValue({ ...hook, error: 'Failed to load skills' });
+    render(<InstalledSkills />);
+    expect(screen.getByText('Error: Failed to load skills')).toBeInTheDocument();
+    expect(screen.getByTestId('installed-group-official')).toBeInTheDocument();
+  });
+
+  it('shows No Skills Found alone, without the empty groups, when nothing is installed', () => {
+    vi.mocked(useSkillsHook.useSkills).mockReturnValue({ ...hook, skills: [] });
+    render(<InstalledSkills />);
+    expect(screen.getByText('No Skills Found')).toBeInTheDocument();
+    expect(screen.queryByTestId('installed-group-official')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('installed-group-community')).not.toBeInTheDocument();
+  });
+
+  it('says nothing matches, and where the matches are, when a search has no community match', () => {
+    vi.mocked(useSkillsHook.useSkills).mockReturnValue({ ...hook, skills: [skill({ id: 'git-operations', name: 'git-operations' })] });
+    render(<InstalledSkills />);
+    fireEvent.change(screen.getByPlaceholderText('Search skills...'), { target: { value: 'git' } });
+    const empty = screen.getByTestId('installed-group-empty-community');
+    expect(empty).toHaveTextContent('Nothing here matches your search or filter.');
+    expect(empty).toHaveTextContent('1 match is in Crewly official.');
+    expect(empty).not.toHaveTextContent('Nothing installed from your team');
+  });
+});

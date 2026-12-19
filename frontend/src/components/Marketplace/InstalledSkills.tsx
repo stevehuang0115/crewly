@@ -238,7 +238,7 @@ export const InstalledSkills: React.FC<InstalledSkillsProps> = ({ onCountChange 
         </Button>
       </div>
 
-      {!loading && skills.length > 0 && (
+      {skills.length > 0 && (
         <p className="-mt-3 px-1 text-[13px] text-text-2" data-testid="installed-summary">
           {skills.length} {filtered ? 'shown' : 'installed'}
           {disabledCount > 0 ? ` · ${disabledCount} disabled` : ' · all enabled'}
@@ -268,7 +268,7 @@ export const InstalledSkills: React.FC<InstalledSkillsProps> = ({ onCountChange 
           <Target className="mx-auto mb-3 h-10 w-10 text-text-3" aria-hidden="true" />
           <h3 className="mb-1 text-[15px] font-semibold text-text">No Skills Found</h3>
           <p className="mb-5 text-sm text-text-2">
-            {filtered ? 'Try adjusting your filters' : 'Create your first skill to get started'}
+            {filtered ? 'Nothing installed matches your search or filter.' : 'Create your first skill to get started'}
           </p>
           {!filtered && (
             <Button onClick={handleCreate} icon={Plus} size="sm">
@@ -278,16 +278,26 @@ export const InstalledSkills: React.FC<InstalledSkillsProps> = ({ onCountChange 
         </div>
       )}
 
-      {!loading && !error && (
+      {skills.length > 0 && (
         <>
           {([
-            { key: 'official', title: 'Crewly official', note: 'from the Crewly library', list: officialSkills, empty: 'No Crewly official skills match.' },
+            {
+              key: 'official',
+              title: 'Crewly official',
+              note: 'from the Crewly library',
+              list: officialSkills,
+              empty: filtered
+                ? `Nothing here matches your search or filter.${communitySkills.length > 0 ? ` ${communitySkills.length} ${communitySkills.length === 1 ? 'match is' : 'matches are'} in Team & community.` : ''}`
+                : 'No Crewly official skills installed.',
+            },
             {
               key: 'community',
               title: 'Team & community',
               note: 'installed',
               list: communitySkills,
-              empty: 'Nothing installed from your team or other authors yet. Skills you make here, and skills from other authors, appear in this group.',
+              empty: filtered
+                ? `Nothing here matches your search or filter.${officialSkills.length > 0 ? ` ${officialSkills.length} ${officialSkills.length === 1 ? 'match is' : 'matches are'} in Crewly official.` : ''}`
+                : 'Nothing installed from your team or other authors yet. Skills you make here, and skills from other authors, appear in this group.',
             },
           ] as const).map((group) => (
             <section key={group.key} aria-label={group.title} className="space-y-2" data-testid={`installed-group-${group.key}`}>

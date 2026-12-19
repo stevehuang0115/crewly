@@ -131,6 +131,15 @@ describe('Marketplace Page: two libraries', () => {
     expect(screen.queryByTestId('marketplace-official-liar')).not.toBeInTheDocument();
   });
 
+  it('with a search active and no community match, says nothing matches and where the match is', async () => {
+    mockFetchItems.mockResolvedValue([createMockItem({ id: 'o1', name: 'Official One', official: true })]);
+    render(<TestWrapper><Marketplace view="browse" library="community" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByText('Nothing from your team or other authors yet.')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Search marketplace'), { target: { value: 'official' } });
+    await waitFor(() => expect(screen.getByText('Nothing here matches your search or filter.')).toBeInTheDocument());
+    expect(screen.getByText('1 match is in the Crewly official tab.')).toBeInTheDocument();
+  });
+
   it('isOfficialItem trusts only the backend flag', () => {
     expect(isOfficialItem(createMockItem({ official: true }))).toBe(true);
     expect(isOfficialItem(createMockItem({ author: 'Crewly Team', official: false }))).toBe(false);

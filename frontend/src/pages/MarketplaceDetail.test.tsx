@@ -106,6 +106,12 @@ describe('MarketplaceDetail Page', () => {
       expect(screen.queryByTestId('item-local')).not.toBeInTheDocument();
     });
 
+    it('uses the item type in the third-party sentence', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ official: false, author: 'Acme Labs', registrySource: 'public', type: 'model' }));
+      render(<TestWrapper />);
+      await waitFor(() => expect(screen.getByTestId('item-provenance')).toHaveTextContent('Third-party 3D model by Acme Labs'));
+    });
+
     it('says "Made on this machine" for a local entry, also when it claims Crewly Team', async () => {
       mockFetchItem.mockResolvedValue(createMockItem({ official: false, author: 'Crewly Team', registrySource: 'local' }));
       render(<TestWrapper />);
