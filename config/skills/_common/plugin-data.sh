@@ -28,12 +28,14 @@ plugin_setting() {
   fi
   local file value
   file="$(_plugin_data_dir)/$id/settings.json"
-  if [ -f "$file" ] && command -v jq >/dev/null 2>&1; then
-    value="$(jq -r --arg k "$key" 'if has($k) and .[$k] != null then .[$k] | tostring else empty end' "$file" 2>/dev/null)"
-    if [ -n "$value" ]; then
-      printf '%s\n' "$value"
-      return 0
-    fi
+  # Every command that can fail sits in an `if` condition, so a caller running
+  # under `set -e` is never aborted by a missing, broken or non-object file.
+  # `has` tells "key absent" from "value is an empty string".
+  if [ -f "$file" ] && command -v jq >/dev/null 2>&1 \
+    && jq -e --arg k "$key" 'has($k) and .[$k] != null' "$file" >/dev/null 2>&1 \
+    && value="$(jq -r --arg k "$key" '.[$k] | tostring' "$file" 2>/dev/null)"; then
+    printf '%s\n' "$value"
+    return 0
   fi
   printf '%s\n' "$default"
   return 0

@@ -1420,13 +1420,8 @@ export const AUTO_UPDATE_CONSTANTS = {
 	CLI_ENTRY: 'dist/cli/cli/src/index.js',
 } as const;
 
-// ========================= MARKETPLACE CONSTANTS =========================
+// ========================= CREWLY PLUGIN DATA CONSTANTS =========================
 
-/**
- * Constants for marketplace registry, installation, and submission management.
- * Used by marketplace services (backend + CLI) to resolve API endpoints,
- * cache settings, schema versions, and local file paths.
- */
 /**
  * Crewly Plugin customisation store (specs/2026-12-19-crewly-plugin.md section 3).
  * Lives outside the plugin's install folder so updates never touch it.
@@ -1444,6 +1439,10 @@ export const CREWLY_PLUGIN_DATA_CONSTANTS = {
 	DEFAULT_PROMPTS_DIR: 'prompts-default',
 	/** Per-prompt hash of the default the user edited from */
 	PROMPT_META_FILE: 'prompts-meta.json',
+	/** Setting keys already reported as removed, so each is reported once */
+	REPORTED_REMOVED_FILE: 'removed-reported.json',
+	/** Suffix of an unreadable settings file kept aside (followed by a timestamp) */
+	CORRUPT_SUFFIX: '.corrupt-',
 	/** Valid plugin id: lowercase letters, digits, hyphens */
 	ID_PATTERN: /^[a-z0-9][a-z0-9-]{0,63}$/,
 	/** Valid prompt name: lowercase letters, digits, hyphens, underscores */
@@ -1460,6 +1459,13 @@ export const CREWLY_PLUGIN_DATA_CONSTANTS = {
 	MAX_SETTINGS: 200,
 } as const;
 
+// ========================= MARKETPLACE CONSTANTS =========================
+
+/**
+ * Constants for marketplace registry, installation, and submission management.
+ * Used by marketplace services (backend + CLI) to resolve API endpoints,
+ * cache settings, schema versions, and local file paths.
+ */
 export const MARKETPLACE_CONSTANTS = {
 	/** GitHub raw content URL for the public skills registry index */
 	PUBLIC_REGISTRY_URL: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main/config/skills/registry.json',

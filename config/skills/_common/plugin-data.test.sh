@@ -28,6 +28,21 @@ check "missing key returns default" "9" "$("$HERE/plugin-setting" video-studio o
 echo 'not json' > "$D/video-studio/settings.json"
 check "broken file returns default" "8" "$("$HERE/plugin-setting" video-studio clipLength 8)"
 
+# Empty string stored is a value, not "absent".
+echo '{"caption":"","n":0,"flag":false}' > "$D/video-studio/settings.json"
+check "stored empty string is returned, not the default" "" "$("$HERE/plugin-setting" video-studio caption DEF)"
+check "stored 0 is returned" "0" "$("$HERE/plugin-setting" video-studio n 5)"
+echo '{"caption":null}' > "$D/video-studio/settings.json"
+check "stored null falls back to the default" "DEF" "$("$HERE/plugin-setting" video-studio caption DEF)"
+
+# A broken or non-object file must not abort a caller running under set -euo pipefail.
+for bad in 'not json' '[1,2]' 'null' '"str"'; do
+  printf '%s' "$bad" > "$D/video-studio/settings.json"
+  out="$(bash -c "set -euo pipefail; . '$HERE/plugin-data.sh'; plugin_setting video-studio clipLength 8; echo after" 2>&1)"; rc=$?
+  check "direct call under set -e, file '$bad': default then continues" "8
+after" "$out"; check "direct call under set -e, file '$bad': exit 0" "0" "$rc"
+done
+
 # Traversal and bad names are refused.
 "$HERE/plugin-setting" '../x' key d >/dev/null 2>&1; check "traversal id refused" "2" "$?"
 "$HERE/plugin-setting" video-studio 'a/b' d >/dev/null 2>&1; check "bad key refused" "2" "$?"

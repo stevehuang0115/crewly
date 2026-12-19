@@ -1,4 +1,4 @@
-import { mkdtemp, rm, readFile, writeFile, mkdir } from 'fs/promises';
+import { mkdtemp, rm, readFile, writeFile, mkdir, readdir } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { PluginDataError, PluginSettingsService } from './plugin-settings.service.js';
@@ -158,5 +158,69 @@ describe('PluginSettingsService', () => {
 		await mkdir(file('p'), { recursive: true });
 		await writeFile(file('p', 'settings.json'), 'not json');
 		expect((await svc.getSettings('p')).values).toEqual({});
+	});
+});
+
+describe('PluginSettingsService review fixes', () => {
+	let dir: string;
+	let svc: PluginSettingsService;
+	const file = (...p: string[]) => path.join(dir, ...p);
+	const v2: PluginSettingsManifest = { schema: { properties: { burnCaptions: { type: 'boolean' } } }, defaults: { burnCaptions: true } };
+
+	beforeEach(async () => {
+		dir = await mkdtemp(path.join(tmpdir(), 'plugin-fix-'));
+		svc = new PluginSettingsService(dir);
+	});
+	afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+
+	it('reports a removed key once, not on every update', async () => {
+		await svc.applyManifest('p', manifestV1);
+		expect((await svc.applyManifest('p', v2)).removed.sort()).toEqual(['clipLength', 'style']);
+		expect((await svc.applyManifest('p', v2)).removed).toEqual([]);
+		expect(JSON.parse(await readFile(file('p', 'settings.json'), 'utf8')).clipLength).toBe(8);
+	});
+
+	it.each([['not json'], ['null'], ['[1,2]'], ['"str"']])('keeps an unreadable settings file (%s) aside instead of overwriting it', async (bad) => {
+		await mkdir(file('p'), { recursive: true });
+		await writeFile(file('p', 'settings.json'), bad);
+		await svc.applyManifest('p', manifestV1);
+		const aside = (await readdir(file('p'))).filter((f) => f.startsWith('settings.json.corrupt-'));
+		expect(aside).toHaveLength(1);
+		expect(await readFile(file('p', aside[0]), 'utf8')).toBe(bad);
+		expect((await svc.getSettings('p')).values.clipLength).toBe(8);
+	});
+
+	it('keeps an unreadable settings file aside on setSettings too', async () => {
+		await svc.applyManifest('p', manifestV1);
+		await writeFile(file('p', 'settings.json'), '{oops');
+		await svc.setSettings('p', { clipLength: 5 });
+		expect((await readdir(file('p'))).some((f) => f.startsWith('settings.json.corrupt-'))).toBe(true);
+	});
+
+	it('drops a prompt the new version no longer ships but keeps the user override', async () => {
+		await svc.applyManifest('p', undefined, { a: 'A', b: 'B', c: 'C' });
+		await svc.setPromptOverride('p', 'b', 'mine');
+		await svc.applyManifest('p', undefined, { a: 'A2' });
+		const list = await svc.listPrompts('p');
+		expect(list.map((x) => x.name).sort()).toEqual(['a', 'b']); // c (no override) is gone
+		expect(list.find((x) => x.name === 'b')?.defaultText).toBeUndefined();
+		expect(await readdir(file('p', 'prompts-default'))).toEqual(['a.md']);
+		expect(await readFile(file('p', 'prompts', 'b.md'), 'utf8')).toBe('mine');
+	});
+
+	it('writes nothing when a prompt name is bad', async () => {
+		await expect(svc.applyManifest('p', manifestV1, { good: 'x', '../bad': 'y' })).rejects.toBeInstanceOf(PluginDataError);
+		await expect(readdir(file('p'))).rejects.toThrow();
+	});
+
+	it('does not lose updates when saves run at the same time', async () => {
+		await svc.applyManifest('p', manifestV1);
+		await Promise.all([
+			svc.setSettings('p', { clipLength: 3 }),
+			svc.setSettings('p', { burnCaptions: false }),
+			svc.setSettings('p', { style: 'punchy' }),
+		]);
+		expect((await svc.getSettings('p')).values).toEqual({ clipLength: 3, burnCaptions: false, style: 'punchy' });
+		expect((await readdir(file('p'))).filter((f) => f.endsWith('.tmp'))).toEqual([]);
 	});
 });

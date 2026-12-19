@@ -11,10 +11,11 @@
  *   prompts-meta.json      hash of the default each override was edited from
  */
 
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
+import { LoggerService } from '../core/logger.service.js';
 import { CREWLY_CONSTANTS, CREWLY_PLUGIN_DATA_CONSTANTS as C } from '../../../../config/index.js';
 import type {
 	PluginSettingProperty,
@@ -32,6 +33,8 @@ export class PluginDataError extends Error {
 		this.name = 'PluginDataError';
 	}
 }
+
+const logger = LoggerService.getInstance().createComponentLogger('PluginSettings');
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -57,6 +60,21 @@ async function readJson<T>(file: string, fallback: T): Promise<T> {
 	}
 }
 
+/** A settings file that is valid JSON and a plain object, or why it is not. */
+type ObjectRead = { kind: 'ok'; value: Record<string, unknown> } | { kind: 'missing' } | { kind: 'corrupt' };
+
+/** Reads a JSON file that must hold a plain object (not null, an array or a scalar). */
+async function readJsonObject(file: string): Promise<ObjectRead> {
+	const text = await readText(file);
+	if (text === undefined) return { kind: 'missing' };
+	try {
+		const parsed: unknown = JSON.parse(text);
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { kind: 'ok', value: parsed as Record<string, unknown> };
+	} catch { /* fall through */ }
+	return { kind: 'corrupt' };
+}
+
+/** Reads a text file, returning undefined when it cannot be read. */
 async function readText(file: string): Promise<string | undefined> {
 	try {
 		return await fs.readFile(file, 'utf8');
@@ -77,6 +95,8 @@ async function readText(file: string): Promise<string | undefined> {
  */
 export class PluginSettingsService {
 	private readonly baseDir: string;
+	/** Tail of the write queue for each plugin id: writes to one plugin run one at a time. */
+	private readonly queues = new Map<string, Promise<unknown>>();
 
 	/** @param baseDir - Root of all plugin data; defaults to ~/.crewly/plugin-data */
 	constructor(baseDir?: string) {
@@ -117,21 +137,55 @@ export class PluginSettingsService {
 		}
 	}
 
+	/** Runs `fn` after every earlier write for the same plugin has finished. */
+	private serialise<T>(id: string, fn: () => Promise<T>): Promise<T> {
+		this.assertPluginId(id);
+		const run = (this.queues.get(id) ?? Promise.resolve()).then(fn, fn);
+		const tail = run.catch(() => undefined);
+		this.queues.set(id, tail);
+		void tail.then(() => { if (this.queues.get(id) === tail) this.queues.delete(id); });
+		return run;
+	}
+
+	/**
+	 * Reads the stored settings for a write. A file that is not a JSON object is
+	 * renamed aside (never overwritten) and logged, so the user can recover it.
+	 */
+	private async readStoredForWrite(id: string): Promise<Record<string, unknown>> {
+		const file = path.join(this.dir(id), C.SETTINGS_FILE);
+		const read = await readJsonObject(file);
+		if (read.kind === 'ok') return read.value;
+		if (read.kind === 'corrupt') {
+			const aside = `${file}${C.CORRUPT_SUFFIX}${Date.now()}`;
+			await fs.rename(file, aside);
+			logger.warn(`Plugin "${id}" settings were unreadable; kept as ${aside} and started again from defaults`);
+		}
+		return {};
+	}
+
+	/** Absolute path of the plugin's folder. @throws PluginDataError for a bad id */
 	private dir(id: string): string {
 		this.assertPluginId(id);
 		return path.join(this.baseDir, id);
 	}
 
+	/** Absolute path of a prompt override or mirrored default. @throws PluginDataError for a bad id or name */
 	private promptFile(id: string, kind: 'override' | 'default', name: string): string {
 		this.assertPromptName(name);
 		return path.join(this.dir(id), kind === 'override' ? C.PROMPTS_DIR : C.DEFAULT_PROMPTS_DIR, `${name}.md`);
 	}
 
+	/** Writes a file through a uniquely named temp file, so a reader never sees half a file. */
 	private async writeAtomic(file: string, text: string): Promise<void> {
 		await fs.mkdir(path.dirname(file), { recursive: true });
-		const tmp = `${file}.${process.pid}.tmp`;
-		await fs.writeFile(tmp, text, 'utf8');
-		await fs.rename(tmp, file);
+		const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+		try {
+			await fs.writeFile(tmp, text, 'utf8');
+			await fs.rename(tmp, file);
+		} catch (err) {
+			await fs.rm(tmp, { force: true });
+			throw err;
+		}
 	}
 
 	/**
@@ -144,14 +198,28 @@ export class PluginSettingsService {
 	async applyManifest(
 		id: string,
 		manifest: PluginSettingsManifest | undefined,
-		defaultPrompts: Record<string, string> = {},
+		defaultPrompts?: Record<string, string>,
+	): Promise<SettingsMergeReport> {
+		return this.serialise(id, () => this.applyManifestNow(id, manifest, defaultPrompts));
+	}
+
+	private async applyManifestNow(
+		id: string,
+		manifest: PluginSettingsManifest | undefined,
+		defaultPrompts?: Record<string, string>,
 	): Promise<SettingsMergeReport> {
 		const dir = this.dir(id);
 		const report: SettingsMergeReport = { values: {}, added: [], removed: [], reset: [] };
+		// Validate everything before the first write: a bad manifest or prompt
+		// name must not leave a half-applied update.
+		if (manifest) this.validateManifest(manifest);
+		for (const [name, text] of Object.entries(defaultPrompts ?? {})) {
+			this.assertPromptName(name);
+			if (typeof text !== 'string' || Buffer.byteLength(text) > C.MAX_PROMPT_BYTES) throw new PluginDataError(`Prompt "${name}" is missing or too large`);
+		}
 		if (manifest) {
-			this.validateManifest(manifest);
 			const props = manifest.schema.properties;
-			const stored = await readJson<Record<string, unknown>>(path.join(dir, C.SETTINGS_FILE), {});
+			const stored = await this.readStoredForWrite(id);
 			const next: Record<string, unknown> = { ...stored };
 			for (const key of Object.keys(props)) {
 				const def = manifest.defaults?.[key];
@@ -166,17 +234,31 @@ export class PluginSettingsService {
 					report.reset.push(key);
 				}
 			}
-			report.removed = Object.keys(stored).filter((k) => !(k in props));
+			// Removed keys stay in the file but are reported only the first time.
+			const removedNow = Object.keys(stored).filter((k) => !(k in props));
+			const reportedFile = path.join(dir, C.REPORTED_REMOVED_FILE);
+			const reported = new Set(await readJson<string[]>(reportedFile, []));
+			report.removed = removedNow.filter((k) => !reported.has(k));
 			await this.writeAtomic(path.join(dir, C.SETTINGS_FILE), JSON.stringify(next, null, 2) + '\n');
 			await this.writeAtomic(path.join(dir, C.SCHEMA_FILE), JSON.stringify(manifest, null, 2) + '\n');
+			await this.writeAtomic(reportedFile, JSON.stringify(removedNow, null, 2) + '\n');
 			report.values = this.activeValues(next, props);
 		}
-		for (const [name, text] of Object.entries(defaultPrompts)) {
-			await this.writeAtomic(this.promptFile(id, 'default', name), text);
+		if (defaultPrompts) {
+			for (const [name, text] of Object.entries(defaultPrompts)) {
+				await this.writeAtomic(this.promptFile(id, 'default', name), text);
+			}
+			// A prompt this version no longer ships: drop its mirror, keep the user's override.
+			try {
+				for (const f of await fs.readdir(path.join(dir, C.DEFAULT_PROMPTS_DIR))) {
+					if (f.endsWith('.md') && !(f.slice(0, -3) in defaultPrompts)) await fs.rm(path.join(dir, C.DEFAULT_PROMPTS_DIR, f), { force: true });
+				}
+			} catch { /* mirror folder not created yet */ }
 		}
 		return report;
 	}
 
+	/** Values of the keys the schema still has; keys it dropped are left out. */
 	private activeValues(all: Record<string, unknown>, props: PluginSettingsSchema['properties']): Record<string, PluginSettingValue> {
 		const out: Record<string, PluginSettingValue> = {};
 		for (const key of Object.keys(props)) if (key in all) out[key] = all[key] as PluginSettingValue;
@@ -186,7 +268,8 @@ export class PluginSettingsService {
 	/** The user's current values for keys in the schema (removed keys are left out). */
 	async getSettings(id: string): Promise<{ values: Record<string, PluginSettingValue>; schema?: PluginSettingsSchema; defaults: Record<string, PluginSettingValue> }> {
 		const dir = this.dir(id);
-		const stored = await readJson<Record<string, unknown>>(path.join(dir, C.SETTINGS_FILE), {});
+		const read = await readJsonObject(path.join(dir, C.SETTINGS_FILE));
+		const stored = read.kind === 'ok' ? read.value : {};
 		const manifest = await readJson<PluginSettingsManifest | undefined>(path.join(dir, C.SCHEMA_FILE), undefined);
 		if (!manifest) return { values: stored as Record<string, PluginSettingValue>, defaults: {} };
 		return { values: this.activeValues(stored, manifest.schema.properties), schema: manifest.schema, defaults: manifest.defaults ?? {} };
@@ -198,6 +281,10 @@ export class PluginSettingsService {
 	 * @throws PluginDataError for unknown plugin, unknown key or bad value
 	 */
 	async setSettings(id: string, patch: Record<string, unknown>): Promise<Record<string, PluginSettingValue>> {
+		return this.serialise(id, () => this.setSettingsNow(id, patch));
+	}
+
+	private async setSettingsNow(id: string, patch: Record<string, unknown>): Promise<Record<string, PluginSettingValue>> {
 		const dir = this.dir(id);
 		const manifest = await readJson<PluginSettingsManifest | undefined>(path.join(dir, C.SCHEMA_FILE), undefined);
 		if (!manifest) throw new PluginDataError(`Plugin "${id}" has no settings`);
@@ -206,7 +293,7 @@ export class PluginSettingsService {
 			if (!Object.prototype.hasOwnProperty.call(props, key)) throw new PluginDataError(`Unknown setting "${key}"`);
 			if (!matchesProperty(props[key], value)) throw new PluginDataError(`Invalid value for "${key}"`);
 		}
-		const stored = await readJson<Record<string, unknown>>(path.join(dir, C.SETTINGS_FILE), {});
+		const stored = await this.readStoredForWrite(id);
 		const next = { ...stored, ...patch };
 		await this.writeAtomic(path.join(dir, C.SETTINGS_FILE), JSON.stringify(next, null, 2) + '\n');
 		return this.activeValues(next, props);
@@ -254,6 +341,11 @@ export class PluginSettingsService {
 	 * @throws PluginDataError for a bad name or an oversize prompt
 	 */
 	async setPromptOverride(id: string, name: string, text: string): Promise<void> {
+		this.promptFile(id, 'override', name); // refuse a bad id or name before queueing
+		return this.serialise(id, () => this.setPromptOverrideNow(id, name, text));
+	}
+
+	private async setPromptOverrideNow(id: string, name: string, text: string): Promise<void> {
 		if (typeof text !== 'string' || Buffer.byteLength(text) > C.MAX_PROMPT_BYTES) throw new PluginDataError('Prompt text missing or too large');
 		const file = this.promptFile(id, 'override', name);
 		await this.writeAtomic(file, text);
@@ -263,10 +355,14 @@ export class PluginSettingsService {
 
 	/** Deletes the override so the shipped default applies again. */
 	async resetPrompt(id: string, name: string): Promise<void> {
-		await fs.rm(this.promptFile(id, 'override', name), { force: true });
-		await this.updateMeta(id, name, undefined);
+		const file = this.promptFile(id, 'override', name);
+		return this.serialise(id, async () => {
+			await fs.rm(file, { force: true });
+			await this.updateMeta(id, name, undefined);
+		});
 	}
 
+	/** Records (or clears) the hash of the default a prompt override was edited from. */
 	private async updateMeta(id: string, name: string, hash: string | undefined): Promise<void> {
 		const file = path.join(this.dir(id), C.PROMPT_META_FILE);
 		const meta = await readJson<Record<string, string>>(file, {});
