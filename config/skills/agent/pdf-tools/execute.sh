@@ -17,7 +17,8 @@
 #   bash execute.sh '{"action":"merge","inputs":["a.pdf","b.pdf"],"output":"/tmp/ab.pdf"}'
 #   bash execute.sh --file /tmp/input.json        (JSON in a file)
 #
-# Dependencies are declared in skill.json → setup (install-skill --id pdf-tools).
+# Works standalone: python3 + (Chrome or WeasyPrint) + jq; see SKILL.md. Under Crewly the
+# dependencies are also declared in skill.json → setup (install-skill --id pdf-tools).
 # A missing dependency fails with "needsSetup": true, "skill": "pdf-tools".
 #
 # Test hooks: PDF_TOOLS_PYTHON (interpreter), CHROME_BIN (browser),
@@ -40,13 +41,18 @@ err_json() { printf '{"success":false,"error":%s}\n' "$(json_str "$1")"; exit 1;
 needs_setup() {
   # needs_setup <message> <missing...>
   local msg="$1"; shift
-  jq -cn --arg e "$msg" --arg s "$SKILL_ID" --args '{success:false,error:$e,needsSetup:true,skill:$s,missing:$ARGS.positional,
-    hint:("Run install-skill --id " + $s + " (installs in the background and messages you when done), then retry.")}' "$@"
+  local hint
+  if [ -n "${CREWLY_API_URL:-}${CREWLY_AGENT_BADGE:-}${CREWLY_SESSION_NAME:-}" ]; then
+    hint="Run install-skill --id ${SKILL_ID} (installs in the background and messages you when done), then retry."
+  else
+    hint="Install what is missing, then retry: python3 -m pip install pypdf markdown weasyprint (WeasyPrint also needs pango; on macOS: brew install pango) or install Google Chrome/Chromium; PDF reading also uses pdftotext (brew install poppler / apt install poppler-utils)."
+  fi
+  jq -cn --arg e "$msg" --arg s "$SKILL_ID" --arg h "$hint" --args '{success:false,error:$e,needsSetup:true,skill:$s,missing:$ARGS.positional,hint:$h}' "$@"
   exit 1
 }
 
 command -v jq >/dev/null 2>&1 || {
-  printf '{"success":false,"error":"jq is required but not installed","needsSetup":true,"skill":"%s","missing":["jq"]}\n' "$SKILL_ID"; exit 1; }
+  printf '{"success":false,"error":"jq is required but not installed","needsSetup":true,"skill":"%s","missing":["jq"],"hint":"Install jq (brew install jq or apt install jq), then retry."}\n' "$SKILL_ID"; exit 1; }
 
 # ── Input: JSON argument, --file <path>, or stdin ────────────────────────────────
 INPUT=""

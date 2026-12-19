@@ -1,7 +1,7 @@
 ---
 name: Nano Banana Image Generation
 description: "Generate images using Google's Gemini Nano Banana API. Supports standard (flash) and pro models. Use --pro flag for higher quality output with gemini-3-pro-image-preview."
-version: 1.1.0
+version: 1.1.1
 category: design
 skillType: claude-skill
 assignableRoles:
@@ -81,3 +81,11 @@ GEMINI_API_KEY=your_api_key_here
 - Image generation may take 30-60 seconds
 - Some content types may be restricted by the API
 - Results may vary based on prompt complexity
+
+## Use without Crewly
+
+This skill is a self-contained folder. It works in Claude Code, Codex or a plain shell; Crewly is optional.
+
+- **Install:** copy this folder to `~/.claude/skills/nano-banana-image/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/nano-banana-image/` (Codex; or `.agents/skills/` in a repo). See `config/skills/agent/STANDALONE-SKILLS.md` for the full steps.
+- **Requirements:** Needs `bash`, `curl`, `jq` and the `GEMINI_API_KEY` environment variable (get one at https://aistudio.google.com/apikey; it is read from the environment, not a `.env` file). Run `bash <skill-folder>/generate.sh "a red bicycle" --out bike.png` (add `--pro` for the higher-quality model).
+- **Inside Crewly** nothing changes: the same script also reads keys from Crewly settings and finds tools Crewly installed.

@@ -4,8 +4,35 @@
 # Input: JSON with url/file, prompt, model, output fields.
 # Output: JSON with analysis text and metadata.
 set -euo pipefail
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "${SCRIPT_DIR}/../../_common/lib.sh"
+
+# This skill is self-contained: it needs only bash, curl and jq (no Crewly).
+error_exit() {
+  if command -v jq >/dev/null 2>&1; then
+    jq -n --arg e "$1" '{"error": $e}' >&2
+  else
+    printf '{"error": "%s"}\n' "$1" >&2
+  fi
+  exit 1
+}
+
+# Reads the JSON request: the argument, @file, or stdin when no argument.
+read_json_input() {
+  local arg="${1:-}"
+  if [ -n "$arg" ]; then
+    if [[ "$arg" == @* ]]; then
+      [ -f "${arg:1}" ] || error_exit "File not found: ${arg:1}"
+      cat "${arg:1}"
+    else
+      printf '%s' "$arg"
+    fi
+  elif [ ! -t 0 ]; then
+    cat
+  fi
+}
+
+for tool in curl jq; do
+  command -v "$tool" >/dev/null 2>&1 || error_exit "Required tool not found: $tool (install it, e.g. brew install $tool or apt install $tool)"
+done
 
 # --- Constants ---
 GEMINI_API_BASE="https://generativelanguage.googleapis.com"
@@ -37,7 +64,7 @@ Be thorough, specific, and well-structured.'
 
 # --- Validate environment ---
 if [ -z "${GEMINI_API_KEY:-}" ]; then
-  error_exit "GEMINI_API_KEY environment variable is not set"
+  error_exit "GEMINI_API_KEY environment variable is not set (get a key at https://aistudio.google.com/apikey and export GEMINI_API_KEY=...)"
 fi
 
 # --- Parse input ---
@@ -169,27 +196,8 @@ upload_file() {
 # --- Main: YouTube URL analysis ---
 if [ -n "$VIDEO_URL" ]; then
   # Build payload with YouTube URL as file_data
-  ESCAPED_PROMPT=$(echo "$PROMPT" | jq -Rs '.')
-  PAYLOAD=$(cat <<ENDJSON
-{
-  "contents": [
-    {
-      "parts": [
-        {
-          "file_data": {
-            "mime_type": "video/*",
-            "file_uri": "${VIDEO_URL}"
-          }
-        },
-        {
-          "text": ${ESCAPED_PROMPT}
-        }
-      ]
-    }
-  ]
-}
-ENDJSON
-)
+  PAYLOAD=$(jq -n --arg uri "$VIDEO_URL" --arg text "$PROMPT" \
+    '{contents:[{parts:[{file_data:{mime_type:"video/*",file_uri:$uri}},{text:$text}]}]}')
 
   RESPONSE=$(call_gemini "$PAYLOAD")
 
@@ -221,27 +229,8 @@ elif [ -n "$VIDEO_FILE" ]; then
   echo "{\"status\":\"uploaded\",\"message\":\"Upload complete. Analyzing video...\",\"fileUri\":\"${FILE_URI}\"}" >&2
 
   # Build payload with uploaded file URI
-  ESCAPED_PROMPT=$(echo "$PROMPT" | jq -Rs '.')
-  PAYLOAD=$(cat <<ENDJSON
-{
-  "contents": [
-    {
-      "parts": [
-        {
-          "file_data": {
-            "mime_type": "${MIME_TYPE}",
-            "file_uri": "${FILE_URI}"
-          }
-        },
-        {
-          "text": ${ESCAPED_PROMPT}
-        }
-      ]
-    }
-  ]
-}
-ENDJSON
-)
+  PAYLOAD=$(jq -n --arg uri "$FILE_URI" --arg mime "$MIME_TYPE" --arg text "$PROMPT" \
+    '{contents:[{parts:[{file_data:{mime_type:$mime,file_uri:$uri}},{text:$text}]}]}')
 
   RESPONSE=$(call_gemini "$PAYLOAD")
 fi
