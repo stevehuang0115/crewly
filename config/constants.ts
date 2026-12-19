@@ -1430,6 +1430,8 @@ export const AUTO_UPDATE_CONSTANTS = {
 export const MARKETPLACE_CONSTANTS = {
 	/** GitHub raw content URL for the public skills registry index */
 	PUBLIC_REGISTRY_URL: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main/config/skills/registry.json',
+	/** GitHub raw URL for the Crewly Plugin registry. Only plugin-aware clients fetch it; registry.json never lists plugins. */
+	PUBLIC_PLUGIN_REGISTRY_URL: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main/config/plugins/registry.json',
 	/** GitHub raw content base URL for downloading public skill files */
 	PUBLIC_CDN_BASE: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main',
 	/** Base URL for the Crewly marketplace webapp (premium/private registry) */
@@ -1878,3 +1880,40 @@ export type OrchestratorCommand =
 export type HTTPStatusCode =
 	(typeof BACKEND_CONSTANTS.NETWORK.HTTP_STATUS_CODES)[keyof typeof BACKEND_CONSTANTS.NETWORK.HTTP_STATUS_CODES];
 export type AgentId = (typeof CREWLY_CONSTANTS.AGENT_IDS)[keyof typeof CREWLY_CONSTANTS.AGENT_IDS];
+
+/**
+ * Constants for Crewly Plugins (specs/2026-12-19-crewly-plugin.md).
+ */
+export const CREWLY_PLUGIN_CONSTANTS = {
+	/** Repo-relative folder holding official plugin sources. */
+	SOURCE_REL_DIR: 'config/plugins',
+	/** Repo-relative path of the plugin registry file. */
+	REGISTRY_REL_PATH: 'config/plugins/registry.json',
+	/** Manifest file name inside a plugin folder. */
+	MANIFEST_FILE: 'plugin.json',
+	/** Current plugin.json schema version. */
+	MANIFEST_SCHEMA_VERSION: 1,
+	/** Plugin registry schema version. */
+	REGISTRY_SCHEMA_VERSION: 1,
+	/** Folder under ~/.crewly/marketplace/ where installed plugins live. */
+	INSTALL_DIR_NAME: 'plugins',
+	/** Folder under ~/.crewly/ for per-plugin user data (settings, prompt edits). */
+	DATA_DIR_NAME: 'plugin-data',
+	/** Plugin and skill id pattern. */
+	ID_PATTERN: /^[a-z0-9][a-z0-9-]*$/,
+	/** Platforms a manifest may declare. */
+	PLATFORMS: ['darwin', 'linux', 'win32'],
+	/** Placements a sidecar page may declare. */
+	UI_PLACEMENTS: ['plugin-page', 'team-dashboard', 'chat'],
+	/** Settings keys matching this are refused: secrets never live in settings. */
+	SECRET_KEY_PATTERN: /token|secret|password|api[-_]?key/i,
+	/** Prefix of every checksum string. */
+	CHECKSUM_PREFIX: 'sha256:',
+	/**
+	 * Names ignored by treeHash. Fixed in code because an installed folder has
+	 * no repo .gitignore: the same folder must hash the same everywhere.
+	 */
+	TREE_HASH_EXCLUDED_NAMES: ['.DS_Store', 'Thumbs.db', '.git', 'node_modules'],
+	/** treeHash also ignores files ending with one of these suffixes. */
+	TREE_HASH_EXCLUDED_SUFFIXES: ['.swp', '.tmp', '~'],
+} as const;
