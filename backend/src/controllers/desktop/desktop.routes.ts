@@ -17,7 +17,7 @@
  */
 
 import { Router } from 'express';
-import { desktopAct, desktopLook, desktopStatus, desktopStop, desktopRemoteGet, desktopRemoteSet, desktopRemoteFrame, desktopRemoteInput } from './desktop.controller.js';
+import { desktopConfirmationCheck, desktopAct, desktopLook, desktopStatus, desktopStop, desktopRemoteGet, desktopRemoteSet, desktopRemoteFrame, desktopRemoteInput } from './desktop.controller.js';
 
 /**
  * Build the desktop router.
@@ -32,6 +32,8 @@ export function createDesktopRouter(): Router {
   // Stopping is never gated: an owner taking their machine back must not be
   // able to be refused by the thing they are taking it back from.
   router.post('/stop', desktopStop);
+  // Asked by the computer-use skill before an irreversible action.
+  router.post('/confirmations/check', desktopConfirmationCheck);
   router.get('/remote', desktopRemoteGet);
   router.put('/remote', desktopRemoteSet);
   router.post('/remote/frame', desktopRemoteFrame);

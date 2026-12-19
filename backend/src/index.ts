@@ -3116,6 +3116,27 @@ void (async () => {
 					});
 				}
 
+				// Irreversible desktop actions (computer-use skill): the same card,
+				// answered the same way; the skill lets the action through once.
+				try {
+					const { DesktopApprovalService } = await import('./services/desktop/desktop-approval.service.js');
+					const { DecisionService } = await import('./services/decisions/decision.service.js');
+					DesktopApprovalService.setInstance(
+						new DesktopApprovalService({
+							store: DesktopApprovalService.storeInHome(this.config.crewlyHome),
+							decisions: () => DecisionService.getInstance(),
+							agentNameOf: async (sessionName) => {
+								const teams = await this.storageService.getTeams().catch(() => []);
+								return teams.flatMap((t) => t.members ?? []).find((m) => m.sessionName === sessionName)?.name;
+							},
+						}),
+					);
+				} catch (error) {
+					this.logger.warn('Desktop approval cards not started', {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+
 				// Browser scripts: fixed page scripts the owner approved, run on a
 				// schedule in a tab of their own with no agent involved
 				// (specs/2026-12-14-browser-scripts.md).

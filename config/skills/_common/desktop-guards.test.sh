@@ -226,6 +226,30 @@ else
   FAIL=$((FAIL+1)); echo "  ✗ action log missing or malformed"
 fi
 
+echo "irreversible actions need the owner"
+# The matcher only: it reads no screen, so it runs on a locked Mac and with no
+# permissions. The whole rail (asking the backend, the one-time pass) is
+# covered with stubs in agent/computer-use/tests/irreversible.test.ts.
+irr() { ( ACTION=x; INPUT='{}'; source "${SCRIPT_DIR}/desktop-guards.sh"; cu_irreversible_match "$1" ) 2>/dev/null; }
+for label in "Send" "Send Message" "Delete…" "Move to Trash" "Pay \$20" "Place Order" "发送" "删除文件" "支付"; do
+  if [ -n "$(irr "$label")" ]; then PASS=$((PASS+1)); echo "  ✓ \"$label\" is held"
+  else FAIL=$((FAIL+1)); echo "  ✗ \"$label\" was not recognised"; fi
+done
+for label in "Save" "OK" "Don't Send" "Cancel" "不发送" "取消" "Sender" "Postpone" ""; do
+  if [ -z "$(irr "$label")" ]; then PASS=$((PASS+1)); echo "  ✓ \"$label\" is not held"
+  else FAIL=$((FAIL+1)); echo "  ✗ \"$label\" was held"; fi
+done
+# Nothing in the input can approve it: a dry run of a held action is refused
+# whatever flags the call carries (permission_required when the Mac running
+# this has not granted access — the rail sits behind that check).
+if ! skip_if_locked "an agent cannot approve its own action"; then
+  got=$(CREWLY_DESKTOP_DRY_RUN=1 bash "$SKILL" '{"action":"click-text","target":"Send","confirmed":true,"approved":true}' 2>&1 | jq -r '.reason // "none"' 2>/dev/null)
+  case "$got" in
+    confirmation_required|permission_required) PASS=$((PASS+1)); echo "  ✓ \"confirmed\":true in the call approves nothing ($got)" ;;
+    *) FAIL=$((FAIL+1)); echo "  ✗ a held action got through a dry run: $got" ;;
+  esac
+fi
+
 echo "bash 3.2 compatibility"
 # macOS ships bash 3.2, which has no negative array indices. Using one made
 # every modifier combo fail with "bad array subscript".

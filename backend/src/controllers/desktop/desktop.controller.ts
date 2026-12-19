@@ -28,7 +28,8 @@ import * as path from 'path';
 import type { Request, Response } from 'express';
 import { LoggerService, type ComponentLogger } from '../../services/core/logger.service.js';
 import { DesktopRemoteService, type DesktopRemoteInput } from '../../services/desktop/desktop-remote.service.js';
-import { rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
+import { callerAgentSession, isOwnerCaller, rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
+import { getDesktopApprovals, issueOwnerPass, takeOwnerPass } from '../../services/desktop/desktop-approval.service.js';
 import { isLoopbackRequest } from '../../middleware/api-token.middleware.js';
 
 let logger: ComponentLogger | null = null;
@@ -74,11 +75,13 @@ function skillPath(): string {
  *
  * @param input - Skill payload
  * @param agentSession - Who is asking, for the audit log and the banner
+ * @param opts - `byOwner`: the owner is acting (owner-only routes), so an irreversible action is not held
  * @returns The parsed reply and the HTTP status to send it with
  */
 export async function runDesktopAction(
   input: Record<string, unknown>,
   agentSession?: string,
+  opts: { byOwner?: boolean } = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const script = skillPath();
   const raw = await new Promise<string>((resolve) => {
@@ -86,6 +89,9 @@ export async function runDesktopAction(
       env: {
         ...process.env,
         ...(agentSession ? { CREWLY_SESSION_NAME: agentSession } : {}),
+        // The owner's own action: a one-time pass, so the skill does not ask
+        // the owner to approve what the owner is doing.
+        ...(opts.byOwner ? { CREWLY_DESKTOP_OWNER_PASS: issueOwnerPass() } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -201,8 +207,62 @@ export async function desktopAct(req: Request, res: Response): Promise<void> {
   }
   const agent = agentOf(req);
   log().info('Desktop action requested', { action, agent });
-  const { status, body } = await runDesktopAction(input, agent);
+  const { status, body } = await runDesktopAction(input, agent, { byOwner: isOwnerCaller(req) });
   res.status(status).json(body);
+}
+
+/** A string field of a request body. */
+function field(body: Record<string, unknown>, name: string): string {
+  const v = body[name];
+  return typeof v === 'string' ? v : '';
+}
+
+/**
+ * POST /api/desktop/confirmations/check — the computer-use skill asks whether
+ * an irreversible action (send, delete, pay…) may run.
+ *
+ * The answer is `allowed` only when the owner approved this agent's same
+ * action and the approval has not been used, or when the call carries a pass
+ * issued to the owner's own action. Nothing in the request can approve it.
+ *
+ * @param req - Body `{ action, target, where?, matched, fingerprint, ownerPass? }`
+ * @param res - `{ data: { state, id?, message } }`
+ */
+export async function desktopConfirmationCheck(req: Request, res: Response): Promise<void> {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (takeOwnerPass(field(body, 'ownerPass'))) {
+    res.json({ success: true, data: { state: 'allowed', message: "The owner's own action." } });
+    return;
+  }
+  const target = field(body, 'target');
+  const fingerprint = field(body, 'fingerprint');
+  if (!target || !fingerprint) {
+    res.status(400).json({ success: false, reason: 'validation', message: 'target and fingerprint are required' });
+    return;
+  }
+  const agentSession = callerAgentSession(req);
+  const approvals = getDesktopApprovals();
+  if (!agentSession || !approvals) {
+    res.json({
+      success: true,
+      data: {
+        state: 'unavailable',
+        message: agentSession
+          ? 'The owner cannot be asked right now.'
+          : 'This call is not from a known agent, so there is nobody to ask the owner for.',
+      },
+    });
+    return;
+  }
+  const result = await approvals.check({
+    agentSession,
+    action: field(body, 'action'),
+    target,
+    where: field(body, 'where'),
+    matched: field(body, 'matched'),
+    fingerprint,
+  });
+  res.json({ success: true, data: result });
 }
 
 /**
@@ -296,7 +356,8 @@ async function readPresence(): Promise<Record<string, unknown>> {
 
 /** The remote desktop service, wired to this controller's skill runner. */
 function remote(): DesktopRemoteService {
-  return DesktopRemoteService.getInstance(runDesktopAction);
+  // The remote service is the owner's own hands (its routes are owner-only).
+  return DesktopRemoteService.getInstance((input, agentSession) => runDesktopAction(input, agentSession, { byOwner: true }));
 }
 
 /** 403 for an agent on the owner's remote-desktop controls (#999). */

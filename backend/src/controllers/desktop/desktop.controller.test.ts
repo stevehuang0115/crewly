@@ -7,7 +7,10 @@
  * at all.
  */
 
-import { checkAction, parseSkillJson, DESKTOP_READ_ACTIONS, DESKTOP_ACT_ACTIONS, isLocalRequest } from './desktop.controller';
+import type { Request, Response } from 'express';
+import { checkAction, parseSkillJson, DESKTOP_READ_ACTIONS, DESKTOP_ACT_ACTIONS, isLocalRequest, desktopConfirmationCheck } from './desktop.controller';
+import { setCallerIdentity, type CallerIdentity } from '../../middleware/caller-identity.middleware';
+import { DesktopApprovalService, issueOwnerPass } from '../../services/desktop/desktop-approval.service';
 import { isAllowedMobileApiCall } from '../../services/cloud/mobile-api-relay.service';
 
 describe('action allowlist', () => {
@@ -106,5 +109,72 @@ describe('the relay reaches the remote view and hands, never the on-switch', () 
     expect(isAllowedMobileApiCall('GET', '/desktop/remote')).toBe(true);
     expect(isAllowedMobileApiCall('PUT', '/desktop/remote')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/browser/extension/reload')).toBe(true);
+  });
+});
+
+describe('POST /desktop/confirmations/check — may an irreversible action run', () => {
+  const BODY = { action: 'click-ref', target: 'click "Send"', where: 'Mail', matched: 'send', fingerprint: 'fp' };
+
+  /** A request from a given caller, and the response it got. */
+  async function call(identity: CallerIdentity, body: Record<string, unknown>) {
+    const req = { body, headers: {}, get: () => undefined } as unknown as Request;
+    setCallerIdentity(req, identity);
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await desktopConfirmationCheck(req, res as unknown as Response);
+    return { status: res.status.mock.calls[0]?.[0] as number | undefined, body: res.json.mock.calls[0]?.[0] as { data?: { state?: string } } };
+  }
+
+  const check = jest.fn();
+  beforeEach(() => {
+    check.mockReset().mockResolvedValue({ state: 'pending', id: 'desktop:1', message: 'asked' });
+    DesktopApprovalService.setInstance({ check } as unknown as DesktopApprovalService);
+  });
+  afterEach(() => DesktopApprovalService.setInstance(null));
+
+  it('asks for the verified agent, never for a name in the body', async () => {
+    const r = await call({ kind: 'agent', via: 'agent-badge', session: 'vera-1' }, { ...BODY, agentSession: 'someone-else' });
+    expect(r.body.data).toMatchObject({ state: 'pending', id: 'desktop:1' });
+    expect(check).toHaveBeenCalledWith(expect.objectContaining({ agentSession: 'vera-1', target: 'click "Send"', fingerprint: 'fp' }));
+  });
+
+  it.each([['confirmed'], ['approved'], ['state'], ['allowed']])('a "%s" field in the body approves nothing', async (name) => {
+    const r = await call({ kind: 'agent', via: 'agent-badge', session: 'vera-1' }, { ...BODY, [name]: true });
+    expect(r.body.data?.state).toBe('pending');
+  });
+
+  it('a made-up owner pass is not a pass', async () => {
+    const r = await call({ kind: 'agent', via: 'agent-badge', session: 'vera-1' }, { ...BODY, ownerPass: 'guess' });
+    expect(r.body.data?.state).toBe('pending');
+  });
+
+  it('a pass issued to the owner\'s own action is allowed, once', async () => {
+    const pass = issueOwnerPass();
+    const first = await call({ kind: 'anonymous', via: 'none' }, { ...BODY, ownerPass: pass });
+    expect(first.body.data?.state).toBe('allowed');
+    expect(check).not.toHaveBeenCalled();
+    const second = await call({ kind: 'anonymous', via: 'none' }, { ...BODY, ownerPass: pass });
+    expect(second.body.data?.state).toBe('unavailable');
+  });
+
+  it('a caller that is not a known agent gets no card and no pass', async () => {
+    const r = await call({ kind: 'anonymous', via: 'none' }, BODY);
+    expect(r.body.data?.state).toBe('unavailable');
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('says unavailable before the approval service is wired', async () => {
+    DesktopApprovalService.setInstance(null);
+    const r = await call({ kind: 'agent', via: 'agent-badge', session: 'vera-1' }, BODY);
+    expect(r.body.data?.state).toBe('unavailable');
+  });
+
+  it('needs to know what the action is', async () => {
+    const r = await call({ kind: 'agent', via: 'agent-badge', session: 'vera-1' }, { action: 'click' });
+    expect(r.status).toBe(400);
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it('is not reachable from the relay', () => {
+    expect(isAllowedMobileApiCall('POST', '/desktop/confirmations/check')).toBe(false);
   });
 });

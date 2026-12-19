@@ -64,6 +64,8 @@ export interface HeldBrowserAction {
 	status: HeldActionStatus;
 	/** When it settled (epoch ms) */
 	settledAt?: number;
+	/** When an approved desktop action was let through (epoch ms); it is let through once */
+	usedAt?: number;
 }
 
 interface HeldActionFile {
