@@ -102,9 +102,12 @@ describe('fetchRegistry', () => {
     expect(registry.items).toHaveLength(3);
   });
 
-  it('tags each entry with the registry it came from, and keeps a public fallback for a premium override', async () => {
-    const publicReg = { ...sampleRegistry, items: [makeItem({ id: 'code-review', assets: { archive: 'config/skills/agent/marketplace/code-review' } }), makeItem({ id: 'only-public' })] };
-    const premiumReg = { ...sampleRegistry, items: [makeItem({ id: 'code-review', assets: { archive: 'skills/code-review/code-review-1.0.0.tar.gz' } })] };
+  it('tags each entry by registry; an id in both is free, public wins, Cloud copy is the fallback', async () => {
+    const publicReg = { ...sampleRegistry, items: [makeItem({ id: 'code-review', version: '3.1.0', assets: { archive: 'config/skills/agent/marketplace/code-review' } }), makeItem({ id: 'only-public' })] };
+    const premiumReg = { ...sampleRegistry, items: [
+      makeItem({ id: 'code-review', version: '3.0.0', assets: { archive: 'skills/code-review/code-review-1.0.0.tar.gz' } }),
+      makeItem({ id: 'cloud-only', assets: { archive: 'skills/cloud-only/c.tar.gz' } }),
+    ] };
     mockFetch.mockImplementation((url: string) =>
       Promise.resolve({ ok: true, json: () => Promise.resolve(structuredClone(url === MARKETPLACE_CONSTANTS.PUBLIC_REGISTRY_URL ? publicReg : premiumReg)) }),
     );
@@ -118,10 +121,57 @@ describe('fetchRegistry', () => {
     expect(byId.get('only-public')?.registrySource).toBe('public');
     expect(byId.get('local-one')?.registrySource).toBe('local');
     const cr = byId.get('code-review');
-    expect(cr?.registrySource).toBe('premium');
-    expect(cr?.assets.archive).toBe('skills/code-review/code-review-1.0.0.tar.gz');
-    expect(cr?.fallback?.assets.archive).toBe('config/skills/agent/marketplace/code-review');
-    expect(cr?.fallback?.registrySource).toBe('public');
+    expect(cr?.registrySource).toBe('public');
+    expect(cr?.version).toBe('3.1.0');
+    expect(cr?.metadata?.premium).not.toBe(true);
+    expect(cr?.assets.archive).toBe('config/skills/agent/marketplace/code-review');
+    expect(cr?.fallback?.assets.archive).toBe('skills/code-review/code-review-1.0.0.tar.gz');
+    expect(cr?.fallback?.metadata?.premium).toBeUndefined();
+    const co = byId.get('cloud-only');
+    expect(co?.registrySource).toBe('premium');
+    expect(co?.metadata?.premium).toBe(true);
+  });
+
+  it('keeps known-free skills free from the bundled registry when GitHub is unreachable', async () => {
+    const bundled = JSON.parse(
+      require('fs').readFileSync(require('path').join(__dirname, '../../../../config/skills/registry.json'), 'utf-8'),
+    );
+    const cloud = { ...sampleRegistry, items: bundled.items.map((i: { id: string }) => makeItem({ ...i, assets: { archive: 'skills/x.tar.gz' } })) };
+    mockFetch.mockImplementation((url: string) =>
+      url === MARKETPLACE_CONSTANTS.PUBLIC_REGISTRY_URL
+        ? Promise.reject(new Error('offline'))
+        : Promise.resolve({ ok: true, json: () => Promise.resolve(structuredClone(cloud)) }),
+    );
+    readFile.mockRejectedValue(new Error('ENOENT'));
+    const registry = await fetchRegistry();
+    expect(registry.items.length).toBe(bundled.items.length);
+    expect(registry.items.filter((i) => i.metadata?.premium === true)).toHaveLength(0);
+    expect(registry.items.every((i) => i.registrySource === 'public')).toBe(true);
+  });
+
+  it('finds the bundled registry from the entry script path, not from __dirname (ES build)', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crewly-pkg-'));
+    fs.mkdirSync(path.join(root, 'config', 'skills'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'dist', 'backend', 'backend', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'crewly' }));
+    fs.writeFileSync(
+      path.join(root, 'config', 'skills', 'registry.json'),
+      JSON.stringify({ ...sampleRegistry, items: [makeItem({ id: 'anchored-skill' })] }),
+    );
+    const savedArgv1 = process.argv[1];
+    process.argv[1] = path.join(root, 'dist', 'backend', 'backend', 'src', 'index.js');
+    try {
+      mockFetch.mockRejectedValue(new Error('offline'));
+      readFile.mockRejectedValue(new Error('ENOENT'));
+      const registry = await fetchRegistry();
+      expect(registry.items.map((i) => i.id)).toEqual(['anchored-skill']);
+    } finally {
+      process.argv[1] = savedArgv1;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('should return cached registry within TTL', async () => {
@@ -153,7 +203,7 @@ describe('fetchRegistry', () => {
     expect(registry.items).toHaveLength(3);
   });
 
-  it('should return empty registry when fetch fails with no cache', async () => {
+  it('should return only the bundled free skills when both fetches fail with no cache', async () => {
     // Both public and premium fail
     mockFetch
       .mockResolvedValueOnce({ ok: false, status: 500, statusText: 'Internal Server Error' })
@@ -163,7 +213,8 @@ describe('fetchRegistry', () => {
 
     const registry = await fetchRegistry();
     expect(registry.schemaVersion).toBe(MARKETPLACE_CONSTANTS.SCHEMA_VERSION);
-    expect(registry.items).toHaveLength(0);
+    expect(registry.items.length).toBeGreaterThan(0);
+    expect(registry.items.every((i) => i.registrySource === 'public' && i.metadata?.premium !== true)).toBe(true);
   });
 });
 

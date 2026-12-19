@@ -12,7 +12,7 @@ import { ApiResponse } from '../../types/index.js';
 import { getSessionBackendSync, getSessionBackend, createSessionCommandHelper } from '../../services/session/index.js';
 import { TuiInputGuardError, TuiPasteHoldError } from '../../services/session/tui-input-guard.js';
 import { LoggerService, ComponentLogger } from '../../services/core/logger.service.js';
-import { TERMINAL_CONTROLLER_CONSTANTS, ORCHESTRATOR_SESSION_NAME, CREWLY_CONSTANTS, EVENT_DELIVERY_CONSTANTS, AGENT_MESSAGE_DELIVERY_CONSTANTS, AGENT_FYI_CONSTANTS, RuntimeType, RUNTIME_TYPES, SPEND_CAP_CONSTANTS, TEAM_PAUSE_CONSTANTS } from '../../constants.js';
+import { TERMINAL_CONTROLLER_CONSTANTS, ORCHESTRATOR_SESSION_NAME, CREWLY_CONSTANTS, EVENT_DELIVERY_CONSTANTS, AGENT_MESSAGE_DELIVERY_CONSTANTS, AGENT_FYI_CONSTANTS, RuntimeType, RUNTIME_TYPES, SPEND_CAP_CONSTANTS, AUTORUN_CONSTANTS, TEAM_PAUSE_CONSTANTS } from '../../constants.js';
 import {
 	validateTerminalInput,
 	sanitizeTerminalInput,
@@ -287,6 +287,8 @@ interface WorkItemHandOver {
 	 * queued for it (HTTP 202: agent busy, capped, restart drain).
 	 */
 	delivered: (reached: boolean) => void;
+	/** The task waits for the owner before it may be written; do not write it */
+	held?: boolean;
 	/** Call after a failed write: the dispatcher may then deliver it */
 	failed: () => void;
 	/**
@@ -350,6 +352,12 @@ export async function prepareWorkItemHandOver(
 		const tookKey = dispatcher.claimDirectDelivery(id, sessionName);
 
 		const result = await FreshTaskConversationService.getInstance().prepareForTask(sessionName, wi);
+		if (result.held) {
+			// The clear waits for the owner: the dispatcher delivers this text later.
+			if (tookKey) dispatcher.releaseDirectDelivery(id, sessionName);
+			dispatcher.holdForClear({ ...wi, target: sessionName }, withWorkItemTraceMarker(message, wi));
+			return { ...noop, held: true };
+		}
 		if (result.cleared && result.handoverPath) pendingFreshNotes.set(key, freshConversationNote(result.handoverPath));
 
 		const note = pendingFreshNotes.get(key);
@@ -366,7 +374,8 @@ export async function prepareWorkItemHandOver(
 				if (reached) dispatcher.confirmDirectDelivery(id, sessionName);
 			},
 			failed: () => {
-				if (tookKey) dispatcher.releaseDirectDelivery(id, sessionName);
+				// A brief still on the queue keeps the key: it is delivered later.
+				if (tookKey && !dispatcher.isHeldForQueuedBrief(id, sessionName)) dispatcher.releaseDirectDelivery(id, sessionName);
 			},
 		};
 	} catch (err) {
@@ -377,6 +386,19 @@ export async function prepareWorkItemHandOver(
 		});
 		return noop;
 	}
+}
+
+/**
+ * Answer to a hand-over that waits for the owner's auto-run approval.
+ *
+ * @returns The 202 body, carrying the queued marker
+ */
+function autorunHeldResponse(): ApiResponse & { queued: boolean; message: string } {
+	return {
+		success: true,
+		queued: true,
+		message: `${AUTORUN_CONSTANTS.QUEUED_MARKER} Held until the owner allows the auto-run config; delivered after the conversation is cleared.`,
+	};
 }
 
 /**
@@ -504,20 +526,27 @@ async function withSenderRoute(sender: AgentMessageSender): Promise<AgentMessage
  * @param req - The request (for the caller header)
  * @param sessionName - Target session (no live session)
  * @param data - Message text
+ * @param workItemId - WorkItem the text is the brief of; kept on the queue entry so its delivery marks the item
  * @returns The queue outcome, or null when this path does not apply
  */
 async function queueMessageForOfflineMember(
 	req: Request,
 	sessionName: string,
 	data: string,
+	workItemId?: string,
 ): Promise<OfflineAgentMessageResult | null> {
+	const enqueue = (name: string, text: string): void => {
+		const queue = SubAgentMessageQueue.getInstance();
+		if (workItemId) queue.enqueue(name, text, { workItemId });
+		else queue.enqueue(name, text);
+	};
 	// A scheduled command's note (the crewly-web release line, CREW-362) to a
 	// member who is down: queued, never waking the agent. It is delivered when the
 	// agent next starts. A system notice is not a reason to start one.
 	if (getCallerIdentity(req).kind === 'scheduler') {
 		return queueForOfflineAgent(sessionName, data, {
 			findMember: (name) => StorageService.getInstance().findMemberBySessionName(name),
-			enqueue: (name, text) => SubAgentMessageQueue.getInstance().enqueue(name, text),
+			enqueue,
 			wake: null,
 		});
 	}
@@ -529,7 +558,7 @@ async function queueMessageForOfflineMember(
 	}
 	return queueForOfflineAgent(sessionName, data, {
 		findMember: (name) => StorageService.getInstance().findMemberBySessionName(name),
-		enqueue: (name, text) => SubAgentMessageQueue.getInstance().enqueue(name, text),
+		enqueue,
 		wake: getOfflineAgentWaker(),
 		// An agent in the same channel may wake the target even when its team is down.
 		sharesChannelWithSender: async (target) => {
@@ -704,6 +733,10 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 		// A write that hands over a WorkItem (`workItemId` in the body) gets the
 		// fresh-conversation prepare and the dispatcher dedup; others do not.
 		handOver = await prepareWorkItemHandOver(sessionName, req.body?.workItemId, rawDataStr);
+		if (handOver.held) {
+			res.status(HTTP_STATUS_QUEUED).json(autorunHeldResponse());
+			return;
+		}
 		const dataStr = handOver.message;
 		endDelivery = await coordinateWithFreshConversation(sessionName);
 
@@ -1514,12 +1547,15 @@ export async function deliverMessage(this: ApiContext, req: Request, res: Respon
 			if (handedItem) {
 				try {
 					const { WorkItemDispatchSubscriber } = await import('../../services/v3/workitem-dispatch.subscriber.js');
-					tookKey = WorkItemDispatchSubscriber.getInstance().claimDirectDelivery(handedItem, sessionName);
+					const dispatcher = WorkItemDispatchSubscriber.getInstance();
+				tookKey = dispatcher.claimDirectDelivery(handedItem, sessionName);
+				// Before queueing: the queue may drain as soon as the agent is up.
+				if (tookKey) dispatcher.holdForQueuedBrief(handedItem, sessionName);
 				} catch {
 					/* best effort: a duplicate push is better than a lost task */
 				}
 			}
-			const queued = await queueMessageForOfflineMember(req, sessionName, message);
+			const queued = await queueMessageForOfflineMember(req, sessionName, message, handedItem);
 			if (queued) {
 				res.status(202).json(offlineQueuedResponse(queued));
 				return;
@@ -1556,6 +1592,10 @@ export async function deliverMessage(this: ApiContext, req: Request, res: Respon
 		// key so the `workitem:queued` push does not deliver it again. Without
 		// a `workItemId` nothing is cleared.
 		handOver = await prepareWorkItemHandOver(sessionName, workItemId, message);
+		if (handOver.held) {
+			res.status(HTTP_STATUS_QUEUED).json(autorunHeldResponse());
+			return;
+		}
 		message = handOver.message;
 		endDelivery = await coordinateWithFreshConversation(sessionName);
 

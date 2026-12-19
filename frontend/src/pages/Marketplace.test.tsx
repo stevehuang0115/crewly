@@ -16,7 +16,7 @@ import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import Marketplace from './Marketplace';
+import Marketplace, { isOfficialItem } from './Marketplace';
 import type { MarketplaceItemWithStatus } from '../types/marketplace.types';
 
 // Mock lucide-react icons
@@ -82,6 +82,7 @@ function createMockItem(overrides: Partial<MarketplaceItemWithStatus> = {}): Mar
     updatedAt: '2024-06-01T00:00:00Z',
     assets: {},
     installStatus: 'not_installed',
+    official: true,
     ...overrides,
   };
 }
@@ -91,6 +92,75 @@ const TestWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => (
     {children}
   </MemoryRouter>
 );
+
+describe('Marketplace Page: two libraries', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetchItems.mockResolvedValue([
+      createMockItem({ id: 'o1', name: 'Official One', author: 'Crewly Team', official: true }),
+      createMockItem({ id: 'c1', name: 'Community One', author: 'Somebody Else', official: false, registrySource: 'public' }),
+      createMockItem({ id: 'liar', name: 'Local Liar', author: 'Crewly Team', official: false, registrySource: 'local' }),
+      createMockItem({ id: 'mine', name: 'My Skill', author: 'Acme Labs', official: false, registrySource: 'local' }),
+      createMockItem({ id: 'noflag', name: 'No Flag', author: 'Crewly', official: undefined }),
+    ]);
+  });
+
+  it('Crewly official tab lists only flagged items, marked Crewly official and never Third-party', async () => {
+    render(<TestWrapper><Marketplace view="browse" library="official" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByText('Official One')).toBeInTheDocument());
+    expect(screen.queryByText('Community One')).not.toBeInTheDocument();
+    expect(screen.queryByText('Local Liar')).not.toBeInTheDocument();
+    expect(screen.queryByText('No Flag')).not.toBeInTheDocument();
+    expect(screen.getByTestId('marketplace-official-o1')).toHaveTextContent('Crewly official');
+    expect(screen.queryByTestId('marketplace-third-party-o1')).not.toBeInTheDocument();
+  });
+
+  it('Team & community tab lists the rest: Third-party for other authors, Made on this machine for local entries (even one claiming Crewly Team)', async () => {
+    render(<TestWrapper><Marketplace view="browse" library="community" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByText('Community One')).toBeInTheDocument());
+    expect(screen.queryByText('Official One')).not.toBeInTheDocument();
+    expect(screen.getByText('Local Liar')).toBeInTheDocument();
+    expect(screen.getByText('No Flag')).toBeInTheDocument();
+    expect(screen.getByTestId('marketplace-third-party-c1')).toHaveTextContent('Third-party');
+    expect(screen.getByTestId('marketplace-third-party-noflag')).toBeInTheDocument();
+    // Made on this machine: decided from registrySource, never from the author text
+    expect(screen.getByTestId('marketplace-local-liar')).toHaveTextContent('Made on this machine');
+    expect(screen.getByTestId('marketplace-local-mine')).toHaveTextContent('Made on this machine');
+    expect(screen.queryByTestId('marketplace-third-party-liar')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('marketplace-third-party-mine')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('marketplace-official-liar')).not.toBeInTheDocument();
+  });
+
+  it('puts the source mark before the type and author so a long author name cannot push it out of view', async () => {
+    mockFetchItems.mockResolvedValue([
+      createMockItem({ id: 'long', name: 'Long Author', author: 'A Very Long Author Name That Keeps Going And Going', official: false, registrySource: 'public', installStatus: 'update_available' }),
+      createMockItem({ id: 'mine', name: 'Mine', author: 'Jamie Rivera', official: false, registrySource: 'local', installStatus: 'installed' }),
+    ]);
+    render(<TestWrapper><Marketplace view="browse" library="community" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByText('Long Author')).toBeInTheDocument());
+    for (const id of ['marketplace-third-party-long', 'marketplace-local-mine']) {
+      const mark = screen.getByTestId(id);
+      const authorSpan = mark.parentElement?.querySelector('span:not([data-testid])') as HTMLElement;
+      expect(mark.parentElement?.textContent?.indexOf(mark.textContent ?? '')).toBe(0);
+      expect(authorSpan).toBeTruthy();
+    }
+  });
+
+  it('with a search active and no community match, says nothing matches and where the match is', async () => {
+    mockFetchItems.mockResolvedValue([createMockItem({ id: 'o1', name: 'Official One', official: true })]);
+    render(<TestWrapper><Marketplace view="browse" library="community" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByText('Nothing from your team or other authors yet.')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Search marketplace'), { target: { value: 'official' } });
+    await waitFor(() => expect(screen.getByText('Nothing here matches your search or filter.')).toBeInTheDocument());
+    expect(screen.getByText('1 match is in the Crewly official tab.')).toBeInTheDocument();
+  });
+
+  it('isOfficialItem trusts only the backend flag', () => {
+    expect(isOfficialItem(createMockItem({ official: true }))).toBe(true);
+    expect(isOfficialItem(createMockItem({ author: 'Crewly Team', official: false }))).toBe(false);
+    expect(isOfficialItem(createMockItem({ author: 'Crewly Team', official: undefined }))).toBe(false);
+  });
+});
 
 describe('Marketplace Page', () => {
   beforeEach(() => {
@@ -107,7 +177,7 @@ describe('Marketplace Page', () => {
       );
 
       expect(screen.getByTestId('marketplace-browse')).toBeInTheDocument();
-      await waitFor(() => expect(screen.getByText('No items found.')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument());
     });
 
     it('should render the refresh button', async () => {
@@ -178,7 +248,7 @@ describe('Marketplace Page', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText('No items found.')).toBeInTheDocument();
+        expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument();
       });
     });
 
@@ -459,7 +529,7 @@ describe('Marketplace Page', () => {
         </TestWrapper>
       );
 
-      await waitFor(() => expect(screen.getByText('No items found.')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument());
       mockFetchItems.mockClear();
       fireEvent.click(screen.getByTestId('filter-button'));
       fireEvent.click(screen.getByLabelText('Skills'));
@@ -476,7 +546,7 @@ describe('Marketplace Page', () => {
         </TestWrapper>
       );
 
-      await waitFor(() => expect(screen.getByText('No items found.')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument());
       fireEvent.click(screen.getByTestId('filter-button'));
       fireEvent.click(screen.getByLabelText('Roles'));
       await waitFor(() => expect(mockFetchItems).toHaveBeenCalledWith(expect.objectContaining({ type: 'role' })));
@@ -495,7 +565,7 @@ describe('Marketplace Page', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText('No items found.')).toBeInTheDocument();
+        expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument();
       });
 
       mockFetchItems.mockClear();
@@ -517,7 +587,7 @@ describe('Marketplace Page', () => {
         </TestWrapper>
       );
 
-      await waitFor(() => expect(screen.getByText('No items found.')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument());
       mockFetchItems.mockClear();
       fireEvent.click(screen.getByTestId('filter-button'));
       fireEvent.click(screen.getByLabelText('Newest'));
@@ -539,7 +609,7 @@ describe('Marketplace Page', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText('No items found.')).toBeInTheDocument();
+        expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument();
       });
 
       fireEvent.click(screen.getByRole('button', { name: /refresh marketplace/i }));
@@ -560,7 +630,7 @@ describe('Marketplace Page', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText('No items found.')).toBeInTheDocument();
+        expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument();
       });
 
       mockFetchItems.mockClear();
@@ -654,7 +724,7 @@ describe('Marketplace Page', () => {
         </TestWrapper>
       );
 
-      await waitFor(() => expect(screen.getByText('No items found.')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument());
       mockFetchItems.mockClear();
       fireEvent.click(screen.getByTestId('filter-button'));
       fireEvent.click(screen.getByLabelText('MCP Tools'));
@@ -787,7 +857,7 @@ describe('Marketplace Page', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText('No items found.')).toBeInTheDocument();
+        expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument();
       });
 
       fireEvent.click(screen.getByRole('button', { name: /refresh marketplace/i }));
@@ -808,7 +878,7 @@ describe('Marketplace Page', () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText('No items found.')).toBeInTheDocument();
+        expect(screen.getByText('No Crewly official items found.')).toBeInTheDocument();
       });
 
       fireEvent.click(screen.getByRole('button', { name: /refresh marketplace/i }));

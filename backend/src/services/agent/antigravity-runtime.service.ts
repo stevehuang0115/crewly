@@ -1,5 +1,6 @@
 import * as os from 'os';
 import * as path from 'path';
+import { effectiveAntigravityApiKey, effectiveRuntimeAccount } from '../runtime-fallback/effective-runtime.js';
 import { RuntimeAgentService } from './runtime-agent.service.abstract.js';
 import { RuntimeStartupBlockedError } from './runtime-startup-blocked.error.js';
 import { findStartupErrorPattern } from './runtime-startup-screen.js';
@@ -7,6 +8,7 @@ import { SessionCommandHelper } from '../session/index.js';
 import {
 	ANTIGRAVITY_CONSTANTS,
 	CREWLY_CONSTANTS,
+	RUNTIME_ACCOUNTS_CONSTANTS,
 	RUNTIME_INPUT_READY_PATTERNS,
 	RUNTIME_TYPES,
 	type RuntimeType,
@@ -24,6 +26,7 @@ import { getHarnessCredentialsStore } from '../harness/harness-credentials.store
 import { isUsableEnvValue } from '../harness/harness-status.service.js';
 import { getSettingsService } from '../settings/settings.service.js';
 import { reportRuntimeTermsScreen } from '../runtime-terms/runtime-terms-consent.service.js';
+import { clearedDirs } from '../autorun/autorun.wiring.js';
 
 /** Trailing screen lines inspected when deciding whether agy is running. */
 const ANTIGRAVITY_DETECTION_CAPTURE_LINES = 120;
@@ -328,9 +331,20 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 		_agentName?: string,
 		resumeSessionId?: string,
 	): Promise<void> {
-		await this.prepareLaunch(targetPath);
+		await this.assertAutorunApproved(sessionName, targetPath);
+		// Moved by the runtime fallback onto the Gemini API key: the provider is
+		// chosen for this session alone, agy's own settings keep their auth mode
+		// (the key itself is in the spawn env, buildAgentIdentityEnv).
+		const geminiApiKeyMode = effectiveAntigravityApiKey(sessionName);
+		await this.prepareLaunch(targetPath, { geminiApiKeyMode });
 		const addDirs = this.getLaunchWorkspaceDirs().map((dir) => `${ANTIGRAVITY_CONSTANTS.ADD_DIR_FLAG}=${shellQuote(dir)}`);
-		const flags = [...(runtimeFlags ?? []), ...addDirs];
+		const sessionSettings = geminiApiKeyMode
+			? [ANTIGRAVITY_CONSTANTS.SESSION_SETTINGS_FLAG, shellQuote(ANTIGRAVITY_CONSTANTS.GEMINI_PROVIDER_SESSION_SETTINGS)]
+			: [];
+		// On another of the owner's Antigravity accounts (its own HOME, in the
+		// spawn env): agy's embedded server, never a shared one of another login.
+		const ownServer = effectiveRuntimeAccount(sessionName, RUNTIME_TYPES.ANTIGRAVITY_CLI) ? [RUNTIME_ACCOUNTS_CONSTANTS.ANTIGRAVITY.NO_SERVER_FLAG] : [];
+		const flags = [...(runtimeFlags ?? []), ...sessionSettings, ...ownServer, ...addDirs];
 		return super.executeRuntimeInitScript(sessionName, targetPath, flags, undefined, undefined, resumeSessionId);
 	}
 
@@ -346,13 +360,16 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 	 * @param targetPath - The session's working directory
 	 * @throws RuntimeStartupBlockedError `api_key_required` | `settings_unreadable`
 	 */
-	async prepareLaunch(targetPath?: string): Promise<void> {
-		const [key, providerIsGemini] = await Promise.all([this.resolveApiKey(), this.isGeminiProviderConfigured()]);
-		if (providerIsGemini === true && !key) {
-			throw new RuntimeStartupBlockedError('api_key_required', ANTIGRAVITY_CONSTANTS.MESSAGES.NO_API_KEY);
+	async prepareLaunch(targetPath?: string, opts: { geminiApiKeyMode?: boolean } = {}): Promise<void> {
+		let providerMode: AntigravityProviderMode = 'preserve';
+		if (!opts.geminiApiKeyMode) {
+			const [key, providerIsGemini] = await Promise.all([this.resolveApiKey(), this.isGeminiProviderConfigured()]);
+			if (providerIsGemini === true && !key) {
+				throw new RuntimeStartupBlockedError('api_key_required', ANTIGRAVITY_CONSTANTS.MESSAGES.NO_API_KEY);
+			}
+			const useGeminiProvider = Boolean(key && (providerIsGemini === true || this.hasStoredApiKey()));
+			providerMode = useGeminiProvider ? 'gemini' : 'preserve';
 		}
-		const useGeminiProvider = Boolean(key && (providerIsGemini === true || this.hasStoredApiKey()));
-		const providerMode: AntigravityProviderMode = useGeminiProvider ? 'gemini' : 'preserve';
 		const workspace = targetPath || this.projectRoot;
 		const trusted = [workspace, ...this.getLaunchWorkspaceDirs()];
 		const result = await this.ensureSettings(trusted, providerMode);
@@ -362,7 +379,7 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 		if (result === 'error') {
 			throw new RuntimeStartupBlockedError('settings_unreadable', ANTIGRAVITY_CONSTANTS.MESSAGES.SETTINGS_WRITE_FAILED);
 		}
-		this.logger.info('Antigravity prepared for launch', { workspace, authMode: useGeminiProvider ? 'api_key' : 'oauth', settings: result });
+		this.logger.info('Antigravity prepared for launch', { workspace, authMode: opts.geminiApiKeyMode ? 'api_key_session' : providerMode === 'gemini' ? 'api_key' : 'oauth', settings: result });
 	}
 
 	/**
@@ -539,10 +556,12 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 	async postInitialize(sessionName: string, targetProjectPath?: string, additionalAllowlistPaths?: string[]): Promise<void> {
 		const workspace = path.resolve(targetProjectPath || this.projectRoot);
 		const already = new Set([workspace, ...this.getLaunchWorkspaceDirs().map((dir) => path.resolve(dir))]);
-		const extra = (additionalAllowlistPaths ?? [])
-			.filter((p) => typeof p === 'string' && p.length > 0 && !/[\r\n]/.test(p))
-			.map((p) => path.resolve(p))
-			.filter((p, index, all) => !already.has(p) && all.indexOf(p) === index);
+		const extra = clearedDirs(
+			(additionalAllowlistPaths ?? [])
+				.filter((p) => typeof p === 'string' && p.length > 0 && !/[\r\n]/.test(p))
+				.map((p) => path.resolve(p))
+				.filter((p, index, all) => !already.has(p) && all.indexOf(p) === index),
+		);
 		if (extra.length === 0) return;
 
 		this.logger.info('Adding folders to the Antigravity workspace', { sessionName, count: extra.length });
@@ -563,7 +582,7 @@ export class AntigravityRuntimeService extends RuntimeAgentService {
 	 * @returns True when the command was sent, false when agy was busy or the path is unusable
 	 */
 	async addWorkspaceDir(sessionName: string, dir: string): Promise<boolean> {
-		if (!dir || /[\r\n]/.test(dir)) return false;
+		if (!dir || /[\r\n]/.test(dir) || !clearedDirs([path.resolve(dir)]).length) return false;
 		try {
 			if (!this.isReadyForInput(this.sessionHelper.capturePane(sessionName))) return false;
 			await this.sessionHelper.sendMessage(sessionName, `${ANTIGRAVITY_CONSTANTS.ADD_DIR_COMMAND} ${path.resolve(dir)}`);

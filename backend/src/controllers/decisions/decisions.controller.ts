@@ -186,6 +186,8 @@ export function createDecisionsRouter(deps: DecisionsControllerDeps): Router {
       if (!d) throw new DecisionError(404, `Decision ${req.params.id} not found`);
       const identity = getCallerIdentity(req);
       if (identity.kind !== 'owner' && identity.kind !== 'relay-owner') {
+        // Held agents wait on this card; no agent may take it away.
+        if (d.kind === 'autorun_command') throw new DecisionError(403, `Only the owner can close ${d.id}`);
         const caller = readAgentSessionHeader(req);
         if (!caller && identity.kind !== 'agent') throw new OwnerAuthRequiredError(ownerAuthRequiredBody(req));
         if (!caller) throw new DecisionError(403, `Only ${d.asker} (who asked) can withdraw ${d.id}`);

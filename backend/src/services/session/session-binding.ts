@@ -23,6 +23,7 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { PersistedSessionInfo } from './session-state-persistence.js';
+import { AGENT_DEFINITION_FILE_CONSTANTS } from '../../constants.js';
 
 /** The slice of a team this module reads. */
 export interface BindingTeam {
@@ -250,7 +251,7 @@ export function selectAutoRestoreSessions(input: {
 }
 
 /** Marker Crewly writes into the frontmatter of the agent files it generates. */
-const CREWLY_AGENT_FILE_MARKER = 'agent for Crewly orchestration';
+const CREWLY_AGENT_FILE_MARKER = AGENT_DEFINITION_FILE_CONSTANTS.MARKER;
 
 /**
  * Delete the Claude Code agent file Crewly generated for a session

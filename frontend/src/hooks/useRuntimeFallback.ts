@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   runtimeFallbackService,
+  type AddRuntimeAccountInput,
   type RuntimeFallbackSettings,
   type RuntimeFallbackState,
   type SmokeTestJob,
@@ -31,6 +32,8 @@ export const SMOKE_POLL_MS = 3000;
 export interface FallbackMemberOption {
   id: string;
   label: string;
+  /** Its configured runtime target, when known */
+  runtime?: string;
 }
 
 /** A runtime's smoke test: the job, or the error that stopped it. */
@@ -57,10 +60,24 @@ export interface UseRuntimeFallbackResult {
   memberName: (id: string) => string;
   /** Add one of the owner's other Claude Code accounts (#942); resolves to what the owner does next */
   addClaudeAccount: (name: string) => Promise<string | null>;
+  /** Add an account that runs on an Anthropic API key; resolves to a notice, or null on failure */
+  addClaudeApiKeyAccount: (name: string, apiKey: string) => Promise<string | null>;
   /** Send a fresh sign-in link for an account */
   signInClaudeAccount: (name: string) => Promise<string | null>;
   /** Remove an account */
   removeClaudeAccount: (name: string) => Promise<void>;
+  /** Save the Gemini API key Antigravity CLI falls back to; resolves to a notice, or null on failure */
+  saveAntigravityApiKey: (apiKey: string) => Promise<string | null>;
+  /** Forget that key */
+  removeAntigravityApiKey: () => Promise<void>;
+  /** Add an Antigravity / Codex account or a Crewly Agent profile; resolves to what the owner does next, or null on failure */
+  addRuntimeAccount: (input: AddRuntimeAccountInput) => Promise<string | null>;
+  /** Send a fresh sign-in link for an Antigravity / Codex account */
+  signInRuntimeAccount: (runtime: string, name: string) => Promise<string | null>;
+  /** Start a runtime's main (default) sign-in on the page; resolves null once started, else why it could not start (shown on its card) */
+  signInMain: (runtime: string) => Promise<string | null>;
+  /** Remove an Antigravity / Codex account or a Crewly Agent profile */
+  removeRuntimeAccount: (runtime: string, name: string) => Promise<void>;
 }
 
 /**
@@ -105,7 +122,7 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
       .getTeams()
       .then((teams) =>
         setMembers(
-          teams.flatMap((t) => (t.members ?? []).filter((m) => m.id !== 'orchestrator-member').map((m) => ({ id: m.id, label: `${m.name} (${t.name})` }))),
+          teams.flatMap((t) => (t.members ?? []).filter((m) => m.id !== 'orchestrator-member').map((m) => ({ id: m.id, label: `${m.name} (${t.name})`, runtime: m.runtimeType ?? undefined }))),
         ),
       )
       .catch(() => setMembers([]));
@@ -195,6 +212,19 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     [adopt],
   );
 
+  const addClaudeApiKeyAccount = useCallback(
+    async (name: string, apiKey: string): Promise<string | null> => {
+      try {
+        adopt(await runtimeFallbackService.setClaudeAccountApiKey(name, apiKey));
+        return `Added ${name}. It runs on your Anthropic API key and is billed per use. Add it to the order above to use it.`;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [adopt],
+  );
+
   const signInClaudeAccount = useCallback(
     async (name: string): Promise<string | null> => {
       try {
@@ -213,6 +243,76 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     async (name: string): Promise<void> => {
       try {
         adopt(await runtimeFallbackService.removeClaudeAccount(name));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [adopt],
+  );
+
+  const saveAntigravityApiKey = useCallback(
+    async (apiKey: string): Promise<string | null> => {
+      try {
+        adopt(await runtimeFallbackService.setAntigravityApiKey(apiKey));
+        return 'Saved. When Antigravity CLI runs out of quota, its agents move to your Gemini API key (billed per use) until it resets.';
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [adopt],
+  );
+
+  const removeAntigravityApiKey = useCallback(async (): Promise<void> => {
+    try {
+      adopt(await runtimeFallbackService.removeAntigravityApiKey());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [adopt]);
+
+  const addRuntimeAccount = useCallback(
+    async (input: AddRuntimeAccountInput): Promise<string | null> => {
+      try {
+        const next = await runtimeFallbackService.addRuntimeAccount(input);
+        adopt(next);
+        if (next.login) return next.login.next;
+        return `Added ${input.name}. It is billed per use and is in the fallback order now.`;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [adopt],
+  );
+
+  const signInRuntimeAccount = useCallback(
+    async (runtime: string, name: string): Promise<string | null> => {
+      try {
+        const next = await runtimeFallbackService.signInRuntimeAccount(runtime, name);
+        adopt(next);
+        return next.login.next;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+        return null;
+      }
+    },
+    [adopt],
+  );
+
+  const signInMain = useCallback(async (runtime: string): Promise<string | null> => {
+    try {
+      await runtimeFallbackService.startMainSignIn(runtime);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  }, []);
+
+  const removeRuntimeAccount = useCallback(
+    async (runtime: string, name: string): Promise<void> => {
+      try {
+        adopt(await runtimeFallbackService.removeRuntimeAccount(runtime, name));
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -239,7 +339,14 @@ export function useRuntimeFallback(smokePollMs: number = SMOKE_POLL_MS): UseRunt
     labelOf,
     memberName,
     addClaudeAccount,
+    addClaudeApiKeyAccount,
     signInClaudeAccount,
     removeClaudeAccount,
+    saveAntigravityApiKey,
+    removeAntigravityApiKey,
+    addRuntimeAccount,
+    signInRuntimeAccount,
+    signInMain,
+    removeRuntimeAccount,
   };
 }

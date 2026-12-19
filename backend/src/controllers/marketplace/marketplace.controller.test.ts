@@ -114,6 +114,22 @@ describe('MarketplaceController', () => {
   // ========================= handleListItems =========================
 
   describe('handleListItems', () => {
+    it('sets official from registryOfficial(): a local submission claiming "Crewly Team" stays unofficial', async () => {
+      mockListItems.mockResolvedValue([
+        { id: 'a', author: 'Crewly Team', registrySource: 'public' },
+        { id: 'b', author: 'Crewly', registrySource: 'premium' },
+        { id: 'c', author: 'Crewly Team', registrySource: 'local' },
+        { id: 'd', author: 'Someone', registrySource: 'public' },
+        { id: 'e', author: 'Someone', registrySource: 'public', metadata: { verified: true } },
+        { id: 'f', author: 'Crewly Team' },
+      ]);
+      await handleListItems({ query: {} } as any, mockRes as any, next);
+      const data = mockRes.json.mock.calls[0][0].data as Array<{ id: string; official: boolean }>;
+      expect(Object.fromEntries(data.map((i) => [i.id, i.official]))).toEqual({
+        a: true, b: true, c: false, d: false, e: true, f: false,
+      });
+    });
+
     it('should return items with accessible annotation', async () => {
       const items = [{ id: 'skill-1', name: 'Deploy Skill' }];
       mockListItems.mockResolvedValue(items);
@@ -318,7 +334,19 @@ describe('MarketplaceController', () => {
       );
 
       expect(mockGetItem).toHaveBeenCalledWith('skill-deploy');
-      expect(mockRes.json).toHaveBeenCalledWith({ success: true, data: item });
+      expect(mockRes.json).toHaveBeenCalledWith({ success: true, data: { ...item, official: false } });
+    });
+
+    it('marks an official-registry item by Crewly Team as official on the detail route', async () => {
+      mockGetItem.mockResolvedValue({ id: 'skill-x', author: 'Crewly Team', registrySource: 'public' });
+      await handleGetItem({ params: { id: 'skill-x' } } as any, mockRes as any, next);
+      expect(mockRes.json.mock.calls[0][0].data.official).toBe(true);
+    });
+
+    it('a local submission claiming "Crewly Team" is not official on the detail route', async () => {
+      mockGetItem.mockResolvedValue({ id: 'skill-y', author: 'Crewly Team', registrySource: 'local' });
+      await handleGetItem({ params: { id: 'skill-y' } } as any, mockRes as any, next);
+      expect(mockRes.json.mock.calls[0][0].data.official).toBe(false);
     });
 
     it('should return 404 when item not found', async () => {

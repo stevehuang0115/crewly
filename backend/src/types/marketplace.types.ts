@@ -53,9 +53,10 @@ export interface MarketplaceItem {
    */
   registrySource?: MarketplaceRegistrySource;
   /**
-   * The public-registry entry a premium entry with the same id replaced, when
-   * their sources differ. Installed instead if the premium archive fails (as
-   * the CLI does). Set by fetchRegistry; never present in registry JSON.
+   * The Cloud copy of a free public skill, when its source differs from the
+   * public entry. Installed only if the public source fails (as the CLI does);
+   * it never makes the item paid. Set by fetchRegistry; never present in
+   * registry JSON.
    */
   fallback?: MarketplaceItem;
 }

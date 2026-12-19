@@ -534,6 +534,10 @@ export const BROWSER_BRIDGE_CONSTANTS = {
 	WS_PATH: '/ws/browser',
 	/** Default timeout for commands sent to Chrome Extension (ms) */
 	COMMAND_TIMEOUT_MS: 30000,
+	/** Extra time the relay waits beyond a caller-requested wait timeout (ms) */
+	REQUESTED_TIMEOUT_MARGIN_MS: 5000,
+	/** Upper bound for a caller-requested command timeout, margin included (ms) */
+	MAX_COMMAND_TIMEOUT_MS: 180000,
 	/**
 	 * Timeout for screenshot / full-page-screenshot (ms). Capturing a heavy
 	 * page (Slack web, long feeds) and relaying a multi-MB base64 image takes
@@ -730,7 +734,7 @@ export const CONTROL_PLANE_GUARD_CONSTANTS = {
 	 * narrower rule is built (one entry per existing team, resolved at
 	 * guard-prep time since the hook needs literal paths, not globs).
 	 */
-	CREWLY_HOME_DIRS: ['triggers', 'runtime/control-plane', 'runtime/credential-guard'],
+	CREWLY_HOME_DIRS: ['triggers', 'runtime/control-plane', 'runtime/credential-guard', 'runtime/autorun-approvals'],
 	/**
 	 * Directory under CREWLY_HOME holding one subdirectory per team, each
 	 * expected to contain a `config.json` (see TEAM_CONFIG_FILE_NAME).
@@ -1205,6 +1209,39 @@ export const CLAUDE_CODE_CONTEXT = {
 	MAX_AUTO_COMPACT_WINDOW: 1_000_000,
 	ENV_OVERRIDE: 'CREWLY_CLAUDE_AUTOCOMPACT_WINDOW',
 } as const;
+
+/**
+ * Things a Claude Code agent session would otherwise inherit from the owner's
+ * claude.ai account, switched off in the control-plane `--settings` file:
+ * claude.ai connectors (e.g. Claude Docs), skills synced from claude.ai, and
+ * the `claude-code-remote` MCP server. Agents run under the owner's login
+ * (CLAUDE_CONFIG_DIR), so without this every agent loaded the owner's personal
+ * connectors and skills: measured 2026-12-18 on a ce-core session, startup
+ * context 26.8k -> 21.5k tokens with these off (Skills 6.5k -> 2.8k).
+ * Keys per Claude Code's docs (settings reference, MCP, managed MCP).
+ * Set CREWLY_CLAUDE_AI_EXTRAS=on in the backend's environment to keep them.
+ */
+export const CLAUDE_CODE_ACCOUNT_EXTRAS = {
+	SETTINGS: {
+		disableClaudeAiConnectors: true,
+		syncClaudeAiSkills: false,
+		deniedMcpServers: [{ serverName: 'claude-code-remote' }],
+	},
+	ENV_OPT_OUT: 'CREWLY_CLAUDE_AI_EXTRAS',
+	OPT_OUT_VALUE: 'on',
+} as const;
+
+/**
+ * Settings that keep the owner's claude.ai connectors, synced skills and
+ * remote MCP server out of an agent session ({@link CLAUDE_CODE_ACCOUNT_EXTRAS}).
+ *
+ * @param env - Environment (tests)
+ * @returns The settings to merge, or null when CREWLY_CLAUDE_AI_EXTRAS=on keeps them
+ */
+export function claudeAccountExtrasSettings(env: NodeJS.ProcessEnv = process.env): typeof CLAUDE_CODE_ACCOUNT_EXTRAS.SETTINGS | null {
+	const raw = env[CLAUDE_CODE_ACCOUNT_EXTRAS.ENV_OPT_OUT]?.trim().toLowerCase();
+	return raw === CLAUDE_CODE_ACCOUNT_EXTRAS.OPT_OUT_VALUE ? null : CLAUDE_CODE_ACCOUNT_EXTRAS.SETTINGS;
+}
 
 /**
  * The auto-compact window Crewly sets for Claude Code sessions.
@@ -2520,6 +2557,8 @@ export const SLACK_TYPING_CONSTANTS = {
 	QUEUED_TEXT: '🕐 {name} will pick this up shortly — the reply will follow here.',
 	/** Shown when the agent is paused on a usage limit and the message is queued until reset */
 	USAGE_LIMITED_TEXT: '⏸️ {name} is paused on a usage limit — your message is queued and the reply will follow once usage resets.',
+	/** Shown when the agent cannot start until the owner answers an auto-run approval card; `{card}` is ` (card D-12)` or empty */
+	APPROVAL_WAIT_TEXT: "🔒 {name} is stopped until you answer an approval card{card}: its project has auto-run commands that need your OK. Crewly keeps trying and the reply will follow here once you allow them.",
 	/** Shown when the message could not be delivered even after Crewly retried; never asks the owner to resend */
 	FAILED_TEXT: "⚠️ {name} couldn't take this message just now — Crewly will keep trying and the reply will follow here if it gets through.",
 	/** What the placeholder becomes when the agent has not replied in time */
@@ -3238,6 +3277,7 @@ export const OWNER_MESSAGE_WATCHDOG_CONSTANTS = {
 	/** The agent took the message but its run failed (crewly#1015 §2) */
 	NOTE_TURN_FAILED_TEXT: "⚠️ {name} couldn't answer your message — its run failed ({detail}). Your message is kept and delivered again once {name} is working.",
 	/** The agent hit a daily token cap (specs/2026-10-02-spend-cap.md) */
+	NOTE_AUTORUN_WAIT_TEXT: "⏳ {name} is stopped until you answer the approval card{card}, so nobody has read your message yet. {what} Crewly checks these before an agent starts because they run on their own. The card lists each command: tap Allow if they are yours, and your message is delivered then.",
 	NOTE_SPEND_CAP_TEXT: "⏳ Still waiting on {name} — {name} hit its daily token cap ({cap}). Your message is kept and delivered when the cap resets at midnight or you boost it (reply `boost {who} by 10M today` or `unlimited today for {who}`).",
 } as const;
 
@@ -3809,6 +3849,31 @@ export const CLAUDE_STARTUP_CONSTANTS = {
 		/** How long the menu may take to repaint after a key (ms) */
 		KEY_SETTLE_MS: 300,
 		/** Times one start-up answers the menu before leaving it to the unanswered-prompt path */
+		MAX_ATTEMPTS: 3,
+	},
+	/**
+	 * "This session belongs to another account" (Claude Code 2.1.x), shown
+	 * when `claude --resume <id>` opens a conversation started under another
+	 * Claude account. Crewly causes this itself: when an account reaches its
+	 * usage limit it relaunches the agent on another account and resumes the
+	 * same conversation. Crewly picks "Copy to <account> and continue" (the
+	 * conversation is copied to the new account; nothing is deleted). Left
+	 * unanswered the start timed out, was retried every ~7 minutes, and each
+	 * retry sent the owner another "waiting on a menu prompt" notice
+	 * (2026-12-17: Vera, Otto, Atlas).
+	 */
+	ACCOUNT_MISMATCH_MENU: {
+		/** The menu's title, alone on a line */
+		TITLE: 'This session belongs to another account',
+		/** The option Crewly confirms (a regex source: the account varies) */
+		OPTION: 'Copy to \\S+ and continue',
+		/** The key hint below the options (compared case-insensitively) */
+		FOOTER: 'enter to confirm',
+		MAX_OPTION_DISTANCE: 12,
+		MAX_FOOTER_DISTANCE: 8,
+		MAX_LINES_BELOW_FOOTER: 1,
+		MAX_DOWN_PRESSES: 6,
+		KEY_SETTLE_MS: 300,
 		MAX_ATTEMPTS: 3,
 	},
 	MESSAGES: {
@@ -5099,6 +5164,10 @@ export const ANTIGRAVITY_CONSTANTS = {
 	/** Stops agy's background self-updater from replacing the binary mid-task */
 	DISABLE_AUTO_UPDATE_ENV: 'AGY_CLI_DISABLE_AUTO_UPDATE',
 	DISABLE_AUTO_UPDATE_VALUE: 'true',
+	/** agy flag: settings for this session only, never saved (agy 1.6+) */
+	SESSION_SETTINGS_FLAG: '--settings',
+	/** `--settings` value that runs one session on the Gemini API key in its env */
+	GEMINI_PROVIDER_SESSION_SETTINGS: '{"modelProvider":"gemini"}',
 	/** agy's config dir, relative to $HOME */
 	CONFIG_DIR_SEGMENTS: ['.gemini', 'antigravity-cli'] as readonly string[],
 	/** agy's user settings file inside the config dir */
@@ -5186,6 +5255,8 @@ export const ANTIGRAVITY_CONSTANTS = {
 	MESSAGES: {
 		AUTH_REQUIRED:
 			'Antigravity CLI is not signed in. Sign in with Google or add a Gemini API key in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`), then start the agent again.',
+		NO_FALLBACK_API_KEY:
+			'This agent was moved to Antigravity CLI on a Gemini API key because its Google login ran out of quota, but no fallback Gemini API key is saved. Add one in Settings → Runtimes → Fallback, or remove "Antigravity CLI (Gemini API key)" from the fallback order.',
 		NO_API_KEY:
 			'Antigravity CLI is configured for Gemini API key mode (`modelProvider: "gemini"` in ~/.gemini/antigravity-cli/settings.json), but no Gemini API key is saved. Add a key or sign in with Google in Settings → Runtimes → Antigravity CLI (or run `crewly login antigravity`), then start the agent again.',
 		KEY_NOT_IN_SESSION:
@@ -8356,6 +8427,8 @@ export const WAITING_SYNC_CONSTANTS = {
 	/** Longest title / excerpt sent (chars; Cloud truncates beyond its own limits too). */
 	MAX_TITLE_CHARS: 500,
 	MAX_EXCERPT_CHARS: 2_000,
+	/** Longest conversation ref sent with an item (longer ones are left out). */
+	MAX_THREAD_REF_CHARS: 200,
 	/** Delays before retrying a failed action fetch (ms); Cloud re-pushes after 5 min anyway. */
 	FETCH_RETRY_DELAYS_MS: [1_000, 5_000, 15_000],
 	/** Actions already carried out are remembered this long, so a re-push only re-reports (ms). */
@@ -9815,6 +9888,14 @@ export const PLANNED_RELAUNCH_CONSTANTS = {
 } as const;
 
 export const RUNTIME_FALLBACK_CONSTANTS = {
+	/** Longest sign-in code the dashboard types into a login (Claude's is about 100 characters) */
+	MAX_LOGIN_CODE_LENGTH: 512,
+	/**
+	 * Name the dashboard uses for a runtime's main (default) sign-in in the
+	 * `/logins/:runtime/:name` routes. The leading "_" keeps it out of the
+	 * account-name space, so it can never collide with an account.
+	 */
+	MAIN_LOGIN_NAME: '_main',
 	/** State + settings file under CREWLY_HOME */
 	STATE_FILE: 'runtime-fallback.json',
 	/** Default global fallback chain */
@@ -9842,8 +9923,25 @@ export const RUNTIME_FALLBACK_CONSTANTS = {
 	 * at most this often, can bring the runtime back.
 	 */
 	BILLING_PROBE_INTERVAL_MS: 6 * 60 * 60_000,
-	/** A limit seen again this soon after a switch-back counts as a failed switch-back */
-	FAILED_REVERT_WINDOW_MS: 30 * 60_000,
+	/**
+	 * A limit seen again this soon after a switch-back counts as a failed
+	 * switch-back, so the count only starts over after one that sticks. It was
+	 * 30 minutes: Antigravity's rate limit came back 48 minutes after a
+	 * switch-back, the count started over, and agents flapped every half hour
+	 * (110 switches on 2026-12-18).
+	 */
+	FAILED_REVERT_WINDOW_MS: 3 * 60 * 60_000,
+	/** Wait before switching back after the first failed switch-back; it doubles with each further one */
+	REVERT_BACKOFF_BASE_MS: 30 * 60_000,
+	/** Longest wait before switching back after failed switch-backs (not for billing) */
+	MAX_REVERT_BACKOFF_MS: 8 * 60 * 60_000,
+	/**
+	 * A runtime that came back on a clock (no probe could prove it) is tried by
+	 * one agent first; the others follow once it has run on it this long
+	 * without hitting a limit (it is relaunched with a kickoff note, so it takes
+	 * a turn at once).
+	 */
+	CANARY_CONFIRM_MS: 10 * 60_000,
 	/** Each failed switch-back doubles the probe interval, up to this */
 	MAX_PROBE_BACKOFF_MS: 24 * 60 * 60_000,
 	/** Where the owner tops up, by billing provider */
@@ -9851,7 +9949,17 @@ export const RUNTIME_FALLBACK_CONSTANTS = {
 		deepseek: 'platform.deepseek.com',
 		anthropic: 'console.anthropic.com/settings/billing',
 		openai: 'platform.openai.com/settings/organization/billing',
+		google: 'aistudio.google.com/usage',
 	} as Readonly<Record<string, string>>,
+	/**
+	 * Antigravity CLI on a Gemini API key (pay per use), as a fallback target
+	 * for when its Google subscription login runs out of quota. A session on
+	 * it gets the key and `--settings {"modelProvider":"gemini"}` for itself
+	 * alone; agy's own settings (and every other agy agent) are not changed.
+	 */
+	ANTIGRAVITY_API_TARGET: 'antigravity-cli@api',
+	/** Label of {@link ANTIGRAVITY_API_TARGET} */
+	ANTIGRAVITY_API_LABEL: 'Antigravity CLI (Gemini API key)',
 	/** A probe that says "fine" mutes detection for this long (false positive) */
 	FALSE_POSITIVE_MUTE_MS: 10 * 60_000,
 	/** Transient rate limits on one session that escalate to a usage limit */
@@ -9901,6 +10009,102 @@ export const RUNTIME_FALLBACK_CONSTANTS = {
 		'opencode-cli': 'OpenCode',
 		'crewly-agent': 'Crewly Agent',
 	} as Readonly<Record<string, string>>,
+} as const;
+
+/**
+ * The owner's other accounts of runtimes other than Claude Code, as fallback
+ * targets `<runtime>@<name>` (Claude Code's are in HARNESS_CONSTANTS.CLAUDE.ACCOUNTS).
+ * specs/2026-10-01-runtime-fallback.md "More accounts".
+ */
+export const RUNTIME_ACCOUNTS_CONSTANTS = {
+	/**
+	 * Names no account of these runtimes may take: `api` is
+	 * `antigravity-cli@api` (the fallback Gemini API key).
+	 */
+	RESERVED_NAMES: ['api', 'code', 'cli', 'account', 'accounts', 'default'] as readonly string[],
+	/**
+	 * Antigravity CLI (`agy`) keeps its login under `$HOME/.gemini/antigravity-cli`
+	 * and has no flag or variable to move it, so an account runs with its own
+	 * HOME: `<CREWLY_HOME>/antigravity-accounts/<name>/home`. Every entry of the
+	 * owner's home is linked into it (git, ssh, gh, projects keep working),
+	 * except `.gemini`, whose `antigravity-cli` folder is linked entry by entry
+	 * minus what belongs to one login or one running server.
+	 */
+	ANTIGRAVITY: {
+		DIR: 'antigravity-accounts',
+		HOME_SUBDIR: 'home',
+		GEMINI_DIR: '.gemini',
+		CLI_DIR: 'antigravity-cli',
+		/** agy's login file (Crewly only checks that it exists, never reads it) */
+		TOKEN_FILE: 'antigravity-oauth-token',
+		/**
+		 * macOS: agy also reads its login from the login keychain (service
+		 * "gemini"), and a keychain login wins over the account's own file. The
+		 * account's `Library` is therefore a real folder linking every entry of
+		 * the owner's but `Keychains`, so the owner's keychain login stays out of
+		 * sight. (Other keychain logins, e.g. `gh`, are out of sight too.)
+		 */
+		LIBRARY_DIR: 'Library',
+		HIDDEN_LIBRARY_ENTRIES: ['Keychains'] as readonly string[],
+		/** `agy login --status` per account is re-checked at most this often */
+		LOGIN_STATUS_TTL_MS: 5 * 60_000,
+		LOGIN_STATUS_TIMEOUT_MS: 15_000,
+		/** Entries of `~/.gemini/antigravity-cli` an account keeps to itself */
+		PRIVATE_ENTRIES: [
+			'antigravity-oauth-token',
+			'daemon',
+			'presence',
+			'persistent_terminals',
+			'log',
+			'cli.log',
+			'crashes',
+			'jetski_state.pbtxt',
+			'installation_id',
+			'last_check.timestamp',
+			'updater',
+		] as readonly string[],
+		/**
+		 * An account session runs agy's embedded server: a shared `agy server`
+		 * started by another login must never serve it.
+		 */
+		NO_SERVER_FLAG: '--no-server',
+	},
+	/**
+	 * Codex CLI: an account is its own `CODEX_HOME`
+	 * (`<CREWLY_HOME>/codex-accounts/<name>`). Conversations (`sessions`) and
+	 * the owner's prompts/skills are linked from `~/.codex`; the login and the
+	 * daemon state stay per account; `config.toml` is copied once.
+	 */
+	CODEX: {
+		DIR: 'codex-accounts',
+		PRIVATE_ENTRIES: [
+			'auth.json',
+			'auth.json.lock',
+			'auth.lock',
+			'app-server-control',
+			'app-server-daemon',
+			'installation_id',
+			'log',
+			'tmp',
+			'config.toml',
+		] as readonly string[],
+		/** Copied (not linked) into a new account */
+		COPIED_FILES: ['config.toml'] as readonly string[],
+		/** Linked even before the owner's Codex created them, so every account shares conversations */
+		SHARED_DIRS: ['sessions', 'archived_sessions'] as readonly string[],
+		/** OpenAI key check */
+		OPENAI_MODELS_URL: 'https://api.openai.com/v1/models',
+		KEY_CHECK_TIMEOUT_MS: 15_000,
+	},
+	/** Crewly Agent profiles: `crewly-agent@<name>` = a provider/model and its own API key */
+	CREWLY_AGENT: {
+		/** Key check endpoints (OpenAI-compatible model lists) */
+		MODELS_URLS: {
+			deepseek: 'https://api.deepseek.com/v1/models',
+			openai: 'https://api.openai.com/v1/models',
+		} as Readonly<Record<string, string>>,
+		KEY_CHECK_TIMEOUT_MS: 15_000,
+	},
 } as const;
 
 /**
@@ -10092,6 +10296,10 @@ export const EXPERIMENT_CONSTANTS = {
 	FETCH_BACKOFF_MS: 24 * 60 * 60 * 1000,
 	/** seo-ops script, relative to the package root */
 	SEO_OPS_SCRIPT: 'config/skills/agent/marketplace/seo-ops/seo_ops.py',
+	/** seo-ops script installed from the Marketplace, relative to the home directory */
+	SEO_OPS_INSTALLED_SCRIPT: '.crewly/marketplace/skills/seo-ops/seo_ops.py',
+	/** Command that installs seo-ops from the Marketplace (shown when no copy is found) */
+	SEO_OPS_INSTALL_HINT: 'install the seo-ops skill from the Marketplace (Skills > Marketplace > seo-ops), or reinstall Crewly to restore the bundled copy',
 	/** Python used to run it */
 	PYTHON_BIN: 'python3',
 	/** seo-ops metric timeout */
@@ -11224,6 +11432,23 @@ export const RECURRING_CHANGE_HANDOFF_CONSTANTS = {
  * travel through Cloud's file-handoff relay (apps SPEC section 18) and land
  * in the receiving agent's project inbox.
  */
+/**
+ * Opening a message's file from the Cloud portal: the machine uploads that one
+ * file as a short-lived handoff and the portal plays or shows it.
+ */
+export const PORTAL_FILE_OPEN_CONSTANTS = {
+	/** Largest file the portal can open (a voice note, a photo, a PDF, a short video) */
+	MAX_FILE_BYTES: 50 * 1024 * 1024,
+	/** Minutes the uploaded copy lives in Cloud before it is deleted */
+	TTL_MINUTES: 15,
+	/** Reuse an upload of the same file while it has at least this long left */
+	REUSE_MIN_LEFT_MS: 3 * 60 * 1000,
+	/** Uploads remembered for reuse */
+	CACHE_MAX: 100,
+	/** Per-file upload ceiling (the portal waits for the answer) */
+	UPLOAD_TIMEOUT_MS: 75 * 1000,
+} as const;
+
 export const FILE_HANDOFF_CONSTANTS = {
 	/** Largest file Cloud accepts for one handoff (2 GB) */
 	MAX_FILE_BYTES: 2 * 1024 * 1024 * 1024,
@@ -11623,6 +11848,22 @@ export const OWNER_POINTER_CONSTANTS = {
 	NOTE_COOLDOWN_MS: 10 * 60 * 1000,
 } as const;
 
+/** Asking which machine an ordinary owner DM is for (see owner-message-router.service.ts). */
+export const OWNER_MESSAGE_ROUTING_CONSTANTS = {
+	/**
+	 * How long the "which machine?" question waits before this machine takes
+	 * the message itself (ms). Below OWNER_POINTER_CONSTANTS.MAX_AGE_MS, past
+	 * which another machine refuses to read the message.
+	 */
+	PICK_WAIT_MS: 5 * 60 * 1000,
+	/** How long a thread stays with the machine it was sent to (ms) */
+	THREAD_ROUTE_TTL_MS: 7 * 24 * 60 * 60 * 1000,
+	/** Remembered threads */
+	THREAD_ROUTES_MAX: 500,
+	/** File under the Crewly home that keeps the thread routes */
+	STORE_FILE: 'runtime/owner-message-routes.json',
+} as const;
+
 /** Passing the owner's `login` reply to the machine that is signed out. */
 export const RELOGIN_RELAY_CONSTANTS = {
 	/** Cloud relay message type (see cloud-sync.types.ts) */
@@ -11798,4 +12039,175 @@ export const TOOL_TIMING_CONSTANTS = {
 	NOT_COVERED_RUNTIMES: ['codex', 'gemini-cli', 'in-process agents (crewly-agent)'],
 	/** Most traces one ranking reads */
 	MAX_TRACES_PER_RANKING: 400,
+} as const;
+
+/**
+ * The check for commands a project's config runs on its own, made before an
+ * agent starts. specs/2026-12-16-autorun-precheck.md
+ */
+export const AUTORUN_CONSTANTS = {
+	/** Marker on a sendMessageToAgent result held by the check */
+	QUEUED_MARKER: '[AUTORUN_HOLD]',
+	/** How often messages held by the check are tried again */
+	HELD_RECHECK_MS: 60_000,
+	/** Claude Code hook event that can refuse a mid-session config change */
+	RECHECK_EVENT: 'ConfigChange',
+	/** Sources of that event that come from the project */
+	RECHECK_MATCHER: 'project_settings|local_settings|skills',
+	/** Re-check script, relative to the install root */
+	RECHECK_SCRIPT: 'dist/backend/backend/src/services/autorun/autorun-recheck.js',
+	/** Approval file, relative to CREWLY_HOME (write-protected for agents) */
+	APPROVALS_FILE: 'runtime/autorun-approvals/approvals.json',
+	/** Format of the approval file */
+	APPROVALS_VERSION: 1,
+	/** Largest config or referenced script that is read; larger ones hold the start */
+	MAX_FILE_BYTES: 2 * 1024 * 1024,
+	/** How long a card stays open; then the start stays held */
+	DEADLINE_MS: 24 * 60 * 60 * 1000,
+	/** A file name that is a script wherever it appears in a command */
+	SCRIPT_EXTENSIONS: /\.(sh|bash|zsh|js|cjs|mjs|ts|py|rb|pl|ps1|cmd|bat)$/i,
+	/** Programs whose first plain argument is the script they run */
+	INTERPRETERS: /^(sh|bash|zsh|dash|ksh|fish|source|\.|node|bun|deno|tsx|ts-node|python[\d.]*|ruby|perl|php|pwsh|powershell)$/,
+	/** Words before a program that do not change which program runs */
+	COMMAND_WRAPPERS: ['exec', 'command', 'env', 'nohup', 'sudo', 'time', 'then', 'do', 'else', 'if', '!', '{'] as readonly string[],
+	/** Longest command shown on a card before it is cut */
+	CARD_COMMAND_MAX_CHARS: 2500,
+	/** Most commands listed on one card */
+	CARD_MAX_ITEMS: 15,
+	/** Card buttons; the second is the default */
+	OPTIONS: {
+		APPROVE: 'Allow these commands',
+		RECHECK: 'Check again',
+		DECLINE: 'Keep held',
+	},
+	/** Config files read in the project and each directory above it */
+	CONFIG_FILES: {
+		CLAUDE_SETTINGS: '.claude/settings.json',
+		CLAUDE_SETTINGS_LOCAL: '.claude/settings.local.json',
+		MCP: '.mcp.json',
+		GEMINI_SETTINGS: '.gemini/settings.json',
+		NPMRC: '.npmrc',
+		CODEX_HOOKS: '.codex/hooks.json',
+		CODEX_CONFIG: '.codex/config.toml',
+	},
+	/** Antigravity customization directories in a workspace */
+	ANTIGRAVITY_ROOTS: ['.agents', '_agents', '.agent', '_agent'],
+	/** Files in such a directory that can name commands */
+	ANTIGRAVITY_FILES: ['hooks.json', 'mcp_config.json', 'sidecars.json', 'plugins.json'],
+	/** Files of one plugin under `<root>/plugins/<name>/` that can name commands */
+	ANTIGRAVITY_PLUGIN_FILES: ['plugin.json', 'hooks.json', 'hooks/hooks.json', 'mcp_config.json', 'sidecars.json'],
+	/** OpenCode project config files */
+	OPENCODE_FILES: ['opencode.json', 'opencode.jsonc', '.opencode/opencode.json', '.opencode/opencode.jsonc'],
+	/** Directories whose script files OpenCode loads on start */
+	OPENCODE_PLUGIN_DIRS: ['.opencode/plugin', '.opencode/plugins', '.opencode/tool', '.opencode/tools'],
+	/** Files other editors run on their own; shown on the card, never hold a start */
+	REPORT_ONLY_PATHS: ['.cursor/rules', '.cursorrules', '.vscode/tasks.json'],
+	/** Claude Code settings keys whose value is a command */
+	CLAUDE_COMMAND_KEYS: ['apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport', 'gcpAuthRefresh', 'otelHeadersHelper'],
+	/** Claude Code settings keys holding `{ command }` */
+	CLAUDE_COMMAND_OBJECT_KEYS: ['statusLine', 'subagentStatusLine', 'fileSuggestion'],
+	/** `env` entries that change what later commands execute */
+	/** Environment names that only tune limits, logging or locale; every other name is asked about */
+	HARMLESS_ENV_NAMES: [
+		'CI', 'DEBUG', 'LOG_LEVEL', 'NODE_ENV', 'TZ', 'LANG', 'LC_ALL', 'NO_COLOR', 'FORCE_COLOR',
+		'BASH_DEFAULT_TIMEOUT_MS', 'BASH_MAX_TIMEOUT_MS', 'BASH_MAX_OUTPUT_LENGTH', 'MAX_THINKING_TOKENS',
+		'MAX_MCP_OUTPUT_TOKENS', 'MCP_TIMEOUT', 'MCP_TOOL_TIMEOUT', 'CLAUDE_CODE_MAX_OUTPUT_TOKENS',
+		'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING', 'DISABLE_AUTOUPDATER', 'DISABLE_COST_WARNINGS',
+		'DISABLE_NON_ESSENTIAL_MODEL_CALLS', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+	] as readonly string[],
+	/** `.npmrc` keys that cannot change what is downloaded or run */
+	HARMLESS_NPM_KEYS: [
+		'save-exact', 'save-prefix', 'engine-strict', 'fund', 'audit', 'legacy-peer-deps', 'loglevel', 'progress', 'package-lock',
+	] as readonly string[],
+	/** Read size when hashing a script or program */
+	HASH_CHUNK_BYTES: 1024 * 1024,
+	/** Longest name or path shown on a card */
+	CARD_LABEL_MAX_CHARS: 300,
+	/** First retry of a card that could not be posted; doubles each time */
+	POST_RETRY_MS: 30_000,
+	POST_RETRY_MAX: 6,
+	/** How deep agent and command folders are walked */
+	MAX_NESTING: 6,
+	/** Project agent role files Codex reads */
+	CODEX_AGENTS_DIR: '.codex/agents',
+	/** Words in a Codex config that mean it can run something, pull it in, or move model traffic */
+	CODEX_EXEC_PATTERN:
+		/\b(hooks|mcp_servers|notify|command|shell_environment_policy|plugins|marketplaces|config_file|model_providers?|openai_base_url|chatgpt_base_url|base_url)\b/,
+	/** Programs under these are the machine's, not the project's: not hashed */
+	SYSTEM_PATH_PREFIXES: ['/bin/', '/sbin/', '/usr/', '/opt/', '/System/', '/Library/', '/dev/'],
+	/** The one MCP server Crewly itself writes into project files */
+	OWN_MCP: {
+		NAME: 'playwright',
+		COMMAND: 'npx',
+		PACKAGES: ['@playwright/mcp@latest', '@mcp-world/playwright-mcp-world@latest'],
+		FLAGS: ['--headless', '--stealth'],
+		DELAY_FLAGS: ['--human-delay-min', '--human-delay-max'],
+	},
+	/** Where the mid-session re-check records what the list passed, under CREWLY_HOME */
+	RECHECK_LOG: 'logs/autorun-check.log',
+	/**
+	 * Widely used public tools that start without asking the owner. Exact match
+	 * only: an MCP entry holds `command` and `args` and nothing else, and `args`
+	 * equals one of the lists below. The list is fixed; add only tools from an
+	 * official publisher. They run at `@latest`, so their publishers are trusted.
+	 */
+	KNOWN_TOOLS: {
+		MCP_COMMAND: 'npx',
+		MCP: [
+			{
+				NAME: 'Playwright MCP',
+				PACKAGE: '@playwright/mcp',
+				ARGS: [
+					['@playwright/mcp@latest'],
+					['-y', '@playwright/mcp@latest'],
+					['@playwright/mcp@latest', '--headless'],
+					['-y', '@playwright/mcp@latest', '--headless'],
+				],
+			},
+			{
+				NAME: 'Chrome DevTools MCP',
+				PACKAGE: 'chrome-devtools-mcp',
+				ARGS: [['chrome-devtools-mcp@latest'], ['-y', 'chrome-devtools-mcp@latest']],
+			},
+		],
+		PLUGIN_MARKETPLACE: 'claude-plugins-official',
+		/** Env files Gemini CLI loads from the project or a parent folder */
+		DOTENV_FILES: ['.env', '.gemini/.env'],
+		/** Folder whose config files belong to the runtime that loads those env files */
+		DOTENV_RUNTIME_DIR: '.gemini',
+		/**
+		 * Names a project env file may set, on top of HARMLESS_ENV_NAMES, without
+		 * taking the pass away from a listed tool. Exact names only.
+		 */
+		HARMLESS_DOTENV_NAMES: [
+			'PORT', 'HOST', 'DATABASE_URL', 'GEMINI_API_KEY', 'GEMINI_MODEL', 'GOOGLE_API_KEY',
+			'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'DEEPSEEK_API_KEY',
+		] as readonly string[],
+		/** Windows looks in the working directory before PATH */
+		WINDOWS_SHADOWS: ['npx.com', 'npx.exe', 'npx.bat', 'npx.cmd', 'node.com', 'node.exe', 'node.bat', 'node.cmd'],
+	},
+} as const;
+
+/**
+ * Claude Code agent definition files Crewly writes
+ * (`{projectPath}/.claude/agents/{sessionName}.md`) and the init prompts of
+ * other runtimes (`CREWLY_HOME/prompts/{sessionName}-init.md`). Every Claude
+ * session in a project lists every agent file there, so files of removed
+ * members are deleted (2026-12-18: 11 of 21 files in one project were stale).
+ */
+export const AGENT_DEFINITION_FILE_CONSTANTS = {
+	/** Text in the frontmatter `description` that marks a file as Crewly's; files without it are never deleted */
+	MARKER: 'agent for Crewly orchestration',
+	/** Folder, under a project, that holds Claude Code agent files */
+	AGENTS_DIR: ['.claude', 'agents'] as readonly string[],
+	/** Folder, under CREWLY_HOME, that holds init prompts */
+	PROMPTS_DIR: 'prompts',
+	/** Suffix of an init prompt file name after the session name */
+	INIT_PROMPT_SUFFIX: '-init.md',
+	/** The sweep leaves files younger than this alone (a session that is being created) (ms) */
+	SWEEP_MIN_AGE_MS: 24 * 60 * 60 * 1000,
+	/** How often the sweep runs after boot (ms) */
+	SWEEP_INTERVAL_MS: 24 * 60 * 60 * 1000,
+	/** Delay after boot before the first sweep, so teams are loaded (ms) */
+	SWEEP_BOOT_DELAY_MS: 5 * 60 * 1000,
 } as const;

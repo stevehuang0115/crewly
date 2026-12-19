@@ -442,6 +442,17 @@ assert_eq "body has selector" "#level" "$(printf '%s' "$body" | jq -r '.selector
 assert_eq "body has value" "opt2" "$(printf '%s' "$body" | jq -r '.value')"
 scenario_teardown
 
+# Scenario 16b: wait-for-selector keeps the caller's timeout in the body
+scenario_init "scenario 16b: wait-for-selector forwards timeout"
+queue_response '{"success":true,"data":{}}'
+start_stub
+unset CREWLY_SESSION_NAME
+"$SKILL" '{"action":"wait-for-selector","selector":"#x","timeout":45000}' > /dev/null 2>&1 || true
+body=$(request_field 0 body)
+assert_eq "body has selector" "#x" "$(printf '%s' "$body" | jq -r '.selector')"
+assert_eq "body has timeout" "45000" "$(printf '%s' "$body" | jq -r '.timeout')"
+scenario_teardown
+
 # Scenario 17: select-option with --params (label-based)
 scenario_init "scenario 17: select-option --params with label"
 queue_response '{"success":true,"data":{}}'

@@ -128,8 +128,8 @@ const ABSOLUTE_RE = new RegExp(String.raw`${ABSOLUTE_LEAD}\s+(?:at\s+)?${DATE}${
 const ISO_RE = /(?:resets?|try\s+again\s+at|until)\s+(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::\d{2})?\s*(Z|UTC|GMT)?/i;
 /** Epoch seconds after a pipe: `usage limit reached|1767225600`. */
 const EPOCH_RE = /limit\s*reached\s*\|\s*(\d{10})\b/i;
-/** Relative: `try again in 4 days 7 hours 3 minutes`, `resets in 2h 5m`, `retry in 45s`. */
-const RELATIVE_RE = /(?:try\s+again|resets?|retry|available\s+again)\s+in\s+((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,]*(?:and\s+)?)+)/i;
+/** Relative: `try again in 4 days 7 hours 3 minutes`, `resets in 2h 5m`, `retry in 45s`, `Resets in 18h18m5s`. */
+const RELATIVE_RE = /(?:try\s+again|resets?|retry|available\s+again)\s+in\s+((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])[\s,]*(?:and\s+)?)+)/i;
 
 /**
  * Parse a relative duration like `4 days 7 hours 3 minutes` / `2h 5m`.
@@ -138,7 +138,7 @@ const RELATIVE_RE = /(?:try\s+again|resets?|retry|available\s+again)\s+in\s+((?:
  * @returns Milliseconds, or null
  */
 export function parseRelativeDuration(text: string): number | null {
-	const re = /(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b/gi;
+	const re = /(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])/gi;
 	let total = 0;
 	let found = false;
 	for (const m of text.matchAll(re)) {

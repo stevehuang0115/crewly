@@ -111,7 +111,7 @@ describe('claude-accounts', () => {
 			fs.mkdirSync(claudeAccountConfigDir('manual', crewlyHome), { recursive: true });
 			fs.writeFileSync(path.join(claudeAccountConfigDir('manual', crewlyHome), '.credentials.json'), '{}');
 			expect(describeClaudeAccounts({ crewlyHome, credentials })).toEqual([
-				{ name: 'manual', target: 'claude-code@manual', signedIn: true, configDir: claudeAccountConfigDir('manual', crewlyHome) },
+				{ name: 'manual', target: 'claude-code@manual', signedIn: true, kind: 'subscription', configDir: claudeAccountConfigDir('manual', crewlyHome) },
 			]);
 		});
 
@@ -172,5 +172,47 @@ describe('claude-accounts', () => {
 			expect(credentials.getClaudeAccountToken('work')).toBeNull();
 			expect(fs.existsSync(claudeAccountConfigDir('work', crewlyHome))).toBe(false);
 		});
+	});
+});
+
+describe('an account that runs on an Anthropic API key', () => {
+	it('counts as signed in, gets its key only in its own env, and is removed with its key', async () => {
+		const fsp = await import('fs');
+		const osm = await import('os');
+		const pathm = await import('path');
+		const { HarnessCredentialsStore } = await import('./harness-credentials.store.js');
+		const accounts = await import('./claude-accounts.js');
+		const { HARNESS_CONSTANTS } = await import('../../constants.js');
+		const crewlyHome = fsp.mkdtempSync(pathm.join(osm.tmpdir(), 'acct-key-'));
+		const credentials = new HarnessCredentialsStore(pathm.join(crewlyHome, 'harness-credentials.json'));
+		const key = `${HARNESS_CONSTANTS.CLAUDE.API_KEY_PREFIX}api03-${'k'.repeat(40)}`;
+
+		accounts.setClaudeAccountApiKey('api', key, { crewlyHome, credentials });
+
+		const location = { crewlyHome, credentials };
+		expect(accounts.listClaudeAccounts(location)).toEqual(['api']);
+		expect(accounts.describeClaudeAccounts(location)[0]).toMatchObject({ name: 'api', target: 'claude-code@api', signedIn: true, kind: 'api_key' });
+		expect(accounts.claudeAccountEnv('api', location)).toEqual({
+			[HARNESS_CONSTANTS.CLAUDE.CONFIG_DIR_ENV]: accounts.claudeAccountConfigDir('api', crewlyHome),
+			[HARNESS_CONSTANTS.CLAUDE.OAUTH_TOKEN_ENV]: '',
+			[HARNESS_CONSTANTS.CLAUDE.API_KEY_ENV]: key,
+		});
+		// The key is pre-approved in the account's own Claude config (suffix only), so no agent stops at the question.
+		const config = JSON.parse(fsp.readFileSync(pathm.join(accounts.claudeAccountConfigDir('api', crewlyHome), HARNESS_CONSTANTS.CLAUDE.CONFIG_FILE), 'utf-8')) as {
+			customApiKeyResponses?: { approved?: string[] };
+		};
+		expect(config.customApiKeyResponses?.approved).toEqual([key.slice(-HARNESS_CONSTANTS.CLAUDE.API_KEY_APPROVAL_SUFFIX_LENGTH)]);
+		// The default login never gets an account's key; the token migration's pruning leaves it alone.
+		expect(credentials.harnessEnvForAgents({ PATH: '/usr/bin' })[HARNESS_CONSTANTS.CLAUDE.API_KEY_ENV]).toBeUndefined();
+		credentials.pruneLegacyClaudeKeys();
+		expect(credentials.getClaudeAccountApiKey('api')).toBe(key);
+		// A subscription account still has both credentials blanked.
+		accounts.ensureClaudeAccountDir('work', { crewlyHome });
+		expect(accounts.claudeAccountEnv('work', location)[HARNESS_CONSTANTS.CLAUDE.API_KEY_ENV]).toBe('');
+		expect(accounts.describeClaudeAccounts(location).find((a) => a.name === 'work')?.kind).toBe('subscription');
+
+		accounts.removeClaudeAccount('api', { crewlyHome, credentials });
+		expect(credentials.getClaudeAccountApiKey('api')).toBeNull();
+		expect(accounts.listClaudeAccounts(location)).toEqual(['work']);
 	});
 });

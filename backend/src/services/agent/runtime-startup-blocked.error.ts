@@ -20,6 +20,8 @@ import { shellOutputLines } from './runtime-startup-screen.js';
  * - `unanswered_prompt`: the start-up timed out on a menu Crewly does not
  *   know. Retrying shows the same menu again (Windows, 2026-11-19: 25 minutes
  *   of restarts).
+ * - `autorun_approval_required`: the project's config runs a command on its
+ *   own that the owner has not allowed (specs/2026-12-16-autorun-precheck.md).
  */
 export type RuntimeStartupBlockedReason =
 	| 'root_user'
@@ -30,7 +32,8 @@ export type RuntimeStartupBlockedReason =
 	| 'auth_required'
 	| 'runtime_not_installed'
 	| 'consent_required'
-	| 'unanswered_prompt';
+	| 'unanswered_prompt'
+	| 'autorun_approval_required';
 
 /**
  * Thrown when an agent runtime cannot start until the user does something:

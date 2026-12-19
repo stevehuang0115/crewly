@@ -57,6 +57,7 @@ describe('OwnerMessagePointerReader', () => {
 			ts: at,
 			inThread: true,
 			target: { channelId: 'D12', threadTs: root, messageTs: at },
+			userId: 'U_OWNER',
 		});
 		expect(String((fetchImpl.mock.calls[0] as unknown[])[0])).toContain(`ts=${root}`);
 	});

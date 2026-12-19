@@ -24,7 +24,7 @@ export interface OwnerMessagePointer {
 
 /** What Slack says the message is, or why it was not taken. */
 export type OwnerPointerResult =
-	| { status: 'ok'; text: string; ts: string; target: ReloginReplyTarget | null; inThread: boolean }
+	| { status: 'ok'; text: string; ts: string; target: ReloginReplyTarget | null; inThread: boolean; userId: string }
 	| { status: 'refused' | 'unreadable' };
 
 /** Dependencies of {@link OwnerMessagePointerReader}. */
@@ -107,7 +107,7 @@ export class OwnerMessagePointerReader {
 		const text = (m.text ?? '').trim();
 		if (!text) return { status: 'refused' };
 		const target = pointer.botDm ? null : { channelId: channel, threadTs: threadTs ?? ts, messageTs: ts };
-		return { status: 'ok', text, ts, inThread, target };
+		return { status: 'ok', text, ts, inThread, target, userId: m.user };
 	}
 
 	/**

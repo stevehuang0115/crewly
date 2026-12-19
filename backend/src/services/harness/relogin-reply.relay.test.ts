@@ -55,7 +55,7 @@ function service(overrides: Record<string, unknown> = {}) {
  * @returns The stand-in
  */
 function slack(text = 'login') {
-	return { read: jest.fn(async () => ({ status: 'ok' as const, text, ts: '5.1', inThread: false, target: HERE })), shouldNote: () => true };
+	return { read: jest.fn(async () => ({ status: 'ok' as const, text, ts: '5.1', inThread: false, target: HERE, userId: 'U1' })), shouldNote: () => true };
 }
 
 describe('parseReloginWire', () => {
@@ -234,5 +234,44 @@ describe('receiveReloginWire', () => {
 		expect(winRelogin.handleSiblingInstall).toHaveBeenCalledWith('antigravity-cli', expect.objectContaining({ channelId: 'D12' }));
 		expect(await installPromise).toBe(true);
 		expect(winSent[0]).toMatchObject({ kind: 'ack', fromInstanceId: 'win' });
+	});
+
+	describe('an ordinary owner message for one machine', () => {
+		it('is sent to that machine only and waits for its confirmation', async () => {
+			const { deps, sent } = make();
+			const handle = createReloginSiblingRelay(deps);
+			const taking = handle.relay.messageOn!('mini', HERE);
+			await new Promise((r) => setImmediate(r));
+			expect(sent).toHaveLength(1);
+			expect(sent[0].queueId).toBe('q-mini');
+			expect(sent[0].message).toMatchObject({ kind: 'message', pointer: POINTER, fromInstanceId: 'mbp', targetInstanceId: 'mini' });
+			expect(JSON.stringify(sent[0].message)).not.toContain('text');
+			handle.acked(sent[0].message.id);
+			await expect(taking).resolves.toBe(true);
+			// No confirmation (offline, or a version that does not know the kind): not taken.
+			await expect(createReloginSiblingRelay(make().deps).relay.messageOn!('mini', HERE)).resolves.toBe(false);
+		});
+
+		it('is read from Slack by the target, given to its orchestrator and confirmed', async () => {
+			const deliverOwnerMessage = jest.fn(() => true);
+			const { deps, sent } = make({ selfId: async () => 'mini', deliverOwnerMessage });
+			const wire = { v: 2, kind: 'message', id: 'm1', pointer: POINTER, fromInstanceId: 'mbp', targetInstanceId: 'mini' };
+			await expect(receiveReloginWire(wire, service({ hasOpenSignIn: () => false }), { acked: jest.fn() }, deps, slack('add my other account'))).resolves.toBe('message_delivered');
+			expect(deliverOwnerMessage).toHaveBeenCalledWith({ channelId: 'D12', ts: '5.1', text: 'add my other account', userId: 'U1' });
+			expect(sent).toEqual([{ queueId: 'q-mbp', message: { v: 2, kind: 'ack', id: 'm1', fromInstanceId: 'mini' } }]);
+		});
+
+		it('is not taken by another machine, when undirected, or when Slack does not show the owner wrote it', async () => {
+			const deliverOwnerMessage = jest.fn(() => true);
+			const { deps, sent } = make({ selfId: async () => 'win', deliverOwnerMessage });
+			const wire = { v: 2, kind: 'message', id: 'm1', pointer: POINTER, fromInstanceId: 'mbp', targetInstanceId: 'mini' };
+			await expect(receiveReloginWire(wire, service(), { acked: jest.fn() }, deps, slack())).resolves.toBe('ignored');
+			expect(parseReloginWire({ ...wire, targetInstanceId: undefined })).toBeNull();
+			expect(parseReloginWire({ ...wire, pointer: { ...POINTER, botDm: true } })).toBeNull();
+			const refused = { read: jest.fn(async () => ({ status: 'refused' as const })), shouldNote: () => true };
+			await expect(receiveReloginWire({ ...wire, targetInstanceId: 'win' }, service(), { acked: jest.fn() }, deps, refused)).resolves.toBe('refused');
+			expect(deliverOwnerMessage).not.toHaveBeenCalled();
+			expect(sent).toHaveLength(0);
+		});
 	});
 });

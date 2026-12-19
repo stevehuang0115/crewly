@@ -127,13 +127,13 @@ import { getOwnerMessageWatchdog } from './services/messaging/owner-message-watc
 import { getOwnerThreadSentinel, reportOwnerThreadBlocking } from './services/messaging/owner-thread-sentinel.service.js';
 import { parseInboundOrigin } from './services/orc/orc-reply-route.service.js';
 import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
-import { SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
+import { OWNER_MESSAGE_ROUTING_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
 import { canvasCapabilities } from './services/board/canvas/canvas-inbound.service.js';
 import { isBoardPushDisabled } from './services/board/board-push.service.js';
 import { teamMoveCapabilities } from './services/team-move/team-move-driver.service.js';
-import { SUB_AGENT_QUEUE_CONSTANTS, CHAT_CONTEXT_CONSTANTS, SAFE_RESTART, AUTO_UPDATE_CONSTANTS, PROCESS_EXIT_CODES, CLAUDE_STARTUP_CONSTANTS, WEB_CONSTANTS, TICKET_CONSTANTS, UNASSIGNED_ROUTE_CONSTANTS, CLOUD_TALK_CONSTANTS, STANDING_ANSWERS_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS, TICKET_HYGIENE_CONSTANTS, EXPERIMENT_CONSTANTS, WORK_ITEM_DESTINATION_CONSTANTS, CODEX_USAGE_SYNC_CONSTANTS, ANTIGRAVITY_USAGE_SYNC_CONSTANTS, OWNER_AUTH_CONSTANTS, CREWLY_APPS_CONSTANTS, SLACK_AGENT_DM_CONSTANTS, BRIEFING_CONSTANTS, DRIVE_CONSTANTS, MEETING_CONSTANTS, ORC_CONVERSATION_CONSTANTS, POOL_PRUNE_CONSTANTS, STALL_WATCHER_CONSTANTS, VERIFIED_SPOT_CHECK_CONSTANTS, OWNER_RECEIPT_CONSTANTS } from './constants.js';
+import { SUB_AGENT_QUEUE_CONSTANTS, CHAT_CONTEXT_CONSTANTS, SAFE_RESTART, AUTO_UPDATE_CONSTANTS, PROCESS_EXIT_CODES, CLAUDE_STARTUP_CONSTANTS, WEB_CONSTANTS, TICKET_CONSTANTS, UNASSIGNED_ROUTE_CONSTANTS, CLOUD_TALK_CONSTANTS, STANDING_ANSWERS_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS, TICKET_HYGIENE_CONSTANTS, EXPERIMENT_CONSTANTS, WORK_ITEM_DESTINATION_CONSTANTS, CODEX_USAGE_SYNC_CONSTANTS, ANTIGRAVITY_USAGE_SYNC_CONSTANTS, OWNER_AUTH_CONSTANTS, CREWLY_APPS_CONSTANTS, SLACK_AGENT_DM_CONSTANTS, BRIEFING_CONSTANTS, DRIVE_CONSTANTS, MEETING_CONSTANTS, ORC_CONVERSATION_CONSTANTS, POOL_PRUNE_CONSTANTS, AGENT_DEFINITION_FILE_CONSTANTS, STALL_WATCHER_CONSTANTS, VERIFIED_SPOT_CHECK_CONSTANTS, OWNER_RECEIPT_CONSTANTS } from './constants.js';
 import { randomUUID } from 'crypto';
 import { PtyActivityTrackerService } from './services/agent/pty-activity-tracker.service.js';
 import { InFlightTurnTracker } from './services/restart/in-flight-turn-tracker.service.js';
@@ -151,6 +151,7 @@ import { createWorkItem, TERMINAL_WORK_ITEM_STATUSES } from './types/v2/work-ite
 import type { ChatMessageDTO } from './services/chat-v2/types.js';
 import { runPoolArchiveMigration } from './services/task-pool/pool-archive-migration.js';
 import { runPoolPrune } from './services/task-pool/pool-prune.js';
+import { sweepStaleAgentFiles } from './services/agent/agent-definition-files.js';
 import { createPtyTurnProbe } from './services/restart/turn-probe.js';
 import {
 	RestartDrainService,
@@ -225,7 +226,8 @@ import { getHarnessReloginService, harnessCommandWord } from './services/harness
 import { getRuntimeConsentService } from './services/harness/runtime-consent.service.js';
 import { getClaudeTokenMigrationService } from './services/harness/claude-token-migration.service.js';
 import { getHarnessService } from './services/harness/harness.service.js';
-import { SlackReloginDmService, createConsentReplyInterceptor, createReloginReplyInterceptor } from './services/slack/slack-relogin-dm.service.js';
+import { SlackReloginDmService, createConsentReplyInterceptor, createOwnerMessageRoutingInterceptor, createReloginReplyInterceptor } from './services/slack/slack-relogin-dm.service.js';
+import { OwnerMessageRouter } from './services/harness/owner-message-router.service.js';
 import { startBackendRuntimeFallback } from './services/runtime-fallback/runtime-fallback.wiring.js';
 import { getRuntimeFallbackService } from './services/runtime-fallback/runtime-fallback.service.js';
 import { getSlackAgentIdentityService } from './services/slack/slack-agent-identity.service.js';
@@ -409,6 +411,8 @@ export class CrewlyServer {
 	private io: SocketIOServer;
 	/** Entry script of the dashboard build this backend serves (null: none built) */
 	private dashboardEntry: string | null = null;
+	/** Asks which machine an ordinary owner DM is for (several machines on one account) */
+	private ownerMessageRouter: OwnerMessageRouter | null = null;
 	private config: StartupConfig;
 	private logger = LoggerService.getInstance().createComponentLogger('CrewlyServer');
 	/** Offline-replay summary from this boot, surfaced in the boot announcement. */
@@ -1033,6 +1037,36 @@ export class CrewlyServer {
 			.then(pruneOnce);
 		const poolPruneTimer = setInterval(() => void pruneOnce(), POOL_PRUNE_CONSTANTS.INTERVAL_MS);
 		poolPruneTimer.unref?.();
+
+		// Agent files of members that no longer exist: every Claude session in a
+		// project lists every agent file there (2026-12-18: 11 of 21 stale).
+		// First run after teams are loaded, then daily.
+		const agentFileLogger = LoggerService.getInstance().createComponentLogger('AgentFileSweep');
+		const sweepAgentFiles = async (): Promise<void> => {
+			try {
+				const teams = await this.storageService.getTeams();
+				// Only teams make sessions live; without any loaded the sweep must not run.
+				if (teams.length === 0) return;
+				const live = new Set<string>([ORCHESTRATOR_SESSION_NAME]);
+				for (const team of teams) {
+					for (const m of team.members ?? []) {
+						if (m.sessionName) live.add(m.sessionName);
+						if (m.agentId) live.add(m.agentId);
+					}
+				}
+				for (const s of await this.tmuxService.listSessions().catch(() => [])) if (s.sessionName) live.add(s.sessionName);
+				const projectPaths = (await this.storageService.getProjects()).map((p) => p.path).filter((p): p is string => !!p);
+				await sweepStaleAgentFiles({ projectPaths, liveSessionNames: live, crewlyHome: getCrewlyHomePath(), logger: agentFileLogger });
+			} catch (sweepErr) {
+				agentFileLogger.warn('Agent file sweep failed', { error: sweepErr instanceof Error ? sweepErr.message : String(sweepErr) });
+			}
+		};
+		const agentFileBoot = setTimeout(() => {
+			void sweepAgentFiles();
+			const agentFileTimer = setInterval(() => void sweepAgentFiles(), AGENT_DEFINITION_FILE_CONSTANTS.SWEEP_INTERVAL_MS);
+			agentFileTimer.unref?.();
+		}, AGENT_DEFINITION_FILE_CONSTANTS.SWEEP_BOOT_DELAY_MS);
+		agentFileBoot.unref?.();
 
 		// Atlas 2026-05-23 fix: wire the agent-liveness gate so claimFromPool /
 		// claimSpecificItem refuse to put a WI into `running` when the requesting
@@ -1698,7 +1732,9 @@ void (async () => {
 					// the user's direct reply, not for orc's progress pings.
 					const slack = getSlackService();
 					if (!slack.isConnected()) return;
-					await slack.sendMessage({ channelId, text, threadTs });
+					// A progress line is not the answer: the owner-message
+					// watchdog keeps waiting for the real one.
+					await slack.sendMessage({ channelId, text, threadTs, notAnAnswer: true });
 				},
 				heartbeatMinutes: 30,
 			});
@@ -2487,7 +2523,7 @@ void (async () => {
 							env: sessionInfo.env,
 						}, sessionInfo.runtimeType, sessionInfo.role, sessionInfo.teamId, sessionInfo.memberId);
 						if (sessionInfo.claudeSessionId) {
-							persistence.updateSessionId(sessionInfo.name, sessionInfo.claudeSessionId);
+							persistence.updateSessionId(sessionInfo.name, sessionInfo.claudeSessionId, sessionInfo.claudeSessionAccount ?? '');
 						}
 					}
 					this.logger.info('Loaded persisted session metadata for resume support', {
@@ -2820,20 +2856,7 @@ void (async () => {
 					(agentSession) => getSlackAgentIdentityService()?.getInstalled(agentSession)?.botToken ?? null,
 				);
 				relogin.setNotifier(reloginDm);
-				const agentResumer = new ReloginAgentResumerService({
-					getBackend: () => getSessionBackendSync(),
-					getPersistence: () => getSessionStatePersistence(),
-					getAgentRegistration: () => this.apiController.agentRegistrationService,
-					restartOrchestrator: () => OrchestratorRestartService.getInstance().attemptRestart(),
-					stopExitMonitoring: (sessionName) => RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName),
-					clearActivity: (sessionName) => PtyActivityTrackerService.getInstance().clearSession(sessionName),
-					// The owner signed in / gave the consent: a start-up block and
-					// a stopped auto-restart must not keep the agent down.
-					ownerApproved: true,
-					beforeOwnerApprovedRestart: (sessionName) => {
-						if (sessionName === ORCHESTRATOR_SESSION_NAME) OrchestratorRestartService.getInstance().clearGiveUp();
-					},
-				});
+				const agentResumer = this.createOwnerApprovedResumer();
 				relogin.setResumer(agentResumer);
 				OAuthReloginMonitorService.getInstance().setHarnessExpiryHandler((report) => relogin.reportExpiry(report));
 				// Agent-free re-login: every configured agent (running or not)
@@ -2867,6 +2890,17 @@ void (async () => {
 				getSlackOrchestratorBridge().setInboundInterceptor(
 					(message) => consentInterceptor(message) || reloginInterceptor(message),
 				);
+				// An ordinary owner DM on an account with several machines: ask which
+				// machine it is for (same picker as `login` / `install`), last in line.
+				const { getReloginSiblingRelay } = await import('./services/harness/relogin-reply.relay.js');
+				this.ownerMessageRouter = new OwnerMessageRouter({
+					siblings: () => getReloginSiblingRelay(),
+					notifier: reloginDm,
+					deliverLocal: (message) => getSlackOrchestratorBridge().deliverRoutedOwnerMessage(message),
+					storeFile: path.join(getCrewlyHomePath(), OWNER_MESSAGE_ROUTING_CONSTANTS.STORE_FILE),
+					logger: this.logger,
+				});
+				getSlackOrchestratorBridge().setFinalInterceptor(createOwnerMessageRoutingInterceptor(reloginDm, this.ownerMessageRouter));
 				relogin.start();
 				this.logger.info('Harness re-login over Slack wired');
 			} catch (error) {
@@ -4806,11 +4840,26 @@ void (async () => {
 				await startRuntimeConsentRelay(getRuntimeConsentService());
 				// Same for `login` / `install`: route to the target machine, and wire
 				// Slack interactive buttons/dropdowns for the multi-machine picker.
-				const { startReloginReplyRelay } = await import('./services/harness/relogin-reply.relay.js');
+				const { startReloginReplyRelay, setOwnerMessageDelivery } = await import('./services/harness/relogin-reply.relay.js');
 				const reloginService = getHarnessReloginService();
+				// A message the owner chose this machine for, heard by another one.
+				setOwnerMessageDelivery((m) => {
+					getSlackOrchestratorBridge().deliverRoutedOwnerMessage({
+						id: `routed-${m.channelId}-${m.ts}`,
+						type: 'message',
+						text: m.text,
+						userId: m.userId,
+						channelId: m.channelId,
+						ts: m.ts,
+						...(m.threadTs ? { threadTs: m.threadTs } : {}),
+						teamId: '',
+						eventTs: m.ts,
+						source: 'cloud',
+					});
+				});
 				await startReloginReplyRelay(reloginService);
 				const { attachMachinePickerSlackListener } = await import('./services/slack/slack-relogin-dm.service.js');
-				attachMachinePickerSlackListener(getSlackService(), reloginService);
+				attachMachinePickerSlackListener(getSlackService(), reloginService, this.ownerMessageRouter);
 			} catch (consentErr) {
 				this.logger.warn('Runtime consent relay not wired (non-critical)', {
 					error: consentErr instanceof Error ? consentErr.message : String(consentErr),
@@ -5265,6 +5314,7 @@ void (async () => {
 			// Starts the staggered restore queue; it drains in the background.
 			await this.autoRestoreAgentSessionsIfEnabled();
 			this.wakeQueuedAgentsAfterBoot();
+			this.apiController.agentRegistrationService.rearmAutorunHolds();
 			const queuedWakeSweep = setInterval(() => this.wakeQueuedAgents(), SUB_AGENT_QUEUE_CONSTANTS.QUEUED_WAKE_SWEEP_MS);
 			queuedWakeSweep.unref?.();
 
@@ -7810,6 +7860,17 @@ void (async () => {
 					}),
 				)
 				.catch((err) => this.logger.warn('Temporary members not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
+			// Pre-start check (specs/2026-12-16-autorun-precheck.md): an agent is
+			// held while its project has auto-run commands the owner has not
+			// allowed; allowing them on the card starts the held agents. Wired
+			// first, so a failure in another card feature cannot leave it out.
+			try {
+				const { startAutorunGate } = await import('./services/autorun/autorun.wiring.js');
+				const autorunResumer = this.createOwnerApprovedResumer();
+				startAutorunGate({ crewlyHome: this.config.crewlyHome, decisions, resume: async (sessions) => { await autorunResumer.resume(sessions); } });
+			} catch (err) {
+				this.logger.error('Auto-run approval cards not wired; agents with unapproved commands stay held', { error: err instanceof Error ? err.message : String(err) });
+			}
 			decisions.start();
 			this.logger.info('Decision cards started');
 			// Google reconnect cards: a Gmail/Drive call that fails for a missing
@@ -7938,6 +7999,29 @@ void (async () => {
 		} catch (error) {
 			this.logger.warn('Held browser actions not restored', { error: error instanceof Error ? error.message : String(error) });
 		}
+	}
+
+	/**
+	 * Restarts agents after the owner removed what kept them down (signed in,
+	 * gave a consent, allowed a project's auto-run commands).
+	 *
+	 * @returns A resumer that goes through start-up blocks and stopped auto-restarts
+	 */
+	private createOwnerApprovedResumer(): ReloginAgentResumerService {
+		return new ReloginAgentResumerService({
+			getBackend: () => getSessionBackendSync(),
+			getPersistence: () => getSessionStatePersistence(),
+			getAgentRegistration: () => this.apiController.agentRegistrationService,
+			restartOrchestrator: () => OrchestratorRestartService.getInstance().attemptRestart(),
+			stopExitMonitoring: (sessionName) => RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName),
+			clearActivity: (sessionName) => PtyActivityTrackerService.getInstance().clearSession(sessionName),
+			// The owner signed in / gave the consent: a start-up block and
+			// a stopped auto-restart must not keep the agent down.
+			ownerApproved: true,
+			beforeOwnerApprovedRestart: (sessionName) => {
+				if (sessionName === ORCHESTRATOR_SESSION_NAME) OrchestratorRestartService.getInstance().clearGiveUp();
+			},
+		});
 	}
 
 	/**
@@ -8143,8 +8227,15 @@ void (async () => {
 				}
 			};
 			await refreshNames();
+			const { getAutorunGate, autorunWaitingCard } = await import('./services/autorun/autorun.wiring.js');
+			const { describeWaitingCard } = await import('./services/autorun/autorun-gate.service.js');
 			const watchdog = wiring.createOwnerMessageWatchdog({
 				crewlyHome: this.config.crewlyHome,
+				autorunWaiting: (session) => getAutorunGate().isWaiting(session),
+				autorunWaitDetail: (session) => {
+					const card = autorunWaitingCard(session);
+					return card ? describeWaitingCard(card) : null;
+				},
 				sendToAgent: (session, text) => this.apiController.agentRegistrationService.sendMessageToAgent(session, text),
 				sessionExists: (session) => {
 					try {

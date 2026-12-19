@@ -153,8 +153,8 @@ export function readableAgentName(name: string): string {
   return m[1].charAt(0).toUpperCase() + m[1].slice(1);
 }
 
-const FAILED_TEXT_PATTERN = new RegExp(
-  '^' + SLACK_TYPING_CONSTANTS.FAILED_TEXT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\{name\\\}/g, '.+') + '$',
+const FAILED_TEXT_PATTERNS = [SLACK_TYPING_CONSTANTS.FAILED_TEXT, SLACK_TYPING_CONSTANTS.APPROVAL_WAIT_TEXT].map(
+  (text) => new RegExp('^' + text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\{name\\\}/g, '.+').replace(/\\\{card\\\}/g, '.*') + '$'),
 );
 
 /**
@@ -167,7 +167,7 @@ const FAILED_TEXT_PATTERN = new RegExp(
  * @returns True when the text is the failed-placeholder notice
  */
 export function isFailedPlaceholderText(text: string): boolean {
-  return FAILED_TEXT_PATTERN.test(text.trim());
+  return FAILED_TEXT_PATTERNS.some((p) => p.test(text.trim()));
 }
 
 const HOLDING_TEXT_PATTERNS = [
@@ -409,13 +409,16 @@ export class SlackTypingPlaceholderService {
    * failed): say so in place of the placeholder and stop tracking it.
    *
    * @param key - Agent + conversation (+ thread)
+   * @param approvalCard - Set when the agent is stopped on an auto-run approval card: the notice names the card instead (`''` when it has no id yet)
    */
-  async fail(key: TypingKeyParts): Promise<void> {
+  async fail(key: TypingKeyParts, approvalCard?: string): Promise<void> {
     const k = keyOf(key);
     await this.inFlight.get(k);
     const [placeholder, ...others] = this.takeAll(key);
     if (!placeholder) return;
-    await this.edit(placeholder, SLACK_TYPING_CONSTANTS.FAILED_TEXT.replace('{name}', readableAgentName(placeholder.displayName)));
+    const template =
+      approvalCard === undefined ? SLACK_TYPING_CONSTANTS.FAILED_TEXT : SLACK_TYPING_CONSTANTS.APPROVAL_WAIT_TEXT.replace('{card}', approvalCard);
+    await this.edit(placeholder, template.replace('{name}', readableAgentName(placeholder.displayName)));
     for (const other of others) await this.remove(other);
   }
 

@@ -68,6 +68,7 @@ import {
 } from '../chat-v2/chat-v2.dispatcher.service.js';
 import { ROOM_RESPONDER_CONSTANTS } from '../../constants.js';
 import { usageLimitOf } from '../runtime-fallback/usage-limit-state.js';
+import { approvalCardNote } from '../autorun/autorun.wiring.js';
 import { isDriveModeRow } from '../drive/drive-row.utils.js';
 import {
   buildRoomAgentDirectory,
@@ -2472,7 +2473,7 @@ export class SlackTeamChannelService {
           if (delivered && usageLimitOf(session)) await this.deps.typing.setPhase(key, 'usage_limited');
           else if (delivered && (deferred.has(session) || queued.has(session))) await this.deps.typing.setPhase(key, 'queued');
           else if (delivered) await this.deps.typing.setPhase(key, 'typing');
-          else await this.deps.typing.fail(key);
+          else await this.deps.typing.fail(key, approvalCardNote(session));
         }
       }
 

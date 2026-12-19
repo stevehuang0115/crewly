@@ -74,6 +74,12 @@ export interface PendingEscalation {
   resolution?: string;
 }
 
+/**
+ * How long after telling the owner that an agent is waiting on a prompt the
+ * same session and prompt kind may be reported again (30 minutes).
+ */
+export const WAITING_ON_HUMAN_RENOTIFY_MS = 30 * 60_000;
+
 // ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
@@ -83,6 +89,11 @@ export class EscalationRouterService {
 
   private readonly logger: ComponentLogger;
   private readonly escalationsDir: string;
+  /**
+   * When the owner was last told on Slack that a session is waiting on a
+   * prompt, keyed by `sessionName|kind`. See {@link recordAgentWaitingOnHuman}.
+   */
+  private readonly waitingNotifiedAt = new Map<string, number>();
 
   private constructor(projectPath: string) {
     this.logger = LoggerService.getInstance().createComponentLogger('EscalationRouter');
@@ -254,6 +265,13 @@ export class EscalationRouterService {
    * One pending record per session: a repeat call while one is pending
    * returns that record's id and sends nothing.
    *
+   * The Slack notice is sent at most once per session and prompt kind within
+   * {@link WAITING_ON_HUMAN_RENOTIFY_MS}. An agent that keeps being restarted
+   * on the same unanswered prompt clears its screen on every restart, which
+   * closes the record, and the prompt coming back opens a new one; without
+   * this the owner got the same notice every 7 minutes all day (2026-12-17).
+   * The record itself is still filed, so the queue stays accurate.
+   *
    * Resolving the record does not answer the prompt. The owner answers it in
    * the agent's terminal; the record is closed by
    * {@link resolveAgentWaitingOnHuman} once the prompt is gone.
@@ -287,7 +305,19 @@ export class EscalationRouterService {
         },
         raisedBy: 'system',
       });
-      await this.notifyHuman(escalation);
+      const key = `${input.sessionName}|${input.kind}`;
+      const lastNotified = this.waitingNotifiedAt.get(key);
+      const now = Date.now();
+      if (lastNotified !== undefined && now - lastNotified < WAITING_ON_HUMAN_RENOTIFY_MS) {
+        this.logger.info('Waiting-on-human prompt came back; owner was told recently, not notifying again', {
+          sessionName: input.sessionName,
+          kind: input.kind,
+          escalationId: escalation.id,
+        });
+      } else {
+        this.waitingNotifiedAt.set(key, now);
+        await this.notifyHuman(escalation);
+      }
       return escalation.id;
     } catch (err) {
       this.logger.error('Could not record an agent waiting on a human', {

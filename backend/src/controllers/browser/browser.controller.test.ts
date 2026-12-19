@@ -11,13 +11,14 @@
 import express from 'express';
 import request from 'supertest';
 import { createBrowserRouter } from './browser.routes.js';
-import { classifyDispatchFailure, classifyExtensionFailure, clearOwnerViewportCache } from './browser.controller.js';
+import { commandTimeoutFor, classifyDispatchFailure, classifyExtensionFailure, clearOwnerViewportCache } from './browser.controller.js';
 import {
 	BrowserBridgeService,
 	type BrowserCommandResponse,
 } from '../../services/browser/browser-bridge.service.js';
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
 import { ownerUnlessAgentForTests } from '../../middleware/caller-identity.testing.js';
+import { BROWSER_BRIDGE_CONSTANTS } from '../../constants.js';
 
 // Mock the task pool so agentGoal auto-derive is deterministic: by default no
 // active claim → no derived goal (keeps tests that don't care unaffected).
@@ -115,6 +116,36 @@ describe('Browser Controller', () => {
 			const res = await request(app).post('/api/browser/screenshot');
 			expect(res.status).toBe(503);
 			expect(res.body.code).toBe('NO_BROWSER_CLIENT');
+		});
+	});
+
+	describe('wait-for-selector honours the caller timeout', () => {
+		it('does not cut a 45000ms wait at the 30000ms default', async () => {
+			const bridge = BrowserBridgeService.getInstance();
+			markBridgeConnected(bridge);
+			const sendSpy = jest
+				.spyOn(bridge, 'sendCommand')
+				.mockResolvedValue({ id: 'w1', success: true, result: {} } as Awaited<ReturnType<typeof bridge.sendCommand>>);
+			await request(app).post('/api/browser/wait-for-selector').send({ selector: '#x', timeout: 45000 });
+			expect(sendSpy.mock.calls[0][2]).toBe(50000);
+		});
+
+		it('caps a huge timeout at the named maximum', async () => {
+			const bridge = BrowserBridgeService.getInstance();
+			markBridgeConnected(bridge);
+			const sendSpy = jest
+				.spyOn(bridge, 'sendCommand')
+				.mockResolvedValue({ id: 'w2', success: true, result: {} } as Awaited<ReturnType<typeof bridge.sendCommand>>);
+			await request(app).post('/api/browser/wait-for-selector').send({ selector: '#x', timeout: 99999999 });
+			expect(sendSpy.mock.calls[0][2]).toBe(BROWSER_BRIDGE_CONSTANTS.MAX_COMMAND_TIMEOUT_MS);
+		});
+
+		it('never goes below the default and ignores junk values', () => {
+			expect(commandTimeoutFor(1000)).toBe(30000);
+			expect(commandTimeoutFor('45000')).toBe(50000);
+			expect(commandTimeoutFor(undefined)).toBeUndefined();
+			expect(commandTimeoutFor('abc')).toBeUndefined();
+			expect(commandTimeoutFor(-5)).toBeUndefined();
 		});
 	});
 

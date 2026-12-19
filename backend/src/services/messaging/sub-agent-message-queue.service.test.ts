@@ -239,6 +239,27 @@ describe('SubAgentMessageQueue', () => {
 			expect(queue.hasPending('ella')).toBe(false);
 		});
 
+		// The dispatcher owns a held brief until the owner answers; writing it
+		// from the queue too would deliver it twice.
+		it('does not write a brief the hand-over holds for the owner', async () => {
+			queue.setHandOverPreparer(async (_session, _workItemId, data) => ({
+				message: data,
+				delivered: () => undefined,
+				failed: () => undefined,
+				held: true,
+			}));
+			queue.enqueue('ella', 'brief', { workItemId: 'wi-1' });
+			queue.enqueue('ella', 'plain');
+			const seen: string[] = [];
+			await queue.flush('ella', async (data) => {
+				seen.push(data);
+				return {};
+			});
+			queue.setHandOverPreparer(null);
+			expect(seen).toEqual(['plain']);
+			expect(queue.hasPending('ella')).toBe(false);
+		});
+
 		it('a thrown send of a WorkItem brief gives the dispatcher key back (crewly#1015 follow-up)', async () => {
 			const calls: string[] = [];
 			queue.setHandOverPreparer(async (_s, _id, data) => ({
@@ -968,5 +989,17 @@ describe('held colleague FYIs', () => {
 		await queue.flush('agent-a', async (data) => { sent.push(data); return { success: true }; });
 		expect(sent).toEqual(['pending message']);
 		expect(queue.oldestHeldFyiAt('agent-a')).toBe(100);
+	});
+
+	it('keeps the auto-run hold on disk, and marks an identical message already queued', () => {
+		queue.enqueue('agent-a', 'work');
+		expect(queue.sessionsHeldForAutorun()).toEqual([]);
+		queue.enqueue('agent-a', 'work', { queueMeta: { autorunHeld: true } });
+		expect(queue.peek('agent-a')).toHaveLength(1);
+
+		SubAgentMessageQueue.resetInstance();
+		const restarted = SubAgentMessageQueue.getInstance(storePath);
+		expect(restarted.sessionsHeldForAutorun()).toEqual(['agent-a']);
+		expect(restarted.peek('agent-a').map((m) => m.data)).toEqual(['work']);
 	});
 });

@@ -1074,6 +1074,209 @@ do_request_human() {
      + (if $shot == "" then {} else {screenshot:$shot} end)'
 }
 
+# =============================================================================
+# Act and observe
+#
+# An action that changes the screen returns the new state in the same result, so
+# the agent does not spend a second model round trip finding out what happened.
+# Everything here runs after the action, so every failure is reported inside
+# `observation`: an action that worked must never read as a failed one.
+# =============================================================================
+
+OBSERVE_DEFAULT_MAX=100
+OBSERVE_HARD_MAX=500
+OBSERVE_DEFAULT_SETTLE_MS=2000
+OBSERVE_HARD_SETTLE_MS=10000
+OBSERVE_FIRST_WAIT_SEC=0.15
+OBSERVE_POLL_SEC=0.15
+
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d", time()*1000'; }
+
+# A whole number from the input, clamped; the default when absent or not a number.
+input_number() {
+  local key="$1" default="$2" hard="$3" v
+  v=$(printf '%s' "$INPUT" | jq -r --arg k "$key" '.[$k] // empty' 2>/dev/null || true)
+  [[ "$v" =~ ^[0-9]+$ ]] || v="$default"
+  [ "$v" -gt "$hard" ] && v="$hard"
+  printf '%s' "$v"
+}
+
+# The app the last snapshot (and therefore any @ref) belongs to.
+ref_app() { jq -r '.app // empty' "${CREWLY_HOME_DIR}/desktop-refs.json" 2>/dev/null || true; }
+
+# observation_problem <status> <reason> <what happened>
+observation_problem() {
+  jq -nc --arg s "$1" --arg r "$2" --arg m "$3" \
+    '{status:$s, reason:$r, message:("The action was performed. " + $m + " Do not repeat the action; call snapshot if you need the screen.")}'
+}
+
+is_denied_app() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | grep -qE "$DENIED_APPS"
+}
+
+# Refs from a credential app must not stay usable.
+withhold_credential_app() {
+  rm -f "${CREWLY_HOME_DIR}/desktop-refs.json"
+  observation_problem withheld app_not_allowed "$1 is in front and holds credentials, so its content is not returned."
+}
+
+observe_snapshot() {
+  local app="$1" max="$2" flags=()
+  [ -n "$app" ] && flags+=(--app "$app")
+  cu_perceive snapshot --max "$max" ${flags[@]+"${flags[@]}"} 2>/dev/null
+}
+
+# Prints the withheld observation and fails when a stop, pause or lock is on.
+observe_flags() {
+  local gate
+  gate=$( (require_not_stopped; require_not_paused; require_unlocked) 2>/dev/null ) && return 0
+  observation_problem withheld "$(printf '%s' "$gate" | jq -r '.reason // "refused"' 2>/dev/null)" \
+    "Screen content is withheld: $(printf '%s' "$gate" | jq -r '.message // "desktop control is not allowed right now"' 2>/dev/null)"
+  return 1
+}
+
+# Checks the front app and then stop / pause / lock. Run right before a capture
+# and again before anything is returned: the waits in between give the owner
+# time to stop, and another app time to come to the front.
+observe_gate() {
+  local refs="${CREWLY_HOME_DIR}/desktop-refs.json" saved="${TMPDIR_CU}/observe-refs-$$.json" front
+
+  # Reading the front app rewrites the refs, so the caller's refs are kept aside.
+  rm -f "$saved"
+  if [ -f "$refs" ]; then cp "$refs" "$saved"; fi
+  front=$(observe_snapshot "" 1 | jq -r '.app // empty' 2>/dev/null || true)
+  if [ -f "$saved" ]; then mv -f "$saved" "$refs"; else rm -f "$refs"; fi
+
+  if [ -z "$front" ] || is_denied_app "$front"; then
+    withhold_credential_app "${front:-an unknown app}"
+    return 1
+  fi
+  observe_flags
+}
+
+snapshot_ok() { [ "$(printf '%s' "$1" | jq -r '.success == true' 2>/dev/null)" = "true" ]; }
+
+snapshot_unreadable() {
+  observation_problem unreadable "$(printf '%s' "$1" | jq -r '.reason // "read_failed"' 2>/dev/null || echo read_failed)" \
+    "Reading the screen failed: $(printf '%s' "$1" | jq -r '.message // "the element list could not be read"' 2>/dev/null || echo 'the element list could not be read')"
+}
+
+# Waits until two screen captures match, the deadline passes, or the owner stops
+# or pauses. Prints true/false.
+settle_pixels() {
+  local deadline="$1" prev="" cur frame="${TMPDIR_CU}/observe-$$.png"
+  while :; do
+    if [ -f "$DESKTOP_STOP" ] || [ -f "$DESKTOP_PAUSE" ]; then break; fi
+    screencapture -x "$frame" 2>/dev/null || break
+    cur=$(shasum "$frame" | awk '{print $1}')
+    if [ -n "$prev" ] && [ "$cur" = "$prev" ]; then rm -f "$frame"; echo true; return 0; fi
+    prev="$cur"
+    [ "$(now_ms)" -ge "$deadline" ] && break
+    sleep "$OBSERVE_POLL_SEC"
+  done
+  rm -f "$frame"
+  echo false
+}
+
+# observe <app or empty for frontmost>: prints one JSON object, always.
+cu_observe() {
+  local target="$1" gate withheld max settle_ms want_image start deadline snap="" key prev="" app settled=false
+
+  # A stop, pause or lock set since the action started still hides the screen.
+  if ! withheld=$(observe_flags); then printf '%s\n' "$withheld"; return 0; fi
+
+  max=$(input_number observeMax "$OBSERVE_DEFAULT_MAX" "$OBSERVE_HARD_MAX")
+  settle_ms=$(input_number settleMs "$OBSERVE_DEFAULT_SETTLE_MS" "$OBSERVE_HARD_SETTLE_MS")
+  want_image=$(printf '%s' "$INPUT" | jq -r '.image == true')
+  start=$(now_ms)
+  deadline=$((start + settle_ms))
+
+  sleep "$OBSERVE_FIRST_WAIT_SEC"
+  while :; do
+    snap=$(observe_snapshot "$target" "$max") || true
+    if ! snapshot_ok "$snap"; then snapshot_unreadable "$snap"; return 0; fi
+    app=$(printf '%s' "$snap" | jq -r '.app // empty')
+    if is_denied_app "$app"; then withhold_credential_app "$app"; return 0; fi
+    key=$(printf '%s' "$snap" | jq -cS '[.app, (.elements | map(del(.path)))]')
+    if [ -n "$prev" ] && [ "$key" = "$prev" ]; then settled=true; break; fi
+    prev="$key"
+    [ "$(now_ms)" -ge "$deadline" ] && break
+    sleep "$OBSERVE_POLL_SEC"
+  done
+
+  # A list of bare windows tells the agent nothing: a canvas, a game.
+  local useful image="" image_error="" shot shot_file="${TMPDIR_CU}/observe-shot-$$.png"
+  useful=$(printf '%s' "$snap" | jq '[.elements[] | select(.role != "AXWindow")] | length')
+  [ "$useful" -eq 0 ] && want_image=true
+
+  if [ "$want_image" = "true" ]; then
+    if ! gate=$( (require_screen_recording) 2>/dev/null ); then
+      image_error=$(printf '%s' "$gate" | jq -r '.message // "Screen Recording is not available"' 2>/dev/null)
+    else
+      # A screenshot shows the whole display, so the front app matters even
+      # when the list came from another one.
+      if [ -n "$target" ]; then
+        if ! withheld=$(observe_gate); then printf '%s\n' "$withheld"; return 0; fi
+        snap=$(observe_snapshot "$target" "$max") || true
+        if ! snapshot_ok "$snap"; then snapshot_unreadable "$snap"; return 0; fi
+        app=$(printf '%s' "$snap" | jq -r '.app // empty')
+        if is_denied_app "$app"; then withhold_credential_app "$app"; return 0; fi
+      fi
+      # The element list cannot show that a canvas is still moving; pixels can.
+      if [ "$useful" -eq 0 ]; then settled=$(settle_pixels "$deadline"); fi
+      if ! withheld=$(observe_gate); then printf '%s\n' "$withheld"; return 0; fi
+      # Only maxWidth is passed on, so the image matches the caller's scale. The
+      # path is ours, so the file can be removed if the image is withheld.
+      shot=$( (INPUT=$(printf '%s' "$INPUT" | jq -c --arg o "$shot_file" '({maxWidth} | with_entries(select(.value != null))) + {output:$o}'); do_screenshot) 2>/dev/null ) || true
+      image=$(printf '%s' "$shot" | jq -c 'select(.path) | {path, width, height, note}' 2>/dev/null || true)
+      [ -n "$image" ] || image_error="The screenshot failed."
+    fi
+  fi
+
+  if ! withheld=$(observe_gate); then
+    rm -f "$shot_file"
+    printf '%s\n' "$withheld"
+    return 0
+  fi
+
+  printf '%s' "$snap" | jq -c \
+    --argjson settled "$settled" --argjson waited "$(( $(now_ms) - start ))" \
+    --argjson image "${image:-null}" --arg imageError "$image_error" --argjson max "$max" '
+    {status:"ok", settled:$settled, waitedMs:$waited, app, count, truncated,
+     elements: [.elements[]? | del(.path)
+                | if .role == "AXSecureTextField" or .subrole == "AXSecureTextField" then del(.value) else . end]}
+    + (if $image == null then {} else {image:$image} end)
+    + (if $imageError == "" then {} else {imageError:$imageError} end)
+    + ([ (if $settled then empty else "The screen was still changing when this was read." end),
+         (if .truncated then "The element list was cut at \($max); call snapshot with a higher max for the rest." else empty end)
+       ] | if length == 0 then {} else {note: join(" ")} end)' \
+    || observation_problem unreadable read_failed "Reading the screen failed."
+}
+
+# Runs a screen-changing action, then adds `observation` to its result. The
+# action's own output and exit code pass through untouched when it failed, and
+# `"observe": false` turns the new part off.
+act_and_observe() {
+  local fn="$1" out rc target="" obs merged
+  if [ "$(printf '%s' "$INPUT" | jq -r '.observe == false')" = "true" ]; then "$fn"; return; fi
+  case "$ACTION" in click-ref|fill-ref) target=$(ref_app) ;; esac
+
+  # Not `$fn || rc=$?`: that would switch errexit off inside the action.
+  set +e
+  out=$(set -e; "$fn")
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ] || [ "$(printf '%s' "$out" | jq -s 'length == 1 and (.[0] | type == "object" and .success != false)' 2>/dev/null)" != "true" ]; then
+    printf '%s\n' "$out"
+    return "$rc"
+  fi
+
+  obs=$(cu_observe "$target") || true
+  [ -n "$obs" ] || obs=$(observation_problem unreadable read_failed "Reading the screen failed.")
+  merged=$(printf '%s' "$out" | jq -c --argjson o "$obs" '. + {observation:$o}' 2>/dev/null) || merged="$out"
+  printf '%s\n' "$merged"
+}
+
 # ---------------------------------------------------------------------------
 # Action dispatch
 #
@@ -1086,21 +1289,21 @@ trap 'cu_log_after 2>/dev/null || true' EXIT
 
 case "$ACTION" in
   screenshot)  do_screenshot ;;
-  click)       do_click ;;
+  click)       act_and_observe do_click ;;
   move)        do_move ;;
-  type)        do_type ;;
-  key)         do_key ;;
-  scroll)      do_scroll ;;
-  drag)        do_drag ;;
-  focus)       do_focus ;;
-  open-url)    do_open_url ;;
+  type)        act_and_observe do_type ;;
+  key)         act_and_observe do_key ;;
+  scroll)      act_and_observe do_scroll ;;
+  drag)        act_and_observe do_drag ;;
+  focus)       act_and_observe do_focus ;;
+  open-url)    act_and_observe do_open_url ;;
   list-apps)   do_list_apps ;;
   find)        do_find ;;
-  click-text)  do_click_text ;;
+  click-text)  act_and_observe do_click_text ;;
   check-permissions) do_check_permissions ;;
   snapshot)    do_snapshot ;;
-  click-ref)   do_click_ref ;;
-  fill-ref)    do_fill_ref ;;
+  click-ref)   act_and_observe do_click_ref ;;
+  fill-ref)    act_and_observe do_fill_ref ;;
   resolve)     do_resolve ;;
   ocr)         do_ocr ;;
   displays)    do_displays ;;

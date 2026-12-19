@@ -9,6 +9,7 @@ import type { Mission } from '../../types/v2/mission.types.js';
 import type { Experiment } from '../../types/experiment.types.js';
 import { GoalTrackingService } from '../memory/goal-tracking.service.js';
 import {
+  activeGoalsMarkdown,
   activeProjectMissions,
   combineGoal,
   experimentClosedAt,
@@ -395,5 +396,40 @@ describe('retro milestones (#985): cards closed and OKRs completed on the review
       else process.env.CREWLY_MISSIONS_DIR = prev;
       await fs.rm(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('activeGoalsMarkdown', () => {
+  it('keeps goals in force and drops the History section and closed entries', () => {
+    const raw = [
+      '# Project Goals',
+      '',
+      '### [2026-10-03T13:27:00Z] ACTIVE — Set by Steve (feed experiment go)',
+      '8 weeks to 11/29: 1,000 /feed visitors a week.',
+      '',
+      '### [2026-10-01T10:00:00Z] REACHED — Set by owner',
+      'Ship the feed MVP',
+      '',
+      '---',
+      '## History (not active)',
+      '### [2026-10-02T23:11:27.873Z] SUPERSEDED (was D-136, set by Steve)',
+      'Site-wide organic traffic +30%.',
+      '',
+      '### [2026-10-02] D-137 hold note — no status word, still history',
+      'Feed only.',
+      '',
+    ].join('\n');
+    expect(activeGoalsMarkdown(raw)).toBe(
+      '# Project Goals\n\n### [2026-10-03T13:27:00Z] ACTIVE — Set by Steve (feed experiment go)\n8 weeks to 11/29: 1,000 /feed visitors a week.',
+    );
+  });
+
+  it('keeps a hand-written file without entries, and a section after History', () => {
+    expect(activeGoalsMarkdown('# Goals\n\nGrow the feed.\n')).toBe('# Goals\n\nGrow the feed.');
+    expect(activeGoalsMarkdown('Grow.\n## History\nOld\n## Notes\nKeep this')).toBe('Grow.\n## Notes\nKeep this');
+  });
+
+  it('is empty when nothing is in force', () => {
+    expect(activeGoalsMarkdown('### [2026-10-05T10:00:00Z] REACHED — Set by owner\nShip it\n')).toBe('');
   });
 });

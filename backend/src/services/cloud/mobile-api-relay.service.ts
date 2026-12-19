@@ -99,6 +99,9 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // §A.5). Already under `/chat/`; listed on its own so narrowing that entry
   // never drops the portal's timeline during the Cloud-store rollout.
   { method: 'GET', prefix: '/chat/agents/' },
+  // Open a message's file in the portal: this machine uploads that one file
+  // as a 15-minute Cloud handoff. The file is found through the message only.
+  { method: 'POST', prefix: '/chat/messages/', suffix: '/files/open' },
   // Slack team channels — the portal manages them for an instance the
   // owner is not sitting at (create/link a channel, see status, agent bots).
   { method: 'GET', prefix: '/slack/team-channels' },

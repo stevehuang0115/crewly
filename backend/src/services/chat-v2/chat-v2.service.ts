@@ -1389,6 +1389,36 @@ export class ChatV2Service extends EventEmitter {
   }
 
   /**
+   * What a message says about its files, for opening one from the portal:
+   * the text (with `[Slack File: …]` markers), the metadata (an agent's
+   * shared files) and the uploaded attachments with their local paths.
+   *
+   * @param messageId - The message id
+   * @returns The sources, or null when there is no such message
+   */
+  getMessageFileSources(messageId: string): {
+    content: string;
+    metadata: Record<string, unknown> | null;
+    attachments: Array<{ name: string | null; mimeType: string; path: string }>;
+  } | null {
+    const row = this.messages.getById(messageId);
+    if (!row) return null;
+    let metadata: Record<string, unknown> | null = null;
+    try {
+      const parsed = row.metadata ? (JSON.parse(row.metadata) as unknown) : null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) metadata = parsed as Record<string, unknown>;
+    } catch {
+      metadata = null;
+    }
+    const attachments = (
+      this.db
+        .prepare('SELECT mime_type, local_path, original_name FROM chat_attachments WHERE message_id = ?')
+        .all(messageId) as Array<{ mime_type: string; local_path: string; original_name: string | null }>
+    ).map((a) => ({ name: a.original_name, mimeType: a.mime_type, path: a.local_path }));
+    return { content: row.content, metadata, attachments };
+  }
+
+  /**
    * Read a single message by id, server-side (no principal). Used by the
    * outbound Slack mirror to recover a reply's thread root metadata.
    *

@@ -453,6 +453,13 @@ export class RequestStatusUpdateSubscriber {
         continue;
       }
 
+      // A Request nothing was posted for yet is measured from when it was
+      // made: the heartbeat is for long silences, and a sweep that ran
+      // seconds after the owner's message told him "Still working. Done 0/1"
+      // before anyone had read it (2026-12-17).
+      const created = Date.parse(r.createdAt);
+      if (last === undefined && Number.isFinite(created) && now - created < stalenessMs) continue;
+
       const fingerprint = computeStateFingerprint(childWIs);
       const lastFp = this.lastHeartbeatFingerprint.get(r.id);
       if (lastFp === fingerprint) {

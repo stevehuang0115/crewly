@@ -8,12 +8,13 @@
  */
 
 import axios from 'axios';
-import { WorkItemDispatchSubscriber, isSpendCappedReply, isScheduledWorkItem, directBriefWorkItemId } from './workitem-dispatch.subscriber.js';
+import { WorkItemDispatchSubscriber, isSpendCappedReply, isScheduledWorkItem, directBriefWorkItemId, dispatchNoticeWorkItemIds, isStaleDispatchNotice } from './workitem-dispatch.subscriber.js';
 import { setSlackAutoWorkingService, type SlackAutoWorkingService } from '../slack/slack-auto-working.service.js';
 import { setSpendCapGate, type SpendStop } from '../spend/spend-cap.gate.js';
 import { TaskPoolService } from '../task-pool/task-pool.service.js';
 import { createWorkItem } from '../../types/v2/index.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
+import { AUTORUN_CONSTANTS } from '../../constants.js';
 import { EventBusService } from '../event-bus/event-bus.service.js';
 import { FreshTaskConversationService } from '../agent/fresh-task-conversation.service.js';
 import { prepareWorkItemHandOver } from '../../controllers/monitoring/terminal.controller.js';
@@ -870,6 +871,50 @@ describe('WorkItemDispatchSubscriber', () => {
     });
   });
 
+  describe('a clear held for auto-run approval', () => {
+    afterEach(() => {
+      WorkItemDispatchSubscriber.getInstance().stop();
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    it('does not deliver, retries on a timer, and delivers once after approval', async () => {
+      jest.useFakeTimers();
+      const wi = makeWorkItem({ id: 'wi-held', target: 'ce-wren' });
+      jest.spyOn(TaskPoolService, 'getInstance').mockReturnValue({ findWorkItem: jest.fn(async () => wi) } as unknown as TaskPoolService);
+      let held = true;
+      const svc = WorkItemDispatchSubscriber.getInstance();
+      svc.setTaskConversationPreparer({ prepareForTask: jest.fn(async () => (held ? { cleared: false, held: true } : { cleared: false })) });
+
+      expect((await svc.dispatchOutcome(wi)).status).toBe('held');
+      await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+
+      held = false;
+      await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS * 3);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('delivers the hand-over text of a held direct delivery, and drops a hold that is no longer queued', async () => {
+      jest.useFakeTimers();
+      const wi = makeWorkItem({ id: 'wi-hand', target: 'ce-wren' });
+      const gone = makeWorkItem({ id: 'wi-gone', target: 'ce-wren' });
+      jest.spyOn(TaskPoolService, 'getInstance').mockReturnValue({
+        findWorkItem: jest.fn(async (id: string) => (id === 'wi-hand' ? wi : { ...gone, status: 'cancelled' })),
+      } as unknown as TaskPoolService);
+      const svc = WorkItemDispatchSubscriber.getInstance();
+      svc.setTaskConversationPreparer({ prepareForTask: jest.fn(async () => ({ cleared: false })) });
+      svc.holdForClear(wi, 'WorkItem wi-hand: the wording of the hand-over');
+      svc.holdForClear(gone);
+
+      await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+      expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(mockedAxios.post.mock.calls[0][1])).toContain('the wording of the hand-over');
+    });
+  });
+
   describe('fresh conversation per task', () => {
     it('prepares the conversation before the write and prefixes the note when cleared', async () => {
       const svc = WorkItemDispatchSubscriber.getInstance();
@@ -995,6 +1040,21 @@ describe('WorkItemDispatchSubscriber', () => {
       expect(wi.metadata?.[DIRECT_DELIVERY_CONSTANTS.DELIVERED_AT_KEY]).toBeUndefined();
     });
 
+    it('a brief waiting on the agent queue keeps the key, and may be handed over again until it lands', async () => {
+      const wi = makeWorkItem({ id: 'wi-wake', target: TARGET });
+      pool(wi);
+      const svc = WorkItemDispatchSubscriber.getInstance();
+      expect(svc.claimDirectDelivery('wi-wake', TARGET)).toBe(true);
+      svc.holdForQueuedBrief('wi-wake', TARGET);
+      expect(svc.isHeldForQueuedBrief('wi-wake', TARGET)).toBe(true);
+      // The queue flush asks for the key again: it is the brief's own.
+      expect(svc.claimDirectDelivery('wi-wake', TARGET)).toBe(true);
+      svc.confirmDirectDelivery('wi-wake', TARGET);
+      await flushAsync();
+      expect(svc.isHeldForQueuedBrief('wi-wake', TARGET)).toBe(false);
+      expect(svc.claimDirectDelivery('wi-wake', TARGET)).toBe(false);
+    });
+
     it('confirmDirectDelivery marks it delivered and records deliveredAt / deliveredTo on the WorkItem, once', async () => {
       const wi = makeWorkItem({ id: 'wi-ok', target: TARGET });
       const merge = pool(wi);
@@ -1048,5 +1108,35 @@ describe('WorkItemDispatchSubscriber', () => {
       expect(directBriefWorkItemId('please look at WorkItem abc123 when you can')).toBeNull();
       expect(directBriefWorkItemId('[CREWLY-DISPATCH] WorkItem abc123 queued for you')).toBeNull();
     });
+  });
+});
+
+describe('a blocked WorkItem is not handed back to its worker (CREW-1653)', () => {
+  // delegate-task puts this sentence in EVERY brief it sends.
+  const BRIEF =
+    'WorkItem wi-1 — New task from Team Leader (priority: normal):\n\n' +
+    'Run the baseline. When done call report-status, passing the workItemId from your [CREWLY-DISPATCH] notice (or from get-my-tasks).';
+  const NOTICE = '[CREWLY-DISPATCH] WorkItem wi-1 queued for you (priority: normal).\nTitle: Run the baseline';
+  const BATCH = '[CREWLY-DISPATCH] 1 WorkItem is still queued for you:\n  1. wi-1 (type=delegate, priority=normal)';
+  const withStatus = (status: WorkItem['status']) => async () => ({ status });
+
+  it('reads a brief that mentions the dispatch tag as a brief', () => {
+    expect(directBriefWorkItemId(BRIEF)).toBe('wi-1');
+    expect(dispatchNoticeWorkItemIds(BRIEF)).toBeNull();
+  });
+
+  it('keeps reading a notice as a notice when its title has a brief-like line', () => {
+    const message = `${NOTICE}\nWorkItem wi-9 — quoted in the title`;
+    expect(directBriefWorkItemId(message)).toBeNull();
+    expect(dispatchNoticeWorkItemIds(message)).toEqual(['wi-1']);
+  });
+
+  it.each([
+    ['delegate-task brief', BRIEF],
+    ['single notice', NOTICE],
+    ['batch reminder', BATCH],
+  ])('drops a queued %s once the item is blocked, and keeps it after unblock', async (_name, message) => {
+    await expect(isStaleDispatchNotice(message, withStatus('blocked'))).resolves.toBe(true);
+    await expect(isStaleDispatchNotice(message, withStatus('queued'))).resolves.toBe(false);
   });
 });

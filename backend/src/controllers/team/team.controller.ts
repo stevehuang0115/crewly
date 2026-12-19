@@ -39,6 +39,7 @@ import { getSettingsService } from '../../services/settings/settings.service.js'
 import { AppsRegistryService } from '../../services/apps/apps-registry.service.js';
 import { appsPublishedBy, composeTeamAppsNotice, type TeamPublishedApp } from '../../services/apps/team-published-apps.js';
 import { getCrewlyHomePath } from '../../services/core/crewly-home.utils.js';
+import { cleanUpAgentFiles } from '../../services/agent/agent-definition-files.js';
 import { getTerminalGateway } from '../../websocket/terminal.gateway.js';
 import { ActivityMonitorService } from '../../services/monitoring/activity-monitor.service.js';
 import { MemoryService } from '../../services/memory/memory.service.js';
@@ -1938,6 +1939,7 @@ export async function deleteTeam(this: ApiContext, req: Request, res: Response):
     }
 
     await this.storageService.deleteTeam(id);
+    await cleanUpAgentFiles((team.members ?? []).map((m) => m.sessionName), this.storageService, getCrewlyHomePath(), logger);
     recordActivity({
       actor: actorFromRequest(req),
       action: 'team.deleted',
@@ -2046,6 +2048,8 @@ export async function removeMemberFromTeam(context: Pick<ApiContext, 'storageSer
   }
   mutable.updatedAt = new Date().toISOString();
   await context.storageService.saveTeam(team);
+  // Its agent file is listed by every Claude session in the project until removed.
+  await cleanUpAgentFiles([member.sessionName], context.storageService, getCrewlyHomePath(), logger);
   return member;
 }
 

@@ -103,6 +103,8 @@ export const handleListItems = asyncHandler(async (req: Request, res: Response):
   const annotated = items.map((item) => ({
     ...item,
     accessible: item.metadata?.premium !== true || canAccessPremium,
+    // The official rule lives in registryOfficial(); the UI must not re-derive it from the author text.
+    official: registryOfficial(item).official,
   }));
 
   res.json({ success: true, data: annotated });
@@ -166,7 +168,7 @@ export const handleGetItem = asyncHandler(async (req: Request, res: Response): P
     res.status(404).json({ success: false, error: 'Item not found' });
     return;
   }
-  res.json({ success: true, data: item });
+  res.json({ success: true, data: { ...item, official: registryOfficial(item).official } });
 });
 
 /**

@@ -527,6 +527,43 @@ describe('ClaudeRuntimeService', () => {
 		});
 	});
 
+	describe('"This session belongs to another account" is answered with "Copy to … and continue"', () => {
+		const READY = 'Welcome to Claude Code!';
+		const OPTIONS = ['Exit Claude Code', 'Change login', 'Copy to owner@example.com and continue'];
+		const menu = (selected: number): string =>
+			[
+				'  This session belongs to another account',
+				'',
+				'  Started as    another account',
+				'  Logged in as  owner@example.com',
+				'',
+				...OPTIONS.map((o, i) => `  ${i === selected ? '❯' : ' '} ${o}`),
+				'',
+				'  enter to confirm · esc to exit',
+			].join('\n');
+
+		it('moves down to the copy option and confirms it there', async () => {
+			let selected = 0;
+			let open = true;
+			const keys: string[] = [];
+			mockSessionHelper.capturePane.mockImplementation(() => (open ? menu(selected) : READY));
+			mockSessionHelper.sendKey.mockImplementation(async (_s: string, key: string) => {
+				keys.push(key);
+				if (key === 'Down') selected = Math.min(selected + 1, OPTIONS.length - 1);
+			});
+			mockSessionHelper.sendEnter.mockImplementation(async () => {
+				keys.push(`Enter@${OPTIONS[selected]}`);
+				open = false;
+			});
+			mockSessionHelper.sendEscape.mockImplementation(async () => {
+				keys.push('Escape');
+				open = false;
+			});
+			await expect(service.waitForRuntimeReady('s1', 20000, 10)).resolves.toBe(true);
+			expect(keys).toEqual(['Down', 'Down', 'Enter@Copy to owner@example.com and continue']);
+		});
+	});
+
 	describe('fresh install: fail fast instead of a 5-minute hang', () => {
 		const SANDBOX = CLAUDE_STARTUP_CONSTANTS.SANDBOX_ENV;
 		let savedSandbox: string | undefined;

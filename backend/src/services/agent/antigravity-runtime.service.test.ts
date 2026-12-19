@@ -1,3 +1,4 @@
+import * as autorunWiring from '../autorun/autorun.wiring.js';
 import {
 	AntigravityRuntimeService,
 	antigravityScreenIncludes,
@@ -554,6 +555,16 @@ describe('AntigravityRuntimeService', () => {
 			await expect(service.addWorkspaceDir('crewly-orc', '/work/new')).resolves.toBe(true);
 			await expect(service.addWorkspaceDir('crewly-orc', '/work/other')).resolves.toBe(false);
 			expect(mockSessionHelper.sendMessage.mock.calls.map((c) => c[1])).toEqual(['/add-dir /work/new']);
+		});
+
+		it('does not add a folder with unapproved auto-run commands', async () => {
+			const wiring = jest
+				.spyOn(autorunWiring, 'clearedDirs')
+				.mockReturnValue([]);
+			await expect(service.addWorkspaceDir('crewly-orc', '/work/new')).resolves.toBe(false);
+			expect(wiring).toHaveBeenCalledWith(['/work/new']);
+			expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+			wiring.mockRestore();
 		});
 
 		it('refuses unusable paths and survives a dead session', async () => {
