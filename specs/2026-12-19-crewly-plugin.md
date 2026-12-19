@@ -1,75 +1,74 @@
-# Crewly Plugin: design spec (2026-12-19)
+# Crewly Plugin: design spec (2026-12-19, revision 2)
 
-Status: draft for review. Owner decision D-480 (Steve, 2026-12-19): library items that only work inside Crewly become **Crewly Plugins**, which can carry a UI sidecar and be customised. Everything else becomes a plain **skill** that installs without Crewly (a separate piece of work, not in this spec).
+Status: draft for review. Owner decision D-480 (Steve, 2026-12-19): library items that only work inside Crewly become **Crewly Plugins**, which can carry a UI sidecar and be customised. Everything else becomes a plain **skill** that installs without Crewly (separate work, not in this spec).
 
-No product code is in the PR that carries this file. Every statement about existing code names the file it was read in.
+No product code is in the PR that carries this file. Every statement about existing code names the file it was read in. Paths without a repo prefix are in `stevehuang0115/crewly`; `services/...` means `stevehuang0115/crewly-services`.
+
+Rule for what is a plugin (Steve): **Crewly-specific means plugin; everything else is a plain skill.** A plugin may have no UI and no settings (both optional).
+
+Settled by Sam, not open: plugins are free (D-478); `video-studio` first, `rednote` second; official plugins only in slice 1.
 
 ## 0. Summary of the recommendations
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Manifest | One `plugin.json` per plugin folder; skills stay ordinary skill folders inside it. Video = one plugin (3 skills). RedNote = one plugin (2 skills). |
-| 2 | UI sidecar | Reuse Crewly Apps (hosting, data, comments, wake). A plugin's `ui/` folder is published as an app owned by the plugin. No new hosting in slice 1. |
-| 3 | Customisation | Settings (typed, in `settings.schema.json`) and prompt overrides, stored outside the install folder so an update never touches them. UI customisation is later. |
-| 4 | Install / update / remove | New registry item type `plugin`. Its skills install to the same path as today, so nothing already installed moves or breaks. Existing installs are adopted, not reinstalled. |
-| 5 | `backend/src/services/plugin/` | No consumer in this repo. Rename the type (it collides with the new meaning); do not delete it. |
-| 6 | Security | Official plugins only at first. Permissions are declared and shown at install. The sidecar never runs on the localhost origin. |
-| 7 | First slice | `video-studio` with a "clip board" sidecar, in 7 PR-sized tickets (section 9). |
+| 1 | Manifest | One `plugin.json`. A plugin folder holds only the manifest, `ui/`, `settings.schema.json`, `prompts/`. Its skills stay where skills live today and are referenced by id. Video = one plugin (3 skills); RedNote = one plugin (2 skills). |
+| 2 | UI sidecar | Reuse Crewly Apps. The portal embeds it in an iframe (already allowed by the Apps host for the portal origins); the localhost dashboard opens it in its own window in slice 1. |
+| 3 | Customisation | Settings and prompt overrides under `~/.crewly/plugin-data/<id>/`, read through a shared helper, not an env var. |
+| 4 | Install / update / remove | New registry file only new clients fetch. Adoption happens only when the owner installs the plugin. Edits we cannot detect are kept. |
+| 5 | `backend/src/services/plugin/` | No consumer in this repo; rename, do not delete. |
+| 6 | Security | Official only; disclosure gate, not a sandbox; sidecar never on the localhost origin. |
+| 7 | First slice | `video-studio` with a clip board: 8 tickets T0-T7 in this repo plus T8 in the Cloud repos (section 9). |
 
 ## 1. Manifest and folder layout
 
 ### 1.1 What exists today
 
-- A skill is a folder under `config/skills/agent/marketplace/<id>/` with `SKILL.md` front matter, or a `skill.json` (e.g. `config/skills/agent/marketplace/xhs-downloader/skill.json`, which has `promptFile`, `execution.script`, `triggers`, `assignableRoles`).
-- The public registry is `config/skills/registry.json`. Each entry has `id`, `type: "skill"`, `version`, `source`, `assets.archive`, and `metadata.{skillType, triggers, files, assignableRoles}` (read for `rednote-reader` and `ai-studio`).
-- An installed item lives in `~/.crewly/marketplace/skills/<id>/` and is recorded in `~/.crewly/marketplace/manifest.json` as an `InstalledItemRecord` (`backend/src/types/marketplace.types.ts`; file name from `MARKETPLACE_CONSTANTS.MANIFEST_FILE` in `config/constants.ts`). The installer is `backend/src/services/marketplace/marketplace-installer.service.ts`.
-- `MarketplaceItemType` is `'skill' | 'model' | 'role' | 'mcp_tool'` (`backend/src/types/marketplace.types.ts` line 6). The CLI knows only `'skill' | 'model' | 'role'` (`cli/src/utils/marketplace.ts` lines 55 and 226-230).
+- A skill is a folder under `config/skills/agent/marketplace/<id>/` with `SKILL.md` front matter or a `skill.json` (e.g. `xhs-downloader/skill.json`: `promptFile`, `execution.script`, `triggers`, `assignableRoles`).
+- The public registry is `config/skills/registry.json`, fetched from raw.githubusercontent through `PUBLIC_REGISTRY_URL` (`config/constants.ts` line 1432). Each entry has `id`, `type: "skill"`, `version`, `source`, `assets.{archive,checksum,sizeBytes}`, `metadata.{skillType,triggers,files,assignableRoles}`. All 34 entries have an empty `checksum`.
+- An installed item lives in `~/.crewly/marketplace/skills/<id>/` and is recorded in `~/.crewly/marketplace/manifest.json` as an `InstalledItemRecord` (`backend/src/types/marketplace.types.ts`; file name `MARKETPLACE_CONSTANTS.MANIFEST_FILE`). Installer: `backend/src/services/marketplace/marketplace-installer.service.ts`.
+- `MarketplaceItemType` is `'skill' | 'model' | 'role' | 'mcp_tool'` (`backend/src/types/marketplace.types.ts` line 6). The CLI knows `'skill' | 'model' | 'role'` (`cli/src/utils/marketplace.ts` lines 55, 226-230).
 
-### 1.2 Layout of a plugin (source tree and installed copy)
+### 1.2 One copy of each skill (decision)
+
+Skills have exactly one home: `config/skills/agent/marketplace/<id>/` in the repo, `~/.crewly/marketplace/skills/<id>/` installed. A plugin never contains skill folders. It lists them by id and version. Reasons: one copy cannot drift; the portable half (plain skills) stays untouched; an already-installed skill needs no move.
+
+Plugin source and installed folder:
 
 ```
-<plugin-id>/
-  plugin.json              # the manifest (section 1.3)
-  README.md                # shown on the detail page
-  skills/
-    <skill-id>/            # an unchanged skill folder: SKILL.md or skill.json, execute.sh, helpers
-  ui/                      # optional sidecar: a static web app, same shape as a Crewly App (index.html + assets)
-  settings.schema.json     # optional: JSON Schema of the user-changeable settings
-  prompts/                 # optional: default prompt fragments that a user may override
+config/plugins/<plugin-id>/          ~/.crewly/marketplace/plugins/<plugin-id>/
+  plugin.json                          (same files)
+  README.md
+  ui/                 optional: static web app, Crewly Apps format
+  settings.schema.json  optional
+  prompts/            optional default prompt fragments
 ```
 
-Rules:
+User data (never inside the install folder): `~/.crewly/plugin-data/<plugin-id>/` (`settings.json`, `prompts/`).
 
-1. `plugin.json` is the only required file besides at least one skill under `skills/`.
-2. A skill folder inside a plugin is byte-for-byte the folder that exists today. This is what keeps the portable half simple: the same folder can be published as a plain skill with no `plugin.json` around it.
-3. Installed layout (see section 4 for why skills keep their path):
-   - skills: `~/.crewly/marketplace/skills/<skill-id>/` (unchanged);
-   - plugin files (`plugin.json`, `ui/`, `settings.schema.json`, `prompts/`): `~/.crewly/marketplace/plugins/<plugin-id>/`;
-   - user data: `~/.crewly/plugin-data/<plugin-id>/` (settings and overrides, section 3).
-
-### 1.3 `plugin.json`: field list
+### 1.3 `plugin.json` fields
 
 | Field | Type | Meaning |
 |---|---|---|
-| `schemaVersion` | `1` | Manifest format version. |
-| `id` | string | Same character rules as a skill id (lowercase, digits, `-`). Unique across skills and plugins in the registry. |
-| `name`, `description` | string | Shown in app and portal. |
-| `version` | semver | Plugin version; independent of its skills' versions. |
-| `author`, `license` | string | As in registry entries. |
-| `category`, `tags` | string, string[] | As in registry entries. |
+| `schemaVersion` | `1` | Manifest format. |
+| `id`, `name`, `description`, `version`, `author`, `license`, `category`, `tags` | | As in registry entries. `id` is unique across skills and plugins. |
 | `crewly.minVersion` | semver | Oldest Crewly that can run it. |
-| `platforms` | `("darwin"\|"linux"\|"win32")[]` | Where it runs; the library hides it elsewhere. |
-| `skills[]` | `{ id, path, version, required }` | Skills bundled. `required: true` means the plugin does not work without it. |
-| `requires.skills[]` | skill ids | Skills this plugin uses but does not bundle (e.g. `remote-browser`). Checked at install, never installed silently. |
-| `requires.tools[]` | `{ name, check }` | Binaries the plugin needs (`ffmpeg`, `python3`), with a shell check command. Reported, not installed. |
-| `ui` | `{ entry, title, icon, placement[] }` or absent | The sidecar (section 2). `placement` is a subset of `["dashboard","portal"]`. |
-| `settings` | `{ schema, defaults }` or absent | Path of the schema and defaults file (section 3). |
-| `permissions` | object | What the plugin may do (section 6). Shown to the owner at install. |
-| `migrates` | `{ fromSkills: [{ id, minVersion }] }` | Existing skill installs this plugin takes over (section 4.3). |
+| `platforms` | `("darwin"\|"linux"\|"win32")[]` | Only platforms someone ran it on; the library hides it elsewhere. |
+| `skills[]` | `{ id, version, required }` | Skills used, by id (no path: the skill folder is not in the plugin). Installed from their own registry entries. `required: true`: the plugin does not work without it. |
+| `requires.skills[]` | skill ids | Used but not installed silently (e.g. `remote-browser`). |
+| `requires.tools[]` | `{ name, check }` | Binaries needed, with a check command. Reported, not installed. |
+| `ui` | `{ entry, title, icon, placement[] }` or absent | Sidecar (section 2). |
+| `settings` | `{ schema, defaults }` or absent | Section 3. |
+| `permissions` | object | Section 6; shown at install. |
+| `migrates.fromSkills[]` | `{ id, minVersion }` | Existing installs this plugin adopts (section 4.3). |
+
+A plugin with `skills` only (no `ui`, no `settings`) is valid.
 
 ### 1.4 Manifest 1: `video-studio` (complete)
 
-Why this one: `flow-generate-video` needs Crewly in Chrome (its SKILL.md says "Needs Crewly in Chrome to be drivable" and calls `config/skills/agent/remote-browser/execute.sh`), so it is Crewly-only. `video-clip-judge` (`SKILL.md` + `clipkit.py`) and `video-seamless-stitch` (`SKILL.md`, ffmpeg) are pure tools. The three are one pipeline ("keyframes -> clips -> judge -> re-draw -> stitch", stated in the flow-generate-video SKILL.md) and would share one sidecar (a clip board), so they ship as **one plugin**. The two tool skills are *also* publishable as plain skills (the portable half); the plugin then references them by id instead of carrying a second copy (section 1.6).
+`flow-generate-video` needs Crewly in Chrome (its SKILL.md calls `config/skills/agent/remote-browser/execute.sh`), so it is Crewly-only. `video-clip-judge` (`SKILL.md`, `clipkit.py`) and `video-seamless-stitch` (`SKILL.md`, ffmpeg) are portable tools. The three form one pipeline (stated in the flow-generate-video SKILL.md) and would share one clip board, so they are **one plugin**. The two portable skills remain plain skills in the library; the plugin references them.
+
+`platforms` is `darwin` and `linux`: Crewly in Chrome and the three skills were run on macOS; nobody has run the pipeline on Windows, so `win32` is dropped until someone does.
 
 ```json
 {
@@ -83,11 +82,11 @@ Why this one: `flow-generate-video` needs Crewly in Chrome (its SKILL.md says "N
   "category": "video",
   "tags": ["video", "veo", "flow", "ffmpeg", "browser"],
   "crewly": { "minVersion": "1.49.0" },
-  "platforms": ["darwin", "linux", "win32"],
+  "platforms": ["darwin", "linux"],
   "skills": [
-    { "id": "flow-generate-video",   "path": "skills/flow-generate-video",   "version": "1.0.0", "required": true },
-    { "id": "video-clip-judge",      "path": "skills/video-clip-judge",      "version": "1.0.0", "required": true },
-    { "id": "video-seamless-stitch", "path": "skills/video-seamless-stitch", "version": "1.0.0", "required": true }
+    { "id": "flow-generate-video",   "version": "1.0.0", "required": true },
+    { "id": "video-clip-judge",      "version": "1.0.0", "required": true },
+    { "id": "video-seamless-stitch", "version": "1.0.0", "required": true }
   ],
   "requires": {
     "skills": ["remote-browser"],
@@ -96,21 +95,10 @@ Why this one: `flow-generate-video` needs Crewly in Chrome (its SKILL.md says "N
       { "name": "python3", "check": "python3 --version" }
     ]
   },
-  "ui": {
-    "entry": "ui/index.html",
-    "title": "Video Studio",
-    "icon": "film",
-    "placement": ["dashboard", "portal"]
-  },
+  "ui": { "entry": "ui/index.html", "title": "Video Studio", "icon": "film", "placement": ["dashboard", "portal"] },
   "settings": {
     "schema": "settings.schema.json",
-    "defaults": {
-      "flowAccountIndex": 0,
-      "model": "veo-3.1-fast",
-      "clipSeconds": 8,
-      "creditBudgetPerFilm": 100,
-      "maxRedrawsPerClip": 2
-    }
+    "defaults": { "flowAccountIndex": 0, "model": "veo-3.1-fast", "clipSeconds": 8, "creditBudgetPerFilm": 100, "maxRedrawsPerClip": 2 }
   },
   "permissions": {
     "agentRoles": ["*"],
@@ -131,18 +119,18 @@ Why this one: `flow-generate-video` needs Crewly in Chrome (its SKILL.md says "N
 }
 ```
 
-Notes: the model name and credit numbers above are *defaults* the owner can change; the SKILL.md files (not this spec) stay the authority on how credits are spent. `spendsMoney: true` makes the install dialog say so, and keeps the rule "agree the budget with the user first" from the existing SKILL.md.
+The model name and credit numbers are defaults the owner can change; the SKILL.md files stay the authority on how credits are spent. `spendsMoney: true` changes the wording of the install dialog and keeps the rule "agree the budget first".
 
 ### 1.5 Manifest 2: `rednote` (complete)
 
-`rednote-reader` (`config/skills/agent/marketplace/rednote-reader/`, version 3.1.0) reads the RedNote iPad app on macOS through the Accessibility API, so it is macOS-only. `xhs-downloader` (`skill.json`, `download.py`, `execute.sh`, `instructions.md`, version 1.0.0) downloads a note's media from a share link with a Python library and is portable. Both serve one job (read and keep RedNote notes), and one sidecar ("saved notes") covers both, so they ship as **one plugin**, macOS-only because of the reader. `xhs-downloader` is also published as a plain skill by the portable work.
+`rednote-reader` (v3.1.0) reads the RedNote iPad app on macOS through the Accessibility API and `screencapture`, so it is macOS-only. `xhs-downloader` (v1.0.0; `skill.json`, `download.py`, `execute.sh`, `instructions.md`) downloads a note's media from a share link with a Python library and is portable. One job (read and keep RedNote notes), one "saved notes" board: **one plugin**, macOS-only because of the reader.
 
 ```json
 {
   "schemaVersion": 1,
   "id": "rednote",
   "name": "RedNote",
-  "description": "Read RedNote (小红书) posts from the desktop app without any network request that could put the account at risk, and download the media of a shared note. Includes a saved-notes board.",
+  "description": "Read RedNote posts from the desktop app without any network request that could put the account at risk, and download the media of a shared note. Includes a saved-notes board.",
   "version": "1.0.0",
   "author": "Crewly Team",
   "license": "MIT",
@@ -151,8 +139,8 @@ Notes: the model name and credit numbers above are *defaults* the owner can chan
   "crewly": { "minVersion": "1.49.0" },
   "platforms": ["darwin"],
   "skills": [
-    { "id": "rednote-reader", "path": "skills/rednote-reader", "version": "3.1.0", "required": true },
-    { "id": "xhs-downloader", "path": "skills/xhs-downloader", "version": "1.0.0", "required": false }
+    { "id": "rednote-reader", "version": "3.1.0", "required": true },
+    { "id": "xhs-downloader", "version": "1.0.0", "required": false }
   ],
   "requires": {
     "skills": [],
@@ -161,19 +149,10 @@ Notes: the model name and credit numbers above are *defaults* the owner can chan
       { "name": "screencapture", "check": "command -v screencapture" }
     ]
   },
-  "ui": {
-    "entry": "ui/index.html",
-    "title": "RedNote notes",
-    "icon": "bookmark",
-    "placement": ["dashboard", "portal"]
-  },
+  "ui": { "entry": "ui/index.html", "title": "RedNote notes", "icon": "bookmark", "placement": ["dashboard", "portal"] },
   "settings": {
     "schema": "settings.schema.json",
-    "defaults": {
-      "downloadDir": "$PROJECT/rednote/downloads",
-      "keepScreenshots": true,
-      "readerWindowTitle": "小红书"
-    }
+    "defaults": { "downloadDir": "$PROJECT/rednote/downloads", "keepScreenshots": true }
   },
   "permissions": {
     "agentRoles": ["generalist", "product-manager", "researcher"],
@@ -194,64 +173,84 @@ Notes: the model name and credit numbers above are *defaults* the owner can chan
 }
 ```
 
-`assignableRoles` of the two skills differ today (`generalist, product-manager` vs `generalist, researcher`). The plugin's `agentRoles` is the union; each skill still keeps its own list, which the skill catalog enforces.
+The two skills' `assignableRoles` differ today (`generalist, product-manager` vs `generalist, researcher`); the plugin's `agentRoles` is the union and each skill keeps its own list.
 
-### 1.6 Other candidates (decision only)
+### 1.6 Other candidates (decision)
 
-- `computer-use` (`config/skills/agent/marketplace/computer-use/`, `execute.sh` + `SKILL.md`, v2.0.0): macOS desktop control via system APIs. It needs a **settings** surface (allowed apps) more than a sidecar. Make it a plugin with `ui` absent. Manifest follows the same shape as 1.5 with one skill and `platforms: ["darwin"]`; not written out because slice 1 does not include it.
-- `ai-studio` (`config/skills/agent/marketplace/ai-studio/`, `SKILL.md` only): drives Chrome through Crewly in Chrome. Crewly-only, no sidecar need. Plugin with one skill, or a plain skill that lists `remote-browser` as a requirement; recommendation: leave it a skill until it needs settings or a UI.
-- Rule of thumb for the portable split: an item is a **plugin** only if it needs Crewly itself (Crewly in Chrome, the dashboard, Apps, the team model). A script that only needs `ffmpeg` or Python is a skill.
-
-### 1.7 Where a shared skill lives
-
-When a skill belongs to a plugin *and* is published on its own (`video-clip-judge`), the registry keeps one skill entry. The plugin's `skills[].path` points to a copy during development, but the published archive of the plugin lists the skill by `id` and version only, and the installer fetches it from the skill entry. One copy of truth, no drift. Recommendation: this, over duplicating the folder.
+Following Steve's rule:
+- `computer-use` (v2.0.0, macOS desktop control): Crewly-specific, so a **plugin** with `settings` (allowed apps) and no `ui`, `platforms: ["darwin"]`.
+- `ai-studio` (v1.0.0, `SKILL.md` only; drives Chrome through Crewly in Chrome): Crewly-specific, so a **plugin** (after its rewrite) with one skill, no `ui`, no `settings`. This is why a manifest with only `skills` must validate.
+- Neither is in slice 1; their manifests follow the shape of 1.5 with one skill.
 
 ## 2. UI sidecar
 
-### 2.1 Comparison
+### 2.1 Reuse of Crewly Apps vs a new local host
 
-| | Reuse Crewly Apps | New local sidecar host |
+| | Reuse Crewly Apps | New local host |
 |---|---|---|
-| Hosting | Done: `publish-app`, `POST /api/apps/publish` (`specs/2026-10-04-crewly-apps-p2.md` section 1), served from `apps.crewlyai.com` | New static server in the backend, new routes, new origin handling |
-| Data store | Done: collections via `/api/apps/:appId/data/...` and the `app-data` skill (`config/skills/agent/core/app-data/`) | New store |
-| Comments | Done (`specs/2026-10-05-crewly-apps-comments.md`) | New |
-| Agent wake on change | Done: `AppWakeService` (p2 section 5; visitor limits in p3 section 3) | New |
-| Injection safety for data read by agents | Done: `sanitizeAppData` (p3 section 4) | New |
-| Reaches the portal | Yes, same URL | Needs a Cloud proxy |
-| Works without Cloud sign-in | **No** | Yes |
-| Can read local files directly | No | Yes |
+| Hosting, data, comments, wake, sanitising | Done (`specs/2026-10-04-crewly-apps-p2.md`, `...-p3.md`, `specs/2026-10-05-crewly-apps-comments.md`; `backend/src/controllers/apps/apps.controller.ts`, `backend/src/services/apps/`) | All new |
+| Works signed out / offline | No | Yes |
+| Reads local files | No | Yes |
 
-### 2.2 Recommendation
+Recommendation: **reuse Apps.** The cost is that the sidecar needs a Cloud sign-in; section 4.5 defines what happens without one. (An earlier draft claimed all installs are Cloud-linked. That is not true: local chat works without it. The claim is dropped.)
 
-**Reuse Crewly Apps.** The one reason found not to (needs Cloud sign-in, cannot read local files) is real but acceptable for slice 1: all current plugins drive agents that already require a Crewly Cloud-linked install for messaging, and the sidecar should show what the *agent* records (clips, verdicts, costs), which the agent writes with `app-data`. Reading local files is not needed: the agent writes file paths and small thumbnails as data. A local-only mode is listed under "later" (section 9.2).
+### 2.2 Can the sidecar be shown in a frame? (checked against the live host and `services/apps`)
+
+Live host: `curl -sI https://apps.crewlyai.com/` returns `X-Frame-Options: DENY` and `frame-ancestors 'none'`. The code (`services/apps/src/shell.routes.ts`, `setPageHeaders`, lines 187-199) keeps that for every page **except** the signed-in owner's shell on `/<appId>`, which is `frameable` and gets `frame-ancestors` set to `PUBLIC.SHELL_FRAME_ANCESTORS` (`services/apps/src/config.ts` line 139: `https://crewlyai.com`, `https://www.crewlyai.com`). So:
+
+- **Cloud portal (crewlyai.com): already works.** The portal origin is an allowed ancestor, and portal and apps host are the same site (`crewlyai.com`), so the `SameSite=Lax` session cookie (`shell.routes.ts` `setSessionCookie`) is sent inside the frame. No services change. Only portal-side work (in `crewly-web`) is needed.
+- **Localhost dashboard: not possible today, and I recommend not changing that.** Option (a) would add `http://localhost:<port>` to `SHELL_FRAME_ANCESTORS`. Costs: any page served on that origin (any local process or dev server on the same port) could frame the owner's signed-in shell and click through it (clickjacking); the apps host must trust a port number; and the Lax cookie is not sent in a cross-site frame (localhost is a different site), so the frame would show the signed-out page unless the cookie is changed to `SameSite=None; Secure`, which weakens CSRF protection for every app. That is a Cloud security change inside slice 1 for a convenience.
+- **Option (b), recommended:** the dashboard's plugin page shows an "Open <title>" button that opens `https://apps.crewlyai.com/<appId>` in its own window (the existing signed link flow, p3 section 1). Cost: one window switch for the owner; no Cloud ticket in slice 1. The portal embeds the same app in a frame.
+
+An in-dashboard embed becomes possible later with a local host (section 9.2).
 
 ### 2.3 How it works
 
-1. **Publish.** On plugin install, the backend publishes `ui/` as an app named after the plugin, through the same service the `publish-app` skill calls (`backend/src/controllers/apps/apps.controller.ts`, `backend/src/services/apps/`). The `appId` is stored in the plugin's installed record. Updating the plugin republishes a new app version (rollback exists: p2 `--rollback`).
-2. **Where it shows.**
-   - Localhost dashboard: a new "Plugins" page that lists installed plugins and, per plugin, a tab that embeds `https://apps.crewlyai.com/<appId>` in an `<iframe>` (open-link signing as in p3 section 1, minted by the backend, never seen by agents). New files under `frontend/src/pages/` (the Marketplace pages are `Marketplace.tsx`, `MarketplaceDetail.tsx`, `hubs/MarketplaceHub.tsx`); the route goes in `frontend/FEATURE_MAP.md` in the same PR (repo rule in CLAUDE.md).
-   - Cloud portal: the same app URL under the portal's marketplace/apps area. Portal code is in `crewly-web` / `crewly-services`, not this repo; slice 1 only needs the app link to open, which the existing Apps card already does.
-3. **Talking to agents.** Only through app data and comments, as for any app: the sidecar writes a document (for example `clips/<id>` with `action: "redraw"`), the owner-change wake delivers `[APP CHANGES]` to the owning agent (p2 section 5). The sidecar has **no** direct channel to the backend API or to a terminal. This is the isolation boundary.
-4. **Talking to data.** Collections declared in `permissions.ui.appData`. The plugin install rejects a `ui/` bundle that uses other collection names (checked by a static scan of the bundle, same scanner family as the template secret scan in `specs/2026-10-08-app-templates.md`).
-5. **Isolation.** The sidecar runs on `apps.crewlyai.com`, a different origin from `localhost`; the dashboard embeds it with `sandbox="allow-scripts allow-same-origin allow-forms"` and no `allow-top-navigation`. It never gets the API token (p2: the token stays with the backend).
-6. **Permissions.** A sidecar can do what an app can do and nothing more: read/write its own collections, add comments. It cannot start agents (a visitor never starts a stopped agent: p3 section 3a) and cannot call plugin skills directly.
+1. **Publish.** On plugin install the backend publishes `ui/` as an app through the same service the `publish-app` skill calls (`apps.controller.ts`, `backend/src/services/apps/`). The `appId` is stored in the installed plugin record. An update republishes a new version (rollback exists, p2).
+2. **Where it shows.** Portal: iframe (2.2). Dashboard: new "Plugins" page with an Open button (2.2); the route is added to `frontend/FEATURE_MAP.md` in the same PR (`frontend/src/utils/feature-map.test.ts` enforces it). Existing marketplace pages: `frontend/src/pages/Marketplace.tsx`, `MarketplaceDetail.tsx`, `hubs/MarketplaceHub.tsx`.
+3. **Talking to agents.** Only through app data and comments (p2 section 5 wake, `AppWakeService`). No direct channel to the backend API or a terminal.
+4. **Talking to data.** Collections listed in `permissions.ui.appData`. Install rejects a `ui/` bundle that uses other collection names (static scan, same family as the template secret scan in `specs/2026-10-08-app-templates.md`).
+5. **Isolation.** Apps host origin, never localhost; no API token; the app runs in the existing nested sandboxed frame served from `content.crewlyai.com` (`shell.routes.ts`, `frame-src`).
+6. **Permissions.** What any app can do: its collections and comments. It cannot start agents (p3 section 3a) or call plugin skills.
+
+### 2.4 Who receives the sidecar's events
+
+Publishing from an install button has no agent session (`AppsCaller.agentSession` is optional: `apps.controller.ts` line 34, logged as `'owner'` when absent), so "the owning agent" is undefined unless we choose one. Design:
+
+- The install dialog asks "Who should handle changes made in this plugin's page?" with a list of the machine's teams and agents. Default: the **team leader of the team that installs it**; for `crewly install` on the CLI, the team given by `--team`, else the project's default team leader, else none.
+- The owner is stored as a **team**, not a single agent session, so a restart or an agent swap does not orphan it. It is applied with the existing `setOwner` (`apps.controller.ts` line 166; the `app-data --set-owner channel:#name` form already routes to a team or channel).
+- It can be changed any time on the plugin page (calls `setOwner` again).
+- If the chosen agent or team is removed: the next wake finds no recipient; Crewly re-points the owner to the project's team leader and shows a notice on the plugin page; if there is none, changes stay queued as app data and the page shows "nobody is handling changes here". Ticket T4 builds and tests this; it is new behaviour and nothing here is verified yet.
 
 ## 3. Customisation
 
-| What | Mechanism | Stored at | Survives an update? |
+| What | Mechanism | Stored at | Survives update? |
 |---|---|---|---|
-| **Settings** | Values validated against `settings.schema.json`; edited in the plugin's detail page (form generated from the schema). Skills read them from the file whose path is in `CREWLY_PLUGIN_SETTINGS` (new env var set by the skill runner; JSON, defaults merged under user values). | `~/.crewly/plugin-data/<plugin-id>/settings.json` | **Yes.** It is outside the install folder. On update, new keys get defaults; keys no longer in the schema are kept in the file but ignored (reported once in the UI); a changed type resets only that key. |
-| **Prompt overrides** | A file in `~/.crewly/plugin-data/<plugin-id>/prompts/<name>.md` replaces `prompts/<name>.md` of the plugin. | same folder | **Yes**, the override stays; if the default changed upstream the UI shows "default changed since you edited" with a diff. |
-| **Sidecar UI** | Not customisable in slice 1. Later: the owner can fork the plugin's app through the existing "use app template" path (`specs/2026-10-08-app-templates.md`). | n/a | n/a |
-| **Per-team values** | Not in slice 1. | n/a | n/a |
+| **Settings** | Values validated against `settings.schema.json`; edited in the plugin's detail page (form from the schema). | `~/.crewly/plugin-data/<id>/settings.json` | Yes (outside the install folder). New keys get defaults; keys removed from the schema stay in the file, ignored and reported once; a changed type resets only that key. |
+| **Prompt overrides** | A file `~/.crewly/plugin-data/<id>/prompts/<name>.md` replaces the plugin's `prompts/<name>.md`. | same | Yes; if the default changed upstream the page shows "default changed since you edited" with a diff. |
+| **Sidecar UI** | Not in slice 1. Later: fork via the app-template path (`specs/2026-10-08-app-templates.md`). | n/a | n/a |
 
-Secrets never go in `settings.json` (section 6).
+### 3.1 How skills read settings and overrides (no env var)
+
+An earlier draft set `CREWLY_PLUGIN_SETTINGS` in the skill runner. That only covers `POST /api/skills/:id/execute`; agents normally run a skill's `execute.sh` straight from bash, where the variable would be missing. Instead:
+
+- The location is fixed: `~/.crewly/plugin-data/<id>/settings.json`. Nothing depends on how the skill is started.
+- A shared helper in `config/skills/_common/` (the folder `ensureCommonLibs()` in `marketplace-installer.service.ts` already copies) provides `plugin_setting <plugin-id> <key> [default]` (reads the file, merges defaults) and `plugin_prompt <plugin-id> <name>` (prints the override if it exists, else the default). Script-based skills (`execute.sh`) call these.
+- **SKILL.md-only skills** (flow-generate-video, video-clip-judge, video-seamless-stitch, ai-studio) have no script. Their SKILL.md gets a short "Plugin settings" section (ticket T6) that tells the agent to run the helper's one-line CLI wrapper (`plugin-setting` / `plugin-prompt`) before it starts. The section is written so the skill still works with no plugin installed: the helper returns the default and the SKILL.md states the default values.
+- **Who reads a prompt override, and when:** the agent, when it runs the skill, at the start of each run (not cached across runs), through `plugin_prompt`. A change takes effect on the next run.
+- The skill catalog (`skill-discovery.service.ts`) adds one line to a plugin skill's entry: "Part of plugin X; settings at <path>", so an agent that reads the catalog knows where to look.
 
 ## 4. Install, update, remove
 
-### 4.1 Registry shape
+### 4.1 Registry: a separate file (old clients never see plugins)
 
-A new `type: "plugin"` entry in `config/skills/registry.json` (and the Cloud registry), next to the skill entries (which stay):
+The public registry is a static file on raw.githubusercontent (`PUBLIC_REGISTRY_URL`, `config/constants.ts` line 1432), so it cannot filter by header or query, and clients already installed cannot be changed. Therefore:
+
+- `config/skills/registry.json` gets **no** plugin entry and no new field. Old and new clients read it unchanged.
+- Plugins are listed in a new file `config/plugins/registry.json`, fetched through a new constant `PUBLIC_PLUGIN_REGISTRY_URL` beside `PUBLIC_REGISTRY_URL`. Only clients that know plugins fetch it.
+- Which skills belong to a plugin is stated only in the plugin file (`includesSkills`), not in the skill entries.
+
+Entry shape:
 
 ```json
 {
@@ -261,109 +260,111 @@ A new `type: "plugin"` entry in `config/skills/registry.json` (and the Cloud reg
   "version": "1.0.0",
   "category": "video",
   "source": "config/plugins/video-studio",
-  "assets": { "archive": "config/plugins/video-studio", "checksum": "", "sizeBytes": 0 },
-  "metadata": {
-    "platforms": ["darwin", "linux", "win32"],
-    "includesSkills": ["flow-generate-video", "video-clip-judge", "video-seamless-stitch"],
-    "hasUi": true,
-    "spendsMoney": true
-  }
+  "assets": { "archive": "config/plugins/video-studio", "checksum": "<treeHash, section 4.6>", "sizeBytes": 0 },
+  "metadata": { "platforms": ["darwin", "linux"], "includesSkills": ["flow-generate-video", "video-clip-judge", "video-seamless-stitch"], "hasUi": true, "spendsMoney": true }
 }
 ```
 
-The three skill entries stay in the registry with `metadata.partOfPlugin: "video-studio"`. Because of D-478 (an id in the public registry is free), plugins and their skills are free; paid status is not part of this design.
-
 ### 4.2 Where the code changes
 
-- Types: add `'plugin'` to `MarketplaceItemType` (`backend/src/types/marketplace.types.ts`) and `InstalledItemRecord.plugin?: string` plus `pluginAppId?: string`.
-- **CLI risk, found while reading:** `cli/src/utils/marketplace.ts` `getInstallPath` maps any type that is not `skill` or `model` to `roles` (line 230: `type === 'skill' ? 'skills' : type === 'model' ? 'models' : 'roles'`). An old CLI that meets a `plugin` entry would install it into the roles folder. Mitigation, in order: (1) the CLI change (ticket T1) filters unknown types out of the list; (2) the registry serves `plugin` entries only to clients that send a header or query `?types=skill,plugin` (new clients), so an old CLI never sees them. T1 includes a test that an old-style client list excludes plugins.
-- Installer: `marketplace-installer.service.ts` gets `installPlugin()` / `uninstallPlugin()` that call the existing skill install per bundled skill, so every skill still ends in `~/.crewly/marketplace/skills/<id>/` (one place, one catalog refresh through `refreshSkillRegistrations()` in the same file).
-- Update: `backend/src/services/marketplace/marketplace-auto-update.service.ts` treats a plugin like a skill (version compare); it updates the plugin as a unit, never one of its skills alone while the plugin is installed.
+- Types: `'plugin'` in `MarketplaceItemType` and new optional `InstalledItemRecord` fields `plugin?`, `pluginAppId?`, `publishPending?`, `installedBy?: 'user'|'plugin'`, `contentHash?`, `modified?` (`backend/src/types/marketplace.types.ts`). Old clients that read `manifest.json` ignore unknown fields.
+- Installer: `installPlugin()` / `uninstallPlugin()` in `marketplace-installer.service.ts`; each referenced skill goes through the existing skill install, so skills still end in `~/.crewly/marketplace/skills/<id>/`, followed by one `refreshSkillRegistrations()`.
+- Update: `backend/src/services/marketplace/marketplace-auto-update.service.ts` updates a plugin as a unit; it never updates one of its skills alone to a version the plugin does not list.
+- CLI: `crewly install <plugin-id>` / `uninstall` / `list` (`cli/src/utils/marketplace.ts`, `cli/src/commands/install.ts`). Old CLIs never see plugin entries (separate file), so `getInstallPath`'s fallthrough (`cli/src/utils/marketplace.ts` lines 226-230, which sends any non-skill, non-model type to `roles`) cannot be reached for plugins; the new CLI adds an explicit `plugin` branch and rejects unknown types instead of falling through.
 
-### 4.3 What happens to people who already have these skills installed
+### 4.3 People who already have these skills installed
 
 Nothing breaks, by construction:
 
-1. Skill files stay at `~/.crewly/marketplace/skills/<id>/`. Agents, the skill catalog (`skill-discovery.service.ts`) and every saved prompt that mentions the path keep working with no change.
-2. The registry keeps the skill entries, so `crewly install flow-generate-video` and the app's skill list work exactly as before.
-3. **Adoption.** On first start of a Crewly that knows plugins, or on `crewly install video-studio`, the installer checks `migrates.fromSkills`. For each skill already recorded in `manifest.json` at `minVersion` or later it does **not** reinstall; it writes `plugin: "video-studio"` into that record and installs only the plugin files (`plugins/video-studio/`, settings defaults, sidecar app). If a skill is older than `minVersion`, it is updated first through the normal update path. If the user edited skill files locally (checksum differs), the installer keeps the user's copy, records `modified: true`, and tells the user once.
-4. **No automatic install of a plugin.** The plugin appears in the library as "available (you already have 3 of its skills)". A skill-only user gets no new UI until they choose to install the plugin. Rationale: the plugin publishes an app and may ask for permissions; that needs the owner's tap, and an auto-install on update would be a surprise.
-5. **Remove.** Uninstalling a plugin removes `plugins/<id>/`, unpublishes the sidecar app, and keeps the user data folder (settings) unless the owner ticks "delete my settings". Its skills are removed only if the record says the plugin installed them (`installedBy: "plugin"`); adopted skills (installed earlier on their own) stay installed as plain skills. So "remove plugin" never takes away something the user had before.
-6. **Downgrade path.** An older Crewly that does not know plugins sees the skills in `manifest.json` as normal skills (the new `plugin` field is ignored) and keeps working.
+1. Skill files stay at `~/.crewly/marketplace/skills/<id>/`. Agents, the catalog and saved prompts that mention the path keep working.
+2. `registry.json` is untouched, so `crewly install flow-generate-video` and the app's skill list behave exactly as before.
+3. **No automatic action.** Nothing runs at first start or on update. The library shows the plugin as "available (you already have 3 of its skills)". Adoption happens only when the owner presses Install on the plugin (or runs `crewly install video-studio`), because the plugin publishes an app and asks for permissions, which needs the owner's tap.
+4. **On install, adoption** per skill in `migrates.fromSkills`:
+   - not installed: installed as part of the plugin (`installedBy: "plugin"`);
+   - installed, version below `minVersion`: updated through the normal update path first;
+   - installed at or above `minVersion`: **not reinstalled**; the record gets `plugin: "<id>"`, `installedBy: "user"`; only the plugin files are added.
+5. **Detecting local edits.** Existing installs have no recorded checksum (all 34 registry checksums are empty), so "checksum differs" cannot work for them. Method: compute the tree hash (4.6) of the installed skill folder and compare it with the tree hash of the shipped copy of that skill version (computed from the registry `source`). Equal: unmodified, safe to update later. Different: edited **or** a different file set for the same version; **we cannot tell which**, so we keep the user's copy, never overwrite it, record `modified: true`, and tell the owner once on the plugin page ("your copy of X differs from the shipped one; Crewly will leave it alone"). Skills installed by a Crewly that records `contentHash` (this feature onward) can distinguish an edit exactly.
+6. **Remove.** Uninstalling a plugin removes `plugins/<id>/`, unpublishes the sidecar app, and keeps `plugin-data/<id>/` unless the owner ticks "delete my settings". Skills with `installedBy: "plugin"` are removed; adopted skills (`installedBy: "user"`) stay as plain skills. Removing a plugin never takes away something the user had before.
+7. **Downgrade.** An older Crewly sees the skills as normal skills in `manifest.json` and keeps working.
 
 ### 4.4 Surfaces
 
-- **App:** Marketplace gets a "Plugins" filter next to the existing two-library split (`frontend/src/pages/Marketplace.tsx`); the detail page lists included skills, permissions, requirements, and the Install / Update / Remove buttons.
-- **Cloud portal:** lists plugins from the same registry; install is a request to the connected machine (as for skills today); out of this repo.
-- **CLI:** `crewly install <plugin-id>`, `crewly uninstall <plugin-id>`, and `crewly list` shows plugins with their skills; `cli/src/utils/marketplace.ts` and `cli/src/commands/install.ts`.
+- **App:** a "Plugins" filter beside the two-library split in `frontend/src/pages/Marketplace.tsx`; the detail page lists included skills, permissions, requirements, owner of changes, and Install / Update / Remove.
+- **Cloud portal:** lists plugins from the plugin registry; installs by asking the connected machine, as for skills; embeds the sidecar (2.2). Portal code is in `crewly-web` and `crewly-services`; it is ticket T8 in the slice, not out of scope.
+- **CLI:** 4.2.
+
+### 4.5 Not signed in, offline, or no backend
+
+| State | Behaviour |
+|---|---|
+| Signed out of Cloud | Skills, settings, prompts install and work. The sidecar is **not published**; the plugin page shows "Sign in to turn on the board". After sign-in the pending publish runs once (the record keeps `pluginAppId: null, publishPending: true`). |
+| Offline (registry unreachable) | Install needs the registry; with no fetched copy it fails with a clear message. An installed plugin keeps working; a pending publish is retried on the next start with a connection. |
+| Cloud down, internet up | Same as signed out for the sidecar; everything else works. |
+| `crewly install` with the backend not running | The CLI installs files and writes `manifest.json` itself (as it does for skills today), marks the sidecar `publishPending`, and prints "start Crewly and sign in to turn on the board". The backend publishes pending sidecars on its next start. |
+| Owner not chosen (CLI, no team) | Sidecar published with no owner; the page shows "nobody is handling changes" (2.4). |
+
+### 4.6 Checksums for directory sources
+
+Today's check hashes one downloaded asset (`marketplace-installer.service.ts`). For directory sources (plugin folders, skill folders in the repo) define `treeHash`: SHA-256 over the lines `<relative path>\0<sha256 of file>\n`, files sorted by path (bytewise), directories omitted, `.DS_Store` and files ignored by `.gitignore` excluded, no timestamps or modes. It is computed when the registry is generated (plugins) and recomputed at install and for adoption (4.3). Archive sources keep the tarball checksum. For plugins the checksum must be set; an empty checksum fails install.
 
 ## 5. Existing code: `backend/src/services/plugin/`
 
-Files: `index.ts`, `plugin.service.ts`, `plugin.types.ts` (+ tests). It defines `CrewlyPlugin { id, name, version, hooks? }` with four in-process hooks (`onAgentBoot`, `onTaskVerify`, `onSkillExecute`, `onDashboardRender`) and a `PluginService` singleton with `registerPlugin`, `unregisterPlugin`, `listPlugins`, and a timeout per handler.
+Files: `index.ts`, `plugin.service.ts`, `plugin.types.ts` (+ tests). `CrewlyPlugin { id, name, version, hooks? }` with four in-process hooks (`onAgentBoot`, `onTaskVerify`, `onSkillExecute`, `onDashboardRender`), and a `PluginService` singleton (`registerPlugin`, `unregisterPlugin`, `listPlugins`, per-handler timeout).
 
-**Consumer check** (grep for `services/plugin`, `PluginService`, `CrewlyPlugin`, `pluginService` over `backend/src`, `cli/src`, `frontend/src`, excluding the folder itself): the only hit is a comment in `backend/src/services/ai/prompt-modules/expert-profile.module.ts` line 39 ("Pro library - checked via PluginService"). No code calls `registerPlugin`; `backend/src/index.ts` does not reference it. The comment suggests the closed-source `crewly-pro` package was meant to register itself; that package is not in this repo, so I **cannot confirm it has no consumer** outside it.
+Consumer check (search for `services/plugin`, `PluginService`, `CrewlyPlugin` over `backend/src`, `cli/src`, `frontend/src`, outside the folder): the only hit is a comment in `backend/src/services/ai/prompt-modules/expert-profile.module.ts` line 39. Nothing calls `registerPlugin`. The closed `crewly-pro` package (not in this repo) may be the intended consumer, so **I cannot confirm there is none.**
 
-**Recommendation: rename, do not remove, do not reuse as the manifest.**
-- Not the manifest: it describes code that runs in the backend process, a different thing from a folder of skills plus a sidecar. Reusing the name for both would make "Crewly Plugin" mean two things.
-- Rename `CrewlyPlugin` to `HookExtension` (and `PluginService` to `HookExtensionService`) in a small ticket (T0), keeping a deprecated alias export for one release so an unseen `crewly-pro` import does not break.
-- Do not remove: `onDashboardRender` and `onSkillExecute` are plausible extension points for the settings injection in section 3, and the unknown consumer is a risk. Revisit removal when slice 2 is done and nothing uses it.
+Recommendation: **rename, do not remove, do not reuse as the manifest.** It describes code that runs in the backend process, not a folder of skills; reusing the name would give "Crewly Plugin" two meanings. Rename `CrewlyPlugin` to `HookExtension` and `PluginService` to `HookExtensionService` (ticket T0) with deprecated alias exports for one release. Revisit removal after slice 2.
 
 ## 6. Security
 
-Threat model: a plugin brings shell scripts that run as the user, a web bundle that runs in the owner's browser, and settings.
+1. **Who may publish.** Slice 1: official plugins only (`config/plugins/`, Crewly-written registry). `marketplace-submission.service.ts` rejects `type: plugin`. Third-party is a later decision.
+2. **Declared permissions** are shown at install: browser sites, network hosts, folders, system access, "spends money". An update that asks for more is a new install: the owner accepts again.
+3. **Honesty about enforcement.** Skill scripts run as the user and Crewly cannot sandbox them today, so in slice 1 `permissions` is a disclosure and review gate, not a sandbox, backed by a validator lint (T1) for obvious mismatches. Real enforcement is "later".
+4. **Sidecar code** runs on the Apps origin in the nested sandbox, with no API token, only its declared collections; bundles are scanned for secrets at publish; data an agent reads is sanitised (p3 section 4, `sanitizeAppData`).
+5. **Secrets** never go in `settings.json`; the schema validator rejects keys like `*token*`, `*secret*`, `*password*`, `*apiKey*`. A needed credential is declared under `permissions.secrets` and read from the existing credential store.
+6. **Update integrity.** The plugin registry checksum (the `treeHash` of 4.6) is mandatory and verified at install.
+7. **No approval power.** A plugin never approves spending, posting or deleting for the owner; those still need the owner's card. `spendsMoney` only changes the dialog.
 
-1. **Who may publish.** Slice 1: official plugins only (in `config/plugins/` and the Cloud registry written by Crewly). Third-party plugins are a later decision (Steve question 3). Until then the existing submission service (`backend/src/services/marketplace/marketplace-submission.service.ts`) does not accept `type: plugin`.
-2. **Declared permissions.** `permissions` in `plugin.json` is shown in a dialog at install: browser sites, network hosts, folders, system access (accessibility, screen recording), "spends money". A plugin that later asks for more permissions in an update is treated as a new install: the owner must accept again (no silent widening).
-3. **Enforcement honesty.** Skill scripts are shell run by the agent; Crewly cannot sandbox them today. In slice 1 `permissions` is a **disclosure and review gate**, not a sandbox: it is checked in code review of official plugins and by a static lint in the build (`plugin.json` validator, T1) for obvious mismatches (a script that names a host not in `network`). The spec must not claim more. Real enforcement (per-plugin sandbox profile) is "later".
-4. **Sidecar code.** Runs on the Apps origin, sandboxed iframe, no API token, data only through its declared collections; bundles are scanned at publish for secrets and personal data, as for app templates (`specs/2026-10-08-app-templates.md`, the scan on draft creation). Data an agent reads from the sidecar is sanitised (p3 section 4, `sanitizeAppData`) so a visitor or a compromised sidecar cannot inject agent commands.
-5. **Secrets.** `settings.json` is plain JSON and must hold no secrets; the schema validator rejects keys named like `*token*`, `*secret*`, `*password*`, `*apiKey*`. A plugin that needs a credential declares it under `permissions.secrets` and reads it from the existing credential store (the connector grants), never from the sidecar and never from the plugin folder.
-6. **Update integrity.** The registry entry carries a checksum (field exists today as `assets.checksum`, often empty in `config/skills/registry.json`); for plugins it must be set and verified at install. Slice 1 requirement.
-7. **Dangerous actions.** A plugin never gets approval power: spending, posting or deleting on the owner's behalf still needs the owner's card, as in the team norm on owner approval. `spendsMoney: true` only changes the wording of the install dialog.
+## 7. Open points for Steve (to go to him after this revision)
 
-## 7. Open points that are Steve's (sent to Sam, with a recommendation)
+1. **Library naming:** one library with two tabs, "Skills" and "Crewly Plugins". Recommend yes.
+2. **Cloud sign-in need:** the sidecar board needs a Cloud sign-in (skills and settings do not). Recommend accepting this in slice 1, with a local host later (9.2) for signed-out users.
 
-1. **Name in the app and portal.** "Crewly Plugins" as a library tab beside "Skills"? Recommend: yes, one library with two tabs.
-2. **Cloud sign-in for sidecars.** Slice 1 sidecars need a signed-in Cloud account (they are Apps). OK to ship that way? Recommend: yes; local-only hosting is a follow-up.
-3. **Third-party plugins.** Allowed at launch? Recommend: no, official only, until the enforcement in section 6.3 exists.
-4. **Are plugins free?** Under D-478 the library items are free. Recommend: plugins are free; any paid line is decided separately.
-5. **First plugin.** Recommend `video-studio` (clear pipeline, a sidecar that shows value at once). The alternative is `rednote`, macOS-only.
-
-## 8. Existing-code map (for the builders)
+## 8. Existing-code map
 
 | Concern | File |
 |---|---|
 | Item types, installed record | `backend/src/types/marketplace.types.ts` |
-| Registry load, free/premium precedence | `backend/src/services/marketplace/marketplace.service.ts`, `backend/src/controllers/marketplace/marketplace.controller.ts` |
-| Install, uninstall, skill refresh, manifest | `backend/src/services/marketplace/marketplace-installer.service.ts` |
+| Registry load, free/premium | `backend/src/services/marketplace/marketplace.service.ts`, `backend/src/controllers/marketplace/marketplace.controller.ts` |
+| Install, uninstall, refresh, manifest, common libs | `backend/src/services/marketplace/marketplace-installer.service.ts` |
 | Auto-update | `backend/src/services/marketplace/marketplace-auto-update.service.ts` |
-| CLI install paths and registry fetch | `cli/src/utils/marketplace.ts`, `cli/src/commands/install.ts` |
-| App publish, data, comments, wake | `backend/src/controllers/apps/apps.controller.ts`, `backend/src/services/apps/`, the three Apps specs |
-| Agent skills for apps | `config/skills/agent/core/publish-app/`, `config/skills/agent/core/app-data/` |
+| Registry URL | `config/constants.ts` (`PUBLIC_REGISTRY_URL`, line 1432) |
+| CLI install paths and fetch | `cli/src/utils/marketplace.ts`, `cli/src/commands/install.ts` |
+| App publish, data, owner, wake | `backend/src/controllers/apps/apps.controller.ts`, `backend/src/services/apps/` |
+| Apps host framing and cookies | `services/apps/src/shell.routes.ts`, `services/apps/src/config.ts` |
 | Hook extension (existing "plugin") | `backend/src/services/plugin/` |
 | UI | `frontend/src/pages/Marketplace.tsx`, `MarketplaceDetail.tsx`, `hubs/MarketplaceHub.tsx`, `frontend/FEATURE_MAP.md` |
 
 ## 9. First slice and what is left
 
-### 9.1 Slice 1: one real plugin (`video-studio`) with a working sidecar
+### 9.1 Slice 1: `video-studio` with a working sidecar (8 tickets T0-T7 in this repo, plus T8 in the Cloud repos)
 
-Each ticket is one PR, in this order. Acceptance is testable without more design.
+One PR each.
 
-- **T0. Rename the hook type.** `CrewlyPlugin` -> `HookExtension`, `PluginService` -> `HookExtensionService`, deprecated aliases kept. Done when: build and the existing plugin tests pass unchanged apart from names.
-- **T1. Types, validator, registry filter.** Add `'plugin'` to `MarketplaceItemType`, the `plugin.json` TypeScript type and a validator (schema version, ids, skill paths exist, permissions shape, secrets-key rule). Make the CLI and the app list ignore unknown types; the registry endpoint serves plugin entries only to clients that ask for them. Done when: tests prove an old-style list contains no plugin and the validator rejects each bad field.
-- **T2. Installer.** `installPlugin` / `uninstallPlugin`, adoption of already-installed skills (4.3 steps 3-5), `plugin`/`installedBy`/`modified` fields in the manifest record, checksum verification. Done when: tests cover fresh install, adopt, modified skill kept, uninstall of a plugin-installed skill, uninstall that keeps an adopted skill.
-- **T3. Settings.** Schema validation, store under `plugin-data/`, `CREWLY_PLUGIN_SETTINGS` injected by the skill runner, API routes to read and write, update merge rules (section 3). Done when: tests cover defaults merge, removed key, changed type, and survival across `installPlugin` of a new version.
-- **T4. Sidecar publish.** On install, publish `ui/` as an app and store `pluginAppId`; republish on update; unpublish on remove; collection-name scan. Done when: a test with a mocked Apps service proves the three calls and the rejected bundle.
-- **T5. Dashboard.** Plugins page, plugin tab with the iframe (sandbox attributes as in 2.3), settings form from the schema, install dialog with permissions, `frontend/FEATURE_MAP.md` row, component tests; pictures at phone and desktop width (team norm on UI hand-in).
-- **T6. The `video-studio` plugin.** `config/plugins/video-studio/` with `plugin.json` (1.4), `settings.schema.json`, the three skill folders, and the clip-board `ui/` (list of clips, verdict, credits, a "re-draw" request that writes a document); registry entries (plugin + `partOfPlugin` marks on the skills). Done when: install on a throwaway home shows the plugin, the sidecar loads, an agent-written clip document appears, a re-draw click wakes the agent with sanitised data.
-- **T7. Upgrade-path test.** An end-to-end test: a home with the three skills installed at the shipped version, install the plugin, confirm file paths unchanged, catalog unchanged, uninstall plugin leaves the skills. This is the "nothing may break" proof.
-
-Cross-repo work (out of this PR series): the Cloud registry listing plugins and the portal page (`crewly-services`, `crewly-web`).
+- **T0. Rename the hook type** (section 5). Done when build and the plugin tests pass with the new names and the aliases exist.
+- **T1. Types, validator, plugin registry.** `'plugin'` type, `plugin.json` type and validator (ids, referenced skills exist, permissions shape, secrets-key rule, `skills`-only manifest valid), `PUBLIC_PLUGIN_REGISTRY_URL`, `config/plugins/registry.json`, new CLI plugin branch and unknown-type rejection. Done when tests show `registry.json` still has no plugin entry, an old-style client parse is unchanged, and each invalid field is rejected.
+- **T2. Installer.** `installPlugin` / `uninstallPlugin`, adoption (4.3), `treeHash` (4.6), record fields. Done when tests cover fresh install, adopt unmodified, modified skill kept, unknown-edit skill kept, uninstall removing plugin-installed skills only.
+- **T3. Settings and prompts.** Schema validation, store, update merge, the shared helper in `config/skills/_common/` and its CLI wrapper, settings API. Done when tests cover defaults merge, removed key, changed type, survival across an update, helper output when the plugin is missing.
+- **T4. Sidecar publish and owner.** Publish on install, `publishPending` retry, republish on update, unpublish on remove, collection scan, owner choice and fallback (2.4, 4.5). Done when a mocked Apps service proves each call, signed-out leaves `publishPending`, and a removed owner falls back.
+- **T5. Dashboard.** Plugins page, Open button, settings form, install dialog (permissions, owner choice), `frontend/FEATURE_MAP.md` row, component tests; phone and desktop pictures (team norm for UI hand-in).
+- **T6. The `video-studio` plugin.** `config/plugins/video-studio/` (manifest 1.4, schema, clip-board `ui/`), "Plugin settings" sections in the three SKILL.md files, registry entry. Done when a real run through the UI on a throwaway home, at phone and desktop width, shows: install, board loads, an agent-written clip appears, a re-draw click reaches the owner agent with sanitised data, uninstall.
+- **T7. Upgrade-path test.** End to end: a home with the three skills at the shipped version, install the plugin, paths and catalog unchanged, uninstall leaves the skills.
+- **T8. Cloud (outside this repo).** Portal lists plugins and embeds the sidecar using the existing framing allowance (2.2); no `services/apps` header change expected.
 
 ### 9.2 Later
 
-- Third-party plugins: submission review, signing, per-plugin sandbox profiles (real enforcement of `permissions`).
-- Local-only sidecar host for users without Cloud sign-in, and reading local files from the sidecar.
-- UI customisation (fork a plugin's app), per-team settings.
-- More plugins: `rednote` (1.5), `computer-use` (settings only), others as the portable split decides.
-- Removal of the hook extension code, if nothing uses it after slice 2.
-- Paid plugins, if the owner ever wants them.
+- Third-party plugins, signing, per-plugin sandbox profiles.
+- Local-only sidecar host (embeds in the dashboard, works signed out, reads local files).
+- UI customisation; per-team settings.
+- `rednote`, `computer-use`, `ai-studio` as plugins.
+- Removal of the hook extension code if nothing uses it.
