@@ -1,6 +1,6 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UnderlineTabs } from './UnderlineTabs';
 
 const tabs = [
@@ -46,5 +46,46 @@ describe('UnderlineTabs', () => {
     render(<UnderlineTabs tabs={tabs} value="board" onChange={onChange} />);
     fireEvent.click(screen.getByRole('tab', { name: /Board/ }));
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  describe('when the row is narrower than its tabs', () => {
+    const stub = (scrollWidth: number, clientWidth: number) => {
+      Object.defineProperty(HTMLElement.prototype, 'scrollWidth', { configurable: true, get: () => scrollWidth });
+      Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => clientWidth });
+    };
+    afterEach(() => {
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+    });
+
+    it('fades the right edge so the cut-off tab reads as scrollable', () => {
+      stub(460, 343);
+      render(<UnderlineTabs tabs={tabs} value="board" onChange={() => {}} aria-label="v" />);
+      const list = screen.getByRole('tablist');
+      expect(list).toHaveAttribute('data-overflow-end', 'true');
+      expect(list).toHaveAttribute('data-overflow-start', 'false');
+      expect(list.style.maskImage || list.style.webkitMaskImage).toContain('transparent 100%');
+    });
+
+    it('fades the left edge once scrolled, and both edges in the middle', () => {
+      stub(460, 343);
+      render(<UnderlineTabs tabs={tabs} value="board" onChange={() => {}} aria-label="v" />);
+      const list = screen.getByRole('tablist');
+      list.scrollLeft = 50;
+      fireEvent.scroll(list);
+      expect(list).toHaveAttribute('data-overflow-start', 'true');
+      expect(list).toHaveAttribute('data-overflow-end', 'true');
+      list.scrollLeft = 117;
+      fireEvent.scroll(list);
+      expect(list).toHaveAttribute('data-overflow-end', 'false');
+    });
+
+    it('adds no fade when every tab fits (desktop)', () => {
+      stub(300, 800);
+      render(<UnderlineTabs tabs={tabs} value="board" onChange={() => {}} aria-label="v" />);
+      const list = screen.getByRole('tablist');
+      expect(list).toHaveAttribute('data-overflow-end', 'false');
+      expect(list.getAttribute('style') ?? '').not.toContain('mask');
+    });
   });
 });

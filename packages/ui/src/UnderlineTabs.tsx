@@ -9,7 +9,7 @@
  * @module components/UI/UnderlineTabs
  */
 
-import React from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { cn } from './cn';
 
@@ -65,6 +65,41 @@ export const UnderlineTabs: React.FC<UnderlineTabsProps> = ({
   idPrefix = 'tabs',
   className,
 }) => {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState({ start: false, end: false });
+
+  /** Work out whether more tabs sit off the left or right edge. */
+  const measure = useCallback(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const start = el.scrollLeft > 1;
+    const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setOverflow((o) => (o.start === start && o.end === end ? o : { start, end }));
+  }, []);
+
+  useEffect(() => {
+    measure();
+    const el = listRef.current;
+    if (!el) return undefined;
+    // Keep the active tab in view when the row is narrower than its tabs.
+    el.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [measure, value, tabs.length]);
+
+  // A soft edge on the side that has more tabs, so a cut-off row reads as scrollable.
+  const FADE = '1.75rem';
+  const mask =
+    overflow.start && overflow.end
+      ? `linear-gradient(to right, transparent 0, #000 ${FADE}, #000 calc(100% - ${FADE}), transparent 100%)`
+      : overflow.end
+        ? `linear-gradient(to right, #000 calc(100% - ${FADE}), transparent 100%)`
+        : overflow.start
+          ? `linear-gradient(to right, transparent 0, #000 ${FADE})`
+          : undefined;
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const enabled = tabs.filter((t) => !t.disabled);
     const i = enabled.findIndex((t) => t.value === value);
@@ -82,10 +117,15 @@ export const UnderlineTabs: React.FC<UnderlineTabsProps> = ({
 
   return (
     <div
+      ref={listRef}
       role="tablist"
       aria-label={ariaLabel}
       onKeyDown={handleKeyDown}
-      className={cn('flex gap-6 overflow-x-auto border-b border-border-soft', className)}
+      onScroll={measure}
+      data-overflow-start={overflow.start}
+      data-overflow-end={overflow.end}
+      style={mask ? { WebkitMaskImage: mask, maskImage: mask } : undefined}
+      className={cn('flex gap-3 sm:gap-6 overflow-x-auto border-b border-border-soft', className)}
     >
       {tabs.map((tab) => {
         const active = tab.value === value;
