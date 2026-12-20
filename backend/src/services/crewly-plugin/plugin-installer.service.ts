@@ -16,7 +16,7 @@
 
 import path from 'path';
 import { homedir, tmpdir } from 'os';
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'fs/promises';
 import { existsSync } from 'fs';
 import { findPackageRoot } from '../../utils/package-root.js';
 import { CREWLY_PLUGIN_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
@@ -531,6 +531,7 @@ export async function installPlugin(
     if (!existsSync(to)) {
       await mkdir(deps.skillsDir, { recursive: true });
       await cp(from, to, { recursive: true });
+      await makeScriptsExecutable(to);
       newSkills.push(ref.id);
       await save();
       result.installedSkills!.push(ref.id);
@@ -556,6 +557,7 @@ export async function installPlugin(
     }
     await rm(to, { recursive: true, force: true });
     await cp(from, to, { recursive: true });
+    await makeScriptsExecutable(to);
     await save();
     result.installedSkills!.push(ref.id);
   }
@@ -612,6 +614,15 @@ async function grownPermissions(installPath: string, next: PluginManifest): Prom
   }
 }
 
+/**
+ * Marks a bundled skill's `execute.sh` runnable (0o755), as the library installer does.
+ * A copy from the staged plugin can lose the exec bit; without it the skill cannot run.
+ */
+async function makeScriptsExecutable(skillDir: string): Promise<void> {
+  const script = path.join(skillDir, 'execute.sh');
+  if (existsSync(script)) await chmod(script, 0o755);
+}
+
 /** Current treeHash of an installed skill folder, or undefined when it cannot be read. */
 function hashOrUndefined(deps: PluginInstallerDeps, id: string): string | undefined {
   try {
@@ -663,8 +674,17 @@ async function uninstallPluginLocked(
   if (!record) return { success: false, message: `Plugin ${id} is not installed` };
 
   const errors: string[] = [];
+  const keptEdited: string[] = [];
   for (const skill of manifest.items.filter((r) => r.type === 'skill' && r.plugin === id)) {
-    if (skill.installedBy === 'plugin') {
+    const editedBundled =
+      skill.installedBy === 'plugin' &&
+      skill.bundled === true &&
+      (skill.modified === true || (skill.contentHash !== undefined && hashOrUndefined(deps, skill.id) !== skill.contentHash));
+    if (editedBundled) {
+      // The owner changed this copy: keep it and make it theirs.
+      await setSkillFields(deps, skill.id, { plugin: undefined, installedBy: undefined, bundled: undefined, modified: undefined });
+      keptEdited.push(skill.id);
+    } else if (skill.installedBy === 'plugin') {
       const r = await deps.uninstallSkill(skill.id);
       if (!r.success) errors.push(`${skill.id}: ${r.message}`);
     } else {
@@ -686,7 +706,8 @@ async function uninstallPluginLocked(
   await deps.saveManifest(after);
   if (options.deleteData) await rm(path.join(deps.dataDir, id), { recursive: true, force: true });
   await deps.refresh();
-  return { success: true, message: `Uninstalled plugin ${record.name}${options.deleteData ? ' and its settings' : ''}${sidecarWarning}` };
+  const keptNote = keptEdited.length > 0 ? `. Kept the skill${keptEdited.length > 1 ? 's' : ''} you edited (${keptEdited.join(', ')}); ${keptEdited.length > 1 ? 'they are' : 'it is'} now your own` : '';
+  return { success: true, message: `Uninstalled plugin ${record.name}${options.deleteData ? ' and its settings' : ''}${keptNote}${sidecarWarning}` };
 }
 
 /**

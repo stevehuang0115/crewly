@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -463,6 +463,45 @@ describe('installPlugin: skills that come with the plugin', () => {
 
     expect((await uninstallPlugin('video-studio', w.deps)).success).toBe(true);
     expect(ownFile(w, 'SKILL.md')).toBe('# my own clip notes\n');
+  });
+
+  it('keeps a skill the owner edited when the plugin is uninstalled, and hands it to them', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    expect((await installPlugin(serve(w, withOwnSkill()), w.deps)).success).toBe(true);
+    await writeFile(path.join(w.skillsDir, 'clip-notes', 'SKILL.md'), '# my edit\n');
+
+    const result = await uninstallPlugin('video-studio', w.deps);
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('Kept the skill you edited (clip-notes)');
+    expect(ownFile(w, 'SKILL.md')).toBe('# my edit\n');
+    const rec = skill(w, 'clip-notes');
+    expect(rec.plugin).toBeUndefined();
+    expect(rec.installedBy).toBeUndefined();
+    expect(rec.bundled).toBeUndefined();
+  });
+
+  it('also keeps a skill whose record is marked modified', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    expect((await installPlugin(serve(w, withOwnSkill()), w.deps)).success).toBe(true);
+    w.records.find((r) => r.id === 'clip-notes')!.modified = true;
+    expect((await uninstallPlugin('video-studio', w.deps)).success).toBe(true);
+    expect(existsSync(path.join(w.skillsDir, 'clip-notes'))).toBe(true);
+  });
+
+  it('makes a bundled execute.sh runnable on install and on update', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    const withScript = (version: string, body: string): Map<string, Buffer> => {
+      const e = withOwnSkill(version, body);
+      e.set('skills/clip-notes/execute.sh', Buffer.from('#!/bin/bash\necho hi\n'));
+      return e;
+    };
+    expect((await installPlugin(serve(w, withScript('1.0.0', 'v1')), w.deps)).success).toBe(true);
+    const mode = (): number => statSync(path.join(w.skillsDir, 'clip-notes', 'execute.sh')).mode & 0o777;
+    expect(mode()).toBe(0o755);
+    await chmod(path.join(w.skillsDir, 'clip-notes', 'execute.sh'), 0o644);
+    // unedited per hash only if content is unchanged; chmod does not change the hash
+    expect((await installPlugin(serve(w, withScript('1.1.0', 'v2')), w.deps)).success).toBe(true);
+    expect(mode()).toBe(0o755);
   });
 
   it('removes its own skill with the plugin', async () => {
