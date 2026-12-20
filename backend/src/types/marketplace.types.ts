@@ -3,7 +3,7 @@
  * marketplace items (skills, roles, 3D models) from the Crewly registry.
  */
 
-export type MarketplaceItemType = 'skill' | 'model' | 'role' | 'mcp_tool';
+export type MarketplaceItemType = 'skill' | 'model' | 'role' | 'mcp_tool' | 'plugin';
 
 export type MarketplaceCategory =
   | 'development'
@@ -53,9 +53,10 @@ export interface MarketplaceItem {
    */
   registrySource?: MarketplaceRegistrySource;
   /**
-   * The public-registry entry a premium entry with the same id replaced, when
-   * their sources differ. Installed instead if the premium archive fails (as
-   * the CLI does). Set by fetchRegistry; never present in registry JSON.
+   * The Cloud copy of a free public skill, when its source differs from the
+   * public entry. Installed only if the public source fails (as the CLI does);
+   * it never makes the item paid. Set by fetchRegistry; never present in
+   * registry JSON.
    */
   fallback?: MarketplaceItem;
 }
@@ -92,6 +93,20 @@ export interface InstalledItemRecord {
   installedAt: string;
   installPath: string;
   checksum?: string;
+  /** Crewly Plugin id this record belongs to (set on a plugin record and on skills it installed). */
+  plugin?: string;
+  /** Crewly Apps id of a plugin's sidecar, once it is published. */
+  pluginAppId?: string;
+  /** True while a sidecar publish still has to be retried (offline or signed out). */
+  publishPending?: boolean;
+  /** Who installed the item: the user directly, or a plugin install. */
+  installedBy?: 'user' | 'plugin';
+  /** treeHash of the installed folder at install time, used to detect user edits. */
+  contentHash?: string;
+  /** True when the installed folder no longer matches contentHash. */
+  modified?: boolean;
+  /** Why an available plugin update was not applied (e.g. it asks for more permissions). */
+  updateBlockedReason?: string;
 }
 
 export interface InstalledItemsManifest {

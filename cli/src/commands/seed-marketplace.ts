@@ -33,25 +33,17 @@ const ASSETS_DIR = path.join(MARKETPLACE_DIR, 'assets');
  * Crewly users and are not tightly coupled to internal orchestration.
  */
 const PUBLISHABLE_SKILLS = [
-  'bug-triage',
   'chrome-browser',
   'code-review',
   'computer-use',
-  'daily-standup-report',
-  'dep-updater',
   'email-responder',
-  'env-setup-checker',
   'feedback-analyzer',
-  'git-commit-helper',
   'marketplace-publish',
   'nano-banana-image',
   'playwright-chrome-browser',
-  'readme-generator',
   'rednote-reader',
   'send-pdf-to-slack',
   'seo-blog-writer',
-  'social-media-post',
-  'test-runner',
 ];
 
 /** Options for the seed command */

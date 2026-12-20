@@ -4,11 +4,12 @@
  * @module services/plugin
  */
 
-export { PluginService } from './plugin.service.js';
+export { HookExtensionService, PluginService } from './plugin.service.js';
 export type {
   HookName,
   HookHandler,
   HookPayloadMap,
+  HookExtension,
   CrewlyPlugin,
   AgentBootPayload,
   TaskVerifyPayload,

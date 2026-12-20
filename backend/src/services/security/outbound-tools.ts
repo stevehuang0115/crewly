@@ -271,7 +271,6 @@ export const NOT_OUTBOUND: Readonly<Record<string, string>> = {
   'standing-update': 'the agent\'s standing-answer wiki page',
   'install-skill': 'installs onto this machine; a third-party skill asks the owner in chat first',
   'canva-export': 'downloads a finished design; nothing is written to Canva',
-  'marketplace/social-media-post': 'writes post drafts to a file; the owner publishes them',
   'marketplace/send-pdf-to-slack': 'team chat: uploads a PDF to a channel in the team\'s own Slack workspace',
 };
 

@@ -38,6 +38,7 @@ import type { BrowserHoldListener, BrowserSession, BrowserSessionService, Pendin
 import type { ExtensionTabDescriptor } from './browser-bridge.service.js';
 import { HeldActionStore, type HeldBrowserAction, type HeldActionStatus } from './held-action-store.js';
 import { recordActivity } from '../activity/activity-log.service.js';
+import { getDesktopApprovals, isDesktopHoldId } from '../desktop/desktop-approval.service.js';
 
 const APPROVE_KEY = 'a';
 const REJECT_KEY = 'b';
@@ -346,6 +347,8 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 	async onSettled(decision: OwnerDecision): Promise<string | null> {
 		const pendingId = decision.browser?.pendingId;
 		if (!pendingId) return null;
+		// A held desktop action uses the same card kind; its own service applies it.
+		if (isDesktopHoldId(pendingId)) return (await getDesktopApprovals()?.onSettled(decision)) ?? null;
 		const action = await this.deps.store.get(pendingId);
 		if (!action || action.status !== 'pending') return null;
 		let outcome: Outcome;

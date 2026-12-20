@@ -71,7 +71,7 @@ export const MARKETPLACE_TAB_ALIASES: Readonly<Record<string, MarketplaceTab>> =
 };
 
 /** Settings sections, in tab order. */
-export const SETTINGS_TABS = ['general', 'runtimes', 'roles', 'people', 'api-keys', 'credentials', 'cloud', 'security', 'system', 'activity'] as const;
+export const SETTINGS_TABS = ['general', 'runtimes', 'computer', 'roles', 'people', 'api-keys', 'credentials', 'cloud', 'security', 'system', 'activity'] as const;
 export type SettingsTabId = (typeof SETTINGS_TABS)[number];
 
 /** Old `?tab=` values a Settings URL may still carry, mapped to the current id. */

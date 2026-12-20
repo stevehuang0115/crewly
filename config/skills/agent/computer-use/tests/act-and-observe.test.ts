@@ -139,6 +139,8 @@ function run(input: Record<string, unknown>, env: Record<string, string> = {}) {
       PATH: `${stubBin}:${process.env.PATH}`,
       CREWLY_HOME: crewlyHome,
       CREWLY_SESSION_NAME: 'computer-use-test-agent',
+      // Nothing listens here: a refusal must not reach a real Crewly on this machine.
+      CREWLY_API_URL: 'http://127.0.0.1:9',
       CREWLY_DESKTOP_AUDIT_SHOTS: '0',
       CREWLY_DESKTOP_NO_BANNER: '1',
       CREWLY_DESKTOP_DRY_RUN: '0',
@@ -156,10 +158,15 @@ function run(input: Record<string, unknown>, env: Record<string, string> = {}) {
   return { code: result.status, json: parsed, out, err: result.stderr };
 }
 
-/** Lines the helper was asked to run. */
+/**
+ * Lines the helper was asked to run to read the screen. The lookups the
+ * irreversible-action rail makes before an action (what is under the point,
+ * what a ref is called, where a key would land) are not screen reads.
+ */
 function perceiveLog(): string[] {
   const log = join(crewlyHome, 'perceive.log');
-  return existsSync(log) ? readFileSync(log, 'utf-8').trim().split('\n') : [];
+  if (!existsSync(log)) return [];
+  return readFileSync(log, 'utf-8').trim().split('\n').filter((line) => line && !/^(at |resolve |key-context$)/.test(line));
 }
 
 /** Screen-changing actions that need no lookup first (click-text has its own case). */

@@ -18,6 +18,7 @@ import {
   AGENT_HEARTBEAT_MONITOR_CONSTANTS as CONFIG_AGENT_HEARTBEAT_MONITOR_CONSTANTS,
   ORCHESTRATOR_HEARTBEAT_CONSTANTS as CONFIG_ORCHESTRATOR_HEARTBEAT_CONSTANTS,
   MARKETPLACE_CONSTANTS as CONFIG_MARKETPLACE_CONSTANTS,
+  CREWLY_PLUGIN_CONSTANTS as CONFIG_CREWLY_PLUGIN_CONSTANTS,
   TEMPLATE_MARKETPLACE_CONSTANTS as CONFIG_TEMPLATE_MARKETPLACE_CONSTANTS,
   ADDON_CONSTANTS as CONFIG_ADDON_CONSTANTS,
   AUDITOR_CONSTANTS as CONFIG_AUDITOR_CONSTANTS,
@@ -4645,6 +4646,44 @@ export const BROWSER_APPROVAL_CONSTANTS = {
 	AGENT_SAYS: "I've asked the owner with a card in this thread; wait for their answer.",
 } as const;
 
+/** Owner approval of an irreversible desktop action (computer-use skill). */
+export const DESKTOP_APPROVAL_CONSTANTS = {
+	/** Held desktop actions under CREWLY_HOME */
+	STORE_FILENAME: 'desktop-pending-actions.json',
+	/** Hold ids start with this, so a `browser_action` card can be told apart */
+	ID_PREFIX: 'desktop:',
+	/** The owner has this long to answer; then the answer is No (ms) */
+	DEADLINE_MS: 2 * 60 * 60 * 1000,
+	/** After "Let it", the agent has this long to retry the same action, once (ms) */
+	GRANT_TTL_MS: 15 * 60 * 1000,
+	/** After "No", the same action is refused without a new card for this long (ms) */
+	REFUSAL_MEMORY_MS: 10 * 60 * 1000,
+	/** A pass for the owner's own remote input lives this long (ms) */
+	OWNER_PASS_TTL_MS: 90 * 1000,
+	/** Text fields of a check request are cut to this length */
+	MAX_FIELD_CHARS: 200,
+} as const;
+
+/** Setting up computer control on macOS (Settings › Computer control). */
+export const DESKTOP_PERMISSION_CONSTANTS = {
+	/** Remembers the app macOS gives the switches to, under CREWLY_HOME */
+	TARGET_FILENAME: 'desktop-grant-target.json',
+	/** How far up the parents of this process to look for that app */
+	MAX_ANCESTORS: 12,
+	/** The test moves the pointer this far, then back (px) */
+	POINTER_NUDGE_PX: 24,
+	/** The owner is told about a switch that is off at most this often (ms) */
+	NOTICE_EVERY_MS: 30 * 60 * 1000,
+	/** While an agent waits on a switch, it is re-checked this often (ms) */
+	WATCH_EVERY_MS: 10 * 1000,
+	/** An agent stops being waited for after this long (ms) */
+	WAIT_MAX_MS: 2 * 60 * 60 * 1000,
+	/** The task line of a blocked agent is cut to this length */
+	MAX_TASK_CHARS: 160,
+	/** Settings tab of the setup page */
+	SETTINGS_TAB: 'computer',
+} as const;
+
 export const BROWSER_SESSION_CONSTANTS = {
 	/** How long a writing action waits to read its tab's current URL (ms) */
 	TAB_URL_LOOKUP_TIMEOUT_MS: 3000,
@@ -5988,6 +6027,7 @@ export const TELEGRAM_CONSTANTS = {
 
 // Re-export marketplace constants from shared config
 export const MARKETPLACE_CONSTANTS = CONFIG_MARKETPLACE_CONSTANTS;
+export const CREWLY_PLUGIN_CONSTANTS = CONFIG_CREWLY_PLUGIN_CONSTANTS;
 export const TEMPLATE_MARKETPLACE_CONSTANTS = CONFIG_TEMPLATE_MARKETPLACE_CONSTANTS;
 
 /** Typed message source value */

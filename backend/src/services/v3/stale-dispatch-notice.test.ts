@@ -426,3 +426,54 @@ describe('batch reminders drop items finished while they waited (CREW-266)', () 
 		expect(delivered).toEqual(['Plain text']);
 	});
 });
+
+describe('CREW-1690: a notice queued behind the agent is not delivered after the work moved on', () => {
+	let storePath: string;
+
+	beforeEach(() => {
+		WorkItemDispatchSubscriber.resetInstance();
+		SubAgentMessageQueue.resetInstance();
+		mockedAxios.post.mockResolvedValue({ status: 200, data: { success: true } });
+		storePath = path.join(os.tmpdir(), `crew1690-${process.pid}-${Math.random().toString(36).slice(2)}.json`);
+	});
+
+	afterEach(() => {
+		SubAgentMessageQueue.resetInstance();
+		WorkItemDispatchSubscriber.resetInstance();
+		fs.rmSync(storePath, { force: true });
+	});
+
+	/** Queue one notice, set the item to `status` before the flush, return what was delivered. */
+	async function deliveredWhenStatusIs(status: WorkItem['status'], delivered: boolean = false): Promise<string[]> {
+		const wi = makeWorkItem('462b4735-c32c-4e0b-b54a-26ae3b8ce1b9', 'queued');
+		const queue = SubAgentMessageQueue.getInstance(storePath);
+		queue.enqueue(TARGET, await noticeFor(wi));
+		queue.setStaleMessageCheck((data) =>
+			isStaleDispatchNotice(data, async () => ({ status }), () => delivered),
+		);
+		const out: string[] = [];
+		await queue.flush(TARGET, async (data) => {
+			out.push(data);
+			return {};
+		});
+		return out;
+	}
+
+	it.each(['done_by_worker', 'done', 'verified', 'cancelled', 'failed', 'running'] as const)(
+		'drops the notice when the item became %s while it waited',
+		async (status) => {
+			expect(await deliveredWhenStatusIs(status)).toEqual([]);
+		},
+	);
+
+	it('drops the notice for an item that was delivered directly', async () => {
+		expect(await deliveredWhenStatusIs('queued', true)).toEqual([]);
+	});
+
+	it.each(['queued', 'scheduled', 'accepted'] as const)(
+		'still delivers the notice once for an item that is %s (also after a re-queue)',
+		async (status) => {
+			expect(await deliveredWhenStatusIs(status)).toHaveLength(1);
+		},
+	);
+});

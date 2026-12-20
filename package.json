@@ -1,6 +1,6 @@
 {
   "name": "crewly",
-  "version": "1.48.28",
+  "version": "1.48.31",
   "type": "module",
   "description": "Multi-agent orchestration platform for AI coding teams — coordinates Claude Code, Gemini CLI, and Codex agents with a real-time web dashboard",
   "workspaces": [
@@ -65,6 +65,7 @@
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:headed": "playwright test --headed",
+    "eval:desktop": "npx tsx packages/crewly-agent/src/eval/desktop/desktop-eval-cli.ts",
     "eval:l4": "npx tsx backend/src/services/agent/crewly-agent/eval/run-eval-l4.ts",
     "lint": "eslint . --ext .ts,.tsx",
     "typecheck": "tsc --noEmit",
