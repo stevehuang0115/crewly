@@ -53,6 +53,25 @@ describe('buildPluginRegistry', () => {
 		expect(item.metadata.hasUi).toBe(false);
 	});
 
+	it('lists a plugin that comes with a skill of its own, files included; skips one whose folder and manifest disagree', () => {
+		const own = { id: 'own-skill', version: '1.0.0', required: true, bundled: true };
+		addPlugin('demo', manifest({ skills: [{ id: 'real-skill', version: '1.0.0', required: true }, own] }));
+		mkdirSync(path.join(root, 'config/plugins/demo/skills/own-skill'), { recursive: true });
+		writeFileSync(path.join(root, 'config/plugins/demo/skills/own-skill/SKILL.md'), '# own\n');
+		addPlugin('stray', manifest({ id: 'stray' }));
+		mkdirSync(path.join(root, 'config/plugins/stray/skills/unlisted'), { recursive: true });
+		writeFileSync(path.join(root, 'config/plugins/stray/skills/unlisted/SKILL.md'), '# x\n');
+		addPlugin('empty', manifest({ id: 'empty', skills: [own] }));
+
+		const r = buildPluginRegistry(root, null, NOW, validator);
+		expect(r.registry.items.map((i) => i.id)).toEqual(['demo']);
+		expect(r.registry.items[0].metadata?.files).toEqual(['plugin.json', 'skills/own-skill/SKILL.md']);
+		expect(r.registry.items[0].metadata?.includesSkills).toEqual(['real-skill', 'own-skill']);
+		expect(r.skipped.map((x) => x.dir).sort()).toEqual(['empty', 'stray']);
+		expect(r.skipped.find((x) => x.dir === 'stray')?.reason).toContain('skills/unlisted/ folder that skills does not list with bundled: true');
+		expect(r.skipped.find((x) => x.dir === 'empty')?.reason).toContain('marked bundled but the plugin has no skills/own-skill/ folder');
+	});
+
 	it('skips a folder without plugin.json', () => {
 		mkdirSync(path.join(root, 'config/plugins/empty'));
 		const r = buildPluginRegistry(root, null, NOW, validator);
