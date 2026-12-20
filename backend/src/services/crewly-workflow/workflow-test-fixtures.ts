@@ -13,13 +13,16 @@ import type { WorkflowDefinition } from './workflow.types.js';
 /** Absolute path of the built-in workflows folder. */
 export const BUILTIN_WORKFLOWS_DIR = path.resolve(__dirname, '..', '..', '..', '..', 'config', 'workflows');
 
+/** Absolute path of the workflows used only by tests. */
+export const FIXTURE_WORKFLOWS_DIR = path.resolve(__dirname, '__fixtures__', 'workflows');
+
 /**
- * A fresh copy of the built-in content workflow, as parsed YAML.
+ * A fresh copy of the content workflow fixture, as parsed YAML.
  *
  * @returns The parsed file
  */
 export function contentWorkflow(): WorkflowDefinition {
-  return parseYaml(readFileSync(path.join(BUILTIN_WORKFLOWS_DIR, 'content-production', 'workflow.yaml'), 'utf8')) as WorkflowDefinition;
+  return parseYaml(readFileSync(path.join(FIXTURE_WORKFLOWS_DIR, 'content-production', 'workflow.yaml'), 'utf8')) as WorkflowDefinition;
 }
 
 /**

@@ -168,7 +168,14 @@ export async function readWorkflowFile(file: string, source: WorkflowSource, plu
 async function subfolders(dir: string): Promise<string[]> {
   try {
     const entries = await readdir(dir, { withFileTypes: true });
-    return entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort();
+    const names: string[] = [];
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      // A link to a folder counts: a private workflow can stay in its owner's folder and be linked here.
+      const isDir = entry.isDirectory() || (entry.isSymbolicLink() && (await stat(path.join(dir, entry.name)).then((s) => s.isDirectory(), () => false)));
+      if (isDir) names.push(entry.name);
+    }
+    return names.sort();
   } catch {
     return [];
   }

@@ -1,8 +1,9 @@
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
+import { existsSync } from 'fs';
 import path from 'path';
 import { getWorkflow, installWorkflow, listWorkflows, readWorkflowFile, type WorkflowLoaderDirs } from './workflow-loader.service.js';
-import { BUILTIN_WORKFLOWS_DIR } from './workflow-test-fixtures.js';
+import { BUILTIN_WORKFLOWS_DIR, FIXTURE_WORKFLOWS_DIR } from './workflow-test-fixtures.js';
 
 describe('workflow loader', () => {
   let root: string;
@@ -20,7 +21,7 @@ describe('workflow loader', () => {
   beforeEach(async () => {
     root = await mkdtemp(path.join(tmpdir(), 'crewly-workflows-'));
     dirs = { builtinDir: path.join(root, 'builtin'), localDir: path.join(root, 'local'), pluginsDir: path.join(root, 'plugins') };
-    contentYaml = await readFile(path.join(BUILTIN_WORKFLOWS_DIR, 'content-production', 'workflow.yaml'), 'utf8');
+    contentYaml = await readFile(path.join(FIXTURE_WORKFLOWS_DIR, 'content-production', 'workflow.yaml'), 'utf8');
   });
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
@@ -30,7 +31,14 @@ describe('workflow loader', () => {
     const builtin = await listWorkflows({ ...dirs, builtinDir: BUILTIN_WORKFLOWS_DIR });
     expect(builtin.length).toBeGreaterThan(0);
     for (const workflow of builtin) expect([workflow.id, workflow.validation.errors]).toEqual([workflow.id, []]);
-    expect(builtin.find((w) => w.id === 'content-production')?.readme).toContain('Content production with a judge');
+    expect(builtin.find((w) => w.id === 'build-and-review')?.readme).toContain('# Build and review');
+    // A built-in workflow must work on any install: it needs no skill that does not ship with Crewly.
+    for (const workflow of builtin) {
+      const needed = (workflow.definition?.agents ?? []).flatMap((a) => (a.needs?.skills ?? []).map((s) => (typeof s === 'string' ? s : s.id)));
+      const shipped = needed.filter((id) => existsSync(path.join(BUILTIN_WORKFLOWS_DIR, '..', 'skills', 'agent', 'core', id)) || workflow.bundledSkills?.some((b) => b.id === id));
+      expect([workflow.id, needed]).toEqual([workflow.id, shipped]);
+      expect(workflow.definition?.verifier.skill).toBeUndefined();
+    }
   });
 
   it('lists built-in, local and plugin workflows, the first place winning a clash', async () => {
@@ -118,6 +126,17 @@ describe('workflow loader', () => {
     expect(workflow?.validation.valid).toBe(true);
     expect(workflow?.validation.warnings).toContainEqual({ field: 'skills/unused-skill', message: 'comes with the workflow but no position needs it and the verifier does not use it' });
     expect((await getWorkflow('bundled', dirs))?.validation.warnings.some((w) => w.field === 'skills/content-judge')).toBe(false);
+  });
+
+  it('lists a workflow whose folder is a link, with the skills it comes with', async () => {
+    const real = await put(path.join(root, 'elsewhere'), 'linked');
+    await bundle(real, 'content-judge', '1.1');
+    await mkdir(dirs.localDir, { recursive: true });
+    await symlink(path.dirname(real), path.join(dirs.localDir, 'linked'));
+    await symlink(path.join(root, 'nowhere'), path.join(dirs.localDir, 'dangling'));
+    const found = await listWorkflows(dirs);
+    expect(found.map((w) => [w.id, w.validation.valid])).toEqual([['linked', true]]);
+    expect(found[0].bundledSkills?.map((s) => [s.id, s.version])).toEqual([['content-judge', '1.1']]);
   });
 
   it('has no bundled skills when the workflow has no skills folder', async () => {

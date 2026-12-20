@@ -119,7 +119,9 @@ humanGates:
   - { id: owner-approval, after: judge, who: owner, note: Nothing goes out without the owner's yes. }
 ```
 
-The built-in example is `config/workflows/content-production/workflow.yaml`.
+The built-in example is `config/workflows/build-and-review/workflow.yaml`: it needs no skill that does not ship with Crewly, so it fits any install. The file above is the test fixture `backend/src/services/crewly-workflow/__fixtures__/workflows/content-production/workflow.yaml`.
+
+A workflow folder in `~/.crewly/workflows` may be a link to a folder kept elsewhere.
 
 ## What the validator refuses
 
