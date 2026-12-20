@@ -27,6 +27,7 @@ import type {
   MarketplaceOperationResult,
 } from '../../types/marketplace.types.js';
 import type { PluginManifest, PluginRegistryItem } from './plugin-manifest.types.js';
+import type { PluginSettingsManifest } from './plugin-settings.types.js';
 import { checkPluginChecksum, validatePluginManifest } from './plugin-manifest.validator.js';
 
 /** A registry skill as far as the plugin installer needs it. */
@@ -37,12 +38,6 @@ export interface PluginSkillItem {
   source: string;
   /** Files of the skill folder (metadata.files); defaults apply when absent. */
   files?: string[];
-}
-
-/** What `applyManifest` of the settings service receives (T3, #1818). */
-export interface PluginSettingsApplyInput {
-  schema: { properties?: Record<string, unknown> } & Record<string, unknown>;
-  defaults: Record<string, unknown>;
 }
 
 /** Everything the installer touches outside its own folder. */
@@ -64,7 +59,7 @@ export interface PluginInstallerDeps {
   /** Settings merge (T3). Absent when the settings service is not wired. */
   applySettings?(
     pluginId: string,
-    manifest: PluginSettingsApplyInput,
+    manifest: PluginSettingsManifest,
     defaultPrompts: Record<string, string>,
   ): Promise<unknown>;
   /** Publishes the sidecar and returns its app id; may throw when offline or signed out. */
@@ -248,7 +243,7 @@ export async function installPlugin(
     return { success: false, message: `plugin ${item.id} does not run on ${deps.platform}` };
   }
 
-  let schema: PluginSettingsApplyInput['schema'] | null = null;
+  let schema: PluginSettingsManifest['schema'] | null = null;
   if (manifest.settings) {
     const buf = entries.get(manifest.settings.schema);
     if (!buf) return { success: false, message: `plugin ${item.id}: settings schema ${manifest.settings.schema} is missing` };
@@ -333,7 +328,7 @@ export async function installPlugin(
 
     // 5. Settings (T3) from the staged files.
     if (manifest.settings && schema && deps.applySettings) {
-      await deps.applySettings(item.id, { schema, defaults: manifest.settings.defaults }, await readDefaultPrompts(stageDir));
+      await deps.applySettings(item.id, { schema, defaults: manifest.settings.defaults as PluginSettingsManifest['defaults'] }, await readDefaultPrompts(stageDir));
       result.settingsApplied = true;
     }
 
@@ -510,6 +505,10 @@ export async function createDefaultDeps(): Promise<PluginInstallerDeps> {
     pluginsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, CREWLY_PLUGIN_CONSTANTS.INSTALL_DIR_NAME),
     dataDir: path.join(home, CREWLY_PLUGIN_CONSTANTS.DATA_DIR_NAME),
     skillsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, 'skills'),
+    applySettings: async (id, m, prompts) => {
+      const { getSharedPluginSettingsService } = await import('./plugin-settings.service.js');
+      return getSharedPluginSettingsService().applyManifest(id, m, prompts);
+    },
     platform: process.platform,
   };
 }
