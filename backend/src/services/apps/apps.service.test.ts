@@ -787,6 +787,80 @@ describe('AppsService.deleteApp (crewly#1081)', () => {
   });
 });
 
+describe('AppsService: file storage (usage, list, delete, expiry)', () => {
+  const who = { agentSession: 'dev-ella' };
+  const FID = 'abcdefghij012345';
+  let svc: AppsService;
+  let calls: Array<{ method: string; path: string; body?: unknown; headers?: Record<string, string> }>;
+  let visibility: string;
+
+  beforeEach(async () => {
+    visibility = 'private';
+    calls = [];
+    const req = jest.fn(async (method: string, p: string, opts?: { body?: unknown; headers?: Record<string, string> }) => {
+      calls.push({ method, path: p, body: opts?.body, headers: opts?.headers });
+      if (method === 'GET' && p === '/apps/usage') return { apps: [{ appId: ID, name: 'X', totalBytes: 5 }, { appId: 'zzzzzzzzzz', name: 'Y', totalBytes: 1 }], examined: { apps: 2, versions: 2, records: 0, files: 1 }, totalBytes: 6 };
+      if (method === 'GET' && p === `/apps/${ID}/files`) return { appId: ID, files: [{ fileId: FID, name: 'a.png', size: 5, referenced: false }], totalBytes: 5 };
+      if (method === 'GET' && p === `/apps/${ID}/usage`) return { appId: ID, totalBytes: 5 };
+      if (method === 'GET') return { appId: ID, name: 'X', visibility };
+      if (method === 'DELETE') return { appId: ID, fileId: FID, deleted: true, freedBytes: 5 };
+      if (method === 'PUT') return { appId: ID, fileId: FID, expiresAt: '2027-01-01T00:00:00.000Z' };
+      return { fileId: FID, name: 'a.png', size: 3, contentType: 'image/png' };
+    });
+    const directory = { member: jest.fn(async (s: string) => (s === 'dev-ella' ? { session: s, name: 'Ella', team: 'Product' } : null)), leadsTeamOf: jest.fn(async () => false) };
+    svc = new AppsService({ client: { request: req } as unknown as AppsCloudClient, registry, cards, sameTeam, directory } as never);
+    await registry.upsert(ID, { name: 'X', agentSession: 'dev-ella', source: '/w/x' });
+  });
+
+  it('account usage adds the owning team of each app this machine published (null for others)', async () => {
+    const out = (await svc.accountUsage(who)) as { apps: Array<{ appId: string; team: string | null }>; examined: { apps: number } };
+    expect(out.examined.apps).toBe(2);
+    expect(out.apps.find((a) => a.appId === ID)?.team).toBe('Product');
+    expect(out.apps.find((a) => a.appId === 'zzzzzzzzzz')?.team).toBeNull();
+  });
+
+  it('per-app usage and the file list need access to the app (another team is refused)', async () => {
+    await expect(svc.appUsage(ID, who)).resolves.toMatchObject({ totalBytes: 5 });
+    await expect(svc.listFiles(ID, who)).resolves.toMatchObject({ files: [{ fileId: FID, referenced: false }] });
+    await expect(svc.listFiles(ID, { agentSession: 'dev-bob' })).rejects.toMatchObject({ status: 403, code: 'not_your_app' });
+    await expect(svc.appUsage(ID, { agentSession: 'dev-bob' })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('the publisher deletes a file of a private app and gets freedBytes', async () => {
+    await expect(svc.deleteFile(ID, FID, who)).resolves.toMatchObject({ deleted: true, freedBytes: 5 });
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'DELETE', path: `/apps/${ID}/files/${FID}` }));
+  });
+
+  it('an agent cannot delete a file of a public app (the owner can); another team is refused; a bad id is a validation error', async () => {
+    visibility = 'public';
+    await expect(svc.deleteFile(ID, FID, who)).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+    await expect(svc.deleteFile(ID, FID, {})).resolves.toMatchObject({ deleted: true });
+    await expect(svc.deleteFile(ID, FID, { agentSession: 'dev-bob' })).rejects.toMatchObject({ status: 403, code: 'not_your_app' });
+    await expect(svc.deleteFile(ID, 'nope', who)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('sets and clears an expiry with the same permission rule; bad day counts are refused', async () => {
+    await expect(svc.setFileExpiry(ID, FID, 30, who)).resolves.toMatchObject({ expiresAt: expect.any(String) });
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'PUT', path: `/apps/${ID}/files/${FID}/expiry`, body: { days: 30 } }));
+    await svc.setFileExpiry(ID, FID, null, who);
+    expect(calls.filter((c) => c.method === 'PUT').pop()?.body).toEqual({ days: null });
+    await expect(svc.setFileExpiry(ID, FID, 0, who)).rejects.toMatchObject({ status: 400 });
+    await expect(svc.setFileExpiry(ID, FID, 99999, who)).rejects.toMatchObject({ status: 400 });
+    await expect(svc.setFileExpiry(ID, FID, 5, { agentSession: 'dev-bob' })).rejects.toMatchObject({ status: 403 });
+    visibility = 'public';
+    await expect(svc.setFileExpiry(ID, FID, 5, who)).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+  });
+
+  it('upload forwards X-Expires-In-Days only when asked; none by default', async () => {
+    await svc.uploadFile(ID, { data: Buffer.from('abc'), contentType: 'image/png', name: 'a.png' }, who);
+    expect(calls.filter((c) => c.method === 'POST').pop()?.headers).toEqual({ 'X-File-Name': 'a.png' });
+    await svc.uploadFile(ID, { data: Buffer.from('abc'), contentType: 'image/png', expiresInDays: '7' }, who);
+    expect(calls.filter((c) => c.method === 'POST').pop()?.headers).toEqual({ 'X-Expires-In-Days': '7' });
+    await expect(svc.uploadFile(ID, { data: Buffer.from('abc'), contentType: 'image/png', expiresInDays: 'soon' }, who)).rejects.toMatchObject({ status: 400 });
+  });
+});
+
 describe('AppsService.transfer', () => {
   const MILO = 'edu-game-milo-13e8d3ca';
   const ATLAS = 'think-tank-atlas-b4e166f6';
