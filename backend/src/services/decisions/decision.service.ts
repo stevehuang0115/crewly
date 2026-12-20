@@ -1319,8 +1319,9 @@ export class DecisionService {
       // The owner asked back instead of choosing: the asker answers in the
       // thread and the card keeps waiting. Closing it here left the asker with
       // no card, a second card to post, and nothing that said it was still
-      // waiting on the owner (2026-12-20, D-503 → D-506).
-      if (choice.kind === 'text' && isQuestionBack(decision, choice.text)) {
+      // waiting on the owner (2026-12-20, D-503 → D-506). Only a card an agent
+      // asked with ask-owner: the other kinds have their own rules for words.
+      if (!decision.kind && choice.kind === 'text' && isQuestionBack(decision, choice.text)) {
         this.logger.info('Owner asked back under a decision card; the card stays open', { decisionId: decision.id, asker: decision.asker });
         await this.tellAsker(decision, questionBackNote(decision, choice.text, files), { owner: true });
         return { handled: true, reason: 'the owner asked back; the card stays open', decision };
