@@ -291,6 +291,27 @@ export interface ReleaseBackOptions {
   unassign?: boolean;
 }
 
+/** Separator in a retry WorkItem id: `<original>:retry:<n>` (nested retries repeat it). */
+const RETRY_ID_INFIX = ':retry:';
+
+/**
+ * The id itself plus every id it is a retry of: `a:retry:1:retry:2` gives
+ * `a:retry:1:retry:2`, `a:retry:1`, `a`.
+ *
+ * @param id - WorkItem id, possibly a retry id
+ * @returns The id and its retry ancestors, nearest first
+ */
+function retryAncestorIds(id: string): string[] {
+  const out = [id];
+  let cur = id;
+  for (;;) {
+    const at = cur.lastIndexOf(RETRY_ID_INFIX);
+    if (at <= 0) return out;
+    cur = cur.slice(0, at);
+    out.push(cur);
+  }
+}
+
 /**
  * Who a session belongs to, for task events that a team lead subscribes to by
  * team. Returns null for a session no member is bound to.
@@ -2934,6 +2955,16 @@ export class TaskPoolService {
           .filter((wi) => wi.status === 'done' || wi.status === 'verified')
           .map((wi) => wi.id),
       );
+      // A rejected item continues as `<id>:retry:N` (nested retries append
+      // another suffix). Accepting any retry of a dependency satisfies it
+      // (CREW-1718); an open or failed retry does not.
+      const verifiedIds = items.filter((wi) => wi.status === 'verified').map((wi) => wi.id);
+      const isSatisfied = (depId: string): boolean =>
+        terminalSuccess.has(depId) ||
+        verifiedIds.some((id) => id.startsWith(`${depId}${RETRY_ID_INFIX}`));
+
+      // Dependents may name the original id while a retry is what completed.
+      const watchedIds = retryAncestorIds(completedId);
 
       const candidates = items.filter(
         (wi) =>
@@ -2941,13 +2972,11 @@ export class TaskPoolService {
           // An explicit block waits for an explicit unblock, not for deps.
           !isExplicitlyBlocked(wi) &&
           Array.isArray(wi.dependsOn) &&
-          wi.dependsOn.includes(completedId),
+          wi.dependsOn.some((depId) => watchedIds.includes(depId)),
       );
 
       for (const candidate of candidates) {
-        const allSatisfied = (candidate.dependsOn ?? []).every((depId) =>
-          terminalSuccess.has(depId),
-        );
+        const allSatisfied = (candidate.dependsOn ?? []).every(isSatisfied);
         if (!allSatisfied) continue;
 
         // TRANS-2: route the blocked → queued promotion through
