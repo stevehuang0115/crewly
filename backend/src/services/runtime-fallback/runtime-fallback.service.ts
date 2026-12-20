@@ -261,7 +261,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	/** Runtimes whose detection is being confirmed by a probe */
 	private readonly confirming = new Map<string, Promise<boolean>>();
 	/** A probe said the runtime is fine: ignore matches until then */
-	private readonly mutedUntil = new Map<string, number>();
+	/** Runtimes whose last detection the probe called a false positive: until when, and for which kind of limit. */
+	private readonly mutedUntil = new Map<string, { until: number; billing: boolean }>();
 	/** Recent transient rate limits per session */
 	private readonly transients = new Map<string, number[]>();
 	/** Owner notice due time per exhausted runtime */
@@ -627,9 +628,13 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		if (!this.state.settings.enabled || source === 'screen' || this.isExempt(sessionName)) return false;
 		// On another Claude Code account the account is what ran out, not the default login.
 		const target = this.targetOf(sessionName, runtime);
-		if ((this.mutedUntil.get(target) ?? 0) > this.now()) return false;
 		let match = detectUsageLimit(text, runtime, this.now(), this.deps.timeZone);
 		if (!match) return false;
+		// A false positive mutes only its own kind: "out of credit" on an API-key
+		// account is not the usage-limit text an earlier probe dismissed (a resumed
+		// conversation re-renders the old account's limit notice).
+		const muted = this.mutedUntil.get(target);
+		if (muted && muted.until > this.now() && muted.billing === (match.kind === 'billing')) return false;
 		if (match.kind === 'transient') {
 			match = this.escalateTransient(sessionName, match);
 			if (!match) return false;
@@ -854,7 +859,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				this.save();
 			}
 		} else {
-			const confirmed = await this.confirm(runtime);
+			const confirmed = await this.confirm(runtime, billing);
 			if (!confirmed) {
 				// The probe answered normally: the session is not out of usage either.
 				clearUsageLimit(sessionName);
@@ -902,15 +907,16 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * Confirm a detection with the runtime's probe (one probe per runtime at a time).
 	 *
 	 * @param runtime - Runtime
+	 * @param billing - Whether the detection was "out of credit" (the mute covers only that kind)
 	 * @returns False when the probe shows the runtime works (a false positive)
 	 */
-	private confirm(runtime: string): Promise<boolean> {
+	private confirm(runtime: string, billing: boolean): Promise<boolean> {
 		const running = this.confirming.get(runtime);
 		if (running) return running;
 		const run = (async () => {
 			const result = await this.deps.probe(runtime).catch((): ProbeResult => 'unknown');
 			if (result === 'available') {
-				this.mutedUntil.set(runtime, this.now() + C.FALSE_POSITIVE_MUTE_MS);
+				this.mutedUntil.set(runtime, { until: this.now() + C.FALSE_POSITIVE_MUTE_MS, billing });
 				this.logger.info('Usage-limit text seen but the runtime answers normally — ignoring it', { runtime });
 				return false;
 			}

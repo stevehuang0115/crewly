@@ -165,6 +165,23 @@ describe('RuntimeFallbackService — switch on a usage limit', () => {
 		expect(h.service.reportOutput('dev-1', 'claude-code', CLAUDE_LIMIT, 'output')).toBe(false);
 	});
 
+	it('a dismissed usage-limit notice does not mute "out of credit" on the same runtime', async () => {
+		// 2026-12-19: agents resumed on an API-key account re-rendered the old account's
+		// limit notice; the probe answered, detection was muted for 10 minutes, and the
+		// "Credit balance too low" that followed two minutes later was swallowed.
+		const h = make({ probe: 'available' });
+		h.service.reportOutput('dev-1', 'claude-code', CLAUDE_LIMIT, 'output');
+		await settle();
+		expect(h.store.load().exhausted).toEqual({});
+		h.probe.mockResolvedValue('unknown');
+		const notice = '  \u23bf \u00a0Credit balance too low \u00b7 Add funds: https://platform.claude.com/spending/billing\r\n';
+		expect(h.service.reportOutput('dev-1', 'claude-code', notice, 'output')).toBe(true);
+		await settle();
+		expect(h.store.load().exhausted['claude-code']).toMatchObject({ kind: 'billing', ruleId: 'claude.cli_credit_balance' });
+		// The usage-limit mute itself still holds.
+		expect(h.relaunched).toEqual(['dev-1']);
+	});
+
 	it('never acts on an expired login or on the screen sweep', async () => {
 		const h = make();
 		expect(h.service.reportOutput('dev-1', 'claude-code', 'Login expired · Please run /login', 'output')).toBe(false);
