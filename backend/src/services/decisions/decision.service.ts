@@ -44,6 +44,7 @@ import {
   cardFallbackText,
   choiceFromReaction,
   choiceFromText,
+  isQuestionBack,
   deadlineDefaultLine,
   defaultIsSafe,
   describeAnswerFiles,
@@ -1315,6 +1316,15 @@ export class DecisionService {
     if (text.replace(/<@[A-Z0-9]+>/g, '').trim()) {
       const choice = withOwnerWords(decision, choiceFromText(decision, text), text);
       if (!choice) return { handled: false, reason: 'empty reply', decision };
+      // The owner asked back instead of choosing: the asker answers in the
+      // thread and the card keeps waiting. Closing it here left the asker with
+      // no card, a second card to post, and nothing that said it was still
+      // waiting on the owner (2026-12-20, D-503 → D-506).
+      if (choice.kind === 'text' && isQuestionBack(decision, choice.text)) {
+        this.logger.info('Owner asked back under a decision card; the card stays open', { decisionId: decision.id, asker: decision.asker });
+        await this.tellAsker(decision, questionBackNote(decision, choice.text, files), { owner: true });
+        return { handled: true, reason: 'the owner asked back; the card stays open', decision };
+      }
       return this.apply(decision, choice, 'reply', message.userId, undefined, files);
     }
     if (files.length === 0) return { handled: false, reason: 'empty reply', decision };
@@ -2249,6 +2259,23 @@ function withOwnerWords(d: OwnerDecision, choice: DecisionChoice | null, text: s
   const label = d.options.find((o) => o.key === choice.key)?.label ?? choice.key;
   const plain = [label, choice.key, ...(DECISION_CONSTANTS.YES_WORDS as readonly string[]), ...(DECISION_CONSTANTS.NO_WORDS as readonly string[])].map(bare);
   return plain.includes(bare(clean)) ? choice : { ...choice, words: clean };
+}
+
+/**
+ * What the asker is told when the owner asked back under its card.
+ *
+ * @param d - The open decision
+ * @param text - The owner's question
+ * @param files - Files posted with it
+ * @returns The note
+ */
+function questionBackNote(d: OwnerDecision, text: string, files: DecisionAnswerFile[]): string {
+  return (
+    `[DECISION ${d.id}] The owner replied under your question "${d.question}" with a question of their own: "${text}".${filesLine(files)} ` +
+    `That is not a choice, so the card stays open and you are still waiting on the owner. Answer it now in the card's thread (reply --decision ${d.id} "<your answer>"), in a few plain sentences, then stop: ` +
+    'do not start the work, and do not post a new card. ' +
+    `If the reply does state their decision clearly, act on it and withdraw the card: ask-owner --cancel ${d.id} --reason "answered in the thread".`
+  );
 }
 
 function systemChoiceFromText(d: OwnerDecision, text: string): DecisionChoice | null {
