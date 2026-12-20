@@ -127,7 +127,7 @@ import { getOwnerMessageWatchdog } from './services/messaging/owner-message-watc
 import { getOwnerThreadSentinel, reportOwnerThreadBlocking } from './services/messaging/owner-thread-sentinel.service.js';
 import { parseInboundOrigin } from './services/orc/orc-reply-route.service.js';
 import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
-import { OWNER_MESSAGE_ROUTING_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
+import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
 import { canvasCapabilities } from './services/board/canvas/canvas-inbound.service.js';
@@ -3133,6 +3133,31 @@ void (async () => {
 					);
 				} catch (error) {
 					this.logger.warn('Desktop approval cards not started', {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+
+				// Settings › Computer control: the two macOS switches, the test, and
+				// agents refused for a missing switch.
+				try {
+					const { DesktopPermissionsService } = await import('./services/desktop/desktop-permissions.service.js');
+					const { runDesktopAction } = await import('./controllers/desktop/desktop.controller.js');
+					DesktopPermissionsService.setInstance(
+						new DesktopPermissionsService({
+							runSkill: (input) => runDesktopAction(input),
+							crewlyHome: this.config.crewlyHome,
+							notifyOwner: slackOwnerAlertNotifier,
+							tellAgent: (sessionName, message) =>
+								this.apiController.agentRegistrationService.sendMessageToAgent(sessionName, message),
+							agentNameOf: async (sessionName) => {
+								const teams = await this.storageService.getTeams().catch(() => []);
+								return teams.flatMap((t) => t.members ?? []).find((m) => m.sessionName === sessionName)?.name;
+							},
+							setupUrl: () => `http://localhost:${this.config.webPort}/settings?tab=${DESKTOP_PERMISSION_CONSTANTS.SETTINGS_TAB}`,
+						}),
+					);
+				} catch (error) {
+					this.logger.warn('Computer control setup not started', {
 						error: error instanceof Error ? error.message : String(error),
 					});
 				}

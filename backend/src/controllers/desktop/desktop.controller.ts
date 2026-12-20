@@ -31,6 +31,7 @@ import { DesktopRemoteService, type DesktopRemoteInput } from '../../services/de
 import { callerAgentSession, isOwnerCaller, rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
 import { getDesktopApprovals, issueOwnerPass, takeOwnerPass } from '../../services/desktop/desktop-approval.service.js';
 import { isLoopbackRequest } from '../../middleware/api-token.middleware.js';
+import { DesktopPermissionsService, getDesktopPermissions, isDesktopPermission } from '../../services/desktop/desktop-permissions.service.js';
 
 let logger: ComponentLogger | null = null;
 function log(): ComponentLogger {
@@ -444,4 +445,107 @@ export async function desktopRemoteInput(req: Request, res: Response): Promise<v
     return;
   }
   res.json({ success: true, data: result });
+}
+
+/** 403 for an agent on the owner's computer-control setup. */
+const OWNER_ONLY_DESKTOP_SETUP = Object.freeze({
+  success: false,
+  reason: 'owner_only',
+  message: 'Only the owner can set up computer control.',
+});
+
+/**
+ * The setup service. Startup wires the full one (owner notices, agent
+ * messages); before that, or if that wiring failed, the page still works with
+ * one that only reads the switches and runs the test.
+ *
+ * @returns The service
+ */
+function permissionsService(): DesktopPermissionsService {
+  const wired = getDesktopPermissions();
+  if (wired) return wired;
+  const home = process.env['CREWLY_HOME'] ?? path.join(process.env['HOME'] ?? '.', '.crewly');
+  const fallback = new DesktopPermissionsService({ runSkill: (input) => runDesktopAction(input), crewlyHome: home });
+  DesktopPermissionsService.setInstance(fallback);
+  return fallback;
+}
+
+/**
+ * GET /api/desktop/permissions — the two macOS switches, the app to switch
+ * on, and the agents waiting on one.
+ *
+ * @param req - Owner only
+ * @param res - `{ data: DesktopPermissionStatus }`
+ */
+export async function desktopPermissionsGet(req: Request, res: Response): Promise<void> {
+  if (rejectNonOwner(req, res, OWNER_ONLY_DESKTOP_SETUP)) return;
+  const svc = permissionsService();
+  res.json({ success: true, data: await svc.status() });
+}
+
+/**
+ * POST /api/desktop/permissions/open — open System Settings on a switch's
+ * page. Only from the machine itself: it opens a window on this Mac.
+ *
+ * @param req - Body `{ permission: 'accessibility' | 'screen-recording' }`
+ * @param res - `{ data: { opened, requested } }`
+ */
+export async function desktopPermissionsOpen(req: Request, res: Response): Promise<void> {
+  if (rejectNonOwner(req, res, OWNER_ONLY_DESKTOP_SETUP)) return;
+  if (!isLocalRequest(req)) {
+    res.status(403).json({ success: false, reason: 'local_only', message: 'System Settings can only be opened from the Mac itself.' });
+    return;
+  }
+  const svc = permissionsService();
+  const permission = ((req.body ?? {}) as { permission?: unknown }).permission;
+  if (!isDesktopPermission(permission)) {
+    res.status(400).json({ success: false, reason: 'validation', message: "permission must be 'accessibility' or 'screen-recording'" });
+    return;
+  }
+  if (!svc.supported) {
+    res.status(409).json({ success: false, reason: 'unsupported_platform', message: 'Computer control is macOS only for now.' });
+    return;
+  }
+  res.json({ success: true, data: await svc.openSettings(permission) });
+}
+
+/**
+ * POST /api/desktop/permissions/test — look at the screen, read a window,
+ * move the pointer and put it back. Nothing is clicked.
+ *
+ * @param req - Owner only
+ * @param res - `{ data: { ok, checks } }`
+ */
+export async function desktopPermissionsTest(req: Request, res: Response): Promise<void> {
+  if (rejectNonOwner(req, res, OWNER_ONLY_DESKTOP_SETUP)) return;
+  const svc = permissionsService();
+  if (!svc.supported) {
+    res.status(409).json({ success: false, reason: 'unsupported_platform', message: 'Computer control is macOS only for now.' });
+    return;
+  }
+  res.json({ success: true, data: await svc.runTest() });
+}
+
+/**
+ * POST /api/desktop/permissions/blocked — the computer-use skill was refused
+ * for a missing switch. The owner is told; the agent is told to retry once
+ * the switch is on. The agent is the verified caller, never a name in the body.
+ *
+ * @param req - Body `{ permission, task? }`
+ * @param res - `{ data: { ownerTold } }`
+ */
+export async function desktopPermissionsBlocked(req: Request, res: Response): Promise<void> {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const permission = body['permission'];
+  if (!isDesktopPermission(permission)) {
+    res.status(400).json({ success: false, reason: 'validation', message: "permission must be 'accessibility' or 'screen-recording'" });
+    return;
+  }
+  const agentSession = callerAgentSession(req);
+  const svc = permissionsService();
+  if (!agentSession) {
+    res.json({ success: true, data: { ownerTold: false } });
+    return;
+  }
+  res.json({ success: true, data: await svc.reportBlocked({ agentSession, permission, task: field(body, 'task') }) });
 }

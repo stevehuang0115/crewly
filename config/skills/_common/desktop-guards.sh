@@ -49,8 +49,60 @@ cu_fail() {
 # So the answer names the process, otherwise the owner cannot tell what to tick.
 # ---------------------------------------------------------------------------
 asking_process() {
-  # The nearest ancestor the user would recognise in the TCC pane.
+  # The nearest ancestor that is an app: that is the name System Settings
+  # lists (Terminal, iTerm). `node` or `bash` is not in that list, so naming
+  # the direct parent sent the owner looking for something that is not there.
+  local pid="${PPID:-$$}" line comm hop=0
+  while [ "$hop" -lt 12 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    line=$(ps -o ppid=,comm= -p "$pid" 2>/dev/null) || break
+    [ -n "$line" ] || break
+    comm=$(printf '%s' "$line" | sed -E 's/^[[:space:]]*[0-9]+[[:space:]]+//')
+    case "$comm" in
+      *.app/Contents/MacOS/*)
+        printf '%s\n' "$comm" | sed -E 's:^(.*/)?([^/]+)\.app/Contents/MacOS/.*$:\2:'
+        return 0 ;;
+    esac
+    pid=$(printf '%s' "$line" | awk '{print $1}')
+    hop=$((hop+1))
+  done
+  # No app above us (started by launchd, or the backend restarted itself):
+  # the name Settings › Computer control last found, else the direct parent.
+  local saved
+  saved=$(jq -r '.name // empty' "${CREWLY_HOME_DIR}/desktop-grant-target.json" 2>/dev/null || true)
+  if [ -n "$saved" ]; then printf '%s\n' "$saved"; return 0; fi
   ps -o comm= -p "${PPID:-$$}" 2>/dev/null | sed 's:.*/::' || echo "your terminal"
+}
+
+# ---------------------------------------------------------------------------
+# cu_permission_blocked permission → "true" when the owner has been told.
+#
+# A missing switch is something only the owner can fix, and an agent that is
+# refused had no way to say so: it stopped, and the owner found out when they
+# looked. This tells the backend, which tells the owner (with a link to
+# Settings › Computer control) and messages the agent once the switch is on.
+# Best effort: no backend, or a caller that is not an agent, answers "false".
+# ---------------------------------------------------------------------------
+cu_permission_blocked() {
+  local permission="$1" body reply auth=() line
+  [ "${CREWLY_DESKTOP_DRY_RUN:-}" = "1" ] && { echo false; return 0; }
+  [ -n "${CREWLY_SESSION_NAME:-}" ] || { echo false; return 0; }
+  body=$(jq -nc --arg p "$permission" --arg t "${CREWLY_AGENT_GOAL:-}" '{permission:$p} + (if $t == "" then {} else {task:$t} end)')
+  if declare -F agent_auth_curl_args >/dev/null 2>&1; then
+    while IFS= read -r line; do auth+=("$line"); done < <(agent_auth_curl_args)
+  fi
+  reply=$(printf '%s' "$body" | curl -s --max-time "${CREWLY_DESKTOP_CONFIRM_TIMEOUT:-8}" -X POST \
+    -H 'Content-Type: application/json' -H "X-Agent-Pid: $$" ${auth[@]+"${auth[@]}"} \
+    --data-binary @- "${CREWLY_API_URL:-http://localhost:${WEB_PORT:-8787}}/api/desktop/permissions/blocked" 2>/dev/null || true)
+  [ "$(printf '%s' "$reply" | jq -r '.data.ownerTold // false' 2>/dev/null || true)" = "true" ] && echo true || echo false
+}
+
+# What the agent does next, by whether the owner was told.
+cu_permission_next() {
+  if [ "$1" = "true" ]; then
+    echo "The owner has been told and can turn it on in Settings › Computer control. You will get a [DESKTOP] message when it is on; until then do not retry."
+  else
+    echo "Tell the owner: it is turned on in Crewly under Settings › Computer control."
+  fi
 }
 
 has_screen_recording() {
@@ -69,16 +121,18 @@ has_accessibility() {
 
 require_screen_recording() {
   [ "$(has_screen_recording)" = "yes" ] && return 0
+  local told; told=$(cu_permission_blocked screen-recording)
   cu_fail "permission_required" \
-    "Screen Recording is not granted to $(asking_process), so every screenshot comes back blank. Grant it, then quit and reopen that app — macOS only applies the change on restart." \
-    "$(jq -n --arg p "$(asking_process)" '{permission:"screen-recording", grantTo:$p, howTo:"System Settings → Privacy & Security → Screen & System Audio Recording"}')"
+    "Screen Recording is not granted to $(asking_process), so every screenshot comes back blank. $(cu_permission_next "$told")" \
+    "$(jq -n --arg p "$(asking_process)" --argjson o "$told" '{permission:"screen-recording", grantTo:$p, ownerTold:$o, howTo:"Crewly → Settings → Computer control, or System Settings → Privacy & Security → Screen & System Audio Recording"}')"
 }
 
 require_accessibility() {
   [ "$(has_accessibility)" = "yes" ] && return 0
+  local told; told=$(cu_permission_blocked accessibility)
   cu_fail "permission_required" \
-    "Accessibility is not granted to $(asking_process), so clicks and keystrokes are silently discarded. Grant it, then quit and reopen that app." \
-    "$(jq -n --arg p "$(asking_process)" '{permission:"accessibility", grantTo:$p, howTo:"System Settings → Privacy & Security → Accessibility"}')"
+    "Accessibility is not granted to $(asking_process), so clicks and keystrokes are silently discarded. $(cu_permission_next "$told")" \
+    "$(jq -n --arg p "$(asking_process)" --argjson o "$told" '{permission:"accessibility", grantTo:$p, ownerTold:$o, howTo:"Crewly → Settings → Computer control, or System Settings → Privacy & Security → Accessibility"}')"
 }
 
 # ---------------------------------------------------------------------------
@@ -309,7 +363,7 @@ do_check_permissions() {
     '{success:true, action:"check-permissions", askingProcess:$p,
       screenRecording:$s, accessibility:$a,
       ready:($s and $a),
-      howTo:"System Settings → Privacy & Security → (Screen & System Audio Recording | Accessibility). Grant to the process named above, then quit and reopen it."}'
+      howTo:"Crewly → Settings → Computer control opens the right page of System Settings. Turn on the app named above in Screen & System Audio Recording and in Accessibility."}'
 }
 
 # ---------------------------------------------------------------------------

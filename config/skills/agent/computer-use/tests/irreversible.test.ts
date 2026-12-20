@@ -40,7 +40,8 @@ esac
 const OSASCRIPT_STUB = `#!/usr/bin/env bash
 case "$*" in
   *CGSSessionScreenIsLocked*) echo no ;;
-  *AXIsProcessTrusted*|*CGPreflightScreenCaptureAccess*) echo yes ;;
+  *AXIsProcessTrusted*) echo "\${FAKE_AX:-yes}" ;;
+  *CGPreflightScreenCaptureAccess*) echo yes ;;
   *backingScaleFactor*) echo 1 ;;
   *CGEvent*|*keystroke*|*"key code"*) echo acted >> "$CREWLY_HOME/acted.log" ;;
   *) echo "" ;;
@@ -325,6 +326,33 @@ describe('computer-use: irreversible actions wait for the owner', () => {
     it('does not take the desktop lock while the owner decides', () => {
       run({ action: 'click-ref', ref: '@e2' }, { FAKE_NAME: 'Send', FAKE_REPLY: reply('pending') });
       expect(existsSync(join(crewlyHome, 'desktop.lock'))).toBe(false);
+    });
+  });
+
+  describe('a missing permission is reported, not just refused', () => {
+    const told = (value: boolean) => JSON.stringify({ success: true, data: { ownerTold: value } });
+
+    it('tells the backend which switch and which task, and tells the agent to wait', () => {
+      const r = run({ action: 'click', x: 10, y: 10 }, { FAKE_AX: 'no', FAKE_REPLY: told(true), CREWLY_AGENT_GOAL: 'Move the invoices' });
+      expect(r.code).toBe(1);
+      expect(r.json).toMatchObject({ success: false, reason: 'permission_required', permission: 'accessibility', ownerTold: true });
+      expect(r.json.message).toContain('You will get a [DESKTOP] message when it is on');
+      expect(r.json.howTo).toContain('Settings → Computer control');
+      expect(asked()).toEqual([{ permission: 'accessibility', task: 'Move the invoices' }]);
+      expect(readFileSync(join(crewlyHome, 'curl-args.log'), 'utf-8')).toContain('http://backend.test/api/desktop/permissions/blocked');
+      expect(acted()).toBe(false);
+    });
+
+    it('with no backend the agent is told to tell the owner itself', () => {
+      const r = run({ action: 'click', x: 10, y: 10 }, { FAKE_AX: 'no', FAKE_NO_BACKEND: '1' });
+      expect(r.json).toMatchObject({ reason: 'permission_required', ownerTold: false });
+      expect(r.json.message).toContain('Tell the owner');
+    });
+
+    it('a dry run reports nothing to anyone', () => {
+      const r = run({ action: 'click', x: 10, y: 10 }, { FAKE_AX: 'no', CREWLY_DESKTOP_DRY_RUN: '1' });
+      expect(r.json).toMatchObject({ reason: 'permission_required', ownerTold: false });
+      expect(asked()).toEqual([]);
     });
   });
 
