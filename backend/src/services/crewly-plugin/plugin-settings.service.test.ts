@@ -224,3 +224,31 @@ describe('PluginSettingsService review fixes', () => {
 		expect((await readdir(file('p'))).filter((f) => f.endsWith('.tmp'))).toEqual([]);
 	});
 });
+
+describe('shared settings service', () => {
+	it('returns the same instance every time', async () => {
+		const { getSharedPluginSettingsService } = await import('./plugin-settings.service.js');
+		expect(getSharedPluginSettingsService()).toBe(getSharedPluginSettingsService());
+	});
+
+	it('keeps both an update (applyManifest) and an owner edit made at the same time', async () => {
+		const dir = await mkdtemp(path.join(tmpdir(), 'plugin-data-'));
+		try {
+			const svc = new PluginSettingsService(dir);
+			await svc.applyManifest('video-studio', manifestV1, { storyboard: 'v1' });
+			const v2: PluginSettingsManifest = {
+				schema: { properties: { ...manifestV1.schema.properties, newKey: { type: 'string' } } },
+				defaults: { ...manifestV1.defaults, newKey: 'n' },
+			};
+			await Promise.all([
+				svc.applyManifest('video-studio', v2, { storyboard: 'v2' }),
+				svc.setSettings('video-studio', { clipLength: 20 }),
+			]);
+			const s = await svc.getSettings('video-studio');
+			expect(s.values.clipLength).toBe(20);
+			expect(s.values.newKey).toBe('n');
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+});

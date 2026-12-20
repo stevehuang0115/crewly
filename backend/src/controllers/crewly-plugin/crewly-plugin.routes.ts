@@ -16,7 +16,7 @@
 
 import { Router, type Request, type Response } from 'express';
 import { ownerOnly } from '../../middleware/caller-identity.middleware.js';
-import { PluginDataError, PluginSettingsService } from '../../services/crewly-plugin/plugin-settings.service.js';
+import { PluginDataError, PluginSettingsService, getSharedPluginSettingsService } from '../../services/crewly-plugin/plugin-settings.service.js';
 
 const OWNER_ONLY = Object.freeze({
 	success: false,
@@ -50,7 +50,7 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
  * @param service - Store to use; defaults to ~/.crewly/plugin-data
  * @returns Express router
  */
-export function createCrewlyPluginRouter(service: PluginSettingsService = new PluginSettingsService()): Router {
+export function createCrewlyPluginRouter(service: PluginSettingsService = getSharedPluginSettingsService()): Router {
 	const router = Router();
 
 	router.get('/:id/settings', handle(async (req, res) => {

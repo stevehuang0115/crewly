@@ -370,3 +370,17 @@ export class PluginSettingsService {
 		await this.writeAtomic(file, JSON.stringify(meta, null, 2) + '\n');
 	}
 }
+
+let sharedService: PluginSettingsService | undefined;
+
+/**
+ * The one PluginSettingsService of this process. The write queue lives inside
+ * each instance, so the installer and the HTTP router must share this one or an
+ * install/update and an owner's edit could overwrite each other.
+ *
+ * @returns The shared service (created on first use)
+ */
+export function getSharedPluginSettingsService(): PluginSettingsService {
+	if (!sharedService) sharedService = new PluginSettingsService();
+	return sharedService;
+}

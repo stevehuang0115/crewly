@@ -97,6 +97,8 @@ export interface PluginRegistryMetadata {
   includesSkills: string[];
   hasUi: boolean;
   spendsMoney: boolean;
+  /** Every file of the plugin folder (the CDN cannot list a folder); the installer fetches these. */
+  files?: string[];
 }
 
 /** One entry of `config/plugins/registry.json` (spec 4.1). */

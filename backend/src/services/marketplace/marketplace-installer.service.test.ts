@@ -237,6 +237,30 @@ describe('marketplace-installer.service', () => {
       expect(savedManifest.items.length).toBe(1);
       expect(savedManifest.items[0].id).toBe('test-skill');
     });
+
+    it('records the content hash of the installed folder on install and again on update', async () => {
+      const { treeHash } = await import('../../../../config/plugins/tree-hash.js');
+      const serveArchive = async (body: string): Promise<void> => {
+        const buf = await createTarGz({ 'execute.sh': body });
+        global.fetch = jest.fn().mockResolvedValue({
+          ok: true,
+          arrayBuffer: () => Promise.resolve(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)),
+        });
+      };
+      const { saveManifest } = jest.requireMock('./marketplace.service.js');
+      const lastRecord = () => saveManifest.mock.calls[saveManifest.mock.calls.length - 1][0].items[0];
+      const installDir = path.join(tempDir, 'marketplace', 'skills', 'test-skill');
+
+      await serveArchive('echo v1');
+      expect((await installItem(makeFakeItem())).success).toBe(true);
+      expect(lastRecord().contentHash).toBe(treeHash(installDir).checksum);
+
+      const first = lastRecord().contentHash;
+      await serveArchive('echo v2');
+      expect((await updateItem(makeFakeItem({ version: '2.0.0' }))).success).toBe(true);
+      expect(lastRecord().contentHash).toBe(treeHash(installDir).checksum);
+      expect(lastRecord().contentHash).not.toBe(first);
+    });
   });
 
   describe('uninstallItem', () => {

@@ -1,7 +1,7 @@
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
-import { isTreeHashExcluded, listTreeFiles, treeHash } from './tree-hash.js';
+import { isTreeHashExcluded, listTreeFiles, treeHash, treeHashFromEntries } from './tree-hash.js';
 
 describe('treeHash', () => {
 	let tmp: string;
@@ -86,5 +86,31 @@ describe('treeHash', () => {
 		expect(isTreeHashExcluded('.DS_Store')).toBe(true);
 		expect(isTreeHashExcluded('a.swp')).toBe(true);
 		expect(isTreeHashExcluded('plugin.json')).toBe(false);
+	});
+});
+
+describe('treeHashFromEntries', () => {
+	it('equals the folder hash of the same files and skips excluded paths', () => {
+		const tmp = mkdtempSync(path.join(os.tmpdir(), 'tree-hash-mem-'));
+		try {
+			mkdirSync(path.join(tmp, 'ui'), { recursive: true });
+			writeFileSync(path.join(tmp, 'plugin.json'), '{"id":"x"}');
+			writeFileSync(path.join(tmp, 'ui', 'index.html'), '<html></html>');
+			const entries = new Map<string, Buffer>([
+				['plugin.json', Buffer.from('{"id":"x"}')],
+				['ui/index.html', Buffer.from('<html></html>')],
+				['.DS_Store', Buffer.from('junk')],
+			]);
+			expect(treeHashFromEntries(entries).checksum).toBe(treeHash(tmp).checksum);
+		} finally {
+			rmSync(tmp, { recursive: true, force: true });
+		}
+	});
+
+	it('throws on zero files and changes when one byte changes', () => {
+		expect(() => treeHashFromEntries(new Map())).toThrow();
+		const a = treeHashFromEntries(new Map([['a.txt', Buffer.from('1')]]));
+		const b = treeHashFromEntries(new Map([['a.txt', Buffer.from('2')]]));
+		expect(a.checksum).not.toBe(b.checksum);
 	});
 });

@@ -1955,4 +1955,12 @@ export const CREWLY_PLUGIN_CONSTANTS = {
 	TREE_HASH_EXCLUDED_NAMES: ['.DS_Store', 'Thumbs.db', '.git', 'node_modules'],
 	/** treeHash also ignores files ending with one of these suffixes. */
 	TREE_HASH_EXCLUDED_SUFFIXES: ['.swp', '.tmp', '~'],
+	/** Suffix of the staging folder an install is built in before it replaces the real one. */
+	INSTALL_STAGE_SUFFIX: '-install-tmp',
+	/** Suffix of the backup folder kept while a skill is updated, restored on failure. */
+	BACKUP_SUFFIX: '-backup-tmp',
+	/** Folder inside a plugin holding default prompt files. */
+	PROMPTS_DIR: 'prompts',
+	/** Files fetched for a registry skill that lists none in metadata.files. */
+	DEFAULT_SKILL_FILES: ['SKILL.md', 'execute.sh'],
 } as const;

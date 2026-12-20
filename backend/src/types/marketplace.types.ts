@@ -105,6 +105,8 @@ export interface InstalledItemRecord {
   contentHash?: string;
   /** True when the installed folder no longer matches contentHash. */
   modified?: boolean;
+  /** Why an available plugin update was not applied (e.g. it asks for more permissions). */
+  updateBlockedReason?: string;
 }
 
 export interface InstalledItemsManifest {
