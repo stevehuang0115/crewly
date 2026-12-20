@@ -2,7 +2,7 @@
 name: computer-use
 displayName: Computer Use
 description: "Self-contained macOS desktop control — screenshot, click, type, scroll, drag, focus, open-url, key combos, app listing, and visual element finding. All coordinates in screen points."
-version: 2.3.0
+version: 2.3.1
 category: automation
 skillType: claude-skill
 assignableRoles:
@@ -371,7 +371,11 @@ driving credential apps, asks the owner before pressing Send / Delete / Pay,
 holds a machine-wide lock while it works, and logs
 every action to `~/.crewly/desktop-actions.jsonl`. Run
 `{"action":"check-permissions"}` first — without Screen Recording and
-Accessibility every action fails, and the refusal tells you what to grant.
+Accessibility every action fails with `permission_required`. Only the owner
+can turn those on (Crewly → Settings → Computer control). When the refusal
+says `"ownerTold": true` the owner already has the message: do not retry until
+a `[DESKTOP]` message tells you the switch is on, then run the same call again.
+With `"ownerTold": false`, tell the owner yourself.
 
 ## Owner approval comes only through the harness
 

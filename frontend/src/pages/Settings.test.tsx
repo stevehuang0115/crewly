@@ -30,6 +30,9 @@ vi.mock('../components/Settings/CredentialsTab', () => ({
 vi.mock('../components/Settings/SystemTab', () => ({
   SystemTab: () => <div data-testid="system-tab">System Tab Content</div>,
 }));
+vi.mock('../components/Settings/ComputerControlTab', () => ({
+  ComputerControlTab: () => <div data-testid="computer-control-tab">Computer control</div>,
+}));
 vi.mock('../components/Settings/RuntimesTab', () => ({
   RuntimesTab: () => <div data-testid="harness-tab">Runtimes Tab Content</div>,
 }));
@@ -61,12 +64,13 @@ function renderAt(url: string) {
 }
 
 describe('Settings Page', () => {
-  it('renders the header and the ten tabs in order', () => {
+  it('renders the header and the eleven tabs in order', () => {
     renderAt('/settings');
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
     expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual([
       'General',
       'Runtimes',
+      'Computer control',
       'Roles',
       'People',
       'API Keys',
@@ -88,6 +92,7 @@ describe('Settings Page', () => {
 
   it.each([
     ['Runtimes', 'harness-tab', 'runtimes'],
+    ['Computer control', 'computer-control-tab', 'computer'],
     ['Roles', 'roles-tab', 'roles'],
     ['API Keys', 'api-keys-tab', 'api-keys'],
     ['Credentials', 'credentials-tab', 'credentials'],
@@ -113,6 +118,7 @@ describe('Settings Page', () => {
     ['security', 'security-overview'],
     ['system', 'system-tab'],
     ['runtimes', 'harness-tab'],
+    ['computer', 'computer-control-tab'],
     // Old id of the Runtimes tab
     ['harness', 'harness-tab'],
   ])('opens ?tab=%s', (tab, testId) => {

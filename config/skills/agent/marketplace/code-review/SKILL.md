@@ -118,6 +118,4 @@ The skill runs five automated checks against the diff:
 
 ## Related Skills
 
-- `git-commit-helper` — generate conventional commit messages from staged changes
-- `test-runner` — run the project's test suite after reviewing changes
 - `check-quality-gates` — evaluate task deliverables against project quality gates
