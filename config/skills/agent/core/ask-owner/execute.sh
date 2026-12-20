@@ -11,9 +11,11 @@ print_usage() {
 Usage:
   bash execute.sh --question "Send the partner email on Monday?" \
     --option "Send Monday — after the review call" --option "Hold — wait for legal" \
-    --default "Hold" [--deadline 2026-10-02T12:00] [--ticket APP-12 --project P] \
+    --default "Hold" --checked "Where you looked first, and what you found" \
+    [--deadline 2026-10-02T12:00] [--ticket APP-12 --project P] \
     [--sensitive email|publish|deploy|spend] \
     [--requested-by "Ella, Oct 6"] [--owner-last-said "…"] [--runtime-changes "…"] [--link URL]
+                                       --checked is required, except on --sensitive and merge cards.
                                        --runtime-changes is required when the card asks to merge a PR.
   bash execute.sh --withdraw D-7 [--reason "posted by mistake"]
                                        Withdraw a card you no longer need, or one posted by mistake
@@ -57,6 +59,7 @@ while [[ $# -gt 0 ]]; do
     --requested-by)    [ $# -ge 2 ] || error_exit "--requested-by requires a value"; add_context requestedBy "$2"; shift 2 ;;
     --owner-last-said) [ $# -ge 2 ] || error_exit "--owner-last-said requires a value"; add_context ownerLastSaid "$2"; shift 2 ;;
     --runtime-changes) [ $# -ge 2 ] || error_exit "--runtime-changes requires a value"; add_context runtimeChanges "$2"; shift 2 ;;
+    --checked)         [ $# -ge 2 ] || error_exit "--checked requires a value"; add_context checked "$2"; shift 2 ;;
     --link)            [ $# -ge 2 ] || error_exit "--link requires a value"; add_context link "$2"; shift 2 ;;
     --cancel|--withdraw) [ $# -ge 2 ] || error_exit "$1 requires a decision id"; CANCEL="$2"; shift 2 ;;
     --mine)         MINE=1; shift ;;

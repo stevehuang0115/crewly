@@ -3288,7 +3288,9 @@ describe('Pipeline Dogfood Amendments (spec 2026-05-05) — §5.1', () => {
 				// (team lead reports orc-delegated work to the owner) added two
 				// owner-requested lines; re-pinned so the guard is honest again
 				// (it had been red on main since then).
-				expect(lineCount).toBeLessThanOrEqual(1809);
+				// 1809 → 1814 on 2026-12-20: the owner-requested "Look It Up Before
+				// You Ask" section (9 lines, a verbatim copy of the module's text).
+				expect(lineCount).toBeLessThanOrEqual(1814);
 			});
 
 			it('owner-facing SOP file exists at the canonical path with the expected id and title', () => {

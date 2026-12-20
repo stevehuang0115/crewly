@@ -269,6 +269,8 @@ export interface DecisionContext {
   runtimeChanges?: string;
   /** The PR / doc link, shown in the card's short details line */
   link?: string;
+  /** Where the asker looked before asking, and what it found ("the task pool and chat history: no launch date recorded") */
+  checked?: string;
 }
 
 /** Languages the harness writes a card's own text in (buttons, context line, reminders). */
@@ -473,8 +475,13 @@ export interface AskOwnerInput {
   /** Ticket id (with `project`) */
   ticket?: unknown;
   project?: unknown;
-  /** `{requestedBy?, ownerLastSaid?, runtimeChanges?, link?}` ({@link DecisionContext}) */
+  /** `{requestedBy?, ownerLastSaid?, runtimeChanges?, link?, checked?}` ({@link DecisionContext}) */
   context?: unknown;
+  /**
+   * Set by the routes agents call: an ask must then say where the asker
+   * looked first (`context.checked`). Never read from a request body.
+   */
+  requireChecked?: boolean;
 }
 
 /** A validated ask. */

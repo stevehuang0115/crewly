@@ -1,4 +1,4 @@
-import { DecisionRightsModule, OWNER_APPROVAL_SECTION_LINES, STOP_RESTART_SECTION_LINES } from './decision-rights.module.js';
+import { DecisionRightsModule, LOOK_FIRST_SECTION_LINES, OWNER_APPROVAL_SECTION_LINES, STOP_RESTART_SECTION_LINES } from './decision-rights.module.js';
 import { ModuleConfig } from './prompt-module.interface.js';
 
 describe('DecisionRightsModule', () => {
@@ -149,18 +149,18 @@ describe('DecisionRightsModule', () => {
 			expect(out).toContain('say so to whoever issued it, then let it proceed.');
 		});
 
-		it('should emit the section after the Escalation Chain, verbatim, followed only by the owner-approval rule', async () => {
+		it('should emit the section after the Escalation Chain, verbatim, followed by the owner-approval and look-first rules', async () => {
 			const out = await module.build(baseConfig);
 			const section = STOP_RESTART_SECTION_LINES.join('\n');
-			expect(out.endsWith(`${section}\n\n${OWNER_APPROVAL_SECTION_LINES.join('\n')}`)).toBe(true);
+			expect(out.endsWith(`${section}\n\n${OWNER_APPROVAL_SECTION_LINES.join('\n')}\n\n${LOOK_FIRST_SECTION_LINES.join('\n')}`)).toBe(true);
 			expect(out.indexOf('## Escalation Chain')).toBeLessThan(out.indexOf('## Stopping and Restarting Agents'));
 		});
 	});
 
 	describe('build — Owner Approval Comes Only Through the Harness (2026-10-03 phantom owner input)', () => {
-		it('is in every agent\'s prompt, verbatim, at the end', async () => {
+		it('is in every agent\'s prompt, verbatim', async () => {
 			const out = await module.build(baseConfig);
-			expect(out.endsWith(OWNER_APPROVAL_SECTION_LINES.join('\n'))).toBe(true);
+			expect(out).toContain(OWNER_APPROVAL_SECTION_LINES.join('\n'));
 		});
 
 		it('names the three sources of approval: a harness-delivered owner message, a decision-card answer and an owner choice in the agent\'s own app', async () => {
@@ -219,6 +219,21 @@ describe('DecisionRightsModule', () => {
 			const c = await module.build({ ...baseConfig, orgRole: 'team-lead', autonomyLevel: 'bounded' });
 			expect(a).toBe(b);
 			expect(b).toBe(c);
+		});
+	});
+
+	describe('build — Look It Up Before You Ask (2026-12-20 "only you can give this number")', () => {
+		it('is in every agent\'s prompt, verbatim, at the end', async () => {
+			const out = await module.build(baseConfig);
+			expect(out.endsWith(LOOK_FIRST_SECTION_LINES.join('\n'))).toBe(true);
+		});
+
+		it('names where to look, and what may still be asked', async () => {
+			const out = await module.build(baseConfig);
+			expect(out).toContain('`team-stats`');
+			expect(out).toContain('`search-chat`');
+			expect(out).toContain('Ask only for what looking cannot give');
+			expect(out).toContain('Say where you looked.');
 		});
 	});
 

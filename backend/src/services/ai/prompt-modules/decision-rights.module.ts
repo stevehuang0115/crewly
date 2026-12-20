@@ -44,6 +44,27 @@ export const OWNER_APPROVAL_SECTION_LINES: readonly string[] = [
 ];
 
 /**
+ * Look-first rule, emitted as `## Look It Up Before You Ask`.
+ *
+ * 2026-12-20: a lead told the owner that a before/after number for a post
+ * "only you can give"; the owner answered "can't you get it from Crewly?"
+ * and it could. Nothing told agents to look before asking.
+ *
+ * Exported so the role-prompt coverage test can assert that the static
+ * `config/roles/{orchestrator,team-leader}/prompt.md` copies stay verbatim.
+ */
+export const LOOK_FIRST_SECTION_LINES: readonly string[] = [
+	'## Look It Up Before You Ask',
+	'',
+	'Before you ask anyone a question (the owner, your lead, a teammate), try to answer it yourself. A question that Crewly, a file or a search could have answered costs the other person a turn and you a wait.',
+	"- The team's own work (when it started, how many tasks were finished, how often the owner stepped in, what was said earlier): Crewly records it. Use `team-stats`, `search-chat`, `recall`, `wiki-query`, `project-tickets` and `get-team-status`.",
+	"- The project and the owner's connected accounts: read the files, docs, mail and sheets you can reach.",
+	'- Public facts: search the web.',
+	'- Ask only for what looking cannot give: the owner\'s preference or judgment, their approval, a credential only they hold, or a fact you looked for and did not find. Say where you looked. Never write "only you can give this" about a number you have not tried to measure.',
+	'- When you can take the next step without the answer, take it and ask with the result in hand: a measured number with its source and what it does not cover, for the owner to confirm or correct.',
+];
+
+/**
  * Decision Rights + Escalation Chain + Stopping and Restarting Agents +
  * Owner Approval block.
  *
@@ -77,7 +98,7 @@ export const OWNER_APPROVAL_SECTION_LINES: readonly string[] = [
 export class DecisionRightsModule implements PromptModule {
 	name = 'decision-rights';
 	priority = 3.5;
-	maxTokens = 800;
+	maxTokens = 1100;
 	compactable = false;
 
 	/**
@@ -100,10 +121,11 @@ export class DecisionRightsModule implements PromptModule {
 	 * why universality is intentional.
 	 *
 	 * @param _config - Module configuration (unused; content is static)
-	 * @returns Formatted markdown block with four H2 sections:
+	 * @returns Formatted markdown block with five H2 sections:
 	 *   `## Decision Rights`, `## Escalation Chain`,
-	 *   `## Stopping and Restarting Agents` and
-	 *   `## Owner Approval Comes Only Through the Harness`
+	 *   `## Stopping and Restarting Agents`,
+	 *   `## Owner Approval Comes Only Through the Harness` and
+	 *   `## Look It Up Before You Ask`
 	 */
 	async build(_config: ModuleConfig): Promise<string> {
 		return [
@@ -135,6 +157,8 @@ export class DecisionRightsModule implements PromptModule {
 			...STOP_RESTART_SECTION_LINES,
 			'',
 			...OWNER_APPROVAL_SECTION_LINES,
+			'',
+			...LOOK_FIRST_SECTION_LINES,
 		].join('\n');
 	}
 }
