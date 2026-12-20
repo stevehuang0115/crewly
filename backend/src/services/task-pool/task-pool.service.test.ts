@@ -875,6 +875,90 @@ describe('TaskPoolService', () => {
   // Dependency resolution (auto-unblock)
   // -----------------------------------------------------------------------
 
+  describe('dependents of a rejected item follow its retries (CREW-1718)', () => {
+    /** A delegate item that was submitted and then rejected. */
+    async function makeRejected(id: string) {
+      const wi = makeWorkItem({ id, target: 'agent-leo' });
+      await service.addToPool(wi);
+      await service.claimSpecificItem('agent-leo', id);
+      await service.submitForVerification(id, 'agent', { output: 'draft' });
+      await service.verifyItem(id, REVIEWER_ACTOR, 'rejected', 'redo');
+      return wi;
+    }
+
+    /** Add a retry of `parentId` and take it to done_by_worker. */
+    async function submitRetry(retryId: string) {
+      await service.addToPool(makeWorkItem({ id: retryId, target: 'agent-leo' }));
+      await service.claimSpecificItem('agent-leo', retryId);
+      await service.submitForVerification(retryId, 'agent', { output: 'v2' });
+    }
+
+    const statusOf = async (id: string) => (await service.getAllItems()).find((i) => i.id === id)!.status;
+
+    it('queues the dependent when the retry of the rejected item is verified', async () => {
+      await makeRejected('wi-up');
+      await service.addToPool(makeWorkItem({ id: 'wi-down', dependsOn: ['wi-up'] }));
+      expect(await statusOf('wi-down')).toBe('blocked');
+
+      await submitRetry('wi-up:retry:1');
+      expect(await statusOf('wi-down')).toBe('blocked');
+      await service.verifyItem('wi-up:retry:1', REVIEWER_ACTOR, 'verified');
+
+      expect(await statusOf('wi-down')).toBe('queued');
+    });
+
+    it('queues the dependent when a nested retry is verified', async () => {
+      await makeRejected('wi-up');
+      await service.addToPool(makeWorkItem({ id: 'wi-down', dependsOn: ['wi-up'] }));
+      await submitRetry('wi-up:retry:1');
+      await service.verifyItem('wi-up:retry:1', REVIEWER_ACTOR, 'rejected', 'again');
+      await submitRetry('wi-up:retry:1:retry:2');
+      expect(await statusOf('wi-down')).toBe('blocked');
+
+      await service.verifyItem('wi-up:retry:1:retry:2', REVIEWER_ACTOR, 'verified');
+
+      expect(await statusOf('wi-down')).toBe('queued');
+    });
+
+    it('keeps the dependent blocked while the retry is open and when the last retry failed', async () => {
+      await makeRejected('wi-up');
+      await service.addToPool(makeWorkItem({ id: 'wi-down', dependsOn: ['wi-up'] }));
+      await service.addToPool(makeWorkItem({ id: 'wi-up:retry:1', target: 'agent-leo' }));
+      expect(await statusOf('wi-down')).toBe('blocked');
+
+      await service.claimSpecificItem('agent-leo', 'wi-up:retry:1');
+      await service.submitForVerification('wi-up:retry:1', 'agent', { output: 'v2' });
+      await service.verifyItem('wi-up:retry:1', REVIEWER_ACTOR, 'rejected', 'no');
+
+      expect(await statusOf('wi-down')).toBe('blocked');
+    });
+
+    it('a dependent with two dependencies waits for both, one of them via a retry', async () => {
+      await makeRejected('wi-a');
+      await service.addToPool(makeWorkItem({ id: 'wi-b', type: 'cron_run' }));
+      await service.addToPool(makeWorkItem({ id: 'wi-down', dependsOn: ['wi-a', 'wi-b'] }));
+
+      await submitRetry('wi-a:retry:1');
+      await service.verifyItem('wi-a:retry:1', REVIEWER_ACTOR, 'verified');
+      expect(await statusOf('wi-down')).toBe('blocked');
+
+      await service.claimSpecificItem('agent-b', 'wi-b');
+      await service.completeItem('wi-b', undefined, AGENT_ACTOR);
+
+      expect(await statusOf('wi-down')).toBe('queued');
+    });
+
+    it('a retry of another item does not release the dependent', async () => {
+      await makeRejected('wi-up');
+      await makeRejected('wi-other');
+      await service.addToPool(makeWorkItem({ id: 'wi-down', dependsOn: ['wi-up'] }));
+      await submitRetry('wi-other:retry:1');
+      await service.verifyItem('wi-other:retry:1', REVIEWER_ACTOR, 'verified');
+
+      expect(await statusOf('wi-down')).toBe('blocked');
+    });
+  });
+
   describe('dependency resolution', () => {
     it('promotes a blocked dependent to queued when its single dep completes', async () => {
       const upstream = makeWorkItem({ type: 'cron_run', title: 'upstream' });

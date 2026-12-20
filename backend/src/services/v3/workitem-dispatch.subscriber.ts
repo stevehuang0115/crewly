@@ -140,8 +140,20 @@ const DISPATCH_TAG = '[CREWLY-DISPATCH]';
 /**
  * WorkItem statuses after which a "queued for you" notice is stale: the work
  * is finished (or abandoned) and there is nothing left to claim.
+ *
+ * `done_by_worker` is included (CREW-1690): the agent reported the work done
+ * and it awaits review, so a notice that waited in the queue behind the agent's
+ * own turn (the terminal answered `queued:true`) must not be delivered after
+ * the fact. A rejected item continues as a new `:retry:N` item, so a notice
+ * for the old id never has work left to announce.
  */
-const FINISHED_WORK_ITEM_STATUSES: ReadonlySet<string> = new Set(['done', 'verified', 'cancelled', 'failed']);
+const FINISHED_WORK_ITEM_STATUSES: ReadonlySet<string> = new Set([
+  'done',
+  'done_by_worker',
+  'verified',
+  'cancelled',
+  'failed',
+]);
 
 /**
  * The WorkItem ids a dispatch notice announces, in order.
@@ -172,6 +184,13 @@ export function dispatchNoticeWorkItemIds(message: string): string[] | null {
 const BRIEF_FINISHED_REASON = 'work item already finished; no brief to push';
 
 const UNWANTED_QUEUED_HAND_OVER_STATUSES: ReadonlySet<string> = new Set([...FINISHED_WORK_ITEM_STATUSES, 'blocked']);
+
+/**
+ * Statuses after which a queued "queued for you" NOTICE (not a direct brief)
+ * is stale: the unwanted set plus `running`, because the work was already
+ * claimed and started, so announcing it as queued is wrong (CREW-1690).
+ */
+const STALE_NOTICE_STATUSES: ReadonlySet<string> = new Set([...UNWANTED_QUEUED_HAND_OVER_STATUSES, 'running']);
 
 /**
  * Whether a queued direct hand-over brief names a WorkItem that was
@@ -232,7 +251,7 @@ export async function isStaleDispatchNotice(
     const current = await findWorkItem(id);
     // Blocked is not work to announce: delivering the notice hands it back to
     // the worker who blocked it (CREW-1653). Unblocking makes it queued again.
-    if (current && !UNWANTED_QUEUED_HAND_OVER_STATUSES.has(current.status)) return false;
+    if (current && !STALE_NOTICE_STATUSES.has(current.status)) return false;
   }
   return true;
 }
