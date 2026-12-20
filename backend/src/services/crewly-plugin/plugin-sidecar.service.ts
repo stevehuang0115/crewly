@@ -49,9 +49,12 @@ export interface SidecarDeps {
 
 /** Owner state recorded with the plugin. */
 export interface SidecarOwnerState {
+  /** The team the owner step is aimed at; kept even when applying it failed. */
   ownerTeam?: string;
   ownerNotice?: string;
   nobodyHandlesChanges: boolean;
+  /** True while the owner step must run again (failed, or no team existed). */
+  ownerPending?: boolean;
 }
 
 /** Result of one publish attempt. */
@@ -157,15 +160,31 @@ export async function resolveSidecarOwner(deps: SidecarDeps, appId: string, requ
       }
     }
   } catch (error) {
-    return { nobodyHandlesChanges: true, ownerNotice: `${SIDECAR.NOBODY_HANDLES_MESSAGE}: could not read the teams (${describe(error)})` };
+    // Unreadable teams are unknown: keep the requested team and retry this step later.
+    return {
+      ...(requested ? { ownerTeam: requested } : {}),
+      nobodyHandlesChanges: true,
+      ownerPending: true,
+      ownerNotice: `${SIDECAR.NOBODY_HANDLES_MESSAGE}: could not read the teams (${describe(error)})`,
+    };
   }
   if (!target) {
-    return { nobodyHandlesChanges: true, ownerNotice: notice ? `${notice} ${SIDECAR.NOBODY_HANDLES_MESSAGE}.` : SIDECAR.NOBODY_HANDLES_MESSAGE };
+    // No team yet: stay pending so a team created later gets the changes at the next sync.
+    return {
+      nobodyHandlesChanges: true,
+      ownerPending: true,
+      ownerNotice: notice ? `${notice} ${SIDECAR.NOBODY_HANDLES_MESSAGE}.` : SIDECAR.NOBODY_HANDLES_MESSAGE,
+    };
   }
   try {
     await deps.apps.setOwner(appId, `${SIDECAR.OWNER_SPEC_PREFIX}${target}`, {});
   } catch (error) {
-    return { nobodyHandlesChanges: true, ownerNotice: `${SIDECAR.NOBODY_HANDLES_MESSAGE}: could not set the owner to "${target}" (${describe(error)})` };
+    return {
+      ownerTeam: target,
+      nobodyHandlesChanges: true,
+      ownerPending: true,
+      ownerNotice: `${SIDECAR.NOBODY_HANDLES_MESSAGE}: could not set the owner to "${target}" (${describe(error)})`,
+    };
   }
   return { ownerTeam: target, ...(notice ? { ownerNotice: notice } : {}), nobodyHandlesChanges: false };
 }
@@ -193,16 +212,25 @@ export async function publishSidecar(
   let appId: string;
   try {
     const bundle = await readBundle(installDir, manifest);
-    const published = await deps.apps.publish(
-      {
-        files: bundle.files,
-        entry: bundle.entry,
-        name: manifest.ui?.title ?? manifest.name,
-        ...(existing ? { appId: existing } : {}),
-        note: existing ? `${manifest.name} ${manifest.version}` : undefined,
-      },
-      {},
-    );
+    const publishWith = (appIdToUse: string | undefined) =>
+      deps.apps.publish(
+        {
+          files: bundle.files,
+          entry: bundle.entry,
+          name: manifest.ui?.title ?? manifest.name,
+          ...(appIdToUse ? { appId: appIdToUse } : {}),
+          note: appIdToUse ? `${manifest.name} ${manifest.version}` : undefined,
+        },
+        {},
+      );
+    let published: { appId: string };
+    try {
+      published = await publishWith(existing);
+    } catch (error) {
+      // The app was deleted in Cloud: nothing to update, so publish a new one.
+      if (!existing || (error as { status?: unknown })?.status !== 404) throw error;
+      published = await publishWith(undefined);
+    }
     appId = published.appId;
   } catch (error) {
     const reason = describe(error);
@@ -214,6 +242,16 @@ export async function publishSidecar(
 }
 
 /**
+ * Text for a sidecar that could not be removed: it is still online, and how to remove it.
+ *
+ * @param appId - Published app id
+ * @returns A sentence for the uninstall warning
+ */
+function removalHint(appId: string): string {
+  return `the board app ${appId} is still online; delete it from your Apps list once you are signed in`;
+}
+
+/**
  * Removes a published sidecar.
  *
  * @param deps - Injected side effects
@@ -221,13 +259,27 @@ export async function publishSidecar(
  * @returns `ok: false` with the reason when the app could not be removed; never throws
  */
 export async function unpublishSidecar(deps: SidecarDeps, appId: string): Promise<{ ok: boolean; error?: string }> {
-  if (!deps.isSignedIn()) return { ok: false, error: `${SIDECAR.SIGNED_OUT_MESSAGE}: the app ${appId} could not be removed` };
+  if (!deps.isSignedIn()) return { ok: false, error: `${removalHint(appId)} (you are signed out of Crewly Cloud)` };
   try {
     await deps.apps.deleteApp(appId, {});
     return { ok: true };
   } catch (error) {
-    return { ok: false, error: `the app ${appId} could not be removed: ${describe(error)}` };
+    return { ok: false, error: `${removalHint(appId)} (${describe(error)})` };
   }
+}
+
+/**
+ * Copies an owner state onto a record. A failed step keeps the chosen team on
+ * the record (`ownerPending`), so it is retried instead of forgotten.
+ *
+ * @param record - The plugin record to update in place
+ * @param owner - Result of `resolveSidecarOwner`
+ */
+export function applySidecarOwner(record: InstalledItemRecord, owner: SidecarOwnerState): void {
+  record.ownerTeam = owner.ownerTeam ?? record.ownerTeam;
+  record.ownerNotice = owner.ownerNotice;
+  record.nobodyHandlesChanges = owner.nobodyHandlesChanges;
+  record.ownerPending = owner.ownerPending ? true : undefined;
 }
 
 /**
@@ -241,9 +293,7 @@ export function applySidecarOutcome(record: InstalledItemRecord, outcome: Sideca
     record.pluginAppId = outcome.appId;
     record.publishPending = undefined;
     record.publishError = undefined;
-    record.ownerTeam = outcome.owner.ownerTeam;
-    record.ownerNotice = outcome.owner.ownerNotice;
-    record.nobodyHandlesChanges = outcome.owner.nobodyHandlesChanges;
+    applySidecarOwner(record, outcome.owner);
     return;
   }
   if (outcome.appId) record.pluginAppId = outcome.appId;
@@ -267,54 +317,140 @@ export interface SidecarSyncResult {
 
 let inFlight: Promise<SidecarSyncResult> | null = null;
 
+const locks = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs `fn` after every earlier job for the same plugin id has finished.
+ *
+ * The installer (publish + record write) and the sync both take this lock, so
+ * an install and a sync of one plugin never publish at the same time and so
+ * cannot create two apps.
+ *
+ * @param pluginId - Plugin id
+ * @param fn - The job
+ * @returns What `fn` returns
+ */
+export function withPluginLock<T>(pluginId: string, fn: () => Promise<T>): Promise<T> {
+  const run = (locks.get(pluginId) ?? Promise.resolve()).then(fn, fn);
+  const tail = run.catch(() => undefined);
+  locks.set(pluginId, tail);
+  void tail.then(() => {
+    if (locks.get(pluginId) === tail) locks.delete(pluginId);
+  });
+  return run;
+}
+
+/** Fields of a record this module owns; everything else is left as the installer wrote it. */
+const SIDECAR_FIELDS = ['pluginAppId', 'publishPending', 'publishError', 'ownerTeam', 'ownerNotice', 'nobodyHandlesChanges', 'ownerPending'] as const;
+
+/**
+ * Writes only the sidecar fields of `source` onto the freshly read record of the same plugin.
+ *
+ * @param store - Records store
+ * @param source - Record carrying the new sidecar fields
+ * @returns The record as stored, or undefined when the plugin is no longer installed
+ */
+export async function saveSidecarFields(store: SidecarStore, source: InstalledItemRecord): Promise<InstalledItemRecord | undefined> {
+  const now = await store.loadManifest();
+  const target = now.items.find((r) => r.id === source.id && r.type === 'plugin');
+  if (!target) return undefined;
+  for (const field of SIDECAR_FIELDS) {
+    if (source[field] === undefined) delete target[field];
+    else (target as unknown as Record<string, unknown>)[field] = source[field];
+  }
+  await store.saveManifest(now);
+  return target;
+}
+
+async function readPluginManifest(installPath: string): Promise<PluginManifest> {
+  const plugin = JSON.parse(await readFile(path.join(installPath, CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE), 'utf8')) as PluginManifest;
+  if (!plugin.ui) throw new Error('the plugin declares no ui');
+  return plugin;
+}
+
+async function loadPluginRecord(store: SidecarStore, id: string): Promise<InstalledItemRecord | undefined> {
+  return (await store.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin');
+}
+
+/** Publishes one waiting plugin; re-publishes when it was updated while publishing. */
+async function syncPublish(deps: SidecarDeps, store: SidecarStore, id: string, result: SidecarSyncResult): Promise<void> {
+  for (let pass = 1; pass <= SIDECAR.MAX_PUBLISH_PASSES; pass++) {
+    const record = await loadPluginRecord(store, id);
+    if (!record || !record.publishPending) return;
+    let plugin: PluginManifest;
+    try {
+      plugin = await readPluginManifest(record.installPath);
+    } catch (error) {
+      record.publishError = `could not read the installed plugin: ${describe(error)}`;
+      result.errors.push(`${id}: ${record.publishError}`);
+      await saveSidecarFields(store, record);
+      return;
+    }
+    const outcome = await publishSidecar(deps, plugin, record.installPath, { existingAppId: record.pluginAppId, ownerTeam: record.ownerTeam });
+    const working: InstalledItemRecord = { ...record };
+    applySidecarOutcome(working, outcome);
+    const stored = await saveSidecarFields(store, working);
+    if (outcome.status !== 'published') {
+      if (outcome.status === 'pending') result.stillPending.push(id);
+      else result.errors.push(`${id}: ${outcome.reason}`);
+      return;
+    }
+    if (stored && (stored.version !== record.version || stored.installPath !== record.installPath)) {
+      // Updated while publishing: the app id is saved, the newer files still have to go up as a new version of it.
+      stored.publishPending = true;
+      await saveSidecarFields(store, stored);
+      continue;
+    }
+    result.published.push(id);
+    return;
+  }
+  result.errors.push(`${id}: the plugin kept changing while it was being published; the newest files go up at the next sync`);
+}
+
+/** Runs only the owner step for a published plugin (no republish). */
+async function syncOwner(deps: SidecarDeps, store: SidecarStore, id: string, result: SidecarSyncResult): Promise<void> {
+  const record = await loadPluginRecord(store, id);
+  if (!record || !record.pluginAppId || record.publishPending || !deps.isSignedIn()) return;
+  let needed = record.ownerPending === true;
+  if (!needed && record.ownerTeam) {
+    try {
+      const teams = await deps.listTeams();
+      needed = !teams.some((t) => !t.archived && (t.id === record.ownerTeam || t.name === record.ownerTeam));
+    } catch (error) {
+      result.errors.push(`${id}: could not read the teams to check the owner (${describe(error)})`);
+      return;
+    }
+  }
+  if (!needed) return;
+  const owner = await resolveSidecarOwner(deps, record.pluginAppId, record.ownerTeam);
+  const working: InstalledItemRecord = { ...record };
+  applySidecarOwner(working, owner);
+  await saveSidecarFields(store, working);
+  if (owner.ownerPending) result.errors.push(`${id}: ${owner.ownerNotice ?? SIDECAR.NOBODY_HANDLES_MESSAGE}`);
+  else result.ownerRepointed.push(id);
+}
+
 async function syncOnce(deps: SidecarDeps, store: SidecarStore): Promise<SidecarSyncResult> {
   const result: SidecarSyncResult = { published: [], stillPending: [], ownerRepointed: [], errors: [] };
-  const manifest = await store.loadManifest();
-  // Write one record back against a fresh read, so an install running meanwhile is not overwritten.
-  const persist = async (record: InstalledItemRecord): Promise<void> => {
-    const now = await store.loadManifest();
-    now.items = now.items.map((r) => (r.id === record.id && r.type === 'plugin' ? record : r));
-    await store.saveManifest(now);
-  };
-  for (const record of manifest.items.filter((r) => r.type === 'plugin')) {
-    if (record.publishPending) {
-      let plugin: PluginManifest;
-      try {
-        plugin = JSON.parse(await readFile(path.join(record.installPath, CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE), 'utf8')) as PluginManifest;
-        if (!plugin.ui) throw new Error('the plugin declares no ui');
-      } catch (error) {
-        record.publishError = `could not read the installed plugin: ${describe(error)}`;
-        result.errors.push(`${record.id}: ${record.publishError}`);
-        await persist(record);
-        continue;
-      }
-      const outcome = await publishSidecar(deps, plugin, record.installPath, { existingAppId: record.pluginAppId, ownerTeam: record.ownerTeam });
-      applySidecarOutcome(record, outcome);
-      if (outcome.status === 'published') result.published.push(record.id);
-      else if (outcome.status === 'pending') result.stillPending.push(record.id);
-      else result.errors.push(`${record.id}: ${outcome.reason}`);
-      await persist(record);
-    } else if (record.pluginAppId && record.ownerTeam && deps.isSignedIn()) {
-      const alive = (await deps.listTeams().catch(() => null))?.some((t) => !t.archived && (t.id === record.ownerTeam || t.name === record.ownerTeam));
-      if (alive === false) {
-        const owner = await resolveSidecarOwner(deps, record.pluginAppId, record.ownerTeam);
-        record.ownerTeam = owner.ownerTeam;
-        record.ownerNotice = owner.ownerNotice;
-        record.nobodyHandlesChanges = owner.nobodyHandlesChanges;
-        result.ownerRepointed.push(record.id);
-        await persist(record);
-      }
-    }
+  const ids = (await store.loadManifest()).items.filter((r) => r.type === 'plugin').map((r) => r.id);
+  for (const id of ids) {
+    await withPluginLock(id, async () => {
+      // The record is read again inside the lock: an install that finished meanwhile is seen, not overwritten.
+      await syncPublish(deps, store, id, result);
+      await syncOwner(deps, store, id, result);
+    });
   }
   return result;
 }
 
 /**
- * Publishes sidecars that are waiting and re-points owners whose team is gone.
+ * Publishes sidecars that are waiting, retries owner steps that failed, and
+ * re-points owners whose team is gone.
  *
  * Call it on backend start and after a Cloud sign-in. Concurrent calls share
  * one run, and a published plugin has `publishPending` cleared, so a sidecar is
- * published once.
+ * published once. Only the sidecar fields of a record are written, never the
+ * rest, so a concurrent update is not rolled back.
  *
  * @param deps - Injected side effects
  * @param store - Installed-records store

@@ -33,6 +33,7 @@ import { checkPluginChecksum, validatePluginManifest } from './plugin-manifest.v
 import { describeScanFailure, scanSidecarCollections } from './plugin-collection-scan.js';
 import {
   applySidecarOutcome,
+  withPluginLock,
   publishSidecar as publishSidecarWith,
   unpublishSidecar as unpublishSidecarWith,
   type SidecarOutcome,
@@ -412,41 +413,63 @@ export async function installPlugin(
     }
 
     // 7. Record, then publish the sidecar (failure here is not an install failure).
-    const record: InstalledItemRecord = {
-      id: item.id,
-      type: 'plugin',
-      name: manifest.name,
-      version: manifest.version,
-      installedAt: previousPluginRecord?.installedAt ?? new Date().toISOString(),
-      installPath: finalDir,
-      checksum: item.assets.checksum,
-      pluginAppId: previousPluginRecord?.pluginAppId,
-      ownerTeam: options.ownerTeam ?? previousPluginRecord?.ownerTeam,
-    };
-    if (manifest.ui) {
-      let outcome: SidecarOutcome;
-      if (deps.publishSidecar) {
-        try {
-          outcome = await deps.publishSidecar(item.id, manifest, finalDir, {
-            existingAppId: previousPluginRecord?.pluginAppId,
-            ownerTeam: record.ownerTeam,
-          });
-        } catch (error) {
-          outcome = { status: 'pending', reason: error instanceof Error ? error.message : String(error), appId: previousPluginRecord?.pluginAppId };
+    // One lock per plugin id, shared with the sync: an install and a sync never publish at once, so never two apps.
+    await withPluginLock(item.id, async () => {
+      const current = (await deps.loadManifest()).items.find((r) => r.id === item.id && r.type === 'plugin') ?? previousPluginRecord;
+      const record: InstalledItemRecord = {
+        id: item.id,
+        type: 'plugin',
+        name: manifest.name,
+        version: manifest.version,
+        installedAt: previousPluginRecord?.installedAt ?? new Date().toISOString(),
+        installPath: finalDir,
+        checksum: item.assets.checksum,
+        pluginAppId: current?.pluginAppId,
+        ownerTeam: options.ownerTeam ?? current?.ownerTeam,
+        ownerPending: current?.ownerPending,
+        nobodyHandlesChanges: current?.nobodyHandlesChanges,
+        ownerNotice: current?.ownerNotice,
+      };
+      if (manifest.ui) {
+        let outcome: SidecarOutcome;
+        if (deps.publishSidecar) {
+          try {
+            outcome = await deps.publishSidecar(item.id, manifest, finalDir, {
+              existingAppId: current?.pluginAppId,
+              ownerTeam: record.ownerTeam,
+            });
+          } catch (error) {
+            outcome = { status: 'pending', reason: error instanceof Error ? error.message : String(error), appId: current?.pluginAppId };
+          }
+        } else {
+          outcome = { status: 'pending', reason: 'no sidecar publisher is wired', appId: current?.pluginAppId };
         }
-      } else {
-        outcome = { status: 'pending', reason: 'no sidecar publisher is wired', appId: previousPluginRecord?.pluginAppId };
+        applySidecarOutcome(record, outcome);
+        result.publishError = record.publishError;
+        result.nobodyHandlesChanges = record.nobodyHandlesChanges;
+        result.ownerNotice = record.ownerNotice;
+      } else if (current?.pluginAppId) {
+        // The update dropped the sidecar: take the old app offline, or say why it is still online.
+        const removed = deps.unpublishSidecar
+          ? await deps.unpublishSidecar(current.pluginAppId).catch((error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+          : { ok: false, error: `the board app ${current.pluginAppId} is still online; no sidecar publisher is wired to remove it` };
+        if (removed.ok) {
+          record.pluginAppId = undefined;
+          record.ownerTeam = options.ownerTeam;
+          record.ownerPending = undefined;
+          record.nobodyHandlesChanges = undefined;
+          record.ownerNotice = undefined;
+        } else {
+          record.publishError = `This version has no board, but the old one ${removed.error ?? 'could not be removed'}`;
+          result.publishError = record.publishError;
+        }
       }
-      applySidecarOutcome(record, outcome);
-      result.publishError = record.publishError;
-      result.nobodyHandlesChanges = record.nobodyHandlesChanges;
-      result.ownerNotice = record.ownerNotice;
-    }
-    result.publishPending = record.publishPending;
-    const now = await deps.loadManifest();
-    now.items = [...now.items.filter((r) => !(r.id === item.id && r.type === 'plugin')), record];
-    await deps.saveManifest(now);
-    result.item = record;
+      result.publishPending = record.publishPending;
+      const now = await deps.loadManifest();
+      now.items = [...now.items.filter((r) => !(r.id === item.id && r.type === 'plugin')), record];
+      await deps.saveManifest(now);
+      result.item = record;
+    });
 
     await deps.refresh();
     await rm(backupRoot, { recursive: true, force: true });

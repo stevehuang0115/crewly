@@ -28,7 +28,7 @@ async function loadTeams(): Promise<StoredTeam[]> {
 /**
  * The default sidecar dependencies.
  *
- * `fallbackTeam` is the first team that is not archived and has a leader, or
+ * `fallbackTeam` is the id of the first team that is not archived and has a leader, or
  * null when there is none (then the plugin state says nobody handles changes).
  *
  * @returns Deps bound to the real Apps service, teams and Cloud client
@@ -41,7 +41,7 @@ export function getDefaultSidecarDeps(): SidecarDeps {
     },
     async fallbackTeam(): Promise<string | null> {
       const team = (await loadTeams()).find((t) => !t.archived && getTeamLeadIds(t).length > 0);
-      return team ? (team.name ?? team.id ?? null) : null;
+      return team ? (team.id ?? team.name ?? null) : null;
     },
     isSignedIn: () => CloudClientService.getInstance().isConnected(),
   };

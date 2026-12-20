@@ -23,11 +23,28 @@ export interface CollectionScanResult {
   problems: string[];
 }
 
-const DB_CALL = /\bcrewly\s*\.\s*db\s*\.\s*([A-Za-z_$][\w$]*)\s*\(\s*/g;
-const DB_ANY = /\bcrewly\s*\.\s*db\b(?!\s*\.\s*[A-Za-z_$][\w$]*\s*\()/g;
-const CREWLY_INDEXED = /\bcrewly\s*\[|\[\s*['"`]crewly['"`]\s*\]/g;
-const CREWLY_ALIAS = /(?:=|\(|,|:|return)\s*(?:window\.|globalThis\.|self\.)?crewly\s*(?:[;,)\n]|$)/g;
+/** Every standalone use of the identifier `crewly` (not `crewly-video`, `/crewly/`, `crewlyX`, `@crewly`). */
+const CREWLY_IDENT = /(?<![\w$\-/@])crewly(?![\w$\-])/g;
+/** The only forms the scan understands. Anything else after `crewly` is "cannot tell". */
+const DB_METHOD_CALL = /^\s*\.\s*db\s*\.\s*([A-Za-z_$][\w$]*)\s*\(\s*/;
+const OTHER_PROPERTY = /^\s*\.\s*(?!db(?![\w$]))[A-Za-z_$][\w$]*/;
 const LITERAL_ARG = /^(['"`])([^'"`$\\\n]*)\1\s*[,)]/;
+const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g;
+const HTML_COMMENT = /<!--[\s\S]*?-->/g;
+const LINE_COMMENT = /(?<![:\\])\/\/[^\n]*/g;
+
+/**
+ * Blanks out comments so prose in them is not mistaken for code. Text in strings
+ * and HTML prose is NOT stripped: a lowercase word `crewly` there is refused as
+ * unreadable (the safe direction).
+ *
+ * @param text - File text
+ * @returns The text with comments replaced by spaces
+ */
+function stripComments(text: string): string {
+  const blank = (m: string): string => m.replace(/[^\n]/g, ' ');
+  return text.replace(BLOCK_COMMENT, blank).replace(HTML_COMMENT, blank).replace(LINE_COMMENT, blank);
+}
 
 /**
  * Scans the sidecar files of a plugin download for app-data collection names.
@@ -59,31 +76,32 @@ export function scanSidecarCollections(entries: Map<string, Buffer>, manifest: P
     if (!rel.startsWith(`${root}/`)) continue;
     if (!CREWLY_PLUGIN_CONSTANTS.SIDECAR.SCAN_EXTENSIONS.includes(path.posix.extname(rel).toLowerCase() as never)) continue;
     result.examined += 1;
-    const text = data.toString('utf8');
+    const text = stripComments(data.toString('utf8'));
 
-    for (const m of text.matchAll(DB_CALL)) {
+    // Inverse rule: every use of `crewly` must be a known-safe form, else it cannot be checked.
+    for (const m of text.matchAll(CREWLY_IDENT)) {
       const rest = text.slice((m.index ?? 0) + m[0].length);
-      const literal = LITERAL_ARG.exec(rest);
-      if (!literal) {
-        result.problems.push(`${rel}: crewly.db.${m[1]}() is called with a collection name that is not a plain string, so it cannot be checked`);
-        continue;
-      }
-      const name = literal[2];
-      if (!CREWLY_PLUGIN_CONSTANTS.SIDECAR.COLLECTION_NAME_PATTERN.test(name)) {
-        result.problems.push(`${rel}: "${name}" is not a valid collection name`);
-        continue;
-      }
-      found.add(name);
-      if (!declared.has(name)) {
-        result.problems.push(`${rel}: collection "${name}" is not declared in permissions.ui.appData`);
+      const call = DB_METHOD_CALL.exec(rest);
+      if (call) {
+        const arg = LITERAL_ARG.exec(rest.slice(call[0].length));
+        if (!arg) {
+          result.problems.push(`${rel}: crewly.db.${call[1]}() is called with a collection name that is not a plain string, so it cannot be checked`);
+          continue;
+        }
+        const name = arg[2];
+        if (!CREWLY_PLUGIN_CONSTANTS.SIDECAR.COLLECTION_NAME_PATTERN.test(name)) {
+          result.problems.push(`${rel}: "${name}" is not a valid collection name`);
+          continue;
+        }
+        found.add(name);
+        if (!declared.has(name)) {
+          result.problems.push(`${rel}: collection "${name}" is not declared in permissions.ui.appData`);
+        }
+      } else if (!OTHER_PROPERTY.test(rest)) {
+        const line = text.slice(0, m.index ?? 0).split('\n').length;
+        result.problems.push(`${rel}:${line}: \`crewly\` is used in a way the scan cannot follow (alias, optional chaining, indexing, destructuring or no direct crewly.db call), so it cannot be checked`);
       }
     }
-    if (DB_ANY.test(text) || CREWLY_INDEXED.test(text) || CREWLY_ALIAS.test(text)) {
-      result.problems.push(`${rel}: crewly.db is used in a way the scan cannot follow (alias, indexing or no direct call), so it cannot be checked`);
-    }
-    DB_ANY.lastIndex = 0;
-    CREWLY_INDEXED.lastIndex = 0;
-    CREWLY_ALIAS.lastIndex = 0;
   }
 
   result.collections = [...found].sort();

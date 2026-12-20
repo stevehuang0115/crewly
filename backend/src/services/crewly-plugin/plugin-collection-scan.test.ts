@@ -68,3 +68,24 @@ describe('scanSidecarCollections', () => {
     expect(describeScanFailure('p', { ok: false, examined: 3, collections: [], problems: ['a', 'b'] })).toBe('plugin p: sidecar rejected (3 file(s) scanned): a; b');
   });
 });
+
+describe('unreadable uses of crewly are refused', () => {
+  const m = manifest(['clips']);
+  const run = (code: string) => scanSidecarCollections(files({ 'ui/index.html': '<script>' + code + '</script>' }), m);
+  it.each([
+    ['optional chain', `crewly?.db.list('secret')`],
+    ['optional call', `crewly?.db?.list?.('secret')`],
+    ['or alias', `const c = crewly || {}; c.db.list('secret')`],
+    ['nullish alias', `const c = window.crewly ?? null; c.db.list('secret')`],
+    ['destructure from window', `const { crewly: c } = window; c.db.list('secret')`],
+    ['arrow alias', `const g = () => crewly; g().db.list('secret')`],
+    ['plain alias', `const c = crewly; c.db.list('secret')`],
+    ['destructure db', `const { db } = crewly; db.list('secret')`],
+  ])('%s', (_n, code) => {
+    expect(JSON.stringify(run(code))).toContain('cannot');
+  });
+  it('does not refuse ordinary uses, comments or paths', () => {
+    const r = run(`// crewly is great\ncrewly.db.list('clips'); crewly.notify('x'); <img src="/crewly/logo.png"> crewly-video @crewly`);
+    expect(JSON.stringify(r)).not.toContain('cannot be checked');
+  });
+});

@@ -46,7 +46,7 @@ describe('getDefaultSidecarDeps', () => {
       { id: 'b', name: 'NoLeader', members: [{ id: 'm2', role: 'developer' }] },
       { id: 'c', name: 'Product', members: [{ id: 'm3', role: 'team-leader' }] },
     ]);
-    expect(await getDefaultSidecarDeps().fallbackTeam()).toBe('Product');
+    expect(await getDefaultSidecarDeps().fallbackTeam()).toBe('c');
     mockTeams.mockResolvedValue([{ id: 'b', name: 'NoLeader', members: [{ id: 'm2', role: 'developer' }] }]);
     expect(await getDefaultSidecarDeps().fallbackTeam()).toBeNull();
   });

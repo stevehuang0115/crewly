@@ -107,6 +107,8 @@ export interface InstalledItemRecord {
   ownerNotice?: string;
   /** True while no team can receive the sidecar's changes (they stay queued as app data). */
   nobodyHandlesChanges?: boolean;
+  /** True while the owner step still has to run (a read or setOwner call failed, or no team existed yet). The next sync retries only that step. */
+  ownerPending?: boolean;
   /** Who installed the item: the user directly, or a plugin install. */
   installedBy?: 'user' | 'plugin';
   /** treeHash of the installed folder at install time, used to detect user edits. */

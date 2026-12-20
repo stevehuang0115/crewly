@@ -149,20 +149,22 @@ describe('resolveSidecarOwner', () => {
   it('with no recipient the state says nobody handles changes and no owner is set', async () => {
     const { deps, calls } = makeDeps({ teams: [], fallback: null });
     const state = await resolveSidecarOwner(deps, 'a1', 'Old');
-    expect(state).toEqual({ nobodyHandlesChanges: true, ownerNotice: 'The owner team "Old" no longer exists. Nobody is handling changes here.' });
+    expect(state).toEqual({ nobodyHandlesChanges: true, ownerPending: true, ownerNotice: 'The owner team "Old" no longer exists. Nobody is handling changes here.' });
     expect(calls.setOwner).toEqual([]);
-    expect(await resolveSidecarOwner(deps, 'a1')).toEqual({ nobodyHandlesChanges: true, ownerNotice: 'Nobody is handling changes here' });
+    expect(await resolveSidecarOwner(deps, 'a1')).toEqual({ nobodyHandlesChanges: true, ownerPending: true, ownerNotice: 'Nobody is handling changes here' });
   });
 
   it('a failing setOwner or unreadable teams show up in the state, not as success', async () => {
     const a = makeDeps({ setOwnerError: new Error('403') });
-    expect(await resolveSidecarOwner(a.deps, 'a1', 'Product')).toEqual({ nobodyHandlesChanges: true, ownerNotice: 'Nobody is handling changes here: could not set the owner to "Product" (403)' });
+    expect(await resolveSidecarOwner(a.deps, 'a1', 'Product')).toEqual({ ownerTeam: 'Product', nobodyHandlesChanges: true, ownerPending: true, ownerNotice: 'Nobody is handling changes here: could not set the owner to "Product" (403)' });
     const b = makeDeps();
     b.deps.listTeams = async () => {
       throw new Error('storage down');
     };
     const state = await resolveSidecarOwner(b.deps, 'a1', 'Product');
     expect(state.nobodyHandlesChanges).toBe(true);
+    expect(state.ownerPending).toBe(true);
+    expect(state.ownerTeam).toBe('Product');
     expect(state.ownerNotice).toContain('could not read the teams (storage down)');
     expect(b.calls.setOwner).toEqual([]);
   });
@@ -177,11 +179,12 @@ describe('unpublishSidecar', () => {
 
   it('reports a failure and signed-out instead of pretending', async () => {
     const f = makeDeps({ deleteError: new Error('gone wrong') });
-    expect(await unpublishSidecar(f.deps, 'a1')).toEqual({ ok: false, error: 'the app a1 could not be removed: gone wrong' });
+    expect(await unpublishSidecar(f.deps, 'a1')).toEqual({ ok: false, error: 'the board app a1 is still online; delete it from your Apps list once you are signed in (gone wrong)' });
     const s = makeDeps({ signedIn: false });
     const r = await unpublishSidecar(s.deps, 'a1');
     expect(r.ok).toBe(false);
-    expect(r.error).toContain('Sign in to turn on the board');
+    expect(r.error).toContain('the board app a1 is still online');
+    expect(r.error).not.toContain('Sign in to turn on the board');
     expect(s.calls.deleteApp).toEqual([]);
   });
 });

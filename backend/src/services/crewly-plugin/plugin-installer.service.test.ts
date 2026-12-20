@@ -762,4 +762,29 @@ describe('installPlugin: sidecar publish (T4)', () => {
     const again = await uninstallPlugin('video-studio', w.deps);
     expect(again.message).toContain('no sidecar publisher is wired');
   });
+
+  it('an update whose manifest dropped ui takes the old board offline and clears the app id', async () => {
+    const w = await makeWorld([]);
+    w.deps.publishSidecar = async () => ({ status: 'published', appId: 'app-7', owner: { nobodyHandlesChanges: false } });
+    await installPlugin(serve(w, sidecarEntries("crewly.db.list('clips')", ['clips'])), w.deps);
+    const removed: string[] = [];
+    w.deps.unpublishSidecar = async (appId) => { removed.push(appId); return { ok: true }; };
+    const res = await installPlugin(serve(w, pluginEntries([], { version: '9.9.9' } as Partial<PluginManifest>)), w.deps);
+    expect(res.success).toBe(true);
+    expect(removed).toEqual(['app-7']);
+    expect(w.records.find((r) => r.type === 'plugin')?.pluginAppId).toBeUndefined();
+  });
+
+  it('when that removal fails the app id stays and the record says the old board is still online', async () => {
+    const w = await makeWorld([]);
+    w.deps.publishSidecar = async () => ({ status: 'published', appId: 'app-7', owner: { nobodyHandlesChanges: false } });
+    await installPlugin(serve(w, sidecarEntries("crewly.db.list('clips')", ['clips'])), w.deps);
+    w.deps.unpublishSidecar = async () => ({ ok: false, error: 'the board app app-7 is still online; delete it from your Apps list once you are signed in (500)' });
+    const res = await installPlugin(serve(w, pluginEntries([], { version: '9.9.9' } as Partial<PluginManifest>)), w.deps);
+    expect(res.success).toBe(true);
+    const rec = w.records.find((r) => r.type === 'plugin');
+    expect(rec?.pluginAppId).toBe('app-7');
+    expect(rec?.publishError).toContain('This version has no board, but the old one the board app app-7 is still online');
+    expect(res.publishError).toContain('still online');
+  });
 });

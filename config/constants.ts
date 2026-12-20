@@ -1975,6 +1975,8 @@ export const CREWLY_PLUGIN_CONSTANTS = {
 		SIGNED_OUT_MESSAGE: 'Sign in to turn on the board',
 		/** State message when no team can receive the sidecar's changes. */
 		NOBODY_HANDLES_MESSAGE: 'Nobody is handling changes here',
+		/** How often a publish is re-run when the plugin was updated while it was publishing. */
+		MAX_PUBLISH_PASSES: 3,
 		/** Content types by extension for published sidecar files. */
 		CONTENT_TYPES: {
 			'.html': 'text/html',
