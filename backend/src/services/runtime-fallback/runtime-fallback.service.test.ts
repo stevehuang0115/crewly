@@ -165,6 +165,23 @@ describe('RuntimeFallbackService — switch on a usage limit', () => {
 		expect(h.service.reportOutput('dev-1', 'claude-code', CLAUDE_LIMIT, 'output')).toBe(false);
 	});
 
+	it('a dismissed usage-limit notice does not mute "out of credit" on the same runtime', async () => {
+		// 2026-12-19: agents resumed on an API-key account re-rendered the old account's
+		// limit notice; the probe answered, detection was muted for 10 minutes, and the
+		// "Credit balance too low" that followed two minutes later was swallowed.
+		const h = make({ probe: 'available' });
+		h.service.reportOutput('dev-1', 'claude-code', CLAUDE_LIMIT, 'output');
+		await settle();
+		expect(h.store.load().exhausted).toEqual({});
+		h.probe.mockResolvedValue('unknown');
+		const notice = '  \u23bf \u00a0Credit balance too low \u00b7 Add funds: https://platform.claude.com/spending/billing\r\n';
+		expect(h.service.reportOutput('dev-1', 'claude-code', notice, 'output')).toBe(true);
+		await settle();
+		expect(h.store.load().exhausted['claude-code']).toMatchObject({ kind: 'billing', ruleId: 'claude.cli_credit_balance' });
+		// The usage-limit mute itself still holds.
+		expect(h.relaunched).toEqual(['dev-1']);
+	});
+
 	it('never acts on an expired login or on the screen sweep', async () => {
 		const h = make();
 		expect(h.service.reportOutput('dev-1', 'claude-code', 'Login expired · Please run /login', 'output')).toBe(false);
@@ -790,6 +807,39 @@ describe('RuntimeFallbackService — the CLI "Credit balance too low" notice (CR
 		{ runtime: 'claude-code@key', label: 'Claude Code (key)', selectable: true },
 		{ runtime: 'antigravity-cli', label: 'Antigravity', selectable: true },
 	];
+
+	it('marks an API-key account whose print-mode probe still answers, and never switches back on that probe', async () => {
+		// 2026-12-19: a key that pays for `claude -p` but not for interactive sessions. The
+		// probe answered every time, so the account was never marked and its agents sat on it.
+		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } } });
+		h.deps.probeMissesBilling = async (runtime) => runtime === 'claude-code@key';
+		for (const session of ['dev-1', 'dev-2']) {
+			h.service.reportOutput(session, 'claude-code', CLAUDE_LIMIT, 'output');
+			await settle();
+			expect(h.service.accountFor(session)).toBe('key');
+		}
+		h.probe.mockResolvedValue('available');
+		h.probe.mockClear();
+		for (const session of ['dev-1', 'dev-2']) {
+			h.service.reportOutput(session, 'claude-code', NOTICE, 'output');
+			await settle();
+			expect(h.store.load().overrides[session]).toMatchObject({ runtime: 'antigravity-cli' });
+		}
+		expect(h.probe).not.toHaveBeenCalledWith('claude-code@key');
+		expect(h.store.load().exhausted['claude-code@key']).toMatchObject({ kind: 'billing', ruleId: 'claude.cli_credit_balance' });
+
+		// A passing probe cannot vouch for it: the agents stay where they are.
+		h.probe.mockImplementation(async (runtime: string) => (runtime === 'claude-code@key' ? 'available' : 'limited'));
+		h.relaunched.length = 0;
+		h.clock.now += 6 * 60 * 60_000 + 60_000;
+		await h.service.tick();
+		expect(h.relaunched).toEqual([]);
+		expect(h.store.load().exhausted['claude-code@key']).toMatchObject({ kind: 'billing' });
+
+		// The owner saves the key again: that re-check brings it back.
+		await h.service.onRuntimeLogin('claude-code@key');
+		expect(h.store.load().exhausted['claude-code@key']).toBeUndefined();
+	});
 
 	it('marks the account billing, moves the agent to the next runtime and tells the owner', async () => {
 		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } } });

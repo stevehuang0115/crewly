@@ -1200,6 +1200,87 @@ describe('AgentRegistrationService', () => {
 			});
 		});
 
+		describe('Claude Code on an API-key account (stream-json)', () => {
+			beforeEach(() => {
+				Object.assign(mockRuntimeService, {
+					assertCanLaunch: jest.fn(),
+					prepareGuardSettings: jest.fn().mockResolvedValue({ enabled: true, settingsPath: '/guard/claude-key-session.settings.json' }),
+				});
+			});
+
+			afterEach(async () => {
+				await service.terminateAgentSession('claude-key-session', 'developer').catch(() => {});
+			});
+
+			const fakeClaudeStream = () => ({
+				runtimeType: RUNTIME_TYPES.CLAUDE_CODE,
+				childPid: 9999,
+				initializeStream: jest.fn().mockImplementation(async (cfg: { onConversationId?: (id: string) => void }) => {
+					cfg.onConversationId?.('conv-claude-1');
+				}),
+				getConversationId: jest.fn().mockReturnValue('conv-claude-1'),
+				isReady: jest.fn().mockReturnValue(true),
+				isBusy: jest.fn().mockReturnValue(false),
+				handleMessage: jest.fn().mockResolvedValue({ text: 'ok', steps: 1, usage: { input: 1, output: 1 }, toolCalls: [], finishReason: 'stop' }),
+				shutdown: jest.fn(),
+			});
+
+			it('runs in print mode without a terminal session, and sends the kickoff as the first turn', async () => {
+				const fakeStream = fakeClaudeStream();
+				jest.spyOn(service as any, 'claudeStreamAccount').mockReturnValue('key-account');
+				jest.spyOn(service as any, 'createClaudeStreamRuntime').mockReturnValue(fakeStream);
+				jest.spyOn(service as any, 'provisionRuntimeConfigFile').mockResolvedValue(undefined);
+				jest.spyOn(service as any, 'registerMemberActive').mockResolvedValue(true);
+				jest.spyOn(service as any, 'loadRegistrationPrompt').mockResolvedValue('Role prompt');
+				jest.spyOn(service as any, 'writePromptFile').mockResolvedValue('/test/project/.claude/agents/claude-key-session.md');
+
+				const created = await service.createAgentSession({
+					sessionName: 'claude-key-session',
+					role: 'developer',
+					runtimeType: RUNTIME_TYPES.CLAUDE_CODE,
+					projectPath: '/test/project',
+				});
+
+				if (!created.success) throw new Error(`launch failed: ${JSON.stringify(created)}`);
+				expect(created.success).toBe(true);
+				expect(mockSessionHelper.createSession).not.toHaveBeenCalled();
+				expect(fakeStream.initializeStream).toHaveBeenCalledWith(
+					expect.objectContaining({
+						sessionName: 'claude-key-session',
+						projectPath: '/test/project',
+						agentName: 'claude-key-session',
+						disallowedTools: ['EnterPlanMode', 'ExitPlanMode'],
+						settingsPath: '/guard/claude-key-session.settings.json',
+					}),
+				);
+				expect(fakeStream.handleMessage).toHaveBeenCalledTimes(1);
+				expect(fakeStream.handleMessage.mock.calls[0][0]).toContain('Begin your work now');
+				expect(service.isInProcessRuntimeActive('claude-key-session')).toBe(true);
+
+				const delivered = await service.sendMessageToAgent('claude-key-session', 'hello', RUNTIME_TYPES.CLAUDE_CODE);
+				expect(delivered.success).toBe(true);
+				expect(fakeStream.handleMessage).toHaveBeenLastCalledWith('hello', undefined);
+			});
+
+			it('stops the print-mode process when the session launches in a terminal again', async () => {
+				const fakeStream = fakeClaudeStream();
+				const account = jest.spyOn(service as any, 'claudeStreamAccount').mockReturnValue('key-account');
+				jest.spyOn(service as any, 'createClaudeStreamRuntime').mockReturnValue(fakeStream);
+				jest.spyOn(service as any, 'provisionRuntimeConfigFile').mockResolvedValue(undefined);
+				jest.spyOn(service as any, 'registerMemberActive').mockResolvedValue(true);
+				jest.spyOn(service as any, 'loadRegistrationPrompt').mockResolvedValue('Role prompt');
+				jest.spyOn(service as any, 'writePromptFile').mockResolvedValue('/p.md');
+				await service.createAgentSession({ sessionName: 'claude-key-session', role: 'developer', runtimeType: RUNTIME_TYPES.CLAUDE_CODE, projectPath: '/test/project' });
+				expect(service.isInProcessRuntimeActive('claude-key-session')).toBe(true);
+
+				// The session moves to a subscription account: a terminal launch.
+				account.mockReturnValue(null);
+				await service.createAgentSession({ sessionName: 'claude-key-session', role: 'developer', runtimeType: RUNTIME_TYPES.CLAUDE_CODE, projectPath: '/test/project' }).catch(() => undefined);
+				expect(fakeStream.shutdown).toHaveBeenCalled();
+				expect(service.isInProcessRuntimeActive('claude-key-session')).toBe(false);
+			});
+		});
+
 		describe('API keys never reach the terminal (secrets in PTY scrollback / session logs)', () => {
 			/** Fake keys, shaped like real ones so the redaction patterns would also see them */
 			const FAKE_KEYS = {
