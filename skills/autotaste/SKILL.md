@@ -1,5 +1,5 @@
 ---
-name: de-ai-writing
+name: autotaste
 description: "Remove AI-sounding phrasing and structural slop from Chinese posts, English posts (X/LinkedIn/blog), and spoken video scripts while strictly preserving every fact, number, date, URL, and certainty level. Works standalone without Crewly."
 version: "1.0.0"
 category: content
@@ -11,7 +11,7 @@ tags:
   - scripts
 ---
 
-# De-AI Writing Skill
+# AutoTaste (`autotaste`) — De-AI Writing Skill
 
 Make Chinese and English drafts—including written posts, captions, blogs, and spoken video scripts—read like a real person wrote or said them, without altering a single fact or inventing any personal experience.
 

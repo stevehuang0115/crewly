@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """De-AI Writing Checker & Fact-Lock Diff.
 
-Zero-dependency local script for the `de-ai-writing` skill.
+Zero-dependency local script for the `autotaste` skill.
 1) Scans a Chinese post (`zh-post`), English post (`en-post`), or spoken
    script (`zh-spoken`) for concrete AI tells and rhythm anomalies.
 2) In `--compare <orig> <rewrite>` mode, runs a Fact-Lock Diff to verify that

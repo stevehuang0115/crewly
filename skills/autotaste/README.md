@@ -1,4 +1,4 @@
-# De-AI Writing (`de-ai-writing`)
+# AutoTaste (`autotaste`)
 
 A bilingual (Chinese + English) + spoken-script writing skill that removes AI-sounding phrasing and structural slop while locking every fact, number, date, URL, and certainty level.
 
@@ -9,7 +9,7 @@ Works standalone with Claude Code, Codex, Cursor, or any coding agent — **no C
 ## Install
 
 ```bash
-npx skills add stevehuang0115/crewly --skill de-ai-writing
+npx skills add stevehuang0115/crewly --skill autotaste
 ```
 
 ## What's Included
@@ -39,6 +39,10 @@ python3 -m unittest discover -s scripts -p 'test_*.py' -v
 ## Requirements
 
 - **Python 3.9+** (standard library only, zero external packages, zero network calls)
+
+## Credits
+
+Written in our own words; inspired by open-source writing & anti-slop ideas from `blader/humanizer`, `op7418/Humanizer-zh`, `hardikpandya/stop-slop`, `LifelongLazyLearner/qu-ai-wei`, and `Aboudjem/humanizer-skill` (all MIT).
 
 ## License
 
