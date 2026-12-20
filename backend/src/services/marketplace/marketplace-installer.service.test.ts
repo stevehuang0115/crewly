@@ -6,8 +6,8 @@
  */
 
 import path from 'path';
-import { mkdtemp, rm, readdir, readFile, mkdir, writeFile } from 'fs/promises';
-import { tmpdir, homedir } from 'os';
+import { mkdtemp, rm, readdir, readFile, mkdir, writeFile, stat } from 'fs/promises';
+import os, { tmpdir, homedir } from 'os';
 import { existsSync } from 'fs';
 import { createHash } from 'crypto';
 import * as tar from 'tar';
@@ -437,6 +437,28 @@ describe('marketplace-installer.service', () => {
 
       // Verify findPackageRoot was called to resolve the package root
       expect(findPackageRootSpy).toHaveBeenCalled();
+    });
+
+    it('also copies the plugin settings/prompt helpers, executable, next to lib.sh', async () => {
+      const rootCommonDir = path.join(tempDir, 'config', 'skills', '_common');
+      await mkdir(rootCommonDir, { recursive: true });
+      await writeFile(path.join(rootCommonDir, 'lib.sh'), '#!/bin/bash\n# root common');
+      for (const f of ['plugin-data.sh', 'plugin-setting', 'plugin-prompt']) {
+        await writeFile(path.join(rootCommonDir, f), `#!/bin/bash\n# ${f}`);
+      }
+      const fakeHome = path.join(tempDir, 'home');
+      await mkdir(fakeHome, { recursive: true });
+      const homeSpy = jest.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+      try {
+        await ensureCommonLibs();
+      } finally {
+        homeSpy.mockRestore();
+      }
+      const dest = path.join(fakeHome, '.crewly', 'marketplace', '_common');
+      for (const f of ['lib.sh', 'plugin-data.sh', 'plugin-setting', 'plugin-prompt']) {
+        expect(await readFile(path.join(dest, f), 'utf8')).toContain('#!/bin/bash');
+      }
+      expect((await stat(path.join(dest, 'plugin-setting'))).mode & 0o111).toBeTruthy();
     });
   });
 
