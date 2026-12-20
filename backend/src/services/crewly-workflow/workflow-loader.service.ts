@@ -1,0 +1,190 @@
+/**
+ * Reads Crewly Workflow files from this machine.
+ *
+ * Three places, first one wins on an id clash:
+ * 1. built in: `<package>/config/workflows/<id>/workflow.yaml`
+ * 2. local: `~/.crewly/workflows/<id>/workflow.yaml` (installed or made here)
+ * 3. plugins: `~/.crewly/marketplace/plugins/<plugin>/workflows/<id>/workflow.yaml`
+ *
+ * A file that does not parse or validate is still listed, with its errors,
+ * so a person can see why it cannot run.
+ *
+ * @module services/crewly-workflow/workflow-loader.service
+ */
+
+import { cp, mkdir, readdir, readFile, rm, stat } from 'fs/promises';
+import path from 'path';
+import { parse as parseYaml } from 'yaml';
+import { CREWLY_PLUGIN_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
+import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
+import { findPackageRoot } from '../../utils/package-root.js';
+import { asWorkflowDefinition, validateWorkflow } from './workflow-validator.js';
+import type { LoadedWorkflow, WorkflowSource, WorkflowValidationResult } from './workflow.types.js';
+
+/** File name of a workflow inside its folder. */
+export const WORKFLOW_FILE_NAME = 'workflow.yaml';
+/** Folder name that holds workflows, in the package config, the Crewly home and a plugin. */
+export const WORKFLOWS_DIR_NAME = 'workflows';
+/** Largest workflow file read, in bytes. */
+export const WORKFLOW_MAX_FILE_BYTES = 256 * 1024;
+
+/** Folders the loader reads. */
+export interface WorkflowLoaderDirs {
+  builtinDir: string;
+  localDir: string;
+  pluginsDir: string;
+}
+
+/**
+ * The folders of the running install.
+ *
+ * @returns Built-in, local and plugin folders
+ */
+export function defaultWorkflowDirs(): WorkflowLoaderDirs {
+  const home = getCrewlyHomePath();
+  let packageRoot: string;
+  try {
+    packageRoot = findPackageRoot(__dirname);
+  } catch {
+    packageRoot = findPackageRoot(process.cwd());
+  }
+  return {
+    builtinDir: path.join(packageRoot, 'config', WORKFLOWS_DIR_NAME),
+    localDir: path.join(home, WORKFLOWS_DIR_NAME),
+    pluginsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, CREWLY_PLUGIN_CONSTANTS.INSTALL_DIR_NAME),
+  };
+}
+
+function failed(message: string): WorkflowValidationResult {
+  return {
+    valid: false,
+    errors: [{ field: '', message }],
+    warnings: [],
+    examined: { agents: 0, steps: 0, tiers: 0, skills: 0, humanGates: 0 },
+  };
+}
+
+/**
+ * Reads and validates one workflow file.
+ *
+ * @param file - Absolute path of a `workflow.yaml`
+ * @param source - Where it was found
+ * @param pluginId - The plugin it belongs to, when any
+ * @returns The workflow with its validation result; never throws
+ */
+export async function readWorkflowFile(file: string, source: WorkflowSource, pluginId?: string): Promise<LoadedWorkflow> {
+  const folderId = path.basename(path.dirname(file));
+  const base: Pick<LoadedWorkflow, 'id' | 'source' | 'file' | 'pluginId'> = { id: folderId, source, file, ...(pluginId ? { pluginId } : {}) };
+  let text: string;
+  try {
+    const info = await stat(file);
+    if (info.size > WORKFLOW_MAX_FILE_BYTES) return { ...base, validation: failed(`the file is larger than ${WORKFLOW_MAX_FILE_BYTES} bytes`) };
+    text = await readFile(file, 'utf8');
+  } catch (error) {
+    return { ...base, validation: failed(`cannot read the file: ${(error as Error).message}`) };
+  }
+  let raw: unknown;
+  try {
+    raw = parseYaml(text);
+  } catch (error) {
+    return { ...base, validation: failed(`not valid YAML: ${(error as Error).message}`) };
+  }
+  const validation = validateWorkflow(raw);
+  const definition = asWorkflowDefinition(raw, validation);
+  if (definition && source !== 'local' && definition.id !== folderId) {
+    validation.valid = false;
+    validation.errors.push({ field: 'id', message: `must equal its folder name ("${folderId}")` });
+  }
+  const readme = await readFile(path.join(path.dirname(file), 'README.md'), 'utf8').catch(() => undefined);
+  return {
+    ...base,
+    id: validation.valid && definition ? definition.id : folderId,
+    ...(validation.valid && definition ? { definition } : {}),
+    validation,
+    ...(readme ? { readme } : {}),
+  };
+}
+
+async function subfolders(dir: string): Promise<string[]> {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    return entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort();
+  } catch {
+    return [];
+  }
+}
+
+async function readFolder(dir: string, source: WorkflowSource, pluginId?: string): Promise<LoadedWorkflow[]> {
+  const out: LoadedWorkflow[] = [];
+  for (const name of await subfolders(dir)) {
+    const file = path.join(dir, name, WORKFLOW_FILE_NAME);
+    if (!(await stat(file).then((s) => s.isFile(), () => false))) continue;
+    out.push(await readWorkflowFile(file, source, pluginId));
+  }
+  return out;
+}
+
+/**
+ * Lists every workflow on this machine.
+ *
+ * @param dirs - Folders to read (default: the running install's)
+ * @returns Workflows sorted by id; on an id clash built-in wins over local, local over plugin
+ */
+export async function listWorkflows(dirs: WorkflowLoaderDirs = defaultWorkflowDirs()): Promise<LoadedWorkflow[]> {
+  const found: LoadedWorkflow[] = [
+    ...(await readFolder(dirs.builtinDir, 'builtin')),
+    ...(await readFolder(dirs.localDir, 'local')),
+  ];
+  for (const pluginId of await subfolders(dirs.pluginsDir)) {
+    found.push(...(await readFolder(path.join(dirs.pluginsDir, pluginId, WORKFLOWS_DIR_NAME), 'plugin', pluginId)));
+  }
+  const byId = new Map<string, LoadedWorkflow>();
+  for (const workflow of found) if (!byId.has(workflow.id)) byId.set(workflow.id, workflow);
+  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/**
+ * Finds one workflow by id.
+ *
+ * @param id - Workflow id
+ * @param dirs - Folders to read
+ * @returns The workflow, or undefined
+ */
+export async function getWorkflow(id: string, dirs: WorkflowLoaderDirs = defaultWorkflowDirs()): Promise<LoadedWorkflow | undefined> {
+  return (await listWorkflows(dirs)).find((w) => w.id === id);
+}
+
+/**
+ * Installs a workflow folder (or a single `workflow.yaml`) into the local
+ * folder of this machine. The file must validate first; nothing else is
+ * installed with it (no skills, no members).
+ *
+ * @param sourcePath - A folder holding `workflow.yaml`, or the file itself
+ * @param dirs - Folders of the install
+ * @returns The installed workflow
+ * @throws Error when the file is not valid, or the id belongs to a built-in workflow
+ */
+export async function installWorkflow(sourcePath: string, dirs: WorkflowLoaderDirs = defaultWorkflowDirs()): Promise<LoadedWorkflow> {
+  const resolved = path.resolve(sourcePath);
+  const isDir = await stat(resolved).then((s) => s.isDirectory(), () => false);
+  const file = isDir ? path.join(resolved, WORKFLOW_FILE_NAME) : resolved;
+  const candidate = await readWorkflowFile(file, 'local');
+  if (!candidate.definition) {
+    const first = candidate.validation.errors[0];
+    throw new Error(`The workflow is not valid (${candidate.validation.errors.length} problem(s)); first: ${first?.field ? `${first.field}: ` : ''}${first?.message ?? 'unknown'}`);
+  }
+  const id = candidate.definition.id;
+  if ((await readFolder(dirs.builtinDir, 'builtin')).some((w) => w.id === id)) {
+    throw new Error(`"${id}" is a built-in workflow; give yours another id`);
+  }
+  const target = path.join(dirs.localDir, id);
+  await mkdir(dirs.localDir, { recursive: true });
+  await rm(target, { recursive: true, force: true });
+  if (isDir) {
+    await cp(resolved, target, { recursive: true, filter: (src) => !path.basename(src).startsWith('.') || src === resolved });
+  } else {
+    await mkdir(target, { recursive: true });
+    await cp(resolved, path.join(target, WORKFLOW_FILE_NAME));
+  }
+  return readWorkflowFile(path.join(target, WORKFLOW_FILE_NAME), 'local');
+}
