@@ -808,6 +808,39 @@ describe('RuntimeFallbackService — the CLI "Credit balance too low" notice (CR
 		{ runtime: 'antigravity-cli', label: 'Antigravity', selectable: true },
 	];
 
+	it('marks an API-key account whose print-mode probe still answers, and never switches back on that probe', async () => {
+		// 2026-12-19: a key that pays for `claude -p` but not for interactive sessions. The
+		// probe answered every time, so the account was never marked and its agents sat on it.
+		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } } });
+		h.deps.probeMissesBilling = async (runtime) => runtime === 'claude-code@key';
+		for (const session of ['dev-1', 'dev-2']) {
+			h.service.reportOutput(session, 'claude-code', CLAUDE_LIMIT, 'output');
+			await settle();
+			expect(h.service.accountFor(session)).toBe('key');
+		}
+		h.probe.mockResolvedValue('available');
+		h.probe.mockClear();
+		for (const session of ['dev-1', 'dev-2']) {
+			h.service.reportOutput(session, 'claude-code', NOTICE, 'output');
+			await settle();
+			expect(h.store.load().overrides[session]).toMatchObject({ runtime: 'antigravity-cli' });
+		}
+		expect(h.probe).not.toHaveBeenCalledWith('claude-code@key');
+		expect(h.store.load().exhausted['claude-code@key']).toMatchObject({ kind: 'billing', ruleId: 'claude.cli_credit_balance' });
+
+		// A passing probe cannot vouch for it: the agents stay where they are.
+		h.probe.mockImplementation(async (runtime: string) => (runtime === 'claude-code@key' ? 'available' : 'limited'));
+		h.relaunched.length = 0;
+		h.clock.now += 6 * 60 * 60_000 + 60_000;
+		await h.service.tick();
+		expect(h.relaunched).toEqual([]);
+		expect(h.store.load().exhausted['claude-code@key']).toMatchObject({ kind: 'billing' });
+
+		// The owner saves the key again: that re-check brings it back.
+		await h.service.onRuntimeLogin('claude-code@key');
+		expect(h.store.load().exhausted['claude-code@key']).toBeUndefined();
+	});
+
 	it('marks the account billing, moves the agent to the next runtime and tells the owner', async () => {
 		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } } });
 

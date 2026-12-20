@@ -190,6 +190,12 @@ export interface RuntimeFallbackDeps {
 	getAvailability: (settings: RuntimeFallbackSettings) => Promise<RuntimeAvailability[]>;
 	/** Does the runtime (target: `claude-code@work` probes that account) have usage again? */
 	probe: (runtime: string) => Promise<ProbeResult>;
+	/**
+	 * True when a passing probe says nothing about credit on this target: a Claude
+	 * API-key account, whose probe runs in print mode while agents run interactive
+	 * sessions — the API bills (and refuses) the two separately.
+	 */
+	probeMissesBilling?: (runtime: string) => Promise<boolean>;
 	/** Write the handover file; returns its path */
 	writeHandover: (req: HandoverRequest) => Promise<string | null>;
 	/** WorkItem the agent is on */
@@ -914,6 +920,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		const running = this.confirming.get(runtime);
 		if (running) return running;
 		const run = (async () => {
+			// The agent's own session was refused for credit, and this probe cannot contradict that.
+			if (billing && (await this.probeMissesBilling(runtime))) return true;
 			const result = await this.deps.probe(runtime).catch((): ProbeResult => 'unknown');
 			if (result === 'available') {
 				this.mutedUntil.set(runtime, { until: this.now() + C.FALSE_POSITIVE_MUTE_MS, billing });
@@ -925,6 +933,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		this.confirming.set(runtime, run);
 		void run.finally(() => this.confirming.delete(runtime));
 		return run;
+	}
+
+	/**
+	 * Whether a passing probe says nothing about credit on a runtime target.
+	 *
+	 * @param runtime - Runtime target
+	 * @returns True for a target whose probe is billed apart from its agents' sessions
+	 */
+	private async probeMissesBilling(runtime: string): Promise<boolean> {
+		if (!this.deps.probeMissesBilling) return false;
+		return this.deps.probeMissesBilling(runtime).catch(() => false);
 	}
 
 	// ------------------------------------------------------------------ switch
@@ -1221,6 +1240,13 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			const available = (await this.getAvailability(true)).find((a) => a.runtime === runtime);
 			if (available?.selectable) await this.recover(runtime);
 			else this.save();
+			return;
+		}
+		if (entry.kind === 'billing' && (await this.probeMissesBilling(runtime))) {
+			// Its probe cannot see credit, so nothing here can show it was topped up:
+			// it comes back when the owner saves the key again (recheckAfterLogin).
+			entry.lastProbeAt = new Date(now).toISOString();
+			this.save();
 			return;
 		}
 		const result = await this.deps.probe(runtime).catch((): ProbeResult => 'unknown');
@@ -1617,7 +1643,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private async billingNoticeText(entry: ExhaustedRuntime): Promise<string> {
 		const label = this.label(entry.runtime);
 		const url = this.topUpUrl(entry);
-		const head = `${label} is out of credit — ${url ? `top up at ${url}` : 'top up its account'}.`;
+		const manual = await this.probeMissesBilling(entry.runtime);
+		const head = `${label} is out of credit — ${url ? `top up at ${url}` : 'top up its account'}${manual ? ', then save its key again in Settings → Runtimes to switch back' : ''}.`;
 		if (entry.switched.length === 0) {
 			return `${head} Its agents wait until it is topped up: no fallback runtime is available (set one in Settings → Runtimes).`;
 		}
