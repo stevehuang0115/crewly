@@ -39,6 +39,42 @@ describe('PluginDetail', () => {
     expect(screen.getByTestId('plugin-uninstall')).toBeInTheDocument();
   });
 
+  it('puts the icon tile by the title, the buttons under the description and the owner line in its card', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue({ ...detailFixture, installed: true, openUrl: 'https://apps.example/x' });
+    renderPage();
+    const tile = await screen.findByTestId('plugin-icon-tile');
+    expect(tile).toHaveTextContent('');
+    expect(tile.parentElement).toHaveTextContent(detailFixture.name);
+    const actions = screen.getByTestId('plugin-actions');
+    expect(actions).toContainElement(screen.getByTestId('plugin-open'));
+    expect(actions).toContainElement(screen.getByTestId('plugin-uninstall'));
+    expect(screen.getByTestId('plugin-owner')).toContainElement(screen.getByTestId('plugin-owner-line'));
+  });
+
+  it('shows the edited-copy banner and pills for a skill the person changed', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue({
+      ...detailFixture, installed: true,
+      skills: [
+        { id: 'a', name: 'Make a clip', required: true, state: 'brought', modified: false },
+        { id: 'b', name: 'Check a clip', required: true, state: 'edited', modified: true },
+      ],
+    });
+    renderPage();
+    const banner = await screen.findByTestId('plugin-edited-skill-banner');
+    expect(banner).toHaveTextContent('Your copy of "Check a clip" is different');
+    expect(screen.getByTestId('plugin-skill-b')).toHaveTextContent('Your edited copy');
+    expect(screen.getByTestId('plugin-skill-a')).toHaveTextContent('Installed');
+    expect(screen.getByTestId('plugin-skill-a')).not.toHaveTextContent('Your edited copy');
+  });
+
+  it('shows the money notice with a title and no warning alert', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue({ ...detailFixture, installed: false, spendsMoney: true });
+    renderPage();
+    const note = await screen.findByTestId('plugin-spends-money');
+    expect(note).toHaveTextContent('This plugin spends money');
+    expect(note.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('says nobody is handling changes when no team is set (never "undefined")', async () => {
     vi.mocked(svc.fetchPluginDetail).mockResolvedValue({
       ...detailFixture,

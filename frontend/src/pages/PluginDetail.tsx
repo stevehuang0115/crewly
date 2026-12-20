@@ -10,7 +10,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { type LucideIcon, ArrowLeft, Film, Globe, KeyRound, Puzzle, ShieldCheck, Video, Wallet, Wrench } from 'lucide-react';
+import { type LucideIcon, ArrowLeft, Check, Cloud, Info, Coins, ExternalLink, Film, Globe, KeyRound, Puzzle, ShieldCheck, User, Video, Wallet, Wrench } from 'lucide-react';
 import { Alert, Button, LoadingSpinner, PageHeader, StatusLabel } from '@crewly/ui';
 import {
   fetchPluginDetail,
@@ -195,28 +195,33 @@ export default function PluginDetail() {
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Marketplace / Crewly Plugins
           </Link>
         }
-        title={<span className="inline-flex items-center gap-2"><Icon className="h-6 w-6 text-primary" aria-hidden data-testid="plugin-icon" />{detail.name}</span>}
-        subtitle={`Crewly Plugin · by ${detail.author} · Version ${detail.installedVersion ?? detail.version} · ${licenseLabel(detail)}`}
-        actions={
-          <div className="flex gap-2">
-            {!detail.installed && (
-              <Button variant="primary" onClick={() => setDialog('install')} disabled={detail.permissionsUnknown} data-testid="plugin-install">Install</Button>
-            )}
-            {detail.installed && detail.hasUi && (
-              <Button
-                variant="primary"
-                disabled={!boardOn}
-                onClick={() => detail.openUrl && window.open(detail.openUrl, '_blank', 'noopener')}
-                data-testid="plugin-open"
-              >
-                Open {boardTitle}
-              </Button>
-            )}
-            {detail.installed && <Button variant="outline" onClick={() => setDialog('uninstall')} data-testid="plugin-uninstall">Uninstall…</Button>}
-          </div>
+        title={
+          <span className="inline-flex items-center gap-3">
+            <span className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-violet-600/80 text-white" data-testid="plugin-icon-tile">
+              <Icon className="h-6 w-6" aria-hidden data-testid="plugin-icon" />
+            </span>
+            {detail.name}
+          </span>
         }
+        subtitle={`Crewly Plugin · by ${detail.author} · Version ${detail.installedVersion ?? detail.version} · ${licenseLabel(detail)}`}
       />
       <p className="mb-4 text-[14px] text-text-2">{detail.description}</p>
+      <div className="mb-4 flex flex-wrap gap-2" data-testid="plugin-actions">
+        {!detail.installed && (
+          <Button variant="primary" onClick={() => setDialog('install')} disabled={detail.permissionsUnknown} data-testid="plugin-install">Install</Button>
+        )}
+        {detail.installed && detail.hasUi && (
+          <Button
+            variant="primary"
+            disabled={!boardOn}
+            onClick={() => detail.openUrl && window.open(detail.openUrl, '_blank', 'noopener')}
+            data-testid="plugin-open"
+          >
+            <ExternalLink className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />Open {boardTitle}
+          </Button>
+        )}
+        {detail.installed && <Button variant="outline" onClick={() => setDialog('uninstall')} data-testid="plugin-uninstall">Uninstall…</Button>}
+      </div>
 
       {error && (
         <Alert variant="error" title="Could not refresh this page" data-testid="plugin-detail-error">
@@ -233,9 +238,10 @@ export default function PluginDetail() {
         <Alert className="mb-4" variant="error" title="This plugin's description is damaged" data-testid="plugin-manifest-error">{detail.manifestError}</Alert>
       )}
       {!detail.installed && detail.spendsMoney && (
-        <Alert className="mb-4" variant="warning" title="This plugin spends money" data-testid="plugin-spends-money">
-          It can use paid services while it works. You are asked before you install it.
-        </Alert>
+        <section className="mb-4 rounded-lg border border-border p-4" data-testid="plugin-spends-money">
+          <h2 className="flex items-center gap-2 text-[14px] font-bold text-text"><Coins className="h-4 w-4 text-attention" aria-hidden="true" />This plugin spends money</h2>
+          <p className="mt-1 text-[13px] text-text-2">It can use paid services while it works. You are asked before you install it.</p>
+        </section>
       )}
       {detail.updateAvailable && (
         <Alert className="mb-4" variant="warning" title={`Version ${detail.version} is available`} data-testid="plugin-update-banner">
@@ -266,12 +272,9 @@ export default function PluginDetail() {
       )}
 
       {detail.installed && detail.hasUi && (
-        <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-owner">
-          <h2 className="mb-2 text-[15px] font-semibold text-text">{boardTitle}</h2>
-          <p className="text-[13px] text-text-2" data-testid="plugin-board-state">
-            Board: {boardOn ? 'On' : detail.signedIn ? 'Turning on' : 'Not turned on'}
-          </p>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-text-2">
+        <section className="mb-4 space-y-3 rounded-lg border border-border-soft p-4" data-testid="plugin-owner">
+          <div className="flex flex-wrap items-center gap-2 text-[13px] text-text-2">
+            <User className="h-3.5 w-3.5 shrink-0 text-text-3" aria-hidden="true" />
             <span data-testid="plugin-owner-line">{ownerLine}</span>
             {detail.owner.ownerNotice && <span className="text-attention">{detail.owner.ownerNotice}</span>}
             {detail.owner.boardReady && (
@@ -281,6 +284,10 @@ export default function PluginDetail() {
               </>
             )}
           </div>
+          <p className="flex items-center gap-2 text-[13px] text-text-2" data-testid="plugin-board-state">
+            <Cloud className="h-3.5 w-3.5 shrink-0 text-text-3" aria-hidden="true" />
+            {boardOn ? `${boardTitle} opens in its own window.` : `Board: ${detail.signedIn ? 'Turning on' : 'Not turned on'}`}
+          </p>
         </section>
       )}
       {picking && detail.owner.boardReady && (
@@ -299,17 +306,27 @@ export default function PluginDetail() {
         )
       )}
 
+      {detail.skills.filter((s) => s.state === 'edited').map((s) => (
+        <section key={s.id} className="mb-4 rounded-lg border border-border bg-surface-2 p-4" data-testid="plugin-edited-skill-banner">
+          <h2 className="mb-1 flex items-center gap-2 text-[15px] font-bold text-text"><Info className="h-4 w-4 shrink-0" aria-hidden="true" />Your copy of "{s.name}" is different</h2>
+          <p className="text-[13px] text-text-2">It differs from the one that comes with the plugin, so Crewly will leave it alone. Updates will not touch it.</p>
+        </section>
+      ))}
+
       {detail.installed && id && <PluginSettingsPanel pluginId={id} reloadKey={detail.installedVersion} onNotice={notice} />}
 
       <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-skills">
         <h2 className="mb-2 text-[15px] font-semibold text-text">Skills it brings</h2>
         <ul className="divide-y divide-border-soft">
           {detail.skills.map((s) => (
-            <li key={s.id} className="flex items-center gap-2 py-1.5 text-[13px]" data-testid={`plugin-skill-${s.id}`}>
-              <span className="flex-1"><span className="block text-text">{s.name}</span>{s.description && <span className="block text-[12px] text-text-3">{s.description}</span>}</span>
-              {s.state === 'edited' && <StatusLabel tone="attention" size="sm">Edited by you</StatusLabel>}
-              {s.state === 'brought' && <StatusLabel tone="success" size="sm">Installed</StatusLabel>}
-              {s.state === 'adoptable' && <StatusLabel tone="primary" size="sm">You have it</StatusLabel>}
+            <li key={s.id} className="py-2 text-[13px]" data-testid={`plugin-skill-${s.id}`}>
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-text">{s.name}</span>
+                {s.state === 'edited' && <StatusLabel tone="attention" size="sm">Your edited copy</StatusLabel>}
+                {s.state === 'brought' && <StatusLabel tone="success" size="sm"><Check className="mr-1 inline h-3 w-3" aria-hidden="true" />Installed</StatusLabel>}
+                {s.state === 'adoptable' && <StatusLabel tone="primary" size="sm">You have it</StatusLabel>}
+              </span>
+              {s.description && <span className="block text-[12px] text-text-3">{s.description}</span>}
             </li>
           ))}
         </ul>

@@ -223,7 +223,7 @@ export const UninstallPluginDialog: React.FC<UninstallPluginDialogProps> = ({ de
       </ModalBody>
       <ModalFooter>
         <Button variant="outline" onClick={onCancel} disabled={busy} data-testid="plugin-uninstall-cancel">Cancel</Button>
-        <Button variant="danger" className="bg-danger text-white border-danger hover:bg-danger/90" onClick={() => onConfirm(deleteData)} loading={busy} data-testid="plugin-uninstall-confirm">
+        <Button variant="danger" className="!bg-[#c8423f] !text-white !border-[#c8423f] hover:!bg-[#b53a37]" onClick={() => onConfirm(deleteData)} loading={busy} data-testid="plugin-uninstall-confirm">
           Uninstall
         </Button>
       </ModalFooter>
