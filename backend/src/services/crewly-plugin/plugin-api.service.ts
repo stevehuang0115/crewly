@@ -11,6 +11,9 @@
 
 import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
+import path from 'path';
+import { homedir } from 'os';
+import { treeHash } from '../../../../config/plugins/tree-hash.js';
 import { MARKETPLACE_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest, MarketplaceOperationResult } from '../../types/marketplace.types.js';
 import type {
@@ -44,8 +47,8 @@ import {
 export const PLUGIN_JOBS_KEPT = 50;
 /** Longest a requirement check may run. */
 export const PLUGIN_TOOL_CHECK_TIMEOUT_MS = 5000;
-/** Check commands Crewly runs itself: `command -v <name>` or `<name> [--]flag` (no shell). */
-const SAFE_CHECK = /^(?:command -v ([A-Za-z0-9_.+-]+)|([A-Za-z0-9_.+-]+)(?: (-{1,2}[A-Za-z]+))?)$/;
+/** Check commands Crewly runs itself: `command -v <name>` or `<name> --version` / `-version` (no shell). */
+const SAFE_CHECK = /^(?:command -v ([A-Za-z0-9_.+-]+)|([A-Za-z0-9_.+-]+) (--version|-version))$/;
 
 /** Error the routes turn into an HTTP status. */
 export class PluginApiError extends Error {
@@ -70,6 +73,8 @@ export interface PluginApiDeps {
   /** Reads `plugin.json` of an installed plugin; null when it cannot be read. */
   readInstalledManifest(installPath: string): Promise<PluginManifest | null>;
   isSignedIn(): boolean;
+  /** Current content hash of an installed skill folder; null when it cannot be read. Optional: without it edits are not detected live. */
+  skillContentHash?(skillId: string): string | null;
   /** Runs a requirement check: true found, false missing, null not run (unsafe command). */
   runToolCheck(command: string): Promise<boolean | null>;
   install(item: PluginRegistryItem, options: InstallPluginOptions): Promise<PluginInstallResult>;
@@ -85,20 +90,20 @@ interface JobRecord extends PluginJobView {
 }
 
 /**
- * Default requirement check: runs only `command -v <name>` and `<name> --flag`, without a shell.
+ * Default requirement check: runs only `command -v <name>` and `<name> --version` / `-version`, without a shell.
  * Any other command is not run (returns null) because it comes from a downloaded manifest.
  *
  * @param command - The manifest's `check` string
  * @returns true found, false missing, null not run
  */
-export function defaultRunToolCheck(command: string): Promise<boolean | null> {
+export function defaultRunToolCheck(command: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean | null> {
   const m = SAFE_CHECK.exec(command.trim());
   if (!m) return Promise.resolve(null);
   const [file, args] = m[1]
     ? ['/bin/sh', ['-c', 'command -v "$1"', 'sh', m[1]]]
     : [m[2], m[3] ? [m[3]] : []];
   return new Promise((resolve) => {
-    execFile(file as string, args as string[], { timeout: PLUGIN_TOOL_CHECK_TIMEOUT_MS }, (error) => resolve(!error));
+    execFile(file as string, args as string[], { timeout: PLUGIN_TOOL_CHECK_TIMEOUT_MS, env }, (error) => resolve(!error));
   });
 }
 
@@ -119,7 +124,7 @@ export class PluginApiService {
     const [registry, installed] = await Promise.all([this.deps.fetchRegistry(), this.deps.loadManifest()]);
     const byId = new Map(registry.items.map((i) => [i.id, i]));
     const ids = [...new Set([...registry.items.map((i) => i.id), ...installed.items.filter((r) => r.type === 'plugin').map((r) => r.id)])];
-    const plugins = await Promise.all(ids.map((id) => this.buildView(id, byId.get(id), installed)));
+    const plugins = await Promise.all(ids.map((id) => this.buildViewSafe(id, byId.get(id), installed)));
     return { plugins, signedIn: this.deps.isSignedIn(), registryError: registry.error };
   }
 
@@ -267,8 +272,8 @@ export class PluginApiService {
     if (hit) return hit;
     try {
       const buf = await this.deps.fetchFile(`${item.source}/plugin.json`);
-      const manifest = JSON.parse(buf.toString('utf8')) as PluginManifest;
-      if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.skills)) return null;
+      const manifest = JSON.parse(buf.toString('utf8')) as unknown;
+      if (!hasUsableShape(manifest)) return null;
       this.manifestCache.set(key, manifest);
       return manifest;
     } catch {
@@ -276,16 +281,29 @@ export class PluginApiService {
     }
   }
 
-  private async buildView(id: string, item: PluginRegistryItem | undefined, installed: InstalledItemsManifest): Promise<PluginView> {
+  /** One plugin's view; if anything in it throws, the plugin still shows with its manifest unknown so the rest of the list is unaffected. */
+  private async buildViewSafe(id: string, item: PluginRegistryItem | undefined, installed: InstalledItemsManifest): Promise<PluginView> {
+    try {
+      return await this.buildView(id, item, installed);
+    } catch {
+      return this.buildView(id, item, installed, true);
+    }
+  }
+
+  private async buildView(id: string, item: PluginRegistryItem | undefined, installed: InstalledItemsManifest, manifestsUnknown = false): Promise<PluginView> {
     const record = installed.items.find((r) => r.id === id && r.type === 'plugin');
-    const installedManifest = record ? await this.deps.readInstalledManifest(record.installPath) : null;
-    const latest = item ? await this.latestManifest(item) : null;
+    const readInstalled = record && !manifestsUnknown ? await this.deps.readInstalledManifest(record.installPath).catch(() => null) : null;
+    const installedManifest = hasUsableShape(readInstalled) ? readInstalled : null;
+    const latest = item && !manifestsUnknown ? await this.latestManifest(item) : null;
+    const updateAvailable = !!record && !!item && compareVersions(item.version, record.version) > 0;
+    // The installed manifest describes the latest version only when there is no newer one.
+    const current = latest ?? (updateAvailable ? null : installedManifest);
     const shown = latest ?? installedManifest;
-    const requirements = latest ? await this.checkRequirements(latest) : null;
+    const requirements = current ? await this.checkRequirements(current).catch(() => null) : null;
     const skillRefs = shown
       ? shown.skills
       : (item?.metadata.includesSkills ?? []).map((sid) => ({ id: sid, version: '', required: false }));
-    const skills: PluginSkillView[] = skillRefs.map((s) => ({ id: s.id, required: s.required, version: s.version, state: skillState(installed, id, s.id) }));
+    const skills: PluginSkillView[] = skillRefs.map((s) => ({ id: s.id, required: s.required, version: s.version, state: skillState(installed, id, s.id, this.deps.skillContentHash) }));
     const latestVersion = item?.version ?? record?.version ?? '';
     return {
       id,
@@ -295,10 +313,10 @@ export class PluginApiService {
       category: item?.category ?? installedManifest?.category ?? '',
       latestVersion,
       installedVersion: record?.version ?? null,
-      updateAvailable: !!record && !!item && compareVersions(item.version, record.version) > 0,
+      updateAvailable,
       updateBlockedReason: record?.updateBlockedReason ?? null,
-      permissions: latest ? (latest.permissions ?? {}) : null,
-      permissionsAdded: latest && installedManifest ? permissionGrowth(installedManifest.permissions, latest.permissions) : [],
+      permissions: current ? (current.permissions ?? {}) : null,
+      permissionsAdded: record && updateAvailable ? (latest && installedManifest ? permissionGrowth(installedManifest.permissions, latest.permissions) : null) : [],
       requirements,
       skills,
       sidecar: sidecarView(record, shown, item),
@@ -307,18 +325,49 @@ export class PluginApiService {
   }
 
   private async checkRequirements(manifest: PluginManifest): Promise<PluginRequirementView[]> {
-    return Promise.all((manifest.requires?.tools ?? []).map(async (t): Promise<PluginRequirementView> => {
+    const tools = Array.isArray(manifest.requires?.tools) ? manifest.requires.tools : [];
+    return Promise.all(tools.map(async (t): Promise<PluginRequirementView> => {
       const found = await this.deps.runToolCheck(t.check).catch(() => null);
       return { name: t.name, status: found === null ? 'unchecked' : found ? 'ok' : 'missing' };
     }));
   }
 }
 
+/** True when a parsed manifest has the parts the list reads, each of the right type. */
+function hasUsableShape(m: unknown): m is PluginManifest {
+  if (m === null || typeof m !== 'object' || Array.isArray(m)) return false;
+  const o = m as Record<string, unknown>;
+  if (!Array.isArray(o.skills)) return false;
+  for (const s of o.skills) {
+    if (s === null || typeof s !== 'object' || typeof (s as { id?: unknown }).id !== 'string') return false;
+  }
+  if (o.permissions !== undefined && (o.permissions === null || typeof o.permissions !== 'object' || Array.isArray(o.permissions))) return false;
+  if (o.requires !== undefined) {
+    const r = o.requires;
+    if (r === null || typeof r !== 'object' || Array.isArray(r)) return false;
+    const tools = (r as { tools?: unknown }).tools;
+    if (tools !== undefined) {
+      if (!Array.isArray(tools)) return false;
+      for (const t of tools) {
+        if (t === null || typeof t !== 'object') return false;
+        const { name, check } = t as { name?: unknown; check?: unknown };
+        if (typeof name !== 'string' || typeof check !== 'string') return false;
+      }
+    }
+  }
+  return true;
+}
+
 /** What one skill of a plugin is on this machine. */
-function skillState(installed: InstalledItemsManifest, pluginId: string, skillId: string): PluginSkillState {
+function skillState(installed: InstalledItemsManifest, pluginId: string, skillId: string, liveHash?: (skillId: string) => string | null): PluginSkillState {
   const rec = installed.items.find((r) => r.id === skillId && r.type === 'skill');
   if (!rec) return 'not_installed';
   if (rec.modified) return 'edited_by_you';
+  // `modified` is only set during install/update; compare the folder now, as the installer does.
+  if (rec.contentHash && liveHash) {
+    const now = liveHash(skillId);
+    if (now !== null && now !== rec.contentHash) return 'edited_by_you';
+  }
   return rec.installedBy === 'plugin' && rec.plugin === pluginId ? 'brought_by_plugin' : 'yours_already';
 }
 
@@ -367,6 +416,13 @@ export function getSharedPluginApiService(): PluginApiService {
     },
     isSignedIn: () => getSidecarDeps().isSignedIn(),
     runToolCheck: defaultRunToolCheck,
+    skillContentHash: (skillId) => {
+      try {
+        return treeHash(path.join(homedir(), MARKETPLACE_CONSTANTS.DIR_NAME, 'skills', skillId)).checksum;
+      } catch {
+        return null;
+      }
+    },
     install: async (item, options) => {
       const { installPlugin, createDefaultDeps } = await import('./plugin-installer.service.js');
       return installPlugin(item, await createDefaultDeps(), options);

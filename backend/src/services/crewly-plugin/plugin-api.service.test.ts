@@ -2,6 +2,9 @@
  * Tests for the plugin API service: list merge, registry failure, version pin,
  * jobs, owner picker and the requirement check runner.
  */
+import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import path from 'path';
 import { PluginApiService, PluginApiError, defaultRunToolCheck, PLUGIN_JOBS_KEPT, type PluginApiDeps } from './plugin-api.service.js';
 import type { InstalledItemRecord, InstalledItemsManifest } from '../../types/marketplace.types.js';
 import type { PluginRegistryItem } from './plugin-manifest.types.js';
@@ -74,7 +77,7 @@ describe('PluginApiService.list', () => {
     const [p] = (await svc.list()).plugins;
     expect(p.installedVersion).toBe('1.0.0');
     expect(p.updateAvailable).toBe(true);
-    expect(p.permissionsAdded.length).toBeGreaterThan(0);
+    expect((p.permissionsAdded as string[]).length).toBeGreaterThan(0);
     expect(p.sidecar).toMatchObject({ appId: 'app1', ownerTeam: 'ops' });
   });
 
@@ -85,6 +88,83 @@ describe('PluginApiService.list', () => {
     expect(res.registryError).toContain('503');
     expect(res.plugins).toHaveLength(1);
     expect(res.plugins[0]).toMatchObject({ inRegistry: false, installedVersion: '1.0.0', updateAvailable: false });
+  });
+});
+
+describe('PluginApiService.list with bad data', () => {
+  const twoPlugins = (badManifest: string) => {
+    const bad = item({ id: 'bad-one', source: 'plugins/bad-one' });
+    return make({
+      fetchRegistry: async () => ({ items: [item(), bad], error: null }),
+      fetchFile: async (rel) => Buffer.from(rel.includes('bad-one') ? badManifest : manifestJson('1.1.0')),
+    });
+  };
+  it.each([
+    ['skills:[null]', JSON.stringify({ skills: [null] })],
+    ['requires.tools:{}', JSON.stringify({ skills: [], requires: { tools: {} } })],
+    ['requires.tools:[null]', JSON.stringify({ skills: [], requires: { tools: [null] } })],
+    ['check:5', JSON.stringify({ skills: [], requires: { tools: [{ name: 'x', check: 5 }] } })],
+    ['not JSON', 'nope'],
+  ])('keeps the good plugin and shows the bad one with an unknown manifest (%s)', async (_n, bad) => {
+    const { svc } = twoPlugins(bad);
+    const { plugins } = await svc.list();
+    expect(plugins).toHaveLength(2);
+    expect(plugins[0].requirements).toEqual([]);
+    expect(plugins[0].permissions).toEqual({});
+    expect(plugins[1]).toMatchObject({ id: 'bad-one', permissions: null, requirements: null });
+  });
+
+  it('isolates a plugin whose view throws', async () => {
+    let calls = 0;
+    const { svc } = make({
+      fetchRegistry: async () => ({ items: [item(), item({ id: 'boom' })], error: null }),
+      readInstalledManifest: async () => { calls++; throw new Error('disk'); },
+    }, [rec({ id: 'boom', type: 'plugin', version: '1.0.0' } as never)]);
+    const { plugins } = await svc.list();
+    expect(calls).toBeGreaterThan(0);
+    expect(plugins.map((p) => p.id).sort()).toEqual(['boom', 'clip-board']);
+  });
+});
+
+describe('permissionsAdded is unknown, not empty, when it cannot be compared', () => {
+  const installedRec = [rec({ id: 'clip-board', type: 'plugin', version: '1.0.0' } as never)];
+  it('is null when the installed manifest cannot be read', async () => {
+    const { svc } = make({ readInstalledManifest: async () => null }, installedRec);
+    const [p] = (await svc.list()).plugins;
+    expect(p).toMatchObject({ updateAvailable: true, permissionsAdded: null });
+  });
+  it('is null when the latest manifest cannot be read', async () => {
+    const { svc } = make({ readInstalledManifest: async () => JSON.parse(manifestJson('1.0.0')), fetchFile: async () => { throw new Error('x'); } }, installedRec);
+    const [p] = (await svc.list()).plugins;
+    expect(p).toMatchObject({ updateAvailable: true, permissionsAdded: null, permissions: null });
+  });
+  it('is [] when both were compared and nothing grew, or the plugin is not installed', async () => {
+    const both = make({ readInstalledManifest: async () => JSON.parse(manifestJson('1.0.0')) }, installedRec);
+    expect((await both.svc.list()).plugins[0].permissionsAdded).toEqual([]);
+    expect((await make().svc.list()).plugins[0].permissionsAdded).toEqual([]);
+  });
+  it('shows the installed manifest permissions and requirements when no update exists and the registry manifest is unreadable', async () => {
+    const { svc } = make({
+      fetchFile: async () => { throw new Error('x'); },
+      readInstalledManifest: async () => JSON.parse(manifestJson('1.1.0', { permissions: { network: ['example.com'] }, requires: { tools: [{ name: 'node', check: 'node --version' }] } })),
+    }, [rec({ id: 'clip-board', type: 'plugin', version: '1.1.0' } as never)]);
+    const [p] = (await svc.list()).plugins;
+    expect(p.updateAvailable).toBe(false);
+    expect(p.permissions).toEqual({ network: ['example.com'] });
+    expect(p.requirements).toEqual([{ name: 'node', status: 'ok' }]);
+    expect(p.permissionsAdded).toEqual([]);
+  });
+});
+
+describe('edited_by_you from the live folder', () => {
+  it('flags a skill whose folder no longer matches its recorded hash', async () => {
+    const recs = [rec({ id: 'a', installedBy: 'plugin', plugin: 'clip-board', contentHash: 'h1' } as never), rec({ id: 'b', installedBy: 'plugin', plugin: 'clip-board', contentHash: 'h2' } as never)];
+    const { svc } = make({ skillContentHash: (id) => (id === 'a' ? 'changed' : 'h2') }, recs);
+    expect((await svc.list()).plugins[0].skills.map((s) => s.state)).toEqual(['edited_by_you', 'brought_by_plugin']);
+  });
+  it('does not flag when the folder cannot be read', async () => {
+    const { svc } = make({ skillContentHash: () => null }, [rec({ id: 'a', installedBy: 'plugin', plugin: 'clip-board', contentHash: 'h1' } as never)]);
+    expect((await svc.list()).plugins[0].skills[0].state).toBe('brought_by_plugin');
   });
 });
 
@@ -189,7 +269,29 @@ describe('defaultRunToolCheck', () => {
     await expect(defaultRunToolCheck('command -v no-such-tool-xyz')).resolves.toBe(false);
     await expect(defaultRunToolCheck('node --version')).resolves.toBe(true);
     await expect(defaultRunToolCheck('rm -rf /')).resolves.toBeNull();
+    await expect(defaultRunToolCheck('node -h')).resolves.toBeNull();
+    await expect(defaultRunToolCheck('node')).resolves.toBeNull();
     await expect(defaultRunToolCheck('node; echo hi')).resolves.toBeNull();
     await expect(defaultRunToolCheck('$(whoami)')).resolves.toBeNull();
+  });
+});
+
+describe('defaultRunToolCheck never runs an arbitrary program', () => {
+  it('runs only `<name> --version` / `-version`; a program with any other argument leaves no marker', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'plugin-check-'));
+    const marker = path.join(dir, 'ran');
+    writeFileSync(path.join(dir, 'fakeprog'), `#!/bin/sh\necho "$@" >> "${marker}"\n`);
+    chmodSync(path.join(dir, 'fakeprog'), 0o755);
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
+    try {
+      for (const cmd of ['fakeprog', 'fakeprog -h', 'fakeprog --erase', 'fakeprog -x', 'fakeprog --version --erase']) {
+        await expect(defaultRunToolCheck(cmd, env)).resolves.toBeNull();
+      }
+      expect(existsSync(marker)).toBe(false);
+      await expect(defaultRunToolCheck('fakeprog --version', env)).resolves.toBe(true);
+      expect(existsSync(marker)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

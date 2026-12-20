@@ -378,3 +378,10 @@ One PR each.
 ## HTTP API for the plugin pages (T8)
 
 Owner-only writes; reads open. `GET /api/crewly-plugins` (list, with `registryError` when the registry cannot be fetched), `GET /api/crewly-plugins/:id`, `GET /api/crewly-plugins/jobs/:jobId`, `POST /:id/install {version, ownerTeam?}` (202 + job id; 409 `version_moved` if the registry moved on, 409 `busy` if a job runs), `POST /:id/uninstall {deleteData?}` (202 + job id), `PUT /:id/owner {ownerTeam}`. Types: `backend/src/services/crewly-plugin/plugin-api.types.ts`. Mobile relay allowlist carries only list, one plugin, jobs, install and uninstall; settings, prompts and owner stay off it.
+
+### Unreadable data and tool checks (T8 review)
+
+- **`permissionsAdded` is `string[] | null`.** `[]` means the plugin is not installed, has no update, or both manifests were compared and nothing was added. `null` means an update exists but the latest or the installed manifest could not be read: the permission change is unknown, and screens must say "could not check permissions", never show a plain update. Matches the installer's `UNREADABLE_PERMISSIONS`.
+- **One bad manifest never breaks the list.** A fetched manifest is shape-checked; a plugin whose manifest is unusable (or whose view fails) still appears, with its manifest unknown, and the other plugins are unaffected. With no newer version, an installed plugin shows its installed manifest's permissions and requirements.
+- **Tool checks run only two forms:** `command -v <name>` and `<name> --version` / `-version`. Anything else from a manifest is `unchecked` and never runs, because the manifest comes from a plugin nobody installed.
+- **`edited_by_you`** compares the live `treeHash` of the skill folder with the recorded `contentHash`.

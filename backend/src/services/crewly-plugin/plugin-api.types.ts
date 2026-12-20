@@ -64,8 +64,12 @@ export interface PluginView {
   updateBlockedReason: string | null;
   /** Permissions of the latest version; null when its manifest could not be read. */
   permissions: PluginPermissions | null;
-  /** Permissions the latest version asks for that the installed one does not (empty when not installed). */
-  permissionsAdded: string[];
+  /**
+   * Permissions the latest version asks for that the installed one does not.
+   * `[]` when the plugin is not installed, has no update, or both manifests were compared and nothing grew.
+   * `null` when an update exists but either manifest could not be read: unknown, never "no new permissions".
+   */
+  permissionsAdded: string[] | null;
   /** Null when the latest manifest could not be read. */
   requirements: PluginRequirementView[] | null;
   skills: PluginSkillView[];
