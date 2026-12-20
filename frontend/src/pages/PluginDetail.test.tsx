@@ -43,11 +43,29 @@ describe('PluginDetail', () => {
     vi.mocked(svc.fetchPluginDetail).mockResolvedValue({
       ...detailFixture,
       installed: true,
-      owner: { nobodyHandlesChanges: false, ownerPending: false },
+      owner: { nobodyHandlesChanges: false, ownerPending: false, boardReady: true },
     });
     renderPage();
     expect(await screen.findByTestId('plugin-owner')).toHaveTextContent('Nobody is handling changes');
     expect(screen.getByTestId('plugin-owner')).not.toHaveTextContent('undefined');
+  });
+
+  it('hides Change (who handles changes) until the board exists', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue({
+      ...detailFixture,
+      installed: true,
+      owner: { nobodyHandlesChanges: false, ownerPending: false, boardReady: false },
+    });
+    renderPage();
+    expect(await screen.findByTestId('plugin-owner')).toBeInTheDocument();
+    expect(screen.queryByTestId('plugin-owner-change')).toBeNull();
+  });
+
+  it('shows unknown permissions and requirements as unknown', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue({ ...detailFixture, permissions: undefined, permissionsUnknown: true, requirementsUnknown: true });
+    renderPage();
+    expect(await screen.findByTestId('plugin-can-do-unknown')).toBeInTheDocument();
+    expect(screen.getByTestId('plugin-requirements-unknown')).toBeInTheDocument();
   });
 
   it('shows the sign-in banner when signed out', async () => {

@@ -32,6 +32,23 @@ describe('PluginDialogs', () => {
     expect(onConfirm).toHaveBeenCalled();
   });
 
+  it('update: when permissions could not be compared, says so and does not offer the plain button', () => {
+    render(<UpdatePluginDialog detail={{ ...detailFixture, permissionsAdded: null }} busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+    expect(screen.getByTestId('plugin-update-unchecked')).toHaveTextContent(/could not check permissions/i);
+    expect(screen.getByTestId('plugin-update-confirm')).toHaveTextContent('I have read it, update');
+  });
+
+  it('update: lists what the new version adds', () => {
+    render(<UpdatePluginDialog detail={{ ...detailFixture, permissionsAdded: ['network'] }} busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+    expect(screen.getByTestId('plugin-update-added')).toHaveTextContent('network');
+    expect(screen.queryByTestId('plugin-update-unchecked')).toBeNull();
+  });
+
+  it('install: unknown permissions are shown as unknown, not as none', () => {
+    render(<InstallPluginDialog detail={{ ...detailFixture, permissions: undefined, permissionsUnknown: true }} teams={teams} busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+    expect(screen.getByTestId('plugin-permissions-unknown')).toBeInTheDocument();
+  });
+
   it('uninstall: deleting settings is off by default and can be ticked', () => {
     const onConfirm = vi.fn();
     render(<UninstallPluginDialog detail={detailFixture} busy={false} onCancel={vi.fn()} onConfirm={onConfirm} />);

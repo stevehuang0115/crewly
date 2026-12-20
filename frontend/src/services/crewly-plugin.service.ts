@@ -70,6 +70,8 @@ export interface PluginOwnerView {
   ownerNotice?: string;
   nobodyHandlesChanges: boolean;
   ownerPending: boolean;
+  /** False until the board exists (signed out, offline or first publish pending); the owner cannot be changed before. */
+  boardReady: boolean;
 }
 
 /** Permissions a plugin asks for (shape of manifest.permissions). */
@@ -95,6 +97,12 @@ export interface PluginDetail extends PluginLibraryEntry {
   manifest: PluginManifestView | null;
   manifestError?: string;
   permissions?: PluginPermissionsView;
+  /** True when Crewly could not read the permissions: show "unknown", not "none". */
+  permissionsUnknown: boolean;
+  /** True when Crewly could not check what the plugin needs: show "unknown", not "none". */
+  requirementsUnknown: boolean;
+  /** What the new version adds; null when Crewly could not compare (never offer a one-tap update then). */
+  permissionsAdded: string[] | null;
   requiresSkills: string[];
   requiresTools: Array<{ name: string }>;
   skills: PluginSkillView[];
@@ -265,6 +273,9 @@ export function toDetail(p: PluginWireView, signedIn: boolean): PluginDetail {
     ...toLibraryEntry(p),
     manifest: { id: p.id, name: p.name, version: p.latestVersion, ...(sidecar ? { ui: { entry: '', title: sidecar.title ?? p.name } } : {}) },
     ...(p.permissions ? { permissions: p.permissions } : {}),
+    permissionsUnknown: p.permissions === null,
+    requirementsUnknown: p.requirements === null,
+    permissionsAdded: p.permissionsAdded,
     requiresSkills: p.skills.filter((s) => s.required).map((s) => s.id),
     requiresTools: (p.requirements ?? []).map((r) => ({ name: r.name })),
     skills: p.skills.map((s) => ({
@@ -278,6 +289,7 @@ export function toDetail(p: PluginWireView, signedIn: boolean): PluginDetail {
       ...(sidecar?.ownerNotice ? { ownerNotice: sidecar.ownerNotice } : {}),
       nobodyHandlesChanges: Boolean(sidecar?.nobodyHandlesChanges),
       ownerPending: false,
+      boardReady: Boolean(sidecar?.appId),
     },
     ...(sidecar?.appId ? { openUrl: `${APPS_ORIGIN}/${sidecar.appId}` } : {}),
     signedIn,

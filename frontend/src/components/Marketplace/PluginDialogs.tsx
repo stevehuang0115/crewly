@@ -13,6 +13,13 @@ import { describePermissions, joinNames } from './plugin-format';
 /** Shared look of the permission list. */
 const PermissionList: React.FC<{ detail: PluginDetail; heading: string }> = ({ detail, heading }) => {
   const rows = describePermissions(detail.permissions);
+  if (detail.permissionsUnknown) {
+    return (
+      <p className="mb-3 text-[13px] text-text-2" data-testid="plugin-permissions-unknown">
+        Crewly could not read what this plugin can do. Check it before you allow it.
+      </p>
+    );
+  }
   if (rows.length === 0) return null;
   return (
     <div className="mb-3" data-testid="plugin-permissions">
@@ -120,6 +127,16 @@ export interface UpdatePluginDialogProps {
 export const UpdatePluginDialog: React.FC<UpdatePluginDialogProps> = ({ detail, busy, onCancel, onConfirm }) => (
   <Modal isOpen onClose={onCancel} title={`Update ${detail.name} to ${detail.version}?`} size="lg" data-testid="plugin-update-dialog">
     <ModalBody>
+      {detail.permissionsAdded === null && (
+        <p className="mb-3 rounded-md bg-attention-soft px-3 py-2 text-[13px] text-text" data-testid="plugin-update-unchecked">
+          Could not check permissions: Crewly could not compare this version with the one you have. Read the list below before you update.
+        </p>
+      )}
+      {detail.permissionsAdded !== null && detail.permissionsAdded.length > 0 && (
+        <p className="mb-2 text-[13px] font-semibold text-text" data-testid="plugin-update-added">
+          New in this version: {detail.permissionsAdded.join(', ')}
+        </p>
+      )}
       <PermissionList detail={detail} heading={`Version ${detail.version} will be able to:`} />
       <p className="text-[13px] text-text-2" data-testid="plugin-update-kept">
         Your settings and any prompts you edited are kept. Skills you changed keep your changes.
@@ -128,7 +145,7 @@ export const UpdatePluginDialog: React.FC<UpdatePluginDialogProps> = ({ detail, 
     <ModalFooter>
       <Button variant="outline" onClick={onCancel} disabled={busy} data-testid="plugin-update-cancel">Not now</Button>
       <Button variant="primary" onClick={onConfirm} loading={busy} data-testid="plugin-update-confirm">
-        Update and allow
+        {detail.permissionsAdded === null ? 'I have read it, update' : 'Update and allow'}
       </Button>
     </ModalFooter>
   </Modal>

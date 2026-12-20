@@ -89,6 +89,8 @@ export default function PluginDetail() {
       await load();
     } catch (err) {
       addToast(err instanceof Error ? err.message : 'Could not change it', 'error');
+      setPicking(false);
+      await load();
     }
   };
 
@@ -164,8 +166,10 @@ export default function PluginDetail() {
         <div className="mb-4 flex flex-wrap items-center gap-2 text-[13px] text-text-2" data-testid="plugin-owner">
           <span>{ownerLine}</span>
           {detail.owner.ownerNotice && <span className="text-attention">{detail.owner.ownerNotice}</span>}
-          <Button variant="link" onClick={() => setPicking((v) => !v)} data-testid="plugin-owner-change">Change</Button>
-          {picking && (
+          {detail.owner.boardReady && (
+            <Button variant="link" onClick={() => setPicking((v) => !v)} data-testid="plugin-owner-change">Change</Button>
+          )}
+          {picking && detail.owner.boardReady && (
             <select
               aria-label="Who handles changes"
               defaultValue={detail.owner.ownerTeam ?? ''}
@@ -196,6 +200,18 @@ export default function PluginDetail() {
         </ul>
       </section>
 
+      {detail.requirementsUnknown && (
+        <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-requirements-unknown">
+          <h2 className="mb-2 text-[15px] font-semibold text-text">What it needs</h2>
+          <p className="text-[13px] text-text-2">Unknown. Crewly could not check what this plugin needs.</p>
+        </section>
+      )}
+      {detail.permissionsUnknown && (
+        <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-can-do-unknown">
+          <h2 className="mb-2 text-[15px] font-semibold text-text">What it can do</h2>
+          <p className="text-[13px] text-text-2">Unknown. Crewly could not read this plugin's permissions.</p>
+        </section>
+      )}
       {requirements.length > 0 && (
         <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-requirements">
           <h2 className="mb-2 text-[15px] font-semibold text-text">What it needs</h2>

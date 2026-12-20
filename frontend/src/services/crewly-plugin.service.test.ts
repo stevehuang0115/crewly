@@ -53,6 +53,20 @@ describe('crewly-plugin.service', () => {
     expect(d.signedIn).toBe(true);
   });
 
+  it('carries null permissions, requirements and permissionsAdded as unknown, and the board flag', async () => {
+    mocked.get.mockResolvedValue({ data: { data: { plugin: wire(), signedIn: true, registryError: null } } });
+    const d = await fetchPluginDetail('x');
+    expect(d.permissionsUnknown).toBe(true);
+    expect(d.requirementsUnknown).toBe(true);
+    expect(d.permissionsAdded).toBeNull();
+    expect(d.owner.boardReady).toBe(true);
+    mocked.get.mockResolvedValue({ data: { data: { plugin: wire({ sidecar: null, permissions: {}, requirements: [], permissionsAdded: [] }), signedIn: true, registryError: null } } });
+    const e = await fetchPluginDetail('x');
+    expect(e.permissionsUnknown).toBe(false);
+    expect(e.requirementsUnknown).toBe(false);
+    expect(e.owner.boardReady).toBe(false);
+  });
+
   it('reads teams from /api/teams', async () => {
     mocked.get.mockResolvedValue({ data: { data: [{ id: 't1', name: 'Marketing' }] } });
     expect(await fetchPluginTeams()).toEqual({ teams: [{ id: 't1', name: 'Marketing' }], defaultTeam: null });
