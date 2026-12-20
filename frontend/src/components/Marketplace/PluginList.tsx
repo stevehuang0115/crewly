@@ -9,7 +9,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search } from 'lucide-react';
+import { Puzzle, Search } from 'lucide-react';
 import { Alert, Button, EmptyState, LoadingSpinner, StatusLabel } from '@crewly/ui';
 import { fetchPlugins, type PluginLibraryList } from '../../services/crewly-plugin.service';
 import { LINKS } from '../../constants/routes.constants';
@@ -90,9 +90,12 @@ export const PluginList: React.FC = () => {
           description={list.items.length === 0 ? 'More plugins are on the way.' : 'Try a different word.'}
         />
       ) : (
-        <ul className="divide-y divide-border-soft" data-testid="plugin-rows">
+        <ul className="space-y-3" data-testid="plugin-rows">
           {shown.map((p) => (
-            <li key={p.id} className="flex items-center gap-3 py-3" data-testid={`plugin-row-${p.id}`}>
+            <li key={p.id} className="flex items-center gap-3 rounded-lg border border-border-soft bg-surface p-4" data-testid={`plugin-row-${p.id}`}>
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
+                <Puzzle size={20} />
+              </span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <Link to={LINKS.plugin(p.id)} className="text-[15px] font-semibold text-text hover:underline">
