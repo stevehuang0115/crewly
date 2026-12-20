@@ -16,6 +16,7 @@ import { homedir } from 'os';
 import { mkdir, rm, copyFile, readFile, writeFile, rename, chmod } from 'fs/promises';
 import { existsSync } from 'fs';
 import { createHash } from 'crypto';
+import { treeHash } from '../../../../config/plugins/tree-hash.js';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import * as tar from 'tar';
@@ -274,6 +275,15 @@ async function installFromGitHub(
   return { success: true, message: `Downloaded ${item.name} v${item.version}` };
 }
 
+/** treeHash of a just-installed skill folder (spec 4.3.5), or undefined when unreadable. */
+function skillContentHash(installPath: string): string | undefined {
+  try {
+    return treeHash(installPath).checksum;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Shared post-install steps: update the installed-items manifest,
  * ensure _common/lib.sh files exist for skills, and refresh
@@ -300,6 +310,7 @@ async function finalizeInstall(
     installedAt: new Date().toISOString(),
     installPath,
     checksum: item.assets.checksum,
+    ...(item.type === 'skill' ? { contentHash: skillContentHash(installPath) } : {}),
     ...options.recordExtras,
   };
 

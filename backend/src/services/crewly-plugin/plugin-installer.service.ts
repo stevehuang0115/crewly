@@ -19,7 +19,7 @@ import { homedir, tmpdir } from 'os';
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'fs/promises';
 import { existsSync } from 'fs';
 import { CREWLY_PLUGIN_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
-import { treeHash, treeHashFromEntries } from '../../../../config/plugins/tree-hash.js';
+import { isTreeHashExcluded, treeHash, treeHashFromEntries } from '../../../../config/plugins/tree-hash.js';
 import type {
   InstalledItemRecord,
   InstalledItemsManifest,
@@ -28,6 +28,7 @@ import type {
 } from '../../types/marketplace.types.js';
 import type { PluginManifest, PluginRegistryItem } from './plugin-manifest.types.js';
 import type { PluginSettingsManifest } from './plugin-settings.types.js';
+import { permissionGrowth } from './plugin-permissions.js';
 import { checkPluginChecksum, validatePluginManifest } from './plugin-manifest.validator.js';
 
 /** A registry skill as far as the plugin installer needs it. */
@@ -93,6 +94,16 @@ export interface PluginInstallResult extends MarketplaceOperationResult {
   settingsApplied?: boolean;
   /** True while the sidecar still has to be published (offline, signed out). */
   publishPending?: boolean;
+  /** Optional skills that could not be installed or updated (the install went on). */
+  failedOptionalSkills?: string[];
+  /** True when an update was not applied on purpose (see `message`). */
+  skipped?: boolean;
+}
+
+/** Options for `installPlugin`. */
+export interface InstallPluginOptions {
+  /** Auto-update: do not install a version that asks for more permissions (spec 6.2). */
+  blockPermissionGrowth?: boolean;
 }
 
 /**
@@ -197,6 +208,7 @@ async function readDefaultPrompts(stageDir: string): Promise<Record<string, stri
 export async function installPlugin(
   item: PluginRegistryItem,
   deps: PluginInstallerDeps,
+  options: InstallPluginOptions = {},
 ): Promise<PluginInstallResult> {
   const problem = checkPluginChecksum(item);
   if (problem) return { success: false, message: problem };
@@ -209,7 +221,7 @@ export async function installPlugin(
   const entries = new Map<string, Buffer>();
   try {
     for (const rel of files) {
-      if (!isSafeRel(rel)) return { success: false, message: `unsafe file name in registry: ${rel}` };
+      if (!isSafeRel(rel) || isTreeHashExcluded(path.basename(rel))) return { success: false, message: `unsafe file name in registry: ${rel}` };
       entries.set(rel, await deps.fetchFile(`${item.source}/${rel}`));
     }
   } catch (error) {
@@ -225,7 +237,11 @@ export async function installPlugin(
   if (!manifestBuf) return { success: false, message: `plugin ${item.id} has no ${CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE}` };
   let manifest: PluginManifest;
   try {
-    manifest = JSON.parse(manifestBuf.toString('utf8')) as PluginManifest;
+    const parsed: unknown = JSON.parse(manifestBuf.toString('utf8'));
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { success: false, message: `plugin ${item.id}: ${CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE} must be a JSON object` };
+    }
+    manifest = parsed as PluginManifest;
   } catch {
     return { success: false, message: `plugin ${item.id}: ${CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE} is not valid JSON` };
   }
@@ -258,11 +274,30 @@ export async function installPlugin(
   const before = await deps.loadManifest();
   const previousPluginRecord = before.items.find((r) => r.id === item.id && r.type === 'plugin');
   const backupRoot = await mkdtemp(path.join(tmpdir(), 'crewly-plugin-install-'));
+  const failedOptional: string[] = [];
   const touchedSkills: string[] = [];
   const newSkills: string[] = [];
   const backedUp = new Set<string>();
   const finalDir = path.join(deps.pluginsDir, item.id);
   const stageDir = `${finalDir}${CREWLY_PLUGIN_CONSTANTS.INSTALL_STAGE_SUFFIX}`;
+  // Sibling of the plugin folder, so the swap never crosses a filesystem (EXDEV).
+  const backupDir = `${finalDir}${CREWLY_PLUGIN_CONSTANTS.BACKUP_SUFFIX}`;
+
+  // Spec 6.2: more permissions than the installed version = a new install the owner accepts again.
+  if (options.blockPermissionGrowth && previousPluginRecord) {
+    const grown = await grownPermissions(previousPluginRecord.installPath, manifest);
+    if (grown.length > 0) {
+      const reason = `Update ${manifest.version} asks for more permissions (${grown.join(', ')}); install it again to accept them.`;
+      const cur = await deps.loadManifest();
+      const rec = cur.items.find((r) => r.id === item.id && r.type === 'plugin');
+      if (rec) {
+        rec.updateBlockedReason = reason;
+        await deps.saveManifest(cur);
+      }
+      await rm(backupRoot, { recursive: true, force: true }).catch(() => {});
+      return { success: false, skipped: true, message: reason };
+    }
+  }
   let finalMoved = false;
   let previousDir: string | null = null;
 
@@ -294,6 +329,7 @@ export async function installPlugin(
         const r = await deps.installSkill(ref.id, { plugin: item.id, installedBy: 'plugin' });
         if (!r.success) {
           if (ref.required) throw new Error(`skill ${ref.id}: ${r.message}`);
+          failedOptional.push(ref.id);
           continue;
         }
         newSkills.push(ref.id);
@@ -315,7 +351,11 @@ export async function installPlugin(
       }
       if (compareVersions(current.version, minVersion) < 0) {
         const r = await deps.updateSkill(ref.id);
-        if (!r.success) throw new Error(`skill ${ref.id}: ${r.message}`);
+        if (!r.success) {
+          if (ref.required) throw new Error(`skill ${ref.id}: ${r.message}`);
+          failedOptional.push(ref.id);
+          continue;
+        }
       }
       await setSkillFields(deps, ref.id, {
         plugin: item.id,
@@ -326,20 +366,24 @@ export async function installPlugin(
       result.adoptedSkills!.push(ref.id);
     }
 
-    // 5. Settings (T3) from the staged files.
-    if (manifest.settings && schema && deps.applySettings) {
-      await deps.applySettings(item.id, { schema, defaults: manifest.settings.defaults as PluginSettingsManifest['defaults'] }, await readDefaultPrompts(stageDir));
-      result.settingsApplied = true;
-    }
-
     // 6. Put the plugin folder in place (keep the old one until the end).
     await mkdir(deps.pluginsDir, { recursive: true });
     if (existsSync(finalDir)) {
-      previousDir = path.join(backupRoot, `plugin-${item.id}`);
+      await rm(backupDir, { recursive: true, force: true });
+      previousDir = backupDir;
       await rename(finalDir, previousDir);
     }
     await rename(stageDir, finalDir);
     finalMoved = true;
+
+    // 5. Settings (T3), last of the steps that can fail, from the installed files.
+    if (manifest.settings) {
+      if (!deps.applySettings || !schema) {
+        throw new Error('the plugin has settings but no settings service is available');
+      }
+      await deps.applySettings(item.id, { schema, defaults: manifest.settings.defaults as PluginSettingsManifest['defaults'] }, await readDefaultPrompts(finalDir));
+      result.settingsApplied = true;
+    }
 
     // 7. Record, then publish the sidecar (failure here is not an install failure).
     const record: InstalledItemRecord = {
@@ -371,17 +415,29 @@ export async function installPlugin(
 
     await deps.refresh();
     await rm(backupRoot, { recursive: true, force: true });
+    if (previousDir) await rm(previousDir, { recursive: true, force: true }).catch(() => {});
+    if (failedOptional.length > 0) result.failedOptionalSkills = failedOptional;
     return result;
   } catch (error) {
-    await rollback();
-    return { success: false, message: `Installing plugin ${item.id} failed: ${error instanceof Error ? error.message : String(error)}` };
+    const restoreProblem = await rollback();
+    return {
+      success: false,
+      message: `Installing plugin ${item.id} failed: ${error instanceof Error ? error.message : String(error)}${restoreProblem ? `; ${restoreProblem}` : ''}`,
+    };
   }
 
   /** Restores the manifest, removes new skills, restores edited-in-place skill folders. */
-  async function rollback(): Promise<void> {
+  async function rollback(): Promise<string | null> {
+    let restoreProblem: string | null = null;
     await rm(stageDir, { recursive: true, force: true }).catch(() => {});
     if (finalMoved) await rm(finalDir, { recursive: true, force: true }).catch(() => {});
-    if (previousDir && existsSync(previousDir)) await rename(previousDir, finalDir).catch(() => {});
+    if (previousDir && existsSync(previousDir)) {
+      try {
+        await rename(previousDir, finalDir);
+      } catch (e) {
+        restoreProblem = `the previous plugin folder could not be restored (kept at ${previousDir}): ${e instanceof Error ? e.message : String(e)}`;
+      }
+    }
     for (const id of newSkills) await rm(path.join(deps.skillsDir, id), { recursive: true, force: true }).catch(() => {});
     for (const id of backedUp) {
       await rm(path.join(deps.skillsDir, id), { recursive: true, force: true }).catch(() => {});
@@ -390,6 +446,17 @@ export async function installPlugin(
     await deps.saveManifest(before).catch(() => {});
     await deps.refresh().catch(() => {});
     await rm(backupRoot, { recursive: true, force: true }).catch(() => {});
+    return restoreProblem;
+  }
+}
+
+/** Permission fields the new manifest adds over the installed plugin.json (none if unreadable). */
+async function grownPermissions(installPath: string, next: PluginManifest): Promise<string[]> {
+  try {
+    const old = JSON.parse(await readFile(path.join(installPath, CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE), 'utf8')) as PluginManifest;
+    return permissionGrowth(old.permissions, next.permissions);
+  } catch {
+    return [];
   }
 }
 
@@ -439,7 +506,7 @@ export async function uninstallPlugin(
       const r = await deps.uninstallSkill(skill.id);
       if (!r.success) errors.push(`${skill.id}: ${r.message}`);
     } else {
-      await setSkillFields(deps, skill.id, { plugin: undefined });
+      await setSkillFields(deps, skill.id, { plugin: undefined, modified: undefined });
     }
   }
   if (errors.length > 0) return { success: false, message: `Could not remove skills of ${id}: ${errors.join('; ')}` };

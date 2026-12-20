@@ -14,7 +14,8 @@
 import { LoggerService } from '../core/logger.service.js';
 import { fetchRegistry, getInstalledItems, listItems } from './marketplace.service.js';
 import { updateItem } from './marketplace-installer.service.js';
-import { createDefaultDeps, installPlugin } from '../crewly-plugin/plugin-installer.service.js';
+import { compareVersions, createDefaultDeps, installPlugin } from '../crewly-plugin/plugin-installer.service.js';
+import { fetchPluginRegistry } from '../crewly-plugin/plugin-registry.service.js';
 import type { PluginRegistryItem } from '../crewly-plugin/plugin-manifest.types.js';
 import type { MarketplaceItemWithStatus } from '../../types/marketplace.types.js';
 
@@ -63,7 +64,20 @@ export async function checkAndApplyUpdates(): Promise<{
     result.skipped += candidates.length - updatable.length;
     result.checked = allItems.filter((i) => i.installStatus !== 'not_installed').length;
 
-    if (updatable.length === 0) {
+    // Plugins are listed in their own registry (never in the skills registry old
+    // clients read), so read it separately and compare with the installed records.
+    const installedPlugins = installed.filter((r) => r.type === 'plugin');
+    const pluginUpdates: PluginRegistryItem[] = [];
+    if (installedPlugins.length > 0) {
+      const pluginRegistry = await fetchPluginRegistry();
+      result.checked += installedPlugins.length;
+      for (const record of installedPlugins) {
+        const listed = pluginRegistry.find((p) => p.id === record.id);
+        if (listed && compareVersions(listed.version, record.version) > 0) pluginUpdates.push(listed);
+      }
+    }
+
+    if (updatable.length === 0 && pluginUpdates.length === 0) {
       logger.debug('No marketplace updates available', { checkedItems: result.checked });
       return result;
     }
@@ -74,12 +88,27 @@ export async function checkAndApplyUpdates(): Promise<{
     });
 
     // Apply updates sequentially (avoid concurrent file operations)
+    for (const item of pluginUpdates) {
+      try {
+        // An update that asks for more permissions waits for the owner (spec 6.2).
+        const r = await installPlugin(item, await createDefaultDeps(), { blockPermissionGrowth: true });
+        if (r.success) {
+          result.updated.push(`${item.id}@${item.version}`);
+        } else if (r.skipped) {
+          result.skipped += 1;
+          logger.info('Plugin update waits for the owner (permissions grew)', { id: item.id, reason: r.message });
+        } else {
+          result.failed.push(`${item.id}: ${r.message}`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        result.failed.push(`${item.id}: ${msg}`);
+      }
+    }
+
     for (const item of updatable) {
       try {
-        const updateResult =
-          (item.type as string) === 'plugin'
-            ? await installPlugin(item as unknown as PluginRegistryItem, await createDefaultDeps())
-            : await updateItem(item);
+        const updateResult = await updateItem(item);
         if (updateResult.success) {
           result.updated.push(`${item.id}@${item.version}`);
           logger.info('Auto-updated marketplace item', {

@@ -443,3 +443,122 @@ describe('uninstallPlugin', () => {
 function treeOf(files: Record<string, string>): string {
   return treeHashFromEntries(new Map(Object.entries(files).map(([k, v]) => [k, Buffer.from(v)]))).checksum;
 }
+
+describe('installPlugin: retry-1 fixes', () => {
+  const withSettings = (extra: Partial<PluginManifest> = {}): Map<string, Buffer> => {
+    const e = pluginEntries([], { settings: { schema: 'settings.schema.json', defaults: { language: 'en' } }, ...extra });
+    e.set('settings.schema.json', Buffer.from(JSON.stringify({ properties: { language: { type: 'string' } } })));
+    return e;
+  };
+
+  it('fails, not skips, a manifest with settings when no settings service is wired', async () => {
+    const w = await makeWorld([]);
+    delete w.deps.applySettings;
+    const result = await installPlugin(serve(w, withSettings()), w.deps);
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('no settings service');
+    expect(existsSync(path.join(w.pluginsDir, 'video-studio'))).toBe(false);
+  });
+
+  it('createDefaultDeps wires the SHARED settings service that the router uses', async () => {
+    const { createDefaultDeps } = await import('./plugin-installer.service.js');
+    const { getSharedPluginSettingsService, PluginSettingsService } = await import('./plugin-settings.service.js');
+    const spy = jest.spyOn(getSharedPluginSettingsService(), 'applyManifest').mockResolvedValue({} as never);
+    const deps = await createDefaultDeps();
+    expect(typeof deps.applySettings).toBe('function');
+    await deps.applySettings!('p', { schema: { properties: {} } as never, defaults: {} }, {});
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(getSharedPluginSettingsService()).toBe(getSharedPluginSettingsService());
+    spy.mockRestore();
+    expect(PluginSettingsService).toBeDefined();
+  });
+
+  it('an install-time applyManifest and an owner edit at the same time keep both', async () => {
+    const { PluginSettingsService } = await import('./plugin-settings.service.js');
+    const base = await mkdtemp(path.join(tmpdir(), 'plugin-race-'));
+    const svc = new PluginSettingsService(base);
+    const schema = { properties: { language: { type: 'string' }, clipLength: { type: 'number' } } } as never;
+    await svc.applyManifest('p', { schema, defaults: { language: 'en', clipLength: 5 } } as never, {});
+    await Promise.all([
+      svc.setSettings('p', { clipLength: 9 }),
+      svc.applyManifest('p', { schema, defaults: { language: 'en', clipLength: 5 } } as never, {}),
+    ]);
+    expect((await svc.getSettings('p')).values.clipLength).toBe(9);
+  });
+
+  it('keeps the previous folder in a sibling of the plugin folder (no cross-device rename) and reports a failed restore', async () => {
+    const w = await makeWorld([]);
+    expect((await installPlugin(serve(w, pluginEntries([])), w.deps)).success).toBe(true);
+    await writeFile(path.join(w.pluginsDir, 'video-studio', 'marker.txt'), 'old');
+    w.failSettings = true;
+    const next = withSettings({ version: '1.0.1' });
+    const result = await installPlugin(serve(w, next), w.deps);
+    expect(result.success).toBe(false);
+    expect(await readFile(path.join(w.pluginsDir, 'video-studio', 'marker.txt'), 'utf8')).toBe('old');
+    expect(existsSync(path.join(w.pluginsDir, 'video-studio-backup-tmp'))).toBe(false);
+  });
+
+  it('holds back an update that asks for more permissions and records why; same or fewer go through', async () => {
+    const w = await makeWorld([]);
+    const v1 = pluginEntries([], { permissions: { network: ['a.com'] } });
+    expect((await installPlugin(serve(w, v1), w.deps)).success).toBe(true);
+
+    const grow = pluginEntries([], { version: '1.1.0', permissions: { network: ['a.com', 'b.com'], spendsMoney: true } });
+    const held = await installPlugin(serve(w, grow), w.deps, { blockPermissionGrowth: true });
+    expect(held.success).toBe(false);
+    expect(held.skipped).toBe(true);
+    const rec = w.records.find((r) => r.type === 'plugin')!;
+    expect(rec.version).toBe('1.0.0');
+    expect(rec.updateBlockedReason).toMatch(/network.*spendsMoney|spendsMoney/);
+
+    const same = pluginEntries([], { version: '1.1.0', permissions: { network: ['a.com'] } });
+    expect((await installPlugin(serve(w, same), w.deps, { blockPermissionGrowth: true })).success).toBe(true);
+    expect(w.records.find((r) => r.type === 'plugin')!.version).toBe('1.1.0');
+
+    const shrink = pluginEntries([], { version: '1.2.0', permissions: {} });
+    expect((await installPlugin(serve(w, shrink), w.deps, { blockPermissionGrowth: true })).success).toBe(true);
+  });
+
+  it('a manifest that parses to null or a non-object gives a clear error', async () => {
+    const w = await makeWorld([]);
+    const e = pluginEntries([]);
+    e.set('plugin.json', Buffer.from('null'));
+    const result = await installPlugin(serve(w, e), w.deps);
+    expect(result.success).toBe(false);
+    expect(result.message).toMatch(/plugin\.json/);
+  });
+
+  it('continues past a failed optional skill and reports it', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.1.0' }, { id: 'video-extra', version: '1.0.0' }]);
+    await userHasSkill(w, 'video-extra', '1.0.0');
+    skill(w, 'video-extra').contentHash = treeOf(shippedSkillFiles('video-extra', '1.0.0'));
+    w.failUpdate = true;
+    const e = pluginEntries([
+      { id: 'video-brief', version: '1.1.0', required: true },
+      { id: 'video-extra', version: '1.1.0', required: false },
+    ]);
+    w.registry.get('video-extra')!.version = '1.1.0';
+    const result = await installPlugin(serve(w, e), w.deps);
+    expect(result.success).toBe(true);
+    expect(result.failedOptionalSkills).toEqual(['video-extra']);
+  });
+
+  it('rejects a registry file name that the hash ignores (it would be written but never hashed)', async () => {
+    const w = await makeWorld([]);
+    const e = pluginEntries([]);
+    const item = serve(w, e);
+    const files = [...(item.metadata as { files: string[] }).files, '.DS_Store'];
+    const result = await installPlugin({ ...item, metadata: { ...item.metadata, files } as PluginRegistryItem['metadata'] }, w.deps);
+    expect(result.success).toBe(false);
+  });
+
+  it('uninstall clears the modified flag on a skill it hands back to the user', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    await userHasSkill(w, 'video-brief', '1.0.0', { 'SKILL.md': 'my edit', 'execute.sh': 'x' });
+    const e = pluginEntries([{ id: 'video-brief', version: '1.0.0' }]);
+    expect((await installPlugin(serve(w, e), w.deps)).success).toBe(true);
+    expect(skill(w, 'video-brief').modified).toBe(true);
+    expect((await uninstallPlugin('video-studio', w.deps)).success).toBe(true);
+    expect(skill(w, 'video-brief').modified).toBeUndefined();
+  });
+});
