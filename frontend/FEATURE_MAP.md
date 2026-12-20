@@ -39,8 +39,9 @@ anchors are `data-testid` values; `${...}` marks a per-item id.
 | `/triggers` | `src/pages/Triggers.tsx` | sidebar Schedules | Scheduled work: schedules and cron tasks by team |
 | `/browser` | `src/pages/BrowserView.tsx` | sidebar Browser | Watch or take over agent browsing |
 | `/browser/scripts` | `src/pages/BrowserScripts.tsx` | Browser page › Scripts link | Fixed page scripts that run on a schedule: read, approve, pause, run, trace |
-| `/marketplace` | `src/pages/hubs/MarketplaceHub.tsx` | sidebar Marketplace | Crewly official · Team & community · Installed · Submissions tabs |
+| `/marketplace` | `src/pages/hubs/MarketplaceHub.tsx` | sidebar Marketplace | Crewly official · Team & community · Workflows · Installed · Submissions tabs |
 | `/marketplace/:id` | `src/pages/MarketplaceDetail.tsx` | Marketplace row | One registry item: README, install / uninstall |
+| `/marketplace/workflows/:id` | `src/pages/WorkflowDetail.tsx` | Marketplace › Workflows row | One workflow: who does what, steps, rules, fit against a team, run |
 | `/connections` | `src/pages/Connections.tsx` | sidebar Connections | Every account this instance is connected to |
 | `/usage` | `src/pages/Usage.tsx` | sidebar Usage | Tokens by team, agent and runtime; daily caps |
 | `/settings` | `src/pages/Settings.tsx` | sidebar Settings | General · Runtimes · Roles · People · API keys · Credentials · Cloud · Security · System · Activity |
@@ -196,13 +197,21 @@ keep their query string (OAuth returns).
 - **Backend**: `/api/browser-scripts` (`src/services/browser-scripts.service.ts`).
 - **Source**: `src/pages/BrowserScripts.tsx`.
 
-### Marketplace (`/marketplace`, tabs `official` · `community` · `installed` · `submissions` (old `?tab=browse` opens `official`); detail `/marketplace/:id`)
+### Marketplace (`/marketplace`, tabs `official` · `community` · `workflows` · `installed` · `submissions` (old `?tab=browse` opens `official`); detail `/marketplace/:id`)
 
 - **Reach**: sidebar › Marketplace. Installed is the former Settings › Skills.
 - **Expected**: Crewly official and Team & community = registry items (skills, 3D models, roles, MCP tools) split by the backend `official` flag (never by author text), as compact rows with the install state as a word and at most two actions; other authors' rows carry a Third-party label; Installed = the installed skills grouped Crewly official (built-in or official registry installs) / Team & community, each with a count and an empty state; Submissions = skills submitted for review with a pending count. The detail page shows name, description, meta, README and Install / Uninstall.
 - **Elements**: `marketplace-panel-${tab}`, `marketplace-official-${id}`, `marketplace-third-party-${id}`, `installed-skills`, `installed-group-official`, `installed-group-community`, `installed-group-count-${key}`, `installed-group-empty-${key}`, `installed-summary`, `installed-skill-${id}`, `installed-skill-detail-${id}`, `browser-automation-settings`, `item-name`, `item-description`, `item-meta`, `item-official`, `item-provenance`, `readme-section`, `install-btn`, `uninstall-btn`, `back-to-marketplace`.
 - **Backend**: `/api/marketplace/*` (`src/services/marketplace.service.ts`), `/api/skills/*` (`src/services/skills.service.ts`).
 - **Source**: `src/pages/hubs/MarketplaceHub.tsx`, `src/pages/Marketplace.tsx`, `src/pages/MarketplaceDetail.tsx`, `src/components/Marketplace/`.
+
+### Workflow (`/marketplace?tab=workflows`, detail `/marketplace/workflows/:id`)
+
+- **Reach**: Marketplace › Workflows tab › a row.
+- **Expected**: the tab lists the workflow files on this machine (built in, `~/.crewly/workflows`, installed plugins) with where each comes from, its roles and step count; a file with problems is listed with the count. The detail page shows who does what (which position breaks the job down, which accepts the work, what each needs), the steps with their hand-offs, and the rules in plain words in two groups: "Crewly checks these" and "The agents are told to follow these". Run on a team: choosing a team only checks the fit (per position: Ready / Missing something / No member with this role, with each gap); Run appears only for a ready team and is enabled once the required inputs are filled in; a started run links to its request. A file that is not valid shows its problems and offers nothing to run.
+- **Elements**: `workflow-list`, `workflow-row-${id}`, `workflow-agents`, `workflow-agent-${id}`, `workflow-steps`, `workflow-step-${id}`, `workflow-rules-crewly`, `workflow-rules-agents`, `workflow-run`, `workflow-fit`, `workflow-fit-${agentId}`, `workflow-run-button`, `workflow-run-started`, `workflow-invalid`, `workflow-file`.
+- **Backend**: `/api/workflows`, `/api/workflows/:id`, `/api/workflows/:id/fit`, `/api/workflows/:id/run` (`src/services/workflows.service.ts`), `/api/teams`.
+- **Source**: `src/components/Marketplace/WorkflowList.tsx`, `src/pages/WorkflowDetail.tsx`. Spec: `specs/2026-12-20-crewly-workflow-v1.md`.
 
 ### Connections (`/connections`)
 

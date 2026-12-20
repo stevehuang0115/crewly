@@ -1,0 +1,95 @@
+# Content production with a judge.
+# Format: specs/2026-12-20-crewly-workflow-v1.md
+schemaVersion: 1
+id: content-production
+name: Content production with a judge
+description: Turn a topic card into drafts that two judges score; below 80 goes back to the writer, 80 and up goes to the owner.
+version: 1.0.0
+author: Crewly
+category: content
+tags: [content, judge, self-media]
+
+inputs:
+  - { id: topic, label: Topic card, type: text, required: true }
+  - id: platform
+    label: Platform and format
+    type: choice
+    required: true
+    options: [xhs-image-post, x-short-post, x-linkedin-long-post, short-video-script]
+outputs:
+  - { id: draft, label: Draft that passed the bar, kind: file }
+  - { id: scorecard, label: Judge scorecard, kind: file }
+
+agents:
+  - id: planner
+    role: team-leader
+    description: Splits the topic card into assignments and carries the run.
+    canDelegate: true
+    needs: { skills: [delegate-task], model: { tier: standard } }
+    count: 1
+  - id: writer
+    role: content-strategist
+    description: Writes the draft for one platform and format.
+    needs: { model: { tier: standard } }
+    count: 2
+  - id: judge
+    role: content-strategist
+    description: Scores a draft with Content Judge. Two independent scorers, never the author.
+    needs: { skills: [content-judge], model: { tier: strong } }
+    count: 2
+
+# Who breaks the job down.
+decomposer: planner
+
+steps:
+  - id: plan
+    agent: planner
+    does: Read the topic card, pick the rubric for the platform and format, and write one assignment per draft with the facts and sources the writer must use.
+    consumes: [topic, platform]
+    produces: [assignments]
+    next: [write]
+  - id: write
+    agent: writer
+    forEach: assignments
+    does: Write the draft in the owner's voice for the assignment's platform and format. Do not publish.
+    consumes: [assignments]
+    produces: [draft]
+    next: [judge]
+  - id: judge
+    agent: judge
+    does: Score the draft against the matching rubric, each scorer on their own, then take the mean. List the deductions and the 1-3 fixes that gain the most points.
+    consumes: [draft]
+    produces: [scorecard, topFixes]
+
+# Who accepts the work, and the bar. The rubric lives in the skill; the bar lives here.
+verifier:
+  agent: judge
+  step: judge
+  method: scored
+  skill: content-judge
+  scale: { min: 0, max: 100 }
+  tiers:
+    - { id: keep-revising, below: 80, action: rework }
+    - { id: to-owner, from: 80, below: 90, action: accept, then: human-gate }
+    - { id: strong, from: 90, action: accept, then: human-gate, flag: top }
+  independence: { notAuthor: true, reviewers: 2, noiseBand: 5 }
+
+# Rejected work goes back to its author. 3 rounds matches the content SOP
+# (config/domain-sops/content-production-pipeline.sop.md: escalate after three rejections).
+rework:
+  maxRounds: 3
+  carry: [scorecard, topFixes]
+  onExhausted: escalate
+  escalateTo: planner
+
+stop:
+  maxMinutes: 240
+  stallMinutes: 30
+  onStall: ask-decomposer
+  onFail: report-owner
+
+humanGates:
+  - id: owner-approval
+    after: judge
+    who: owner
+    note: A score is not permission to publish. Nothing goes out without the owner's explicit yes.
