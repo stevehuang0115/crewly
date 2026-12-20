@@ -18,12 +18,16 @@ function loaded(): LoadedWorkflow[] {
 
 describe('workflow routes', () => {
   const fit = { workflowId: 'content-production', teamId: 't1', teamName: 'Marketing', ready: true, agents: [] };
-  let runs: { listRuns: jest.Mock; fit: jest.Mock; start: jest.Mock };
+  let runs: { listRuns: jest.Mock; fit: jest.Mock; start: jest.Mock; view: jest.Mock };
   let app: express.Express;
 
   beforeEach(() => {
     runs = {
-      listRuns: jest.fn().mockResolvedValue([{ runId: 'r1' }]),
+      listRuns: jest.fn().mockResolvedValue([
+        { runId: 'r1', workflowId: 'content-production' },
+        { runId: 'r2', workflowId: 'build-and-review', steps: [{ id: 'build', agent: 'builder', does: 'Build it.' }] },
+      ]),
+      view: jest.fn().mockImplementation(async (runId: string) => ({ run: { runId }, state: 'running', steps: [], otherTasks: [] })),
       fit: jest.fn().mockResolvedValue(fit),
       start: jest.fn().mockResolvedValue({ run: { runId: 'r1', requestId: 'req-1' }, brief: 'brief', fit }),
     };
@@ -69,7 +73,22 @@ describe('workflow routes', () => {
 
   it('lists runs (not read as a workflow called "runs")', async () => {
     const res = await request(app).get('/api/workflows/runs').expect(200);
-    expect(res.body.data).toEqual([{ runId: 'r1' }]);
+    expect(res.body.data.map((r: any) => r.runId)).toEqual(['r1', 'r2']);
+    const one = await request(app).get('/api/workflows/runs?workflowId=build-and-review').expect(200);
+    expect(one.body.data.map((r: any) => r.runId)).toEqual(['r2']);
+  });
+
+  it('shows one run; an older run gets the steps of the file as it is now', async () => {
+    const res = await request(app).get('/api/workflows/runs/r2').expect(200);
+    expect(res.body.data).toMatchObject({ run: { runId: 'r2' }, state: 'running' });
+    expect(runs.view).toHaveBeenLastCalledWith('r2', undefined);
+
+    await request(app).get('/api/workflows/runs/r1').expect(200);
+    expect(runs.view.mock.calls[1][0]).toBe('r1');
+    expect(runs.view.mock.calls[1][1].id).toBe('content-production');
+
+    const missing = await request(app).get('/api/workflows/runs/nope').expect(404);
+    expect(missing.body.error).toBe('There is no run "nope"');
   });
 
   it('checks the fit against a team', async () => {

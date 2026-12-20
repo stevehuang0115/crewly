@@ -239,11 +239,41 @@ and compared number by number (`1.10` is newer than `1.9`).
 ## Surfaces
 
 - CLI: `crewly workflow list | show <id> | validate <path> | install <path> | fit <id> --team <team> | run <id> --team <team> --input id=value`.
-- API: `GET /api/workflows`, `GET /api/workflows/runs`, `GET /api/workflows/:id`, `POST /api/workflows/:id/fit`, `POST /api/workflows/:id/run`.
-- Web: Marketplace › Workflows, and `/marketplace/workflows/:id`.
+- API: `GET /api/workflows`, `GET /api/workflows/runs` (`?workflowId=`), `GET /api/workflows/runs/:runId`, `GET /api/workflows/:id`, `POST /api/workflows/:id/fit`, `POST /api/workflows/:id/run`.
+- Web: Marketplace › Workflows, `/marketplace/workflows/:id`, and one run at `/marketplace/workflows/:id/runs/:runId`.
 
 A run is stored in `~/.crewly/workflow-runs.json` with its request id and
 deadline. The request carries the tags `workflow` and `workflow:<id>`.
+
+## Watching a run
+
+The run page is for the owner: it shows how the agents are carrying the run.
+It only reads. Nothing is recorded for it beyond what Crewly records anyway:
+
+- the run (`workflow-runs.json`), which keeps the workflow's steps and owner
+  gates as they were when it started, so a run stays readable after the file
+  changes. A run from before 1.48.38 kept none and is shown with the steps of
+  the file as it is now;
+- the run's request, which gives the run state: `done`, `cancelled`,
+  waiting for the owner (`waiting_confirmation`, `awaiting_followup`), stuck
+  (`blocked`), time is up (the time-up message was sent and the request is
+  still open), otherwise running;
+- the tasks in the task pool that carry the run's request id.
+
+A task belongs to a step when its title starts with the step id in square
+brackets (`[write] …`). The brief asks the decomposer to write every task that
+way. This is an instruction, like most rules in v1: a task without the mark is
+listed under "Tasks that name no step" and is never guessed into a step.
+
+A step's state comes from its tasks: in progress while any is waiting, being
+worked on, handed in or sent back; stuck when none moves and one is blocked,
+escalated or failed; done when all are done or dropped and at least one is
+done. A step with no tasks is "not started", except when a later step has
+tasks: then it is counted as done and the page says no task was recorded (the
+decomposer's own step usually leaves none).
+
+Not shown: scores, the number of rework rounds per item, and who judged whose
+work. They are in the tasks and the request; Crewly does not read them yet.
 
 ## Differences from the draft
 

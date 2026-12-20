@@ -3,7 +3,8 @@
  *
  * Mounted at `/api/workflows`:
  * - GET  /            list the workflows on this machine
- * - GET  /runs        runs started from here
+ * - GET  /runs        runs started from here (`?workflowId=` keeps one workflow's)
+ * - GET  /runs/:runId where one run is: its steps and the tasks under its request
  * - GET  /:id         one workflow: file, validation report, rules in plain words
  * - POST /:id/fit     `{ teamId }` compare with a team
  * - POST /:id/run     `{ teamId, inputs }` start a run
@@ -83,9 +84,31 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
     }
   });
 
-  router.get('/runs', async (_req, res) => {
+  router.get('/runs', async (req, res) => {
     try {
-      res.json({ success: true, data: await deps.runs.listRuns() });
+      const workflowId = typeof req.query.workflowId === 'string' ? req.query.workflowId : '';
+      const runs = await deps.runs.listRuns();
+      res.json({ success: true, data: workflowId ? runs.filter((r) => r.workflowId === workflowId) : runs });
+    } catch (error) {
+      res.status(500).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  router.get('/runs/:runId', async (req, res) => {
+    try {
+      const run = (await deps.runs.listRuns()).find((r) => r.runId === req.params.runId);
+      if (!run) {
+        res.status(404).json({ success: false, error: `There is no run "${req.params.runId}"` });
+        return;
+      }
+      // An older run kept no steps of its own: read them from the file as it is now.
+      const current = run.steps ? undefined : (await get(run.workflowId).catch(() => undefined))?.definition;
+      const view = await deps.runs.view(run.runId, current);
+      if (!view) {
+        res.status(404).json({ success: false, error: `There is no run "${req.params.runId}"` });
+        return;
+      }
+      res.json({ success: true, data: view });
     } catch (error) {
       res.status(500).json({ success: false, error: (error as Error).message });
     }

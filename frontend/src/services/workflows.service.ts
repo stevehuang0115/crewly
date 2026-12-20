@@ -146,12 +146,59 @@ export interface WorkflowFit {
 export interface WorkflowRun {
 	runId: string;
 	workflowId: string;
+	workflowName?: string;
 	teamId: string;
+	teamName?: string;
 	requestId: string;
 	decomposerSession: string;
 	startedAt: string;
 	deadline: string;
 	briefDelivered: boolean;
+	/** Set when Crewly told the team the time was up. */
+	timeUpSentAt?: string;
+	/** Set when the run's request was found closed. */
+	closedAt?: string;
+}
+
+/** Where one delegated task of a run stands. */
+export type WorkflowRunTaskState = 'waiting' | 'working' | 'handed-in' | 'done' | 'sent-back' | 'stuck' | 'dropped';
+
+/** One delegated task of a run. */
+export interface WorkflowRunTask {
+	id: string;
+	title: string;
+	session?: string;
+	member?: string;
+	state: WorkflowRunTaskState;
+	status: string;
+	createdAt: string;
+	startedAt?: string;
+	endedAt?: string;
+	reason?: string;
+}
+
+/** One step of a run with the tasks delegated for it. */
+export interface WorkflowRunStep {
+	id: string;
+	agent: string;
+	does: string;
+	state: 'not-started' | 'working' | 'stuck' | 'done';
+	/** Done was concluded from a later step having tasks; this step left none. */
+	inferred?: boolean;
+	/** The run waits for the owner after this step. */
+	ownerGate?: boolean;
+	tasks: WorkflowRunTask[];
+}
+
+/** Where a run is. */
+export interface WorkflowRunView {
+	run: WorkflowRun;
+	state: 'running' | 'waiting-owner' | 'stuck' | 'time-up' | 'done' | 'cancelled' | 'unknown';
+	request: { id: string; title: string; status: string } | null;
+	steps: WorkflowRunStep[];
+	/** Tasks under the request whose title names no step. */
+	otherTasks: WorkflowRunTask[];
+	lastActivityAt: string;
 }
 
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
@@ -207,6 +254,26 @@ export function fetchWorkflowFit(id: string, teamId: string): Promise<WorkflowFi
  */
 export function startWorkflowRun(id: string, teamId: string, inputs: Record<string, string>): Promise<{ run: WorkflowRun; fit: WorkflowFit }> {
 	return post<{ run: WorkflowRun; fit: WorkflowFit }>(`/${encodeURIComponent(id)}/run`, { teamId, inputs });
+}
+
+/**
+ * Lists the runs started on this machine, newest first.
+ *
+ * @param workflowId - Keep only this workflow's runs
+ * @returns Runs
+ */
+export function fetchWorkflowRuns(workflowId?: string): Promise<WorkflowRun[]> {
+	return call<WorkflowRun[]>(`/runs${workflowId ? `?workflowId=${encodeURIComponent(workflowId)}` : ''}`);
+}
+
+/**
+ * Loads where one run is.
+ *
+ * @param runId - Run id
+ * @returns The run, its steps and the tasks under its request
+ */
+export function fetchWorkflowRun(runId: string): Promise<WorkflowRunView> {
+	return call<WorkflowRunView>(`/runs/${encodeURIComponent(runId)}`);
 }
 
 /** Base path of the skill install API. */
