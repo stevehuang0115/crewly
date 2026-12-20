@@ -79,7 +79,9 @@ import { createCanvaRouter } from '../controllers/canva/canva.routes.js';
 import { createAppsRouter } from '../controllers/apps/apps.routes.js';
 import { createCrewlyPluginRouter } from '../controllers/crewly-plugin/crewly-plugin.routes.js';
 import { createCrewlyWorkflowRouter } from '../controllers/crewly-workflow/crewly-workflow.routes.js';
-import { createMachineFitDeps, WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
+import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
+import { createMachineFitDeps } from '../services/crewly-workflow/workflow-skill-resolver.js';
+import { defaultWorkflowDirs, getWorkflow, listWorkflows } from '../services/crewly-workflow/workflow-loader.service.js';
 import { RequestService } from '../services/v3/request.service.js';
 import { createMicrosoftTodoRouter } from '../controllers/microsoft/microsoft-todo.routes.js';
 import { createConnectorRouter } from '../controllers/connector/connector.routes.js';
@@ -356,7 +358,19 @@ export function createApiRoutes(apiController: ApiController): Router {
       }),
     });
     workflowRuns.startDeadlineWatch();
-    router.use('/workflows', createCrewlyWorkflowRouter({ runs: workflowRuns }));
+    // Private workflows live in the projects' own folders, so every read includes them.
+    const workflowDirs = async () => ({
+      ...defaultWorkflowDirs(),
+      projectDirs: (await apiController.storageService.getProjects().catch(() => [])).map((p) => p.path),
+    });
+    router.use(
+      '/workflows',
+      createCrewlyWorkflowRouter({
+        runs: workflowRuns,
+        list: async () => listWorkflows(await workflowDirs()),
+        get: async (id) => getWorkflow(id, await workflowDirs()),
+      }),
+    );
   }
 
   // Microsoft To Do on the owner's account — Cloud holds the `microsoft` grant. Backs the todo-* skills.

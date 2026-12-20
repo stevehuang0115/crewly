@@ -9,7 +9,7 @@
  */
 
 import type { Team, TeamMember } from '../../types/index.js';
-import type { WorkflowAgent, WorkflowAgentFit, WorkflowDefinition, WorkflowFit, WorkflowModelTier } from './workflow.types.js';
+import { skillRefOf, type WorkflowAgent, type WorkflowAgentFit, type WorkflowDefinition, type WorkflowFit, type WorkflowModelTier, type WorkflowSkillStatus } from './workflow.types.js';
 
 /** Workflow tier name to the tier name stored on a member. */
 const MEMBER_TIER: Record<WorkflowModelTier, string> = { fast: 'weak', standard: 'mid', strong: 'strong' };
@@ -17,10 +17,41 @@ const MEMBER_TIER: Record<WorkflowModelTier, string> = { fast: 'weak', standard:
 /** Lookups the fit check needs from the machine. */
 export interface WorkflowFitDeps {
   /**
-   * Whether a member can use a skill: it is assigned to them, or it is
-   * installed where their agent finds it.
+   * Where a skill stands for one member: assigned to them, on this machine
+   * where their agent finds it, in the Crewly library, or nowhere.
    */
-  hasSkill(skillId: string, member: TeamMember, team: Team): Promise<boolean>;
+  skillStatus(ref: { id: string; minVersion?: string }, member: TeamMember, team: Team): Promise<WorkflowSkillStatus>;
+}
+
+/**
+ * Compares two dotted versions ("1.1" and "1.0.3").
+ *
+ * @param a - A version
+ * @param b - Another version
+ * @returns Negative when `a` is older, 0 when equal, positive when newer
+ */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/** Why a skill that is not usable stops the position, in words. */
+function skillGap(status: WorkflowSkillStatus, role: string): string {
+  if (status.state === 'installable') {
+    return `skill "${status.id}" is not installed. It is in the Crewly library${status.version ? ` (version ${status.version})` : ''} and can be installed`;
+  }
+  if (status.state === 'outdated') {
+    return status.version
+      ? `skill "${status.id}" is version ${status.version}; this workflow needs ${status.minVersion} or newer`
+      : `skill "${status.id}" does not state its version; this workflow needs ${status.minVersion} or newer`;
+  }
+  const places = status.privatePlaces?.length ? ` If it is your own skill, put its folder at ${status.privatePlaces.join(' or ')}` : '';
+  return `skill "${status.id}" was not found for any "${role}" member, on this machine or in the Crewly library.${places}`;
 }
 
 function isLeader(member: TeamMember, team: Team): boolean {
@@ -50,6 +81,7 @@ export async function checkWorkflowFit(def: WorkflowDefinition, team: Team, deps
       members: pool.map((m) => ({ id: m.id, name: m.name, sessionName: m.sessionName })),
       gaps: [],
       notes: [],
+      skills: [],
     };
     agents.push(fit);
 
@@ -74,11 +106,17 @@ async function checkNeeds(agent: WorkflowAgent, pool: TeamMember[], team: Team, 
   if (!needs) return;
   const count = agent.count ?? 1;
 
-  for (const skill of needs.skills ?? []) {
-    const have: TeamMember[] = [];
-    for (const member of pool) if (await deps.hasSkill(skill, member, team)) have.push(member);
-    if (have.length === 0) fit.gaps.push(`skill "${skill}" is not installed for any "${agent.role}" member`);
-    else if (have.length < count) fit.gaps.push(`skill "${skill}": ${have.length} of the ${count} members needed have it (${have.map((m) => m.name).join(', ')})`);
+  for (const raw of needs.skills ?? []) {
+    const ref = skillRefOf(raw);
+    const statuses: WorkflowSkillStatus[] = [];
+    for (const member of pool) statuses.push(await deps.skillStatus(ref, member, team));
+    const have = pool.filter((_, i) => statuses[i].state === 'have');
+    // The row shown for the position: a usable copy when anyone has one, else the nearest thing to it.
+    const order: Array<WorkflowSkillStatus['state']> = ['have', 'outdated', 'installable', 'missing'];
+    const shown = [...statuses].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state))[0] ?? { ...ref, state: 'missing' as const };
+    fit.skills.push(shown);
+    if (have.length === 0) fit.gaps.push(skillGap(shown, agent.role));
+    else if (have.length < count) fit.gaps.push(`skill "${ref.id}": ${have.length} of the ${count} members needed have it (${have.map((m) => m.name).join(', ')})`);
   }
 
   if (needs.runtime && needs.runtime !== 'any') {

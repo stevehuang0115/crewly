@@ -15,14 +15,11 @@
  */
 
 import { randomUUID } from 'crypto';
-import { existsSync } from 'fs';
-import { mkdir, readdir, readFile, rename, writeFile } from 'fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import path from 'path';
-import type { Team, TeamMember } from '../../types/index.js';
+import type { Team } from '../../types/index.js';
 import type { CreateRequestInput, Request as CrewlyRequest } from '../../types/v2/request.types.js';
-import { MARKETPLACE_CONSTANTS } from '../../constants.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
-import { findPackageRoot } from '../../utils/package-root.js';
 import { renderWorkflowBrief } from './workflow-brief.js';
 import { checkWorkflowFit, type WorkflowFitDeps } from './workflow-fit.js';
 import type { WorkflowDefinition, WorkflowFit } from './workflow.types.js';
@@ -35,8 +32,6 @@ export const WORKFLOW_DEADLINE_CHECK_MS = 60_000;
 export const WORKFLOW_RUNS_KEPT = 200;
 /** Longest value accepted for one input, in characters. */
 export const WORKFLOW_INPUT_MAX_CHARS = 20_000;
-/** How deep the package's skill folders are searched for a skill id. */
-const SKILL_SEARCH_DEPTH = 3;
 
 /** One started run. */
 export interface WorkflowRun {
@@ -270,87 +265,4 @@ export class WorkflowRunService {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
-}
-
-async function skillIdsUnder(root: string, depth: number, into: Set<string>): Promise<void> {
-  let entries;
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-    const dir = path.join(root, entry.name);
-    if (existsSync(path.join(dir, 'SKILL.md')) || existsSync(path.join(dir, 'execute.sh')) || existsSync(path.join(dir, 'skill.json'))) into.add(entry.name);
-    if (depth > 1) await skillIdsUnder(dir, depth - 1, into);
-  }
-}
-
-async function roleSkills(role: string, packageRoot: string, home: string): Promise<string[]> {
-  for (const file of [path.join(packageRoot, 'config', 'roles', role, 'role.json'), path.join(home, 'roles', role, 'role.json')]) {
-    try {
-      const parsed = JSON.parse(await readFile(file, 'utf8')) as { assignedSkills?: unknown };
-      if (Array.isArray(parsed.assignedSkills)) return parsed.assignedSkills.filter((s): s is string => typeof s === 'string');
-    } catch {
-      // Try the next place.
-    }
-  }
-  return [];
-}
-
-/**
- * Fit lookups for this machine. A member can use a skill when it is assigned
- * to them (role skills plus their own, minus the excluded ones), or when a
- * skill folder with that id is installed: in the package, in the Crewly home,
- * or in a project of the team.
- *
- * @param projectPathsOf - The project folders of a team
- * @returns Fit lookups; the installed-skill index is built once per instance
- */
-export function createMachineFitDeps(projectPathsOf: (team: Team) => Promise<string[]>): WorkflowFitDeps {
-  const home = getCrewlyHomePath();
-  let packageRoot: string;
-  try {
-    packageRoot = findPackageRoot(__dirname);
-  } catch {
-    packageRoot = findPackageRoot(process.cwd());
-  }
-  let shared: Promise<Set<string>> | null = null;
-  const perTeam = new Map<string, Promise<Set<string>>>();
-
-  const sharedIndex = (): Promise<Set<string>> => {
-    shared ??= (async () => {
-      const ids = new Set<string>();
-      await skillIdsUnder(path.join(packageRoot, 'config', 'skills'), SKILL_SEARCH_DEPTH, ids);
-      await skillIdsUnder(path.join(home, 'skills'), 2, ids);
-      await skillIdsUnder(path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, 'skills'), 2, ids);
-      return ids;
-    })();
-    return shared;
-  };
-  const teamIndex = (team: Team): Promise<Set<string>> => {
-    let index = perTeam.get(team.id);
-    if (!index) {
-      index = (async () => {
-        const ids = new Set<string>();
-        for (const project of await projectPathsOf(team).catch(() => [] as string[])) {
-          for (const sub of ['skills', path.join('.claude', 'skills'), path.join('.crewly', 'skills')]) await skillIdsUnder(path.join(project, sub), 1, ids);
-        }
-        return ids;
-      })();
-      perTeam.set(team.id, index);
-    }
-    return index;
-  };
-
-  return {
-    async hasSkill(skillId: string, member: TeamMember, team: Team): Promise<boolean> {
-      const excluded = new Set(member.excludedRoleSkills ?? []);
-      if ((member.skillOverrides ?? []).includes(skillId)) return true;
-      if (!excluded.has(skillId) && (await roleSkills(member.role, packageRoot, home)).includes(skillId)) return true;
-      if ((await sharedIndex()).has(skillId)) return true;
-      return (await teamIndex(team)).has(skillId);
-    },
-  };
 }

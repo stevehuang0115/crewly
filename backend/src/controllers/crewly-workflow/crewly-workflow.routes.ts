@@ -31,6 +31,7 @@ function summary(workflow: LoadedWorkflow): Record<string, unknown> {
     id: workflow.id,
     source: workflow.source,
     ...(workflow.pluginId ? { pluginId: workflow.pluginId } : {}),
+    ...(workflow.projectPath ? { projectPath: workflow.projectPath } : {}),
     valid: workflow.validation.valid,
     errorCount: workflow.validation.errors.length,
     name: def?.name ?? workflow.id,

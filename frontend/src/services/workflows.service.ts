@@ -36,8 +36,10 @@ export interface WorkflowAgentSummary {
 /** A workflow in the list. */
 export interface WorkflowSummary {
 	id: string;
-	source: 'builtin' | 'local' | 'plugin';
+	source: 'builtin' | 'project' | 'local' | 'plugin';
 	pluginId?: string;
+	/** The project a private workflow lives in. */
+	projectPath?: string;
 	valid: boolean;
 	errorCount: number;
 	name: string;
@@ -70,6 +72,21 @@ export interface WorkflowRule {
 	keptBy: 'crewly' | 'agents';
 }
 
+/** A skill a position needs: its id, or its id with the oldest version that will do. */
+export type WorkflowSkillRef = string | { id: string; minVersion?: string };
+
+/** Where a needed skill stands for a position on the chosen team. */
+export interface WorkflowSkillStatus {
+	id: string;
+	minVersion?: string;
+	/** have: usable. outdated: too old. installable: in the Crewly library. missing: nowhere (a private skill that is not here). */
+	state: 'have' | 'outdated' | 'installable' | 'missing';
+	version?: string;
+	where?: 'team-project' | 'crewly-home' | 'crewly' | 'installed' | 'assigned' | 'library';
+	path?: string;
+	privatePlaces?: string[];
+}
+
 /** The parts of the workflow file the detail page draws. */
 export interface WorkflowDefinition {
 	id: string;
@@ -82,7 +99,7 @@ export interface WorkflowDefinition {
 		role: string;
 		description?: string;
 		count?: number;
-		needs?: { skills?: string[]; connectors?: string[]; tools?: Array<{ name: string }>; model?: { tier: string }; runtime?: string };
+		needs?: { skills?: WorkflowSkillRef[]; connectors?: string[]; tools?: Array<{ name: string }>; model?: { tier: string }; runtime?: string };
 	}>;
 	steps: Array<{ id: string; agent: string; does: string; consumes?: string[]; produces?: string[]; next?: string[]; forEach?: string }>;
 	decomposer: string;
@@ -108,6 +125,8 @@ export interface WorkflowAgentFit {
 	members: Array<{ id: string; name: string; sessionName: string }>;
 	gaps: string[];
 	notes: string[];
+	/** Each skill the position needs and where it stands. */
+	skills?: WorkflowSkillStatus[];
 }
 
 /** Fit of a workflow against a team. */
@@ -184,4 +203,37 @@ export function fetchWorkflowFit(id: string, teamId: string): Promise<WorkflowFi
  */
 export function startWorkflowRun(id: string, teamId: string, inputs: Record<string, string>): Promise<{ run: WorkflowRun; fit: WorkflowFit }> {
 	return post<{ run: WorkflowRun; fit: WorkflowFit }>(`/${encodeURIComponent(id)}/run`, { teamId, inputs });
+}
+
+/** Base path of the skill install API. */
+export const SKILL_SETUP_API_BASE = '/api/skill-setup';
+/** How often a running install is asked for its state. */
+export const SKILL_INSTALL_POLL_MS = 2000;
+/** How long an install is waited for before the page stops asking. */
+export const SKILL_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
+
+/**
+ * Installs a skill from the Crewly library and waits until it is done.
+ *
+ * @param skillId - Skill id
+ * @param wait - Pause between two looks at the job (replaceable in tests)
+ * @returns Resolves when the skill is installed
+ * @throws Error with the server's words when the install is refused, fails or takes too long
+ */
+export async function installLibrarySkill(skillId: string, wait: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<void> {
+	type Answer = { success?: boolean; error?: string; data?: { state?: string; jobId?: string; message?: string } };
+	const read = async (path: string, init?: RequestInit): Promise<NonNullable<Answer['data']>> => {
+		const res = await fetch(`${SKILL_SETUP_API_BASE}${path}`, init);
+		const body = (await res.json().catch(() => ({}))) as Answer;
+		if (!res.ok || !body.success) throw new Error(body.error ?? `Install failed (${res.status})`);
+		return body.data ?? {};
+	};
+	let job = await read('/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: skillId }) });
+	const jobId = job.jobId;
+	for (let waited = 0; job.state === 'running' && jobId; waited += SKILL_INSTALL_POLL_MS) {
+		if (waited >= SKILL_INSTALL_TIMEOUT_MS) throw new Error(`Installing ${skillId} is taking longer than expected. Check again in a few minutes.`);
+		await wait(SKILL_INSTALL_POLL_MS);
+		job = await read(`/jobs/${encodeURIComponent(jobId)}`);
+	}
+	if (job.state === 'failed') throw new Error(job.message ?? `Installing ${skillId} failed`);
 }

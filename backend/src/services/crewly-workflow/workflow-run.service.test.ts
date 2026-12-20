@@ -33,7 +33,7 @@ describe('WorkflowRunService', () => {
         sent.push({ session, message });
         return { success: true };
       },
-      fit: { hasSkill: async () => true },
+      fit: { skillStatus: async (ref) => ({ ...ref, state: 'have' }) },
       homeDir: home,
       now: () => now,
     };
@@ -68,7 +68,7 @@ describe('WorkflowRunService', () => {
   });
 
   it('does not start when the team does not fit, and says why', async () => {
-    deps.fit = { hasSkill: async (skill) => skill !== 'content-judge' };
+    deps.fit = { skillStatus: async (ref) => ({ ...ref, state: ref.id === 'content-judge' ? 'missing' : 'have' }) };
     const failure = await service.start(contentWorkflow(), 'team-content', inputs).catch((e) => e);
     expect(failure).toBeInstanceOf(WorkflowRunError);
     expect(failure.code).toBe('not-ready');
