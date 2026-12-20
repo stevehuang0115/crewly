@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { treeHashFromEntries } from '../../../../config/plugins/tree-hash.js';
@@ -548,8 +548,77 @@ describe('installPlugin: retry-1 fixes', () => {
     const e = pluginEntries([]);
     const item = serve(w, e);
     const files = [...(item.metadata as { files: string[] }).files, '.DS_Store'];
+    w.served.set('.DS_Store', Buffer.from('junk')); // fetchable, so only the name check can reject it
     const result = await installPlugin({ ...item, metadata: { ...item.metadata, files } as PluginRegistryItem['metadata'] }, w.deps);
     expect(result.success).toBe(false);
+    expect(result.message).toContain('unsafe file name in registry: .DS_Store');
+  });
+
+  it('retry-3 #1: an unreadable installed plugin.json HOLDS a permission-growing update and changes nothing on disk', async () => {
+    const w = await makeWorld([]);
+    expect((await installPlugin(serve(w, pluginEntries([], { permissions: { network: ['a.com'] } })), w.deps)).success).toBe(true);
+    const installed = path.join(w.pluginsDir, 'video-studio', 'plugin.json');
+    await writeFile(installed, '{ not json');
+    const grow = pluginEntries([], { version: '1.1.0', permissions: { network: ['a.com', 'b.com'], spendsMoney: true } });
+    const held = await installPlugin(serve(w, grow), w.deps, { blockPermissionGrowth: true });
+    expect(held.success).toBe(false);
+    expect(held.skipped).toBe(true);
+    expect(w.records.find((r) => r.type === 'plugin')!.version).toBe('1.0.0');
+    expect(w.records.find((r) => r.type === 'plugin')!.updateBlockedReason).toMatch(/could not be read/);
+    expect(await readFile(installed, 'utf8')).toBe('{ not json');
+  });
+
+  it('retry-3 #2: an optional skill whose update removes the old copy and then fails is restored (folder and record)', async () => {
+    const w = await makeWorld([{ id: 'video-extra', version: '1.1.0' }]);
+    await userHasSkill(w, 'video-extra', '1.0.0');
+    skill(w, 'video-extra').contentHash = treeOf(shippedSkillFiles('video-extra', '1.0.0'));
+    w.deps.updateSkill = async (id) => {
+      await rm(path.join(w.skillsDir, id), { recursive: true, force: true });
+      w.records = w.records.filter((r) => r.id !== id);
+      return { success: false, message: 'rename boom' };
+    };
+    const e = pluginEntries([{ id: 'video-extra', version: '1.1.0', required: false }], { migrates: { fromSkills: [{ id: 'video-extra', minVersion: '1.1.0' }] } });
+    const result = await installPlugin(serve(w, e), w.deps);
+    expect(result.success).toBe(true);
+    expect(result.failedOptionalSkills).toEqual(['video-extra']);
+    expect(await readFile(path.join(w.skillsDir, 'video-extra', 'SKILL.md'), 'utf8')).toBe('# video-extra 1.0.0\n');
+    expect(skill(w, 'video-extra').version).toBe('1.0.0');
+  });
+
+  it('retry-3 #3: the previous plugin folder is backed up in a sibling of the plugin folder, not in os.tmpdir()', async () => {
+    const w = await makeWorld([]);
+    expect((await installPlugin(serve(w, pluginEntries([])), w.deps)).success).toBe(true);
+    await writeFile(path.join(w.pluginsDir, 'video-studio', 'marker.txt'), 'old');
+    let seen: string | null = null;
+    w.deps.applySettings = async () => {
+      const sibling = path.join(w.pluginsDir, 'video-studio-backup-tmp', 'marker.txt');
+      seen = existsSync(sibling) ? await readFile(sibling, 'utf8') : null;
+      return {};
+    };
+    const next = pluginEntries([], { version: '1.0.1', settings: { schema: 'settings.schema.json', defaults: {} } });
+    next.set('settings.schema.json', Buffer.from(JSON.stringify({ properties: {} })));
+    expect((await installPlugin(serve(w, next), w.deps)).success).toBe(true);
+    expect(seen).toBe('old');
+  });
+
+  it('retry-3 #4: a failed restore of the previous plugin folder is reported in the result message', async () => {
+    const w = await makeWorld([]);
+    expect((await installPlugin(serve(w, pluginEntries([])), w.deps)).success).toBe(true);
+    w.deps.applySettings = async () => {
+      await chmod(w.pluginsDir, 0o500); // the rollback can no longer rename into it
+      throw new Error('settings boom');
+    };
+    const next = pluginEntries([], { version: '1.0.1', settings: { schema: 'settings.schema.json', defaults: {} } });
+    next.set('settings.schema.json', Buffer.from(JSON.stringify({ properties: {} })));
+    let result;
+    try {
+      result = await installPlugin(serve(w, next), w.deps);
+    } finally {
+      await chmod(w.pluginsDir, 0o700);
+    }
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('the previous plugin folder could not be restored');
+    expect(result.message).toContain('video-studio-backup-tmp');
   });
 
   it('uninstall clears the modified flag on a skill it hands back to the user', async () => {

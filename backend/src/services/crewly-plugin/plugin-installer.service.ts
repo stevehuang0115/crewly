@@ -287,7 +287,9 @@ export async function installPlugin(
   if (options.blockPermissionGrowth && previousPluginRecord) {
     const grown = await grownPermissions(previousPluginRecord.installPath, manifest);
     if (grown.length > 0) {
-      const reason = `Update ${manifest.version} asks for more permissions (${grown.join(', ')}); install it again to accept them.`;
+      const reason = grown === UNREADABLE_PERMISSIONS
+        ? `Update ${manifest.version} is held: the installed plugin.json could not be read, so its permissions are unknown; install it again to accept the new ones.`
+        : `Update ${manifest.version} asks for more permissions (${grown.join(', ')}); install it again to accept them.`;
       const cur = await deps.loadManifest();
       const rec = cur.items.find((r) => r.id === item.id && r.type === 'plugin');
       if (rec) {
@@ -353,6 +355,8 @@ export async function installPlugin(
         const r = await deps.updateSkill(ref.id);
         if (!r.success) {
           if (ref.required) throw new Error(`skill ${ref.id}: ${r.message}`);
+          // updateItem may have removed the old copy before failing: put folder and record back.
+          await restoreSkill(ref.id);
           failedOptional.push(ref.id);
           continue;
         }
@@ -426,6 +430,20 @@ export async function installPlugin(
     };
   }
 
+  /** Puts one skill's folder (from the backup) and its record (from the snapshot) back. */
+  async function restoreSkill(id: string): Promise<void> {
+    if (backedUp.has(id)) {
+      await rm(path.join(deps.skillsDir, id), { recursive: true, force: true }).catch(() => {});
+      await copyDir(path.join(backupRoot, id), path.join(deps.skillsDir, id)).catch(() => {});
+    }
+    const old = before.items.find((r) => r.id === id && r.type === 'skill');
+    if (old) {
+      const cur = await deps.loadManifest();
+      cur.items = [...cur.items.filter((r) => !(r.id === id && r.type === 'skill')), { ...old }];
+      await deps.saveManifest(cur);
+    }
+  }
+
   /** Restores the manifest, removes new skills, restores edited-in-place skill folders. */
   async function rollback(): Promise<string | null> {
     let restoreProblem: string | null = null;
@@ -450,13 +468,17 @@ export async function installPlugin(
   }
 }
 
-/** Permission fields the new manifest adds over the installed plugin.json (none if unreadable). */
+/** Marker result of grownPermissions when the installed plugin.json cannot be read (unknown = held). */
+const UNREADABLE_PERMISSIONS: string[] = ['installed permissions unreadable'];
+
+/** Permission fields the new manifest adds over the installed plugin.json; unreadable = held (fails closed). */
 async function grownPermissions(installPath: string, next: PluginManifest): Promise<string[]> {
   try {
     const old = JSON.parse(await readFile(path.join(installPath, CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE), 'utf8')) as PluginManifest;
+    if (old === null || typeof old !== 'object') return UNREADABLE_PERMISSIONS;
     return permissionGrowth(old.permissions, next.permissions);
   } catch {
-    return [];
+    return UNREADABLE_PERMISSIONS;
   }
 }
 
