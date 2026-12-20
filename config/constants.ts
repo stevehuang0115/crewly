@@ -1963,4 +1963,34 @@ export const CREWLY_PLUGIN_CONSTANTS = {
 	PROMPTS_DIR: 'prompts',
 	/** Files fetched for a registry skill that lists none in metadata.files. */
 	DEFAULT_SKILL_FILES: ['SKILL.md', 'execute.sh'],
+	/** Sidecar publishing (spec 2.3, 2.4, 4.5). */
+	SIDECAR: {
+		/** File extensions of sidecar files the collection scan reads as text. */
+		SCAN_EXTENSIONS: ['.html', '.htm', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx'],
+		/** A collection name the Apps data API accepts. */
+		COLLECTION_NAME_PATTERN: /^[A-Za-z0-9_-]{1,64}$/,
+		/** Prefix of an Apps owner spec that names a team. */
+		OWNER_SPEC_PREFIX: 'team:',
+		/** Shown (and stored as publishError) while the board waits for a sign-in. */
+		SIGNED_OUT_MESSAGE: 'Sign in to turn on the board',
+		/** State message when no team can receive the sidecar's changes. */
+		NOBODY_HANDLES_MESSAGE: 'Nobody is handling changes here',
+		/** How often a publish is re-run when the plugin was updated while it was publishing. */
+		MAX_PUBLISH_PASSES: 3,
+		/** Content types by extension for published sidecar files. */
+		CONTENT_TYPES: {
+			'.html': 'text/html',
+			'.htm': 'text/html',
+			'.js': 'text/javascript',
+			'.mjs': 'text/javascript',
+			'.css': 'text/css',
+			'.json': 'application/json',
+			'.svg': 'image/svg+xml',
+			'.png': 'image/png',
+			'.jpg': 'image/jpeg',
+			'.jpeg': 'image/jpeg',
+			'.webp': 'image/webp',
+			'.gif': 'image/gif',
+		},
+	},
 } as const;

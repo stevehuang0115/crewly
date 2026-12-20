@@ -165,6 +165,8 @@ export class CloudClientService {
    * would fail and the user would have to log in again.
    */
   private retiredRefreshTokens: string[] = [];
+  /** Callbacks run after each successful connect (see onConnected). */
+  private connectListeners = new Set<() => void | Promise<void>>();
   /** Callbacks invoked when the access token is refreshed */
   private tokenRefreshCallbacks: Array<(newToken: string) => void> = [];
   /**
@@ -282,7 +284,37 @@ export class CloudClientService {
       });
     });
 
+    this.notifyConnected();
+
     return { success: true, tier: this.tier };
+  }
+
+  /**
+   * Registers a callback that runs after every successful `connect()` (sign-in
+   * or restore). Used to retry work that waited for sign-in, e.g. plugin sidecar
+   * publishing. A throwing or rejecting listener is logged and never fails the connect.
+   *
+   * @param listener - Callback to run after sign-in
+   * @returns A function that removes the listener
+   */
+  onConnected(listener: () => void | Promise<void>): () => void {
+    this.connectListeners.add(listener);
+    return () => {
+      this.connectListeners.delete(listener);
+    };
+  }
+
+  /** Runs the connect listeners; their failures are logged, not thrown. */
+  private notifyConnected(): void {
+    for (const listener of this.connectListeners) {
+      Promise.resolve()
+        .then(() => listener())
+        .catch((err) => {
+          this.logger.warn('Cloud connect listener failed (non-fatal)', {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+    }
   }
 
   /**

@@ -302,6 +302,12 @@ Nothing breaks, by construction:
 | Cloud down, internet up | Same as signed out for the sidecar; everything else works. |
 | `crewly install` with the backend not running | The CLI installs files and writes `manifest.json` itself (as it does for skills today), marks the sidecar `publishPending`, and prints "start Crewly and sign in to turn on the board". The backend publishes pending sidecars on its next start. |
 | Owner not chosen (CLI, no team) | Sidecar published with no owner; the page shows "nobody is handling changes" (2.4). |
+| Owner step fails (teams unreadable, setOwner error) | The requested team stays on the record with `ownerPending: true` and the state says nobody is handling changes; the next sync retries only the owner step (no republish). A plugin published while no team existed gets its owner at the next sync once a team exists. |
+| Update lands while a publish is running | Sync writes only the sidecar fields onto the freshly read record, keeps the returned app id, and publishes the newer files as a new version of the same app (at most 3 passes). Install and sync share a per-plugin lock, so they never create two apps. |
+| App deleted in Cloud | Republishing to its id answers 404; the plugin then publishes a new app. Other errors never create a second app. |
+| Update drops `ui` | The old board is unpublished and `pluginAppId` cleared; if that fails the id stays and `publishError` says the old board is still online. |
+| Collection scan cannot tell | Any use of `crewly` that is not a direct `crewly.db.<method>('<name>')` or `crewly.<other>` is refused. A bare word `crewly` in prose or strings of scanned files is refused too, and so is a commented-out use: the scan has no tokenizer, so it skips nothing (text that looks like a comment may be code, such as a string `"//cdn"` or a regex). `crewly-x`, `/crewly/..` and `@crewly` are not refused. |
+| Uninstall while the first publish runs | Uninstall takes the same per-plugin lock as publish and reads the record again inside it, so the publish finishes first and uninstall takes the new app down. If the record still vanished mid-publish, the sync takes the app down, or reports it as still online when that fails; it never counts it as published. |
 
 ### 4.6 Checksums for directory sources
 
