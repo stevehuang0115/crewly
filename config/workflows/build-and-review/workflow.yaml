@@ -1,0 +1,88 @@
+# Build a change and have someone else review it against a checklist.
+# Format: specs/2026-12-20-crewly-workflow-v1.md
+schemaVersion: 1
+id: build-and-review
+name: Build and review
+description: A lead splits a change into tasks, developers build them, and a reviewer who did not write the code checks each one against a checklist before the owner sees it.
+version: 1.0.0
+author: Crewly
+category: engineering
+tags: [engineering, review, example]
+
+inputs:
+  - { id: change, label: What to build, type: text, required: true }
+  - { id: repo, label: Repository or folder, type: text, required: false }
+outputs:
+  - { id: work, label: The change that passed review, kind: file }
+  - { id: review, label: Review notes, kind: file }
+
+agents:
+  - id: lead
+    role: team-leader
+    description: Splits the change into tasks and carries the run.
+    canDelegate: true
+    needs: { skills: [delegate-task] }
+    count: 1
+  - id: builder
+    role: developer
+    description: Builds one task and says how it was checked.
+    count: 1
+  - id: reviewer
+    role: qa
+    description: Reviews a task it did not build, against the checklist.
+    count: 1
+
+# Who breaks the job down.
+decomposer: lead
+
+steps:
+  - id: plan
+    agent: lead
+    does: Read the request and write one task per independent piece of work, each with what done looks like.
+    consumes: [change, repo]
+    produces: [tasks]
+    next: [build]
+  - id: build
+    agent: builder
+    forEach: tasks
+    does: Build the task. Run the tests. Write down what was changed and what was run.
+    consumes: [tasks]
+    produces: [work]
+    next: [review]
+  - id: review
+    agent: reviewer
+    does: Check the work against every item of the checklist. For each item that fails, say what is wrong and where.
+    consumes: [work]
+    produces: [review]
+
+# Who accepts the work, and the bar.
+verifier:
+  agent: reviewer
+  step: review
+  method: checklist
+  passPolicy: all
+  checks:
+    - It does what the task asked for, and nothing the task did not ask for.
+    - The tests were run and they pass; the output is in the notes.
+    - New behaviour has a test that fails without the change.
+    - Nothing unrelated was changed.
+  independence: { notAuthor: true, reviewers: 1 }
+
+# Rejected work goes back to the developer who built it.
+rework:
+  maxRounds: 2
+  carry: [review]
+  onExhausted: escalate
+  escalateTo: lead
+
+stop:
+  maxMinutes: 180
+  stallMinutes: 30
+  onStall: ask-decomposer
+  onFail: report-owner
+
+humanGates:
+  - id: owner-approval
+    after: review
+    who: owner
+    note: A passed review is not permission to merge. The owner says yes first.
