@@ -101,7 +101,7 @@ export default function PluginDetail() {
   const permissions = describePermissions(detail.permissions);
   const requirements = describeRequirements(detail);
   const boardOn = detail.hasUi && detail.signedIn && !detail.publishPending && Boolean(detail.openUrl);
-  const ownerLine = detail.owner.nobodyHandlesChanges
+  const ownerLine = detail.owner.nobodyHandlesChanges || !detail.owner.ownerTeam
     ? 'Nobody is handling changes'
     : `Changes made in ${boardTitle} are handled by ${detail.owner.ownerTeam}`;
 
@@ -221,11 +221,11 @@ export default function PluginDetail() {
           teams={teams}
           busy={busy}
           onCancel={() => setDialog(null)}
-          onConfirm={(team) => void run(() => installPlugin(detail.id, team || undefined), `${detail.name} installed`)}
+          onConfirm={(team) => void run(() => installPlugin(detail.id, detail.version, team || undefined), `${detail.name} installed`)}
         />
       )}
       {dialog === 'update' && (
-        <UpdatePluginDialog detail={detail} busy={busy} onCancel={() => setDialog(null)} onConfirm={() => void run(() => updatePlugin(detail.id), `${detail.name} updated`)} />
+        <UpdatePluginDialog detail={detail} busy={busy} onCancel={() => setDialog(null)} onConfirm={() => void run(() => updatePlugin(detail.id, detail.version), `${detail.name} updated`)} />
       )}
       {dialog === 'uninstall' && (
         <UninstallPluginDialog

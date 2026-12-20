@@ -27,7 +27,7 @@ describe('PluginDetail', () => {
     renderPage();
     fireEvent.click(await screen.findByTestId('plugin-install'));
     fireEvent.click(await screen.findByTestId('plugin-install-confirm'));
-    await waitFor(() => expect(svc.installPlugin).toHaveBeenCalledWith('video-studio', 't1'));
+    await waitFor(() => expect(svc.installPlugin).toHaveBeenCalledWith('video-studio', '1.0.0', 't1'));
   });
 
   it('shows Open and Uninstall when installed and opens in a new window', async () => {
@@ -37,6 +37,17 @@ describe('PluginDetail', () => {
     fireEvent.click(await screen.findByTestId('plugin-open'));
     expect(open).toHaveBeenCalledWith('https://apps.example/x', '_blank', 'noopener');
     expect(screen.getByTestId('plugin-uninstall')).toBeInTheDocument();
+  });
+
+  it('says nobody is handling changes when no team is set (never "undefined")', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue({
+      ...detailFixture,
+      installed: true,
+      owner: { nobodyHandlesChanges: false, ownerPending: false },
+    });
+    renderPage();
+    expect(await screen.findByTestId('plugin-owner')).toHaveTextContent('Nobody is handling changes');
+    expect(screen.getByTestId('plugin-owner')).not.toHaveTextContent('undefined');
   });
 
   it('shows the sign-in banner when signed out', async () => {

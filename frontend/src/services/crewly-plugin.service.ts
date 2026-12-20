@@ -3,12 +3,22 @@
  *
  * Frontend client for `/api/crewly-plugins`: the plugin library (list, detail,
  * install, update, uninstall, owner of changes), plus a plugin's settings and
- * prompts. The view types mirror backend/src/services/crewly-plugin/plugin-library.service.ts.
+ * prompts. The wire types mirror backend/src/services/crewly-plugin/plugin-api.types.ts;
+ * the page types below are what the pages read, and `toLibraryEntry` / `toDetail` map one to the other.
  *
  * @module services/crewly-plugin
  */
 
 import axios from 'axios';
+
+/** How often a running install or uninstall is asked how it is going. */
+const JOB_POLL_INTERVAL_MS = 1000;
+
+/** How long to wait for a job before telling the person it is still running. */
+const JOB_POLL_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** Where published plugin boards live. */
+const APPS_ORIGIN = 'https://apps.crewlyai.com';
 
 /** Base URL for plugin API requests */
 const API_BASE = '/api/crewly-plugins';
@@ -41,6 +51,8 @@ export interface PluginLibraryList {
   items: PluginLibraryEntry[];
   /** False when the registry could not be read: show an error, not "no plugins". */
   registryReachable: boolean;
+  /** Why the registry could not be read, in the server's words. */
+  registryError?: string;
 }
 
 /** One skill row on the plugin page. */
@@ -92,6 +104,50 @@ export interface PluginDetail extends PluginLibraryEntry {
   /** Whether Crewly Cloud is connected right now. */
   signedIn: boolean;
   updateBlockedReason?: string;
+}
+
+/** Wire shape of one plugin (see plugin-api.types.ts). */
+export interface PluginWireView {
+  id: string;
+  name: string;
+  description: string;
+  author: string;
+  category: string;
+  latestVersion: string;
+  installedVersion: string | null;
+  updateAvailable: boolean;
+  updateBlockedReason: string | null;
+  permissions: PluginPermissionsView | null;
+  permissionsAdded: string[] | null;
+  requirements: Array<{ name: string; status: 'ok' | 'missing' | 'unchecked' }> | null;
+  skills: Array<{ id: string; required: boolean; version: string; state: 'not_installed' | 'yours_already' | 'brought_by_plugin' | 'edited_by_you' }>;
+  sidecar: {
+    appId: string | null;
+    title: string | null;
+    publishPending: boolean;
+    publishError: string | null;
+    ownerTeam: string | null;
+    ownerNotice: string | null;
+    nobodyHandlesChanges: boolean;
+  } | null;
+  inRegistry: boolean;
+}
+
+/** Wire shape of the list call. */
+export interface PluginWireList {
+  plugins: PluginWireView[];
+  signedIn: boolean;
+  registryError: string | null;
+}
+
+/** Wire shape of an install or uninstall job. */
+export interface PluginWireJob {
+  jobId: string;
+  pluginId: string;
+  kind: 'install' | 'uninstall';
+  state: 'running' | 'done' | 'failed';
+  result: { success: boolean; message?: string; skipped?: boolean } | null;
+  error: string | null;
 }
 
 /** A team the owner can pick. */
@@ -168,22 +224,101 @@ async function unwrap<T>(run: () => Promise<{ data: { data: T } }>): Promise<T> 
 }
 
 /**
- * Run an install, update or uninstall request. A refused operation (HTTP 400) is a result, not a throw.
+ * Map the wire view of a plugin to the row the list shows.
  *
- * @param run - The request
+ * @param p - Wire view
+ * @returns List row
+ */
+export function toLibraryEntry(p: PluginWireView): PluginLibraryEntry {
+  return {
+    id: p.id,
+    name: p.name,
+    description: p.description,
+    author: p.author,
+    version: p.latestVersion,
+    category: p.category,
+    license: 'free',
+    official: p.inRegistry,
+    hasUi: p.sidecar !== null,
+    spendsMoney: Boolean(p.permissions?.spendsMoney),
+    includesSkills: p.skills.map((s) => s.id),
+    installed: p.installedVersion !== null,
+    ...(p.installedVersion !== null ? { installedVersion: p.installedVersion } : {}),
+    updateAvailable: p.updateAvailable,
+    adoptableSkills: p.skills.filter((s) => s.state === 'yours_already').map((s) => s.id),
+    ...(p.sidecar?.appId ? { pluginAppId: p.sidecar.appId } : {}),
+    publishPending: Boolean(p.sidecar?.publishPending),
+    ...(p.sidecar?.publishError ? { publishError: p.sidecar.publishError } : {}),
+  };
+}
+
+/**
+ * Map the wire view of one plugin to the detail page's data.
+ *
+ * @param p - Wire view
+ * @param signedIn - Whether Crewly Cloud is connected
+ * @returns Detail
+ */
+export function toDetail(p: PluginWireView, signedIn: boolean): PluginDetail {
+  const sidecar = p.sidecar;
+  return {
+    ...toLibraryEntry(p),
+    manifest: { id: p.id, name: p.name, version: p.latestVersion, ...(sidecar ? { ui: { entry: '', title: sidecar.title ?? p.name } } : {}) },
+    ...(p.permissions ? { permissions: p.permissions } : {}),
+    requiresSkills: p.skills.filter((s) => s.required).map((s) => s.id),
+    requiresTools: (p.requirements ?? []).map((r) => ({ name: r.name })),
+    skills: p.skills.map((s) => ({
+      id: s.id,
+      required: s.required,
+      state: s.state === 'not_installed' ? 'not-installed' : s.state === 'yours_already' ? 'adoptable' : 'installed',
+      modified: s.state === 'edited_by_you',
+    })),
+    owner: {
+      ...(sidecar?.ownerTeam ? { ownerTeam: sidecar.ownerTeam } : {}),
+      ...(sidecar?.ownerNotice ? { ownerNotice: sidecar.ownerNotice } : {}),
+      nobodyHandlesChanges: Boolean(sidecar?.nobodyHandlesChanges),
+      ownerPending: false,
+    },
+    ...(sidecar?.appId ? { openUrl: `${APPS_ORIGIN}/${sidecar.appId}` } : {}),
+    signedIn,
+    ...(p.updateBlockedReason ? { updateBlockedReason: p.updateBlockedReason } : {}),
+  };
+}
+
+/**
+ * Turn a finished job into what the dialogs show. A skipped update is not a success.
+ *
+ * @param job - Finished job
+ * @returns Result
+ */
+function jobResult(job: PluginWireJob): PluginOperationResult {
+  if (job.state === 'failed') return { success: false, message: job.error ?? 'The operation failed.' };
+  const r = job.result;
+  return { success: job.state === 'done' && r?.success !== false && !r?.skipped, message: r?.message ?? '' };
+}
+
+/**
+ * Start a job and wait for it. The server answers at once with a job id (downloads can be slow).
+ *
+ * @param start - The request that starts the job
  * @returns What happened, in the server's words
  */
-async function operation(run: () => Promise<unknown>): Promise<PluginOperationResult> {
+async function runJob(start: () => Promise<{ data: { data: PluginWireJob } }>): Promise<PluginOperationResult> {
+  let job: PluginWireJob;
   try {
-    const res = (await run()) as { data: { success: boolean; message?: string } };
-    return { success: res.data.success, message: res.data.message ?? '' };
+    job = (await start()).data.data;
   } catch (error) {
-    const body = (error as { response?: { status?: number; data?: { success?: boolean; message?: string } } })?.response;
-    if (body?.status === 400 && body.data) {
-      return { success: false, message: body.data.message ?? 'The operation failed.' };
-    }
+    const body = (error as { response?: { status?: number; data?: { message?: string } } })?.response;
+    if (body?.status === 409 && body.data?.message) return { success: false, message: body.data.message };
     throw failure(error);
   }
+  const deadline = Date.now() + JOB_POLL_TIMEOUT_MS;
+  while (job.state === 'running') {
+    if (Date.now() > deadline) return { success: false, message: 'This is taking longer than expected. It is still running; reload the page in a minute.' };
+    await new Promise((resolve) => setTimeout(resolve, JOB_POLL_INTERVAL_MS));
+    job = await unwrap<PluginWireJob>(() => axios.get(`${API_BASE}/jobs/${encodeURIComponent(job.jobId)}`));
+  }
+  return jobResult(job);
 }
 
 /**
@@ -191,17 +326,26 @@ async function operation(run: () => Promise<unknown>): Promise<PluginOperationRe
  *
  * @returns The rows and whether the registry was reachable
  */
-export function fetchPlugins(): Promise<PluginLibraryList> {
-  return unwrap(() => axios.get(API_BASE));
+export async function fetchPlugins(): Promise<PluginLibraryList> {
+  const list = await unwrap<PluginWireList>(() => axios.get(API_BASE));
+  return {
+    items: list.plugins.map(toLibraryEntry),
+    registryReachable: list.registryError === null,
+    ...(list.registryError ? { registryError: list.registryError } : {}),
+  };
 }
 
 /**
- * Teams the owner of changes can be chosen from.
+ * Teams the owner of changes can be chosen from (the dashboard's team list).
  *
- * @returns Teams and the preselected one
+ * @returns Teams; no preselected one (the server picks a fallback when none is sent)
  */
-export function fetchPluginTeams(): Promise<PluginTeamList> {
-  return unwrap(() => axios.get(`${API_BASE}/teams`));
+export async function fetchPluginTeams(): Promise<PluginTeamList> {
+  const teams = await unwrap<Array<{ id?: string; name?: string }>>(() => axios.get('/api/teams'));
+  return {
+    teams: teams.filter((t) => t.id || t.name).map((t) => ({ id: (t.id ?? t.name) as string, name: (t.name ?? t.id) as string })),
+    defaultTeam: null,
+  };
 }
 
 /**
@@ -210,29 +354,32 @@ export function fetchPluginTeams(): Promise<PluginTeamList> {
  * @param id - Plugin id
  * @returns The detail
  */
-export function fetchPluginDetail(id: string): Promise<PluginDetail> {
-  return unwrap(() => axios.get(`${API_BASE}/${encodeURIComponent(id)}`));
+export async function fetchPluginDetail(id: string): Promise<PluginDetail> {
+  const res = await unwrap<{ plugin: PluginWireView; signedIn: boolean }>(() => axios.get(`${API_BASE}/${encodeURIComponent(id)}`));
+  return toDetail(res.plugin, res.signedIn);
 }
 
 /**
- * Install a plugin.
+ * Install a plugin, or update it to `version`. The version must be the one the dialog showed.
  *
  * @param id - Plugin id
+ * @param version - Version shown to the person
  * @param ownerTeam - Team that handles changes made in the plugin's page
  * @returns The result
  */
-export function installPlugin(id: string, ownerTeam?: string): Promise<PluginOperationResult> {
-  return operation(() => axios.post(`${API_BASE}/${encodeURIComponent(id)}/install`, { ownerTeam }));
+export function installPlugin(id: string, version: string, ownerTeam?: string): Promise<PluginOperationResult> {
+  return runJob(() => axios.post(`${API_BASE}/${encodeURIComponent(id)}/install`, { version, ...(ownerTeam ? { ownerTeam } : {}) }));
 }
 
 /**
- * Update an installed plugin.
+ * Update an installed plugin: the same call as install, with the new version.
  *
  * @param id - Plugin id
+ * @param version - Version shown to the person
  * @returns The result
  */
-export function updatePlugin(id: string): Promise<PluginOperationResult> {
-  return operation(() => axios.post(`${API_BASE}/${encodeURIComponent(id)}/update`, {}));
+export function updatePlugin(id: string, version: string): Promise<PluginOperationResult> {
+  return installPlugin(id, version);
 }
 
 /**
@@ -243,7 +390,7 @@ export function updatePlugin(id: string): Promise<PluginOperationResult> {
  * @returns The result
  */
 export function uninstallPlugin(id: string, deleteData = false): Promise<PluginOperationResult> {
-  return operation(() => axios.post(`${API_BASE}/${encodeURIComponent(id)}/uninstall`, { deleteData }));
+  return runJob(() => axios.post(`${API_BASE}/${encodeURIComponent(id)}/uninstall`, { deleteData }));
 }
 
 /**
@@ -253,8 +400,9 @@ export function uninstallPlugin(id: string, deleteData = false): Promise<PluginO
  * @param team - Team name
  * @returns The new owner view
  */
-export function setPluginOwner(id: string, team: string): Promise<PluginOwnerView> {
-  return unwrap(() => axios.put(`${API_BASE}/${encodeURIComponent(id)}/owner`, { team }));
+export async function setPluginOwner(id: string, team: string): Promise<PluginOwnerView> {
+  const plugin = await unwrap<PluginWireView>(() => axios.put(`${API_BASE}/${encodeURIComponent(id)}/owner`, { ownerTeam: team }));
+  return toDetail(plugin, true).owner;
 }
 
 /**
