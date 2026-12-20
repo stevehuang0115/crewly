@@ -8,7 +8,8 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Modal, ModalBody, ModalFooter } from '@crewly/ui';
 import type { PluginDetail, PluginTeamList } from '../../services/crewly-plugin.service';
-import { describePermissions, humanizeId, joinNames } from './plugin-format';
+import { describeAddedPermission, describePermissions, describeRequirements, joinNames, licenseLabel } from './plugin-format';
+import { findHandler, HandlerOptions, handlerSentence } from './HandlerPicker';
 
 /** Shared look of the permission list. */
 const PermissionList: React.FC<{ detail: PluginDetail; heading: string }> = ({ detail, heading }) => {
@@ -67,13 +68,21 @@ export const InstallPluginDialog: React.FC<InstallPluginDialogProps> = ({ detail
   const [team, setTeam] = useState(teams.defaultTeam ?? '');
   useEffect(() => setTeam(teams.defaultTeam ?? ''), [teams.defaultTeam]);
   const title = detail.manifest?.ui?.title ?? 'a page';
+  const needs = describeRequirements(detail);
+  const picked = findHandler(teams.teams, team);
   return (
     <Modal isOpen onClose={busy ? noop : onCancel} title={`Install ${detail.name}?`} size="lg" data-testid="plugin-install-dialog">
       <ModalBody>
         <p className="mb-3 text-[13px] text-text-2">
-          Crewly Plugin · by {detail.author} · {detail.license === 'free' ? 'Free' : detail.license}
+          Crewly Plugin · by {detail.author} · {licenseLabel(detail)}
         </p>
         <PermissionList detail={detail} heading="This plugin will be able to:" />
+        {needs.length > 0 && (
+          <div className="mb-3" data-testid="plugin-install-needs">
+            <p className="mb-1 text-[13px] font-semibold text-text">What it needs</p>
+            {needs.map((n) => <p key={n} className="text-[13px] text-text-2">{n}</p>)}
+          </div>
+        )}
         {detail.permissionsUnknown && (
           <p className="mb-3 text-[13px] font-semibold text-attention" data-testid="plugin-install-blocked-reason">
             Install is turned off until Crewly can read what this plugin can do.
@@ -81,27 +90,18 @@ export const InstallPluginDialog: React.FC<InstallPluginDialogProps> = ({ detail
         )}
         <div className="mb-3 rounded-md bg-surface-2 px-3 py-2 text-[13px] text-text-2" data-testid="plugin-adds-skills">
           It adds {detail.includesSkills.length} skill{detail.includesSkills.length === 1 ? '' : 's'}:{' '}
-          {joinNames(detail.includesSkills)}.
-          {detail.adoptableSkills.length > 0 && ` You already have ${joinNames(detail.adoptableSkills)}; they are kept.`}
+          {joinNames(detail.skills.map((s) => s.name))}.
+          {detail.adoptableSkills.length > 0 && ` You already have ${joinNames(detail.skills.filter((s) => detail.adoptableSkills.includes(s.id)).map((s) => s.name))}; they are kept.`}
         </div>
         {detail.hasUi && (
-          <label className="block text-[13px]">
-            <span className="mb-1 block font-semibold text-text">Who should handle changes made in {title}?</span>
-            <select
-              className="w-full rounded-md border border-border bg-surface px-2 py-1.5 text-[14px]"
-              value={team}
-              onChange={(e) => setTeam(e.target.value)}
-              data-testid="plugin-owner-select"
-            >
-              <option value="">Nobody for now</option>
-              {teams.teams.map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
-              ))}
-            </select>
-            <span className="mt-1 block text-[12px] text-text-3">
+          <div className="text-[13px]" data-testid="plugin-owner-choice">
+            <p className="mb-1 font-semibold text-text">Who should handle changes made in {title}?</p>
+            <HandlerOptions teams={teams.teams} value={team} onChange={setTeam} />
+            {picked && <p className="mt-2 font-semibold text-text" data-testid="plugin-owner-sentence">{handlerSentence(picked)}</p>}
+            <p className="mt-1 text-[12px] text-text-3">
               When you comment or ask for a redo, this team gets it. You can change this later.
-            </span>
-          </label>
+            </p>
+          </div>
         )}
       </ModalBody>
       <ModalFooter>
@@ -142,7 +142,7 @@ export const UpdatePluginDialog: React.FC<UpdatePluginDialogProps> = ({ detail, 
       )}
       {detail.permissionsAdded !== null && detail.permissionsAdded.length > 0 && (
         <p className="mb-2 text-[13px] font-semibold text-text" data-testid="plugin-update-added">
-          New in this version: {detail.permissionsAdded.join(', ')}
+          New in this version, it can {detail.permissionsAdded.map(describeAddedPermission).join(', ')}
         </p>
       )}
       <PermissionList detail={detail} heading={`Version ${detail.version} will be able to:`} />
@@ -180,9 +180,10 @@ export interface UninstallPluginDialogProps {
  */
 export const UninstallPluginDialog: React.FC<UninstallPluginDialogProps> = ({ detail, busy, onCancel, onConfirm }) => {
   const [deleteData, setDeleteData] = useState(false);
-  const kept = detail.skills.filter((s) => s.state === 'adoptable').map((s) => humanizeId(s.id));
-  const brought = detail.skills.filter((s) => s.state === 'brought').map((s) => humanizeId(s.id));
-  const edited = detail.skills.filter((s) => s.state === 'edited').map((s) => humanizeId(s.id));
+  const nameOf = (s: PluginDetail['skills'][number]): string => s.name;
+  const kept = detail.skills.filter((s) => s.state === 'adoptable').map(nameOf);
+  const brought = detail.skills.filter((s) => s.state === 'brought').map(nameOf);
+  const edited = detail.skills.filter((s) => s.state === 'edited').map(nameOf);
   return (
     <Modal isOpen onClose={busy ? noop : onCancel} title={`Uninstall ${detail.name}?`} size="md" data-testid="plugin-uninstall-dialog">
       <ModalBody>
@@ -194,7 +195,10 @@ export const UninstallPluginDialog: React.FC<UninstallPluginDialogProps> = ({ de
         )}
         {brought.length > 0 && (
           <div className="mb-3 rounded-md bg-surface-2 px-3 py-2 text-[13px] text-text-2" data-testid="plugin-uninstall-brought">
-            It brought {joinNames(brought)}; {brought.length === 1 ? 'it goes' : 'they go'} with the plugin.
+            <span className="block font-semibold text-text">
+              {brought.length === 1 ? 'This skill came' : `These ${brought.length} skills came`} with the plugin and will be removed
+            </span>
+            {joinNames(brought)}
           </div>
         )}
         {edited.length > 0 && (
@@ -219,7 +223,7 @@ export const UninstallPluginDialog: React.FC<UninstallPluginDialogProps> = ({ de
       </ModalBody>
       <ModalFooter>
         <Button variant="outline" onClick={onCancel} disabled={busy} data-testid="plugin-uninstall-cancel">Cancel</Button>
-        <Button variant="danger" onClick={() => onConfirm(deleteData)} loading={busy} data-testid="plugin-uninstall-confirm">
+        <Button variant="danger" className="bg-danger text-white border-danger hover:bg-danger/90" onClick={() => onConfirm(deleteData)} loading={busy} data-testid="plugin-uninstall-confirm">
           Uninstall
         </Button>
       </ModalFooter>

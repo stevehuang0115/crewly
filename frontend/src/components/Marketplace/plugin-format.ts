@@ -19,9 +19,36 @@ export interface PermissionRow {
   spendsMoney?: boolean;
 }
 
+/** Permission fields the rows below know how to word. Anything else gets a generic row. */
+const KNOWN_PERMISSION_KEYS = ['agentRoles', 'browser', 'network', 'filesystem', 'secrets', 'spendsMoney', 'system', 'ui'] as const;
+
+/**
+ * The host of a site pattern such as "https://flow.google.com/*".
+ *
+ * @param site - Site pattern from the manifest
+ * @returns Host name, or the pattern itself when it has no scheme
+ */
+export function siteHost(site: string): string {
+  return site.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/[/?#].*$/, '') || site;
+}
+
+/**
+ * Say a file pattern in plain words: "$PROJECT/video/**" becomes "your project's video folder".
+ *
+ * @param pattern - Path pattern from the manifest
+ * @returns Readable place
+ */
+export function describePath(pattern: string): string {
+  const cleaned = pattern.replace(/\/?\*+$/, '');
+  if (cleaned === '$PROJECT' || cleaned === '') return 'your project';
+  if (cleaned.startsWith('$PROJECT/')) return `your project's ${cleaned.slice('$PROJECT/'.length)} folder`;
+  return cleaned;
+}
+
 /**
  * Turn a plugin's permissions into plain sentences. Money is always listed, and always last but one,
- * so a person cannot miss it.
+ * so a person cannot miss it. Every permission the manifest can carry produces a row: a key this
+ * code does not know gets a generic row, never nothing.
  *
  * @param permissions - The manifest permissions (may be absent)
  * @param spendsMoneyNote - What the plugin spends, in the plugin's words when known
@@ -33,14 +60,25 @@ export function describePermissions(
 ): PermissionRow[] {
   const rows: PermissionRow[] = [];
   if (!permissions) return rows;
+  for (const role of permissions.agentRoles ?? []) {
+    rows.push({ key: `role:${role}`, text: `Work with your team members who are ${role}s` });
+  }
+  for (const site of permissions.browser?.sites ?? []) {
+    rows.push({ key: `browser:${site}`, text: `Open ${siteHost(site)} in your browser` });
+  }
   for (const host of permissions.network ?? []) {
-    rows.push({ key: `network:${host}`, text: `Open ${host}` });
+    rows.push({ key: `network:${host}`, text: `Connect to ${host}` });
   }
-  for (const path of permissions.filesystem?.read ?? []) {
-    rows.push({ key: `read:${path}`, text: `Read files in ${path}` });
+  const reads = permissions.filesystem?.read ?? [];
+  const writes = permissions.filesystem?.write ?? [];
+  for (const path of reads.filter((r) => writes.includes(r))) {
+    rows.push({ key: `readwrite:${path}`, text: `Read and write files in ${describePath(path)}` });
   }
-  for (const path of permissions.filesystem?.write ?? []) {
-    rows.push({ key: `write:${path}`, text: `Write files in ${path}` });
+  for (const path of reads.filter((r) => !writes.includes(r))) {
+    rows.push({ key: `read:${path}`, text: `Read files in ${describePath(path)}` });
+  }
+  for (const path of writes.filter((w) => !reads.includes(w))) {
+    rows.push({ key: `write:${path}`, text: `Write files in ${describePath(path)}` });
   }
   for (const name of permissions.secrets ?? []) {
     rows.push({ key: `secret:${name}`, text: `Use the saved secret ${name}` });
@@ -52,22 +90,55 @@ export function describePermissions(
     rows.push({ key: 'money', text: 'Spend money', note: spendsMoneyNote, spendsMoney: true });
   }
   if (permissions.ui) {
-    rows.push({ key: 'ui', text: 'Show a page on Crewly Cloud', note: 'Needs you to be signed in to Crewly Cloud' });
+    const saves = (permissions.ui.appData ?? []).length > 0;
+    const comments = permissions.ui.comments === true;
+    rows.push({
+      key: 'ui',
+      text: 'Show a page on Crewly Cloud',
+      note: `Needs you to be signed in to Crewly Cloud${saves ? '. It keeps its own information there' : ''}${comments ? '. People can comment on it' : ''}`,
+    });
+  }
+  const known: readonly string[] = KNOWN_PERMISSION_KEYS;
+  for (const key of Object.keys(permissions)) {
+    if (!known.includes(key)) rows.push({ key: `other:${key}`, text: `Extra access this version of Crewly cannot describe (${key})` });
   }
   return rows;
 }
 
 /**
- * The lines under "What it needs".
+ * Say what a grown permission field means, for the update notice and dialog.
+ *
+ * @param field - Field name from the server, such as "browser.sites"
+ * @returns A plain sentence fragment
+ */
+export function describeAddedPermission(field: string): string {
+  const words: Record<string, string> = {
+    agentRoles: 'work with more of your team members',
+    'browser.sites': 'open more sites in your browser',
+    network: 'connect to more websites',
+    'filesystem.read': 'read more of your files',
+    'filesystem.write': 'write more files',
+    secrets: 'use more saved secrets',
+    system: 'use more programs on your machine',
+    'ui.appData': 'keep more information on its page',
+    'ui.comments': 'let people comment on its page',
+    spendsMoney: 'spend money',
+  };
+  return words[field] ?? `more access (${field})`;
+}
+
+/**
+ * The lines under "What it needs": other skills, and programs with whether they were found.
  *
  * @param detail - Plugin detail
  * @returns Sentences, empty when the plugin needs nothing extra
  */
 export function describeRequirements(detail: Pick<PluginDetail, 'requiresSkills' | 'requiresTools'>): string[] {
   const lines: string[] = [];
-  if (detail.requiresSkills.length > 0) lines.push(`Skills: ${detail.requiresSkills.join(', ')}.`);
-  if (detail.requiresTools.length > 0) {
-    lines.push(`Programs on your machine: ${detail.requiresTools.map((t) => t.name).join(', ')}.`);
+  for (const skill of detail.requiresSkills) lines.push(skill.name);
+  for (const tool of detail.requiresTools) {
+    const state = tool.status === 'ok' ? 'you already have it' : tool.status === 'missing' ? 'not found on this machine' : 'not checked';
+    lines.push(`${tool.name}: ${state}`);
   }
   return lines;
 }

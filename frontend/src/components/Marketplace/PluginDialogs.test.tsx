@@ -15,6 +15,19 @@ describe('PluginDialogs', () => {
     expect(onConfirm).toHaveBeenCalledWith('t1');
   });
 
+  it('install: shows browser access, what it needs and the handler sentence', () => {
+    const t = { teams: [{ id: 't1', name: 'Product', leaderName: 'Sam' }], defaultTeam: 't1' };
+    render(<InstallPluginDialog detail={detailFixture} teams={t} busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+    expect(screen.getByTestId('plugin-install-dialog')).toHaveTextContent('Open flow.google.com in your browser');
+    expect(screen.getByTestId('plugin-owner-sentence')).toHaveTextContent('Sam, team leader of Product');
+    expect(screen.queryByText('MIT')).toBeNull();
+  });
+
+  it('uninstall: solid red button', () => {
+    render(<UninstallPluginDialog detail={detailFixture} busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+    expect(screen.getByTestId('plugin-uninstall-confirm').className).toMatch(/bg-danger/);
+  });
+
   it('install: Cancel does not confirm', () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
@@ -40,7 +53,7 @@ describe('PluginDialogs', () => {
 
   it('update: lists what the new version adds', () => {
     render(<UpdatePluginDialog detail={{ ...detailFixture, permissionsAdded: ['network'] }} busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
-    expect(screen.getByTestId('plugin-update-added')).toHaveTextContent('network');
+    expect(screen.getByTestId('plugin-update-added')).toHaveTextContent('connect to more websites');
     expect(screen.queryByTestId('plugin-update-unchecked')).toBeNull();
   });
 

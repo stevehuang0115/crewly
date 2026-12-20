@@ -19,6 +19,7 @@ import type { InstalledItemRecord, InstalledItemsManifest, MarketplaceOperationR
 import type {
   PluginJobView,
   PluginListResponse,
+  PluginRequiredSkillView,
   PluginRequirementView,
   PluginSidecarView,
   PluginSkillState,
@@ -75,6 +76,8 @@ export interface PluginApiDeps {
   isSignedIn(): boolean;
   /** Current content hash of an installed skill folder; null when it cannot be read. Optional: without it edits are not detected live. */
   skillContentHash?(skillId: string): string | null;
+  /** Display name and description of a skill by id, from its own entry; null when unknown. Optional: names then fall back to null. */
+  skillInfo?(skillId: string): Promise<{ name: string; description: string } | null>;
   /** Runs a requirement check: true found, false missing, null not run (unsafe command). */
   runToolCheck(command: string): Promise<boolean | null>;
   install(item: PluginRegistryItem, options: InstallPluginOptions): Promise<PluginInstallResult>;
@@ -303,7 +306,21 @@ export class PluginApiService {
     const skillRefs = shown
       ? shown.skills
       : (item?.metadata.includesSkills ?? []).map((sid) => ({ id: sid, version: '', required: false }));
-    const skills: PluginSkillView[] = skillRefs.map((s) => ({ id: s.id, required: s.required, version: s.version, state: skillState(installed, id, s.id, this.deps.skillContentHash) }));
+    const requiredIds = shown && Array.isArray(shown.requires?.skills) ? shown.requires.skills.filter((x): x is string => typeof x === 'string') : [];
+    const infos = await Promise.all([...skillRefs.map((s) => s.id), ...requiredIds].map((sid) => this.lookupSkill(sid)));
+    const skills: PluginSkillView[] = skillRefs.map((s, i) => ({
+      id: s.id,
+      required: s.required,
+      version: s.version,
+      state: skillState(installed, id, s.id, this.deps.skillContentHash),
+      name: infos[i]?.name ?? null,
+      description: infos[i]?.description ?? null,
+    }));
+    const requiresSkills: PluginRequiredSkillView[] = requiredIds.map((sid, i) => ({
+      id: sid,
+      name: infos[skillRefs.length + i]?.name ?? null,
+      description: infos[skillRefs.length + i]?.description ?? null,
+    }));
     const latestVersion = item?.version ?? record?.version ?? '';
     return {
       id,
@@ -319,6 +336,8 @@ export class PluginApiService {
       permissionsAdded: record && updateAvailable ? (latest && installedManifest ? permissionGrowth(installedManifest.permissions, latest.permissions) : null) : [],
       requirements,
       skills,
+      requiresSkills,
+      icon: typeof shown?.ui?.icon === 'string' ? shown.ui.icon : null,
       sidecar: sidecarView(record, shown, item),
       inRegistry: !!item,
       license: item?.license ?? shown?.license ?? null,
@@ -326,6 +345,16 @@ export class PluginApiService {
       openUrl: record?.pluginAppId ? `${CREWLY_APPS_CONSTANTS.APPS_ORIGIN}/${record.pluginAppId}` : null,
       manifestError: shown ? null : manifestsUnknown ? 'Crewly could not read this plugin.' : item ? 'Crewly could not download or read the plugin file from the registry.' : record ? 'The installed copy of this plugin could not be read.' : null,
     };
+  }
+
+  /** A skill's display name and description; never throws. */
+  private async lookupSkill(skillId: string): Promise<{ name: string; description: string } | null> {
+    if (!this.deps.skillInfo) return null;
+    try {
+      return await this.deps.skillInfo(skillId);
+    } catch {
+      return null;
+    }
   }
 
   private async checkRequirements(manifest: PluginManifest): Promise<PluginRequirementView[]> {
@@ -420,6 +449,11 @@ export function getSharedPluginApiService(): PluginApiService {
     },
     isSignedIn: () => getSidecarDeps().isSignedIn(),
     runToolCheck: defaultRunToolCheck,
+    skillInfo: async (skillId) => {
+      const registry = await (await import('../marketplace/marketplace.service.js')).fetchRegistry();
+      const hit = registry.items.find((i) => i.type === 'skill' && (i.id === skillId));
+      return hit && hit.name ? { name: hit.name, description: hit.description ?? '' } : null;
+    },
     skillContentHash: (skillId) => {
       try {
         return treeHash(path.join(homedir(), MARKETPLACE_CONSTANTS.DIR_NAME, 'skills', skillId)).checksum;

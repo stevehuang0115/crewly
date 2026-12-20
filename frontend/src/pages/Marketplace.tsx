@@ -193,7 +193,7 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
     fetchPlugins()
       .then((res) => {
         if (cancelled) return;
-        setPluginsUnknown(false);
+        setPluginsUnknown(!res.registryReachable);
         setPluginSkillIds(new Set(res.items.flatMap((p) => p.includesSkills)));
       })
       .catch(() => {

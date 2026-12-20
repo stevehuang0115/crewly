@@ -191,6 +191,13 @@ describe('Marketplace Page: two libraries', () => {
     await waitFor(() => expect(screen.getByTestId('marketplace-plugins-unknown')).toBeInTheDocument());
   });
 
+  it('warns the same way when the registry answers but is unreachable', async () => {
+    mockFetchPlugins.mockResolvedValue({ items: [], registryReachable: false });
+    mockFetchItems.mockResolvedValue([createMockItem({ id: 'o2', name: 'Plain Official', official: true })]);
+    render(<TestWrapper><Marketplace view="browse" library="official" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByTestId('marketplace-plugins-unknown')).toBeInTheDocument());
+  });
+
   it('isOfficialItem trusts only the backend flag', () => {
     expect(isOfficialItem(createMockItem({ official: true }))).toBe(true);
     expect(isOfficialItem(createMockItem({ author: 'Crewly Team', official: false }))).toBe(false);

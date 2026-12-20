@@ -10,7 +10,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft } from 'lucide-react';
+import { type LucideIcon, ArrowLeft, Film, Globe, KeyRound, Puzzle, ShieldCheck, Video, Wallet, Wrench } from 'lucide-react';
 import { Alert, Button, LoadingSpinner, PageHeader, StatusLabel } from '@crewly/ui';
 import {
   fetchPluginDetail,
@@ -23,8 +23,9 @@ import {
   type PluginOperationResult,
   type PluginTeamList,
 } from '../services/crewly-plugin.service';
-import { describePermissions, describeRequirements, humanizeId, licenseLabel } from '../components/Marketplace/plugin-format';
+import { describePermissions, describeRequirements, licenseLabel } from '../components/Marketplace/plugin-format';
 import { InstallPluginDialog, UninstallPluginDialog, UpdatePluginDialog } from '../components/Marketplace/PluginDialogs';
+import { findHandler, HandlerPicker, handlerSentence } from '../components/Marketplace/HandlerPicker';
 import { PluginSettingsPanel } from '../components/Marketplace/PluginSettingsPanel';
 import { ROUTES } from '../constants/routes.constants';
 import { useToast } from '../hooks/useToast';
@@ -33,6 +34,28 @@ import ToastContainer from '../components/Toast';
 /** How often, and how many times, the page re-checks a board that is still turning on. */
 const BOARD_POLL_MS = 4000;
 const BOARD_POLL_MAX = 15;
+
+/** Icons a manifest may name; anything else shows the generic plugin icon. */
+const PLUGIN_ICONS: Record<string, LucideIcon> = {
+  video: Video,
+  film: Film,
+  globe: Globe,
+  wrench: Wrench,
+  puzzle: Puzzle,
+};
+
+/**
+ * The icon for a plugin's manifest `ui.icon`.
+ *
+ * @param name - Icon name from the manifest
+ * @returns The icon component
+ */
+function pluginIcon(name: string | null | undefined): LucideIcon {
+  return (name && PLUGIN_ICONS[name.toLowerCase()]) || Puzzle;
+}
+
+/** Where a person signs in to Crewly Cloud. */
+const CLOUD_SIGN_IN_URL = 'https://crewlyai.com/login';
 
 type Dialog = 'install' | 'update' | 'uninstall' | null;
 
@@ -50,6 +73,9 @@ export default function PluginDetail() {
   const [dialog, setDialog] = useState<Dialog>(null);
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [savingOwner, setSavingOwner] = useState(false);
+  const [boardGaveUp, setBoardGaveUp] = useState(false);
+  const [pollRound, setPollRound] = useState(0);
   const { toasts, addToast, dismissToast } = useToast();
 
   // The id the page currently shows; an answer for an older id is dropped.
@@ -82,15 +108,21 @@ export default function PluginDetail() {
   // When the page is installed and signed in but not on yet, check again a few times.
   const waitingForBoard = Boolean(detail?.installed && detail.hasUi && detail.signedIn && detail.publishPending);
   useEffect(() => {
-    if (!waitingForBoard) return undefined;
+    if (!waitingForBoard) {
+      setBoardGaveUp(false);
+      return undefined;
+    }
+    setBoardGaveUp(false);
     let tries = 0;
     const timer = window.setInterval(() => {
       tries += 1;
-      if (tries > BOARD_POLL_MAX) window.clearInterval(timer);
-      else void load();
+      if (tries > BOARD_POLL_MAX) {
+        window.clearInterval(timer);
+        setBoardGaveUp(true);
+      } else void load();
     }, BOARD_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [waitingForBoard, load]);
+  }, [waitingForBoard, load, pollRound]);
 
   useEffect(() => {
     // A different plugin: drop the old page so it is never shown under the new id.
@@ -118,6 +150,7 @@ export default function PluginDetail() {
 
   const changeOwner = async (team: string) => {
     if (!id) return;
+    setSavingOwner(true);
     try {
       await setPluginOwner(id, team);
       setPicking(false);
@@ -127,6 +160,8 @@ export default function PluginDetail() {
       addToast(err instanceof Error ? err.message : 'Could not change it', 'error');
       setPicking(false);
       await load();
+    } finally {
+      setSavingOwner(false);
     }
   };
 
@@ -145,10 +180,12 @@ export default function PluginDetail() {
   const permissions = describePermissions(detail.permissions);
   const requirements = describeRequirements(detail);
   const boardOn = detail.hasUi && detail.signedIn && !detail.publishPending && Boolean(detail.openUrl);
-  const teamName = (value: string): string => teams.teams.find((t) => t.id === value)?.name ?? value;
+  const Icon = pluginIcon(detail.manifest?.ui?.icon ?? detail.icon);
+  const handler = findHandler(teams.teams, detail.owner.ownerTeam);
+  const handlerName = handler ? (handler.leaderName ? `${handler.leaderName} (team leader)` : `the ${handler.name} team`) : detail.owner.ownerTeam;
   const ownerLine = detail.owner.nobodyHandlesChanges || !detail.owner.ownerTeam
-    ? 'Nobody is handling changes'
-    : `Changes made in ${boardTitle} are handled by ${teamName(detail.owner.ownerTeam)}`;
+    ? `Nobody is handling changes in ${boardTitle}`
+    : `Changes made in ${boardTitle} are handled by ${handlerName}`;
 
   return (
     <div className="mx-auto max-w-3xl" data-testid="plugin-detail">
@@ -158,7 +195,7 @@ export default function PluginDetail() {
             <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" /> Marketplace / Crewly Plugins
           </Link>
         }
-        title={detail.name}
+        title={<span className="inline-flex items-center gap-2"><Icon className="h-6 w-6 text-primary" aria-hidden data-testid="plugin-icon" />{detail.name}</span>}
         subtitle={`Crewly Plugin · by ${detail.author} · Version ${detail.installedVersion ?? detail.version} · ${licenseLabel(detail)}`}
         actions={
           <div className="flex gap-2">
@@ -211,35 +248,55 @@ export default function PluginDetail() {
       {detail.installed && detail.hasUi && !boardOn && (
         <Alert className="mb-4" variant="info" title={detail.signedIn ? `${boardTitle} is not turned on yet` : `Sign in to turn on ${boardTitle}`} data-testid="plugin-signin-banner">
           {detail.signedIn
-            ? detail.publishError ?? 'It turns on in a moment.'
-            : 'It lives on Crewly Cloud. Your skills, settings and prompts work now. It turns on after you sign in.'}
+            ? boardGaveUp
+              ? (
+                <span data-testid="plugin-board-slow">
+                  {detail.publishError ?? 'It is taking longer than usual.'}{' '}
+                  <Button variant="link" onClick={() => { setBoardGaveUp(false); setPollRound((n) => n + 1); void load(); }} data-testid="plugin-board-retry">Try again</Button>
+                </span>
+              )
+              : detail.publishError ?? 'It turns on in a moment.'
+            : (
+              <span>
+                It lives on Crewly Cloud. Your skills, settings and prompts work now. It turns on after you sign in.{' '}
+                <Button variant="outline" size="sm" onClick={() => window.open(CLOUD_SIGN_IN_URL, '_blank', 'noopener')} data-testid="plugin-signin-button">Sign in to Crewly Cloud</Button>
+              </span>
+            )}
         </Alert>
       )}
 
       {detail.installed && detail.hasUi && (
-        <div className="mb-4 flex flex-wrap items-center gap-2 text-[13px] text-text-2" data-testid="plugin-owner">
-          <span>{ownerLine}</span>
-          {detail.owner.ownerNotice && <span className="text-attention">{detail.owner.ownerNotice}</span>}
-          {detail.owner.boardReady && (
-            <Button variant="link" onClick={() => setPicking((v) => !v)} data-testid="plugin-owner-change">Change</Button>
-          )}
-          {picking && detail.owner.boardReady && (
-            teamsError ? (
-              <span className="text-attention" data-testid="plugin-teams-error">Could not load your teams. Reload the page to try again.</span>
-            ) : (
-            <select
-              aria-label="Who handles changes"
-              defaultValue={detail.owner.ownerTeam ?? ''}
-              onChange={(e) => void changeOwner(e.target.value)}
-              className="rounded-md border border-border bg-surface px-2 py-1"
-              data-testid="plugin-owner-picker"
-            >
-              <option value="" disabled>Pick a team</option>
-              {teams.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-            </select>
-            )
-          )}
-        </div>
+        <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-owner">
+          <h2 className="mb-2 text-[15px] font-semibold text-text">{boardTitle}</h2>
+          <p className="text-[13px] text-text-2" data-testid="plugin-board-state">
+            Board: {boardOn ? 'On' : detail.signedIn ? 'Turning on' : 'Not turned on'}
+          </p>
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-text-2">
+            <span data-testid="plugin-owner-line">{ownerLine}</span>
+            {detail.owner.ownerNotice && <span className="text-attention">{detail.owner.ownerNotice}</span>}
+            {detail.owner.boardReady && (
+              <>
+                <span aria-hidden="true">·</span>
+                <Button variant="link" onClick={() => setPicking(true)} data-testid="plugin-owner-change">Change</Button>
+              </>
+            )}
+          </div>
+        </section>
+      )}
+      {picking && detail.owner.boardReady && (
+        teamsError ? (
+          <Alert className="mb-4" variant="warning" title="Could not load your teams" data-testid="plugin-teams-error">
+            Reload the page to try again. <Button variant="link" onClick={() => setPicking(false)}>Close</Button>
+          </Alert>
+        ) : (
+          <HandlerPicker
+            teams={teams}
+            current={findHandler(teams.teams, detail.owner.ownerTeam)?.id ?? ''}
+            busy={savingOwner}
+            onCancel={() => setPicking(false)}
+            onSave={(team) => void changeOwner(team)}
+          />
+        )
       )}
 
       {detail.installed && id && <PluginSettingsPanel pluginId={id} reloadKey={detail.installedVersion} onNotice={notice} />}
@@ -249,7 +306,7 @@ export default function PluginDetail() {
         <ul className="divide-y divide-border-soft">
           {detail.skills.map((s) => (
             <li key={s.id} className="flex items-center gap-2 py-1.5 text-[13px]" data-testid={`plugin-skill-${s.id}`}>
-              <span className="flex-1 text-text">{humanizeId(s.id)}</span>
+              <span className="flex-1"><span className="block text-text">{s.name}</span>{s.description && <span className="block text-[12px] text-text-3">{s.description}</span>}</span>
               {s.state === 'edited' && <StatusLabel tone="attention" size="sm">Edited by you</StatusLabel>}
               {s.state === 'brought' && <StatusLabel tone="success" size="sm">Installed</StatusLabel>}
               {s.state === 'adoptable' && <StatusLabel tone="primary" size="sm">You have it</StatusLabel>}
@@ -273,7 +330,9 @@ export default function PluginDetail() {
       {requirements.length > 0 && (
         <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-requirements">
           <h2 className="mb-2 text-[15px] font-semibold text-text">What it needs</h2>
-          {requirements.map((r) => <p key={r} className="text-[13px] text-text-2">{r}</p>)}
+          {requirements.map((r) => (
+            <p key={r} className="flex items-center gap-2 text-[13px] text-text-2"><Wrench className="h-3.5 w-3.5 shrink-0 text-text-3" aria-hidden="true" />{r}</p>
+          ))}
         </section>
       )}
       {permissions.length > 0 && (
@@ -281,8 +340,9 @@ export default function PluginDetail() {
           <h2 className="mb-2 text-[15px] font-semibold text-text">What it can do</h2>
           <ul className="space-y-1">
             {permissions.map((p) => (
-              <li key={p.key} className="text-[13px] text-text-2">
-                {p.text}{p.note && <span className="block text-[12px] text-text-3">{p.note}</span>}
+              <li key={p.key} className={`flex items-start gap-2 text-[13px] ${p.spendsMoney ? 'text-attention' : 'text-text-2'}`} data-testid={p.spendsMoney ? 'plugin-money-row' : undefined}>
+                {p.spendsMoney ? <Wallet className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" /> : p.key.startsWith('browser') ? <Globe className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-3" aria-hidden="true" /> : p.key.startsWith('secrets') ? <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-3" aria-hidden="true" /> : <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-text-3" aria-hidden="true" />}
+                <span>{p.text}{p.note && <span className="block text-[12px] text-text-3">{p.note}</span>}</span>
               </li>
             ))}
           </ul>

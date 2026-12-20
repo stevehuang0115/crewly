@@ -312,3 +312,33 @@ describe('defaultRunToolCheck never runs an arbitrary program', () => {
     }
   });
 });
+
+describe('names, required skills and icon', () => {
+  const infos: Record<string, { name: string; description: string }> = {
+    a: { name: 'Make a video', description: 'Makes one' },
+    chrome: { name: 'Chrome control', description: 'Drives Chrome' },
+  };
+  const withNames = {
+    fetchFile: async () => Buffer.from(manifestJson('1.1.0', { requires: { skills: ['chrome'] }, ui: { title: 'Clip board', icon: 'film' } })),
+    skillInfo: async (id: string) => infos[id] ?? null,
+  };
+
+  it('gives each skill its own name, and null when none is known', async () => {
+    const [p] = (await make(withNames).svc.list()).plugins;
+    expect(p.skills.map((s) => [s.id, s.name, s.description])).toEqual([['a', 'Make a video', 'Makes one'], ['b', null, null]]);
+  });
+  it('lists requires.skills with names, apart from the skills it brings', async () => {
+    const [p] = (await make(withNames).svc.list()).plugins;
+    expect(p.requiresSkills).toEqual([{ id: 'chrome', name: 'Chrome control', description: 'Drives Chrome' }]);
+    expect(p.skills.map((s) => s.id)).toEqual(['a', 'b']);
+  });
+  it('passes the manifest icon through, null when absent', async () => {
+    expect((await make(withNames).svc.list()).plugins[0].icon).toBe('film');
+    expect((await make().svc.list()).plugins[0].icon).toBeNull();
+  });
+  it('still lists the plugin when the name lookup throws', async () => {
+    const [p] = (await make({ ...withNames, skillInfo: async () => { throw new Error('x'); } }).svc.list()).plugins;
+    expect(p.skills[0].name).toBeNull();
+    expect(p.requiresSkills[0].name).toBeNull();
+  });
+});

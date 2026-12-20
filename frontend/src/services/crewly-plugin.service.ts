@@ -10,6 +10,7 @@
  */
 
 import axios from 'axios';
+import { humanizeId } from '../components/Marketplace/plugin-format';
 
 /** How often a running install or uninstall is asked how it is going. */
 const JOB_POLL_INTERVAL_MS = 1000;
@@ -36,6 +37,8 @@ export interface PluginLibraryEntry {
   hasUi: boolean;
   spendsMoney: boolean;
   includesSkills: string[];
+  /** Icon named in the plugin's manifest, when it has one. */
+  icon?: string;
   installed: boolean;
   installedVersion?: string;
   updateAvailable: boolean;
@@ -58,6 +61,9 @@ export interface PluginLibraryList {
 /** One skill row on the plugin page. */
 export interface PluginSkillView {
   id: string;
+  /** The skill's own name; falls back to a readable form of the id. */
+  name: string;
+  description?: string;
   required: boolean;
   state: 'brought' | 'edited' | 'adoptable' | 'not-installed';
   /** The user edited the skill; an update keeps their copy. */
@@ -76,6 +82,8 @@ export interface PluginOwnerView {
 
 /** Permissions a plugin asks for (shape of manifest.permissions). */
 export interface PluginPermissionsView {
+  agentRoles?: string[];
+  browser?: { sites?: string[] };
   network?: string[];
   filesystem?: { read?: string[]; write?: string[] };
   secrets?: string[];
@@ -103,8 +111,8 @@ export interface PluginDetail extends PluginLibraryEntry {
   requirementsUnknown: boolean;
   /** What the new version adds; null when Crewly could not compare (never offer a one-tap update then). */
   permissionsAdded: string[] | null;
-  requiresSkills: string[];
-  requiresTools: Array<{ name: string }>;
+  requiresSkills: Array<{ id: string; name: string; description?: string }>;
+  requiresTools: Array<{ name: string; status: 'ok' | 'missing' | 'unchecked' }>;
   skills: PluginSkillView[];
   owner: PluginOwnerView;
   /** Address of the published board, once it exists. */
@@ -128,7 +136,9 @@ export interface PluginWireView {
   permissions: PluginPermissionsView | null;
   permissionsAdded: string[] | null;
   requirements: Array<{ name: string; status: 'ok' | 'missing' | 'unchecked' }> | null;
-  skills: Array<{ id: string; required: boolean; version: string; state: 'not_installed' | 'yours_already' | 'brought_by_plugin' | 'edited_by_you' }>;
+  icon?: string | null;
+  requiresSkills?: Array<{ id: string; name: string | null; description: string | null }>;
+  skills: Array<{ id: string; name?: string | null; description?: string | null; required: boolean; version: string; state: 'not_installed' | 'yours_already' | 'brought_by_plugin' | 'edited_by_you' }>;
   sidecar: {
     appId: string | null;
     title: string | null;
@@ -166,7 +176,10 @@ export interface PluginWireJob {
 /** A team the owner can pick. */
 export interface PluginTeamChoice {
   id: string;
+  /** The team's name, such as "Product". */
   name: string;
+  /** The team leader's name, such as "Sam"; people pick by who handles the change. */
+  leaderName?: string;
 }
 
 /** Teams plus the team the dialog preselects. */
@@ -257,6 +270,7 @@ export function toLibraryEntry(p: PluginWireView): PluginLibraryEntry {
     hasUi: p.sidecar !== null,
     spendsMoney: Boolean(p.permissions?.spendsMoney),
     includesSkills: p.skills.map((s) => s.id),
+    ...(p.icon ? { icon: p.icon } : {}),
     installed: p.installedVersion !== null,
     ...(p.installedVersion !== null ? { installedVersion: p.installedVersion } : {}),
     updateAvailable: p.updateAvailable,
@@ -278,15 +292,17 @@ export function toDetail(p: PluginWireView, signedIn: boolean): PluginDetail {
   const sidecar = p.sidecar;
   return {
     ...toLibraryEntry(p),
-    manifest: { id: p.id, name: p.name, version: p.latestVersion, ...(sidecar ? { ui: { entry: '', title: sidecar.title ?? p.name } } : {}) },
+    manifest: { id: p.id, name: p.name, version: p.latestVersion, ...(sidecar ? { ui: { entry: '', title: sidecar.title ?? p.name, ...(p.icon ? { icon: p.icon } : {}) } } : {}) },
     ...(p.permissions ? { permissions: p.permissions } : {}),
     permissionsUnknown: p.permissions === null,
     requirementsUnknown: p.requirements === null,
     permissionsAdded: p.permissionsAdded,
-    requiresSkills: p.skills.filter((s) => s.required).map((s) => s.id),
-    requiresTools: (p.requirements ?? []).map((r) => ({ name: r.name })),
+    requiresSkills: (p.requiresSkills ?? []).map((r) => ({ id: r.id, name: r.name ?? humanizeId(r.id), ...(r.description ? { description: r.description } : {}) })),
+    requiresTools: (p.requirements ?? []).map((r) => ({ name: r.name, status: r.status })),
     skills: p.skills.map((s) => ({
       id: s.id,
+      name: s.name ?? humanizeId(s.id),
+      ...(s.description ? { description: s.description } : {}),
       required: s.required,
       state: s.state === 'not_installed' ? 'not-installed' : s.state === 'yours_already' ? 'adoptable' : s.state === 'edited_by_you' ? 'edited' : 'brought',
       modified: s.state === 'edited_by_you',
@@ -365,11 +381,20 @@ export async function fetchPlugins(): Promise<PluginLibraryList> {
  * @returns Teams, with the first one preselected
  */
 export async function fetchPluginTeams(): Promise<PluginTeamList> {
-  const teams = await unwrap<Array<{ id?: string; name?: string }>>(() => axios.get('/api/teams'));
-  return {
-    teams: teams.filter((t) => t.id || t.name).map((t) => ({ id: (t.id ?? t.name) as string, name: (t.name ?? t.id) as string })),
-    defaultTeam: teams.length > 0 ? ((teams[0].id ?? teams[0].name) as string) : null,
-  };
+  const raw = await unwrap<Array<{ id?: string; name?: string; leaderIds?: string[]; leaderId?: string; members?: Array<{ id?: string; name?: string }> }>>(() => axios.get('/api/teams'));
+  const teams: PluginTeamChoice[] = raw
+    .filter((t) => t.id || t.name)
+    .map((t) => {
+      const leaderId = t.leaderIds?.[0] ?? t.leaderId;
+      const leader = leaderId ? (t.members ?? []).find((m) => m.id === leaderId) : undefined;
+      return {
+        id: (t.id ?? t.name) as string,
+        name: (t.name ?? t.id) as string,
+        ...(leader?.name ? { leaderName: leader.name } : {}),
+      };
+    });
+  const withLead = teams.find((t) => t.leaderName);
+  return { teams, defaultTeam: (withLead ?? teams[0])?.id ?? null };
 }
 
 /**

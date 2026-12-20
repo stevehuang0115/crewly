@@ -23,15 +23,15 @@ export const entryFixture: PluginLibraryEntry = {
 export const detailFixture: PluginDetail = {
   ...entryFixture,
   manifest: { id: 'video-studio', name: 'Video Studio', version: '1.0.0', ui: { entry: 'ui/index.html', title: 'Clip board' } },
-  permissions: { network: ['example.com'], spendsMoney: true, ui: { appData: ['clips'], comments: true } },
+  permissions: { network: ['example.com'], browser: { sites: ['https://flow.google.com/*'] }, spendsMoney: true, ui: { appData: ['clips'], comments: true } },
   permissionsUnknown: false,
   requirementsUnknown: false,
   permissionsAdded: [],
   requiresSkills: [],
   requiresTools: [],
   skills: [
-    { id: 'flow-generate-video', required: true, state: 'not-installed', modified: false },
-    { id: 'clip-edit', required: true, state: 'not-installed', modified: false },
+    { id: 'flow-generate-video', name: 'Generate video with Flow', required: true, state: 'not-installed', modified: false },
+    { id: 'clip-edit', name: 'Edit clips', required: true, state: 'not-installed', modified: false },
   ],
   owner: { nobodyHandlesChanges: false, ownerPending: false, boardReady: true },
   signedIn: true,

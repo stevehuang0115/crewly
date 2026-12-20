@@ -32,12 +32,6 @@ export interface PluginSettingsPanelProps {
 }
 
 /**
- * Settings form plus prompts of one installed plugin.
- *
- * @param props - {@link PluginSettingsPanelProps}
- * @returns The two cards
- */
-/**
  * A readable label for a setting: the schema title when there is one, otherwise the key split into words.
  *
  * @param key - Setting key such as maxRedrawsPerClip
@@ -50,6 +44,12 @@ export function settingLabel(key: string, title?: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
+/**
+ * Settings form plus prompts of one installed plugin.
+ *
+ * @param props - {@link PluginSettingsPanelProps}
+ * @returns The two cards
+ */
 export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ pluginId, reloadKey, onNotice }) => {
   const [settings, setSettings] = useState<PluginSettingsView | null>(null);
   const [draft, setDraft] = useState<Record<string, PluginSettingValue>>({});
@@ -145,6 +145,12 @@ export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ plugin
 
   return (
     <>
+      {loadError && (
+        <Alert variant="warning" title="Settings could not be refreshed" data-testid="plugin-settings-reload-error">
+          {loadError}. Your values below are unchanged.{' '}
+          <Button variant="link" onClick={() => void load()} data-testid="plugin-settings-reload-retry">Try again</Button>
+        </Alert>
+      )}
       {keys.length > 0 && (
         <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-settings">
           <h2 className="mb-3 text-[15px] font-semibold text-text">Settings</h2>

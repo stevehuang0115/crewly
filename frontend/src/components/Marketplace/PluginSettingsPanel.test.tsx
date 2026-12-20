@@ -42,6 +42,15 @@ describe('PluginSettingsPanel', () => {
     expect(await screen.findByTestId('plugin-settings')).toBeInTheDocument();
   });
 
+  it('keeps the values and shows an error when a reload fails', async () => {
+    const { rerender } = render(<PluginSettingsPanel pluginId="video-studio" reloadKey="1" onNotice={vi.fn()} />);
+    await screen.findByRole('combobox');
+    vi.mocked(svc.fetchPluginSettings).mockRejectedValueOnce(new Error('offline'));
+    rerender(<PluginSettingsPanel pluginId="video-studio" reloadKey="2" onNotice={vi.fn()} />);
+    expect(await screen.findByTestId('plugin-settings-reload-error')).toHaveTextContent('offline');
+    expect(screen.getByRole('combobox')).toBeInTheDocument();
+  });
+
   it('does not save an emptied number as 0', async () => {
     vi.mocked(svc.fetchPluginSettings).mockResolvedValue({
       values: { maxRedrawsPerClip: 2 },

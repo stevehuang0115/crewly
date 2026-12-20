@@ -32,6 +32,17 @@ export interface PluginSkillView {
   /** Version the plugin was tested with. */
   version: string;
   state: PluginSkillState;
+  /** Display name from the skill's own entry; null when none is known (callers then make one from the id). */
+  name: string | null;
+  /** One-line description from the skill's own entry; null when none is known. */
+  description: string | null;
+}
+
+/** A skill the plugin needs but does not bring (`requires.skills`), with its display name. */
+export interface PluginRequiredSkillView {
+  id: string;
+  name: string | null;
+  description: string | null;
 }
 
 /** The plugin's board (a Crewly App) as the owner needs to see it. */
@@ -73,6 +84,10 @@ export interface PluginView {
   /** Null when the latest manifest could not be read. */
   requirements: PluginRequirementView[] | null;
   skills: PluginSkillView[];
+  /** Skills the plugin needs but does not bring (for example Chrome control). Empty when none or when the manifest is unknown. */
+  requiresSkills: PluginRequiredSkillView[];
+  /** Icon from the plugin manifest (`ui.icon`); null when none. */
+  icon: string | null;
   /** Null when the plugin has no board. */
   sidecar: PluginSidecarView | null;
   /** True when the registry lists this plugin (false for an installed plugin the registry dropped). */

@@ -92,11 +92,11 @@ export const PluginList: React.FC = () => {
       ) : (
         <ul className="space-y-3" data-testid="plugin-rows">
           {shown.map((p) => (
-            <li key={p.id} className="flex items-center gap-3 rounded-lg border border-border-soft bg-surface p-4" data-testid={`plugin-row-${p.id}`}>
+            <li key={p.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-border-soft bg-surface p-4 sm:flex-nowrap" data-testid={`plugin-row-${p.id}`}>
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
                 <Puzzle size={20} />
               </span>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-[calc(100%-4rem)] sm:basis-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <Link to={LINKS.plugin(p.id)} className="text-[15px] font-semibold text-text hover:underline">
                     {p.name}
@@ -113,6 +113,7 @@ export const PluginList: React.FC = () => {
                 )}
               </div>
               <Button
+                className="w-full sm:w-auto"
                 variant={p.installed ? 'outline' : 'primary'}
                 data-testid={`plugin-open-${p.id}`}
                 onClick={() => navigate(LINKS.plugin(p.id))}
