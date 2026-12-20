@@ -120,6 +120,8 @@ export const LINKS = {
 	workflows: () => withTab(ROUTES.marketplace, 'workflows'),
 	/** One workflow's page. */
 	workflow: (id: string) => `${ROUTES.marketplace}/workflows/${encodeURIComponent(id)}`,
+	/** One run of a workflow. */
+	workflowRun: (id: string, runId: string) => `${ROUTES.marketplace}/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`,
 	settingsTab: (tab: SettingsTabId) => withTab(ROUTES.settings, tab, SETTINGS_TABS[0]),
 } as const;
 

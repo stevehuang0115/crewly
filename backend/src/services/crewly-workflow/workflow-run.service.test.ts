@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { checkWorkflowInputs, WorkflowRunError, WorkflowRunService, type WorkflowRunDeps } from './workflow-run.service.js';
@@ -65,6 +65,36 @@ describe('WorkflowRunService', () => {
       briefDelivered: true,
     });
     expect(await service.listRuns()).toEqual([run]);
+  });
+
+  it('remembers the steps and shows the run with the tasks under its request', async () => {
+    const tasks = [
+      { id: 't1', title: '[write] Draft A', status: 'running', target: 'team-luna', requestId: 'req-1', createdAt: '2026-12-20T12:05:00.000Z' },
+    ];
+    service = new WorkflowRunService({ ...deps, listTasks: async (requestId) => tasks.filter((t) => t.requestId === requestId) as never });
+    const { run, brief } = await service.start(contentWorkflow(), 'team-content', inputs);
+    expect(brief).toContain('Begin every task you delegate with the id of its step in square brackets, for example `[write] …`');
+    expect(run).toMatchObject({ workflowName: 'Content production with a judge', teamName: 'Marketing', ownerGates: ['judge'] });
+    expect(run.steps?.map((s) => [s.id, s.agent])).toEqual([['plan', 'planner'], ['write', 'writer'], ['judge', 'judge']]);
+
+    const view = await service.view(run.runId);
+    expect(view?.state).toBe('running');
+    expect(view?.steps.map((s) => [s.id, s.state, s.tasks.length])).toEqual([['plan', 'done', 0], ['write', 'working', 1], ['judge', 'not-started', 0]]);
+    expect(view?.steps[1].tasks[0]).toMatchObject({ member: 'Luna', state: 'working' });
+    expect(await service.view('no-such-run')).toBeNull();
+  });
+
+  it('shows an older run, which kept no steps, with the steps of the file as it is now', async () => {
+    const { run } = await service.start(contentWorkflow(), 'team-content', inputs);
+    const file = path.join(home, 'workflow-runs.json');
+    const old: Partial<typeof run> = { ...run };
+    delete old.steps;
+    delete old.ownerGates;
+    await writeFile(file, JSON.stringify({ runs: [old] }), 'utf8');
+    expect((await service.view(run.runId))?.steps).toEqual([]);
+    const view = await service.view(run.runId, contentWorkflow());
+    expect(view?.steps.map((s) => s.id)).toEqual(['plan', 'write', 'judge']);
+    expect(view?.steps[2].ownerGate).toBe(true);
   });
 
   it('does not start when the team does not fit, and says why', async () => {

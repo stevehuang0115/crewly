@@ -21,6 +21,7 @@ import { workflowSourceLabel } from '../components/Marketplace/WorkflowList';
 import {
 	fetchWorkflow,
 	fetchWorkflowFit,
+	fetchWorkflowRuns,
 	installLibrarySkill,
 	startWorkflowRun,
 	WorkflowsApiError,
@@ -31,6 +32,10 @@ import {
 	type WorkflowRule,
 	type WorkflowRun,
 } from '../services/workflows.service';
+import { runListState } from './WorkflowRun';
+
+/** Runs shown on the workflow page; the rest are older. */
+export const WORKFLOW_RUNS_SHOWN = 10;
 
 const FIT_STATUS: Record<WorkflowAgentFit['status'], { tone: StatusTone; label: string }> = {
 	ready: { tone: 'success', label: 'Ready' },
@@ -374,12 +379,51 @@ const RunOnTeam: React.FC<{ def: WorkflowDefinition }> = ({ def }) => {
 							? `The brief went to ${run.decomposerSession}.`
 							: `The request was created, but the brief could not be delivered to ${run.decomposerSession} right now. It is in the request.`}{' '}
 						Time limit: {new Date(run.deadline).toLocaleString()}.{' '}
-						<Link to={LINKS.request(run.requestId)} className="font-semibold underline">
-							Follow the request
+						<Link to={LINKS.workflowRun(def.id, run.runId)} className="font-semibold underline" data-testid="workflow-run-watch">
+							Watch the run
 						</Link>
 					</Alert>
 				)}
 			</div>
+		</section>
+	);
+};
+
+/** Runs of this workflow started on this machine, newest first. */
+const Runs: React.FC<{ workflowId: string }> = ({ workflowId }) => {
+	const [runs, setRuns] = useState<WorkflowRun[]>([]);
+	useEffect(() => {
+		let cancelled = false;
+		fetchWorkflowRuns(workflowId)
+			.then((list) => {
+				if (!cancelled) setRuns(list);
+			})
+			.catch(() => undefined);
+		return () => {
+			cancelled = true;
+		};
+	}, [workflowId]);
+	if (runs.length === 0) return null;
+	return (
+		<section aria-labelledby="workflow-runs-heading">
+			<SectionHeading id="workflow-runs-heading">Runs</SectionHeading>
+			<ul className="flex flex-col divide-y divide-border-soft rounded-lg border border-border-soft bg-surface" data-testid="workflow-runs">
+				{runs.slice(0, WORKFLOW_RUNS_SHOWN).map((run) => {
+					const state = runListState(run);
+					return (
+						<li key={run.runId} data-testid={`workflow-run-row-${run.runId}`}>
+							<Link to={LINKS.workflowRun(workflowId, run.runId)} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 hover:bg-surface-2">
+								<span className="text-[13px] font-semibold text-text">{new Date(run.startedAt).toLocaleString()}</span>
+								{run.teamName && <span className="text-[13px] text-text-2">{run.teamName}</span>}
+								<StatusLabel tone={state.tone} size="sm">
+									{state.label}
+								</StatusLabel>
+							</Link>
+						</li>
+					);
+				})}
+			</ul>
+			{runs.length > WORKFLOW_RUNS_SHOWN && <p className="mt-1 text-xs text-text-3">Showing the newest {WORKFLOW_RUNS_SHOWN} of {runs.length}.</p>}
 		</section>
 	);
 };
@@ -458,6 +502,7 @@ export const WorkflowDetail: React.FC = () => {
 					<RunOnTeam def={def} />
 				</>
 			)}
+			<Runs workflowId={workflow.id} />
 
 			<p className="break-all text-xs text-text-3" data-testid="workflow-file">
 				File: {workflow.file}

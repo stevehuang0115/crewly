@@ -147,6 +147,7 @@ export function renderWorkflowBrief(def: WorkflowDefinition, ctx: WorkflowBriefC
   lines.push('');
   lines.push(`You are the **${def.decomposer}** of this run: you break the job down, hand out the work, and keep the run moving until it is done or stopped. Follow the steps and rules below as written. They are the owner's instructions for this kind of job.`);
   if (ctx.requestId) lines.push('', `Track the run under request \`${ctx.requestId}\`: pass it as the request id on every task you delegate.`);
+  lines.push('', `Begin every task you delegate with the id of its step in square brackets, for example \`[${(def.steps.find((s) => s.agent !== def.decomposer) ?? def.steps[0]).id}] …\`. Crewly shows the owner where the run is from these marks; a task without one is shown outside the steps.`);
 
   lines.push('', '## Inputs');
   for (const input of def.inputs ?? []) {

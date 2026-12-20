@@ -19,9 +19,11 @@ import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import path from 'path';
 import type { Team } from '../../types/index.js';
 import type { CreateRequestInput, Request as CrewlyRequest } from '../../types/v2/request.types.js';
+import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { renderWorkflowBrief } from './workflow-brief.js';
 import { checkWorkflowFit, type WorkflowFitDeps } from './workflow-fit.js';
+import { buildWorkflowRunView, type WorkflowRunView } from './workflow-run-view.js';
 import type { WorkflowBundledSkill, WorkflowDefinition, WorkflowFit } from './workflow.types.js';
 
 /** File under the Crewly home that lists workflow runs. */
@@ -33,12 +35,28 @@ export const WORKFLOW_RUNS_KEPT = 200;
 /** Longest value accepted for one input, in characters. */
 export const WORKFLOW_INPUT_MAX_CHARS = 20_000;
 
+/** One step of a workflow, as a run remembers it. */
+export interface WorkflowRunStep {
+  id: string;
+  /** Position that does the step. */
+  agent: string;
+  does: string;
+}
+
 /** One started run. */
 export interface WorkflowRun {
   runId: string;
   workflowId: string;
   workflowVersion: string;
+  /** Name of the workflow when the run started. */
+  workflowName?: string;
   teamId: string;
+  /** Name of the team when the run started. */
+  teamName?: string;
+  /** The workflow's steps when the run started, so the run can be shown after the file changes. */
+  steps?: WorkflowRunStep[];
+  /** Step ids after which the run waits for the owner. */
+  ownerGates?: string[];
   requestId: string;
   /** Session of the decomposer's agent. */
   decomposerSession: string;
@@ -59,6 +77,8 @@ export interface WorkflowRunDeps {
   createRequest(input: CreateRequestInput): Promise<CrewlyRequest>;
   getRequest(id: string): Promise<CrewlyRequest | null>;
   sendToAgent(sessionName: string, message: string): Promise<{ success: boolean; error?: string }>;
+  /** Tasks recorded under a Request. Without it a run is shown with no tasks. */
+  listTasks?(requestId: string): Promise<WorkItem[]>;
   fit: WorkflowFitDeps;
   /** Folder of the runs file (default: the Crewly home). */
   homeDir?: string;
@@ -209,7 +229,11 @@ export class WorkflowRunService {
       runId,
       workflowId: def.id,
       workflowVersion: def.version,
+      workflowName: def.name,
       teamId,
+      teamName: team.name,
+      steps: def.steps.map((step) => ({ id: step.id, agent: step.agent, does: step.does })),
+      ownerGates: (def.humanGates ?? []).map((gate) => gate.after),
       requestId: request.id,
       decomposerSession: decomposer.sessionName,
       startedAt: started.toISOString(),
@@ -218,6 +242,26 @@ export class WorkflowRunService {
     };
     await this.update((runs) => [run, ...runs]);
     return { run, brief, fit };
+  }
+
+  /**
+   * Shows where a run is: its steps, and the tasks delegated under its Request.
+   *
+   * @param runId - The run
+   * @param current - The workflow file as it is now, used when the run kept no steps of its own
+   * @returns The view, or null when there is no such run
+   */
+  async view(runId: string, current?: WorkflowDefinition): Promise<WorkflowRunView | null> {
+    const run = (await this.listRuns()).find((r) => r.runId === runId);
+    if (!run) return null;
+    const [request, items, team] = await Promise.all([
+      this.deps.getRequest(run.requestId).catch(() => null),
+      this.deps.listTasks ? this.deps.listTasks(run.requestId).catch(() => []) : Promise.resolve([]),
+      this.deps.getTeam(run.teamId).catch(() => undefined),
+    ]);
+    const steps = run.steps ?? (current?.steps ?? []).map((step) => ({ id: step.id, agent: step.agent, does: step.does }));
+    const gates = run.ownerGates ?? (current?.humanGates ?? []).map((gate) => gate.after);
+    return buildWorkflowRunView(run, steps, request, items, team, gates);
   }
 
   /**

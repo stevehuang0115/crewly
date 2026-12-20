@@ -80,6 +80,7 @@ import { createAppsRouter } from '../controllers/apps/apps.routes.js';
 import { createCrewlyPluginRouter } from '../controllers/crewly-plugin/crewly-plugin.routes.js';
 import { createCrewlyWorkflowRouter } from '../controllers/crewly-workflow/crewly-workflow.routes.js';
 import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
+import { TaskPoolService } from '../services/task-pool/task-pool.service.js';
 import { createMachineFitDeps } from '../services/crewly-workflow/workflow-skill-resolver.js';
 import { defaultWorkflowDirs, getWorkflow, listWorkflows } from '../services/crewly-workflow/workflow-loader.service.js';
 import { RequestService } from '../services/v3/request.service.js';
@@ -352,6 +353,7 @@ export function createApiRoutes(apiController: ApiController): Router {
       createRequest: (input) => RequestService.getInstance().create(input),
       getRequest: (id) => RequestService.getInstance().getById(id),
       sendToAgent: (sessionName, message) => apiController.agentRegistrationService.sendMessageToAgent(sessionName, message),
+      listTasks: async (requestId) => (await TaskPoolService.getInstance().getAllItems()).filter((item) => item.requestId === requestId),
       fit: createMachineFitDeps(async (team) => {
         const projects = await apiController.storageService.getProjects();
         return projects.filter((p) => team.projectIds?.includes(p.id) || Boolean(p.teams?.[team.id])).map((p) => p.path);

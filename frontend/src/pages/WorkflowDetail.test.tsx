@@ -12,10 +12,10 @@ import type { WorkflowDetail as WorkflowDetailData, WorkflowFit, WorkflowSummary
 
 vi.mock('../services/workflows.service', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../services/workflows.service')>();
-	return { ...actual, fetchWorkflows: vi.fn(), fetchWorkflow: vi.fn(), fetchWorkflowFit: vi.fn(), startWorkflowRun: vi.fn(), installLibrarySkill: vi.fn() };
+	return { ...actual, fetchWorkflows: vi.fn(), fetchWorkflow: vi.fn(), fetchWorkflowFit: vi.fn(), fetchWorkflowRuns: vi.fn(), startWorkflowRun: vi.fn(), installLibrarySkill: vi.fn() };
 });
 vi.mock('../services/api.service', () => ({ apiService: { getTeams: vi.fn() } }));
-import { fetchWorkflow, fetchWorkflowFit, fetchWorkflows, installLibrarySkill, startWorkflowRun, WorkflowsApiError } from '../services/workflows.service';
+import { fetchWorkflow, fetchWorkflowFit, fetchWorkflowRuns, fetchWorkflows, installLibrarySkill, startWorkflowRun, WorkflowsApiError } from '../services/workflows.service';
 import { apiService } from '../services/api.service';
 
 const AGENTS = [
@@ -107,6 +107,27 @@ describe('WorkflowDetail', () => {
 		vi.clearAllMocks();
 		vi.mocked(apiService.getTeams).mockResolvedValue([{ id: 't1', name: 'Marketing' }] as never);
 		vi.mocked(fetchWorkflow).mockResolvedValue(workflow());
+		vi.mocked(fetchWorkflowRuns).mockResolvedValue([]);
+	});
+
+	it('lists the runs of the workflow, each linking to its page', async () => {
+		vi.mocked(fetchWorkflowRuns).mockResolvedValue([
+			{ runId: 'r2', workflowId: 'content-production', teamId: 't1', teamName: 'Marketing', requestId: 'q2', decomposerSession: 'team-ella', startedAt: '2026-12-20T12:00:00.000Z', deadline: '2026-12-20T16:00:00.000Z', briefDelivered: true },
+			{ runId: 'r1', workflowId: 'content-production', teamId: 't1', requestId: 'q1', decomposerSession: 'team-ella', startedAt: '2026-12-19T12:00:00.000Z', deadline: '2026-12-19T16:00:00.000Z', briefDelivered: true, closedAt: '2026-12-19T13:00:00.000Z' },
+		]);
+		renderPage();
+		const open = await screen.findByTestId('workflow-run-row-r2');
+		expect(within(open).getByText('Open')).toBeTruthy();
+		expect(within(open).getByText('Marketing')).toBeTruthy();
+		expect(within(open).getByRole('link').getAttribute('href')).toBe('/marketplace/workflows/content-production/runs/r2');
+		expect(within(screen.getByTestId('workflow-run-row-r1')).getByText('Closed')).toBeTruthy();
+		expect(fetchWorkflowRuns).toHaveBeenCalledWith('content-production');
+	});
+
+	it('shows no Runs section when there are none', async () => {
+		renderPage();
+		await screen.findByTestId('workflow-steps');
+		expect(screen.queryByTestId('workflow-runs')).toBeNull();
 	});
 
 	it('shows who does what, the steps, and the rules split by who keeps them', async () => {
@@ -186,7 +207,7 @@ describe('WorkflowDetail', () => {
 		await waitFor(() => expect(startWorkflowRun).toHaveBeenCalledWith('content-production', 't1', { topic: 'Why small teams ship faster', platform: 'x-short-post' }));
 		const started = await screen.findByTestId('workflow-run-started');
 		expect(within(started).getByText(/The brief went to team-ella/)).toBeTruthy();
-		expect(within(started).getByRole('link', { name: 'Follow the request' }).getAttribute('href')).toBe('/tickets/requests/req-1');
+		expect(within(started).getByRole('link', { name: 'Watch the run' }).getAttribute('href')).toBe('/marketplace/workflows/content-production/runs/r1');
 		expect(screen.queryByTestId('workflow-run-button')).toBeNull();
 	});
 
