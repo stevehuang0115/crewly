@@ -25,6 +25,13 @@ export interface ValidatePluginOptions {
    * Defaults to `skillExists` when omitted.
    */
   shippedSkillExists?: (skillId: string) => boolean;
+  /**
+   * Ids of the skill folders the plugin comes with (`skills/<id>/`), from
+   * {@link bundledSkillFolders}. When given, every `bundled` skill must have a
+   * folder and every folder must be listed as `bundled`. When omitted the
+   * folders are not examined.
+   */
+  bundledSkillFolders?: readonly string[];
 }
 
 const SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -154,6 +161,7 @@ function validateSkills(
     return;
   }
   const seen = new Set<string>();
+  const bundledIds = new Set<string>();
   skills.forEach((s, i) => {
     const at = `skills[${i}]`;
     if (!isRecord(s)) {
@@ -161,15 +169,26 @@ function validateSkills(
       return;
     }
     if (s.path !== undefined) {
-      fail(`${at}.path`, 'a plugin references skills by id and holds no skill folders; remove path');
+      fail(`${at}.path`, `a skill is named by id; one that comes with the plugin lives in ${CREWLY_PLUGIN_CONSTANTS.BUNDLED_SKILLS_DIR}/<id>/ and is marked bundled. Remove path`);
     }
+    if (s.bundled !== undefined && typeof s.bundled !== 'boolean') {
+      fail(`${at}.bundled`, 'bundled must be true or false');
+    }
+    const bundled = s.bundled === true;
     if (!isNonEmptyString(s.id) || !CREWLY_PLUGIN_CONSTANTS.ID_PATTERN.test(s.id)) {
       fail(`${at}.id`, 'skill id must be lowercase letters, digits and hyphens');
     } else if (seen.has(s.id)) {
       fail(`${at}.id`, `skill "${s.id}" is listed twice`);
     } else {
       seen.add(s.id);
-      if (!options.skillExists(s.id)) {
+      if (bundled) {
+        bundledIds.add(s.id);
+        if (options.skillExists(s.id)) {
+          fail(`${at}.id`, `the skill library already has a skill "${s.id}"; name it without bundled, or give the plugin's own skill another id`);
+        } else if (options.bundledSkillFolders && !options.bundledSkillFolders.includes(s.id)) {
+          fail(`${at}.id`, `skill "${s.id}" is marked bundled but the plugin has no ${CREWLY_PLUGIN_CONSTANTS.BUNDLED_SKILLS_DIR}/${s.id}/ folder with a SKILL.md, skill.json or execute.sh`);
+        }
+      } else if (!options.skillExists(s.id)) {
         fail(`${at}.id`, `skill "${s.id}" does not exist in the marketplace skills`);
       }
     }
@@ -180,6 +199,34 @@ function validateSkills(
       fail(`${at}.required`, 'required must be true or false');
     }
   });
+  for (const folder of options.bundledSkillFolders ?? []) {
+    if (!bundledIds.has(folder)) {
+      fail('skills', `the plugin has a ${CREWLY_PLUGIN_CONSTANTS.BUNDLED_SKILLS_DIR}/${folder}/ folder that skills does not list with bundled: true`);
+    }
+  }
+}
+
+/**
+ * Finds the skills a plugin folder comes with: every `skills/<id>/` that holds
+ * a `SKILL.md`, `skill.json` or `execute.sh` directly.
+ *
+ * @param files - Paths of the plugin's files, relative to the plugin folder, with `/`
+ * @returns Skill ids, sorted
+ *
+ * @example
+ * ```typescript
+ * bundledSkillFolders(['plugin.json', 'skills/clip-notes/SKILL.md']); // ['clip-notes']
+ * ```
+ */
+export function bundledSkillFolders(files: Iterable<string>): string[] {
+  const ids = new Set<string>();
+  const prefix = `${CREWLY_PLUGIN_CONSTANTS.BUNDLED_SKILLS_DIR}/`;
+  for (const rel of files) {
+    if (!rel.startsWith(prefix)) continue;
+    const [id, name, ...rest] = rel.slice(prefix.length).split('/');
+    if (id && name && rest.length === 0 && CREWLY_PLUGIN_CONSTANTS.BUNDLED_SKILL_MARKER_FILES.includes(name)) ids.add(id);
+  }
+  return [...ids].sort();
 }
 
 /** Validates `requires.skills` (must exist) and `requires.tools`. */

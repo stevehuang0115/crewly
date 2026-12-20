@@ -12,7 +12,7 @@ Settled by Sam, not open: plugins are free (D-478); `video-studio` first, `redno
 
 | # | Question | Recommendation |
 |---|---|---|
-| 1 | Manifest | One `plugin.json`. A plugin folder holds only the manifest, `ui/`, `settings.schema.json`, `prompts/`. Its skills stay where skills live today and are referenced by id. Video = one plugin (3 skills); RedNote = one plugin (2 skills). |
+| 1 | Manifest | One `plugin.json`. A plugin folder holds the manifest, `ui/`, `settings.schema.json`, `prompts/`, and optionally `skills/` for skills of its own (1.2a). Library skills stay where skills live today and are referenced by id. Video = one plugin (3 skills); RedNote = one plugin (2 skills). |
 | 2 | UI sidecar | Reuse Crewly Apps. The portal embeds it in an iframe (already allowed by the Apps host for the portal origins); the localhost dashboard opens it in its own window in slice 1. |
 | 3 | Customisation | Settings and prompt overrides under `~/.crewly/plugin-data/<id>/`, read through a shared helper, not an env var. |
 | 4 | Install / update / remove | New registry file only new clients fetch. Adoption happens only when the owner installs the plugin. Edits we cannot detect are kept. |
@@ -31,7 +31,19 @@ Settled by Sam, not open: plugins are free (D-478); `video-studio` first, `redno
 
 ### 1.2 One copy of each skill (decision)
 
-Skills have exactly one home: `config/skills/agent/marketplace/<id>/` in the repo, `~/.crewly/marketplace/skills/<id>/` installed. A plugin never contains skill folders. It lists them by id and version. Reasons: one copy cannot drift; the portable half (plain skills) stays untouched; an already-installed skill needs no move.
+A library skill has exactly one home: `config/skills/agent/marketplace/<id>/` in the repo, `~/.crewly/marketplace/skills/<id>/` installed. A plugin names a library skill by id and version and never holds a copy of it. Reasons: one copy cannot drift; the portable half (plain skills) stays untouched; an already-installed skill needs no move.
+
+### 1.2a Skills that come with the plugin (owner decision, Steve, 2026-12-20)
+
+A plugin may also come with skills of its own, so that installing the plugin is enough to use it, also when a skill is private and in no library.
+
+- **Where.** `skills/<id>/` inside the plugin folder, one folder per skill, each with a `SKILL.md`, `skill.json` or `execute.sh`. The manifest lists it in `skills[]` with `bundled: true`.
+- **Both ways must agree.** A `bundled` entry without its folder is refused, and so is a `skills/<id>/` folder the manifest does not list as bundled.
+- **Never a second copy of a library skill.** A bundled skill whose id is a library skill id is refused: name the library skill, or give the plugin's own skill another id. Two plugins may each carry a skill with the same text under their own ids.
+- **Install.** The folder is part of the plugin's file list and checksum, so it arrives with the plugin. The installer copies it to `~/.crewly/marketplace/skills/<id>/`, the place every skill scanner already reads, and records it with `plugin`, `installedBy: "plugin"`, `bundled: true` and its `contentHash`. The shipped copy stays in the plugin folder (the folder's checksum covers it); agents use the installed copy.
+- **A skill with that id is already there.** If this plugin did not install it (the owner's own skill, or another plugin's), it is left as it is and not claimed; the result lists it with the skills kept untouched. If this plugin installed it and it is unedited (`contentHash` matches), an update replaces it; if it was edited, it is kept and marked `modified`.
+- **Remove and failure.** Removed with the plugin like any skill it installed. A failed install removes a newly copied skill and puts a replaced one back.
+- **Updates.** A bundled skill is updated only with its plugin (it is in no skill registry).
 
 Plugin source and installed folder:
 
@@ -54,7 +66,7 @@ User data (never inside the install folder): `~/.crewly/plugin-data/<plugin-id>/
 | `id`, `name`, `description`, `version`, `author`, `license`, `category`, `tags` | | As in registry entries. `id` is unique across skills and plugins. |
 | `crewly.minVersion` | semver | Oldest Crewly that can run it. |
 | `platforms` | `("darwin"\|"linux"\|"win32")[]` | Only platforms someone ran it on; the library hides it elsewhere. |
-| `skills[]` | `{ id, version, required }` | Skills used, by id (no path: the skill folder is not in the plugin). Installed from their own registry entries. `required: true`: the plugin does not work without it. |
+| `skills[]` | `{ id, version, required, bundled? }` | Skills used, by id (no path). Without `bundled`: a library skill, installed from its own registry entry. With `bundled: true`: a skill that comes with the plugin in `skills/<id>/` (section 1.2a). `required: true`: the plugin does not work without it. |
 | `requires.skills[]` | skill ids | Used but not installed silently (e.g. `remote-browser`). |
 | `requires.tools[]` | `{ name, check }` | Binaries needed, with a check command. Reported, not installed. |
 | `ui` | `{ entry, title, icon, placement[] }` or absent | Sidecar (section 2). |

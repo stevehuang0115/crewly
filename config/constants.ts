@@ -1940,6 +1940,10 @@ export const CREWLY_PLUGIN_CONSTANTS = {
 	SHIPPED_SKILL_REL_DIRS: ['config/skills/agent', 'config/skills/agent/core', 'config/skills/agent/marketplace'],
 	/** Manifest file name inside a plugin folder. */
 	MANIFEST_FILE: 'plugin.json',
+	/** Folder inside a plugin that holds the skills the plugin comes with, one folder per skill. */
+	BUNDLED_SKILLS_DIR: 'skills',
+	/** A folder under BUNDLED_SKILLS_DIR is a skill when it holds one of these files. */
+	BUNDLED_SKILL_MARKER_FILES: ['SKILL.md', 'skill.json', 'execute.sh'] as readonly string[],
 	/** Current plugin.json schema version. */
 	MANIFEST_SCHEMA_VERSION: 1,
 	/** Plugin registry schema version. */

@@ -30,7 +30,7 @@ import type {
 import type { PluginManifest, PluginRegistryItem } from './plugin-manifest.types.js';
 import type { PluginSettingsManifest } from './plugin-settings.types.js';
 import { permissionGrowth } from './plugin-permissions.js';
-import { checkPluginChecksum, validatePluginManifest } from './plugin-manifest.validator.js';
+import { bundledSkillFolders, checkPluginChecksum, validatePluginManifest } from './plugin-manifest.validator.js';
 import { describeScanFailure, scanSidecarCollections } from './plugin-collection-scan.js';
 import {
   applySidecarOutcome,
@@ -272,12 +272,13 @@ export async function installPlugin(
     return { success: false, message: `plugin ${item.id}: ${CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE} is not valid JSON` };
   }
   const skillItems = new Map<string, PluginSkillItem>();
-  for (const ref of manifest.skills ?? []) {
+  for (const ref of Array.isArray(manifest.skills) ? manifest.skills : []) {
     const s = await deps.getSkillItem(ref.id);
     if (s) skillItems.set(ref.id, s);
   }
   const validation = validatePluginManifest(manifest, {
     skillExists: (id) => skillItems.has(id),
+    bundledSkillFolders: bundledSkillFolders(entries.keys()),
     ...(deps.shippedSkillExists ? { shippedSkillExists: (id: string) => skillItems.has(id) || deps.shippedSkillExists!(id) } : {}),
   });
   if (!validation.valid) {
@@ -358,6 +359,10 @@ export async function installPlugin(
     // 4. Skills, one by one; the edit check comes before any update.
     const migrates = new Map((manifest.migrates?.fromSkills ?? []).map((m) => [m.id, m.minVersion]));
     for (const ref of manifest.skills) {
+      if (ref.bundled) {
+        await installBundledSkill(ref);
+        continue;
+      }
       const skill = skillItems.get(ref.id)!;
       const minVersion = migrates.get(ref.id) ?? ref.version;
       const current = (await deps.loadManifest()).items.find((r) => r.id === ref.id && r.type === 'skill');
@@ -494,6 +499,65 @@ export async function installPlugin(
       success: false,
       message: `Installing plugin ${item.id} failed: ${error instanceof Error ? error.message : String(error)}${restoreProblem ? `; ${restoreProblem}` : ''}`,
     };
+  }
+
+  /**
+   * Installs a skill the plugin comes with: copies `skills/<id>/` of the staged
+   * plugin into the installed skills folder. A folder already there that this
+   * plugin did not install, or that was edited since, is left as it is.
+   */
+  async function installBundledSkill(ref: PluginManifest['skills'][number]): Promise<void> {
+    const from = path.join(stageDir, CREWLY_PLUGIN_CONSTANTS.BUNDLED_SKILLS_DIR, ref.id);
+    const to = path.join(deps.skillsDir, ref.id);
+    const current = (await deps.loadManifest()).items.find((r) => r.id === ref.id && r.type === 'skill');
+    const record = (): InstalledItemRecord => ({
+      id: ref.id,
+      type: 'skill',
+      name: ref.id,
+      version: ref.version,
+      installedAt: current?.installedAt ?? new Date().toISOString(),
+      installPath: to,
+      plugin: item.id,
+      installedBy: 'plugin',
+      bundled: true,
+      contentHash: hashOrUndefined(deps, ref.id),
+    });
+    const save = async (): Promise<void> => {
+      const now = await deps.loadManifest();
+      now.items = [...now.items.filter((r) => !(r.id === ref.id && r.type === 'skill')), record()];
+      await deps.saveManifest(now);
+    };
+
+    if (!existsSync(to)) {
+      await mkdir(deps.skillsDir, { recursive: true });
+      await cp(from, to, { recursive: true });
+      newSkills.push(ref.id);
+      await save();
+      result.installedSkills!.push(ref.id);
+      return;
+    }
+
+    // A folder is already there: keep a copy to restore, then decide.
+    if (!backedUp.has(ref.id)) {
+      if (await copyDir(to, path.join(backupRoot, ref.id))) backedUp.add(ref.id);
+      touchedSkills.push(ref.id);
+    }
+    const ours = current?.plugin === item.id && current.installedBy === 'plugin' && current.bundled === true;
+    if (!ours) {
+      // Somebody else's skill with the same id (the owner's own, or another plugin's): never replaced, never claimed.
+      result.modifiedSkills!.push(ref.id);
+      return;
+    }
+    const unedited = current.contentHash !== undefined && hashOrUndefined(deps, ref.id) === current.contentHash;
+    if (!unedited) {
+      await setSkillFields(deps, ref.id, { modified: true });
+      result.modifiedSkills!.push(ref.id);
+      return;
+    }
+    await rm(to, { recursive: true, force: true });
+    await cp(from, to, { recursive: true });
+    await save();
+    result.installedSkills!.push(ref.id);
   }
 
   /** Puts one skill's folder (from the backup) and its record (from the snapshot) back. */
