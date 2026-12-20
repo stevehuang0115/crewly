@@ -21,3 +21,19 @@ describe('fetchPluginRegistry', () => {
 		expect(await fetchPluginRegistry(boom)).toEqual([]);
 	});
 });
+
+describe('fetchPluginRegistryResult', () => {
+	it('reports why the registry could not be read instead of an empty list', async () => {
+		const { fetchPluginRegistryResult } = await import('./plugin-registry.service.js');
+		const down = await fetchPluginRegistryResult((async () => ({ ok: false, status: 503 })) as unknown as typeof fetch);
+		expect(down.items).toEqual([]);
+		expect(down.error).toContain('503');
+		const thrown = await fetchPluginRegistryResult((async () => { throw new Error('offline'); }) as unknown as typeof fetch);
+		expect(thrown.error).toContain('offline');
+		const bad = await fetchPluginRegistryResult((async () => ({ ok: true, json: async () => ({}) })) as unknown as typeof fetch);
+		expect(bad.error).not.toBeNull();
+		const good = await fetchPluginRegistryResult((async () => ({ ok: true, json: async () => ({ items: [{ type: 'plugin', id: 'a' }, { type: 'skill' }] }) })) as unknown as typeof fetch);
+		expect(good.error).toBeNull();
+		expect(good.items).toHaveLength(1);
+	});
+});
