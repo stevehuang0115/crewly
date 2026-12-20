@@ -593,6 +593,10 @@ describe('findStalledWork (CE 2026-10-05: in progress, assignee idle, nothing mo
   const items = new Map([['wi-1', { status: 'queued', target: 'ce-vera', createdAt: '2026-10-05T15:36:41.288Z' }]]);
   const base = { now, stallAfterMs: 20 * 60_000, maxRedeliveries: 2 };
 
+  it('leaves a ticket that waits on the owner alone: the idle assignee asked and has nothing to do (2026-12-20, INNO-21)', () => {
+    expect(findStalledWork({ ...base, tickets: [ticket({ labels: ['launch', 'needs-owner'] })], members: [vera()], items })).toEqual([]);
+  });
+
   it('finds the incident ticket and re-delivers first, releases once re-deliveries are used up', () => {
     expect(findStalledWork({ ...base, tickets: [ticket()], members: [vera()], items })).toEqual([
       expect.objectContaining({ ticketId: 'CE-128', session: 'ce-vera', workItemId: 'wi-1', action: 'redeliver' }),
