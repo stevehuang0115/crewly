@@ -39,8 +39,10 @@ anchors are `data-testid` values; `${...}` marks a per-item id.
 | `/triggers` | `src/pages/Triggers.tsx` | sidebar Schedules | Scheduled work: schedules and cron tasks by team |
 | `/browser` | `src/pages/BrowserView.tsx` | sidebar Browser | Watch or take over agent browsing |
 | `/browser/scripts` | `src/pages/BrowserScripts.tsx` | Browser page › Scripts link | Fixed page scripts that run on a schedule: read, approve, pause, run, trace |
-| `/marketplace` | `src/pages/hubs/MarketplaceHub.tsx` | sidebar Marketplace | Crewly official · Team & community · Installed · Submissions tabs |
+| `/marketplace` | `src/pages/hubs/MarketplaceHub.tsx` | sidebar Marketplace | Crewly official · Team & community · Workflows · Installed · Submissions tabs |
 | `/marketplace/:id` | `src/pages/MarketplaceDetail.tsx` | Marketplace row | One registry item: README, install / uninstall |
+| `/marketplace/workflows/:id` | `src/pages/WorkflowDetail.tsx` | Marketplace › Workflows row | One workflow: who does what, steps, rules, fit against a team, run |
+| `/marketplace/workflows/:id/runs/:runId` | `src/pages/WorkflowRun.tsx` | Workflow page › Runs row, or "Watch the run" after starting one | One run: its state, each step with the tasks handed out for it |
 | `/connections` | `src/pages/Connections.tsx` | sidebar Connections | Every account this instance is connected to |
 | `/usage` | `src/pages/Usage.tsx` | sidebar Usage | Tokens by team, agent and runtime; daily caps |
 | `/settings` | `src/pages/Settings.tsx` | sidebar Settings | General · Runtimes · Roles · People · API keys · Credentials · Cloud · Security · System · Activity |
@@ -196,13 +198,29 @@ keep their query string (OAuth returns).
 - **Backend**: `/api/browser-scripts` (`src/services/browser-scripts.service.ts`).
 - **Source**: `src/pages/BrowserScripts.tsx`.
 
-### Marketplace (`/marketplace`, tabs `official` · `community` · `installed` · `submissions` (old `?tab=browse` opens `official`); detail `/marketplace/:id`)
+### Marketplace (`/marketplace`, tabs `official` · `community` · `workflows` · `installed` · `submissions` (old `?tab=browse` opens `official`); detail `/marketplace/:id`)
 
 - **Reach**: sidebar › Marketplace. Installed is the former Settings › Skills.
 - **Expected**: Crewly official and Team & community = registry items (skills, 3D models, roles, MCP tools) split by the backend `official` flag (never by author text), as compact rows with the install state as a word and at most two actions; other authors' rows carry a Third-party label; Installed = the installed skills grouped Crewly official (built-in or official registry installs) / Team & community, each with a count and an empty state; Submissions = skills submitted for review with a pending count. The detail page shows name, description, meta, README and Install / Uninstall.
 - **Elements**: `marketplace-panel-${tab}`, `marketplace-official-${id}`, `marketplace-third-party-${id}`, `installed-skills`, `installed-group-official`, `installed-group-community`, `installed-group-count-${key}`, `installed-group-empty-${key}`, `installed-summary`, `installed-skill-${id}`, `installed-skill-detail-${id}`, `browser-automation-settings`, `item-name`, `item-description`, `item-meta`, `item-official`, `item-provenance`, `readme-section`, `install-btn`, `uninstall-btn`, `back-to-marketplace`.
 - **Backend**: `/api/marketplace/*` (`src/services/marketplace.service.ts`), `/api/skills/*` (`src/services/skills.service.ts`).
 - **Source**: `src/pages/hubs/MarketplaceHub.tsx`, `src/pages/Marketplace.tsx`, `src/pages/MarketplaceDetail.tsx`, `src/components/Marketplace/`.
+
+### Workflow (`/marketplace?tab=workflows`, detail `/marketplace/workflows/:id`)
+
+- **Reach**: Marketplace › Workflows tab › a row.
+- **Expected**: the tab lists the workflow files on this machine (built in, private to a project, `~/.crewly/workflows`, installed plugins) with where each comes from, its roles and step count; a file with problems is listed with the count. The detail page shows who does what (which position breaks the job down, which accepts the work, what each needs, with "comes with this workflow" on a skill that is in the workflow's own `skills` folder), the steps with their hand-offs, and the rules in plain words in two groups: "Crewly checks these" and "The agents are told to follow these". Run on a team: choosing a team only checks the fit (per position: Ready / Missing something / No member with this role, with each gap). A needed skill that is in the Crewly library gets an Install button: it installs the skill, then checks the team again; a failed install shows the reason. A skill that is nowhere (a private skill that is not on this machine) gets no button, and the gap names the folders where it would be found. Run appears only for a ready team and is enabled once the required inputs are filled in; a started run links to its run page ("Watch the run"). Runs of the workflow started on this machine are listed newest first (the newest 10), each with its team and Open / Time is up / Closed, linking to the run page. A file that is not valid shows its problems and offers nothing to run.
+- **Elements**: `workflow-list`, `workflow-row-${id}`, `workflow-agents`, `workflow-agent-${id}`, `workflow-steps`, `workflow-step-${id}`, `workflow-rules-crewly`, `workflow-rules-agents`, `workflow-run`, `workflow-fit`, `workflow-fit-${agentId}`, `workflow-install-skill-${agentId}-${skillId}`, `workflow-install-error`, `workflow-run-button`, `workflow-run-started`, `workflow-run-watch`, `workflow-runs`, `workflow-run-row-${runId}`, `workflow-invalid`, `workflow-file`.
+- **Backend**: `/api/workflows`, `/api/workflows/:id`, `/api/workflows/:id/fit`, `/api/workflows/:id/run`, `/api/skill-setup/install`, `/api/skill-setup/jobs/:jobId` (`src/services/workflows.service.ts`), `/api/teams`.
+- **Source**: `src/components/Marketplace/WorkflowList.tsx`, `src/pages/WorkflowDetail.tsx`. Spec: `specs/2026-12-20-crewly-workflow-v1.md`.
+
+### Workflow run (`/marketplace/workflows/:id/runs/:runId`)
+
+- **Reach**: a workflow page › Runs › a row; or "Watch the run" right after starting one.
+- **Expected**: the header shows the run's request title, the workflow, the team and when it started; below it the run state (Running / Waiting for you / Stuck / Time is up / Done / Cancelled / Request not found), the time limit, the last change, and a link to the request. Each step is a card with its position, what it does and its state (Not started / In progress / Stuck / Done), and under it the tasks handed out for that step: who has it, where it stands (Waiting to start / Working / Handed in, not yet accepted / Done / Sent back / Stuck / Dropped), when it was handed out, how long it took, and the reason when it is stuck or dropped. A task belongs to a step when its title starts with the step id in square brackets; tasks without that mark are listed under "Tasks that name no step". A step without tasks says so; when a later step has tasks it is counted as done and says that no task was recorded. A step after which the run waits for the owner says so. The page reads the run again every 10 seconds until it is done or cancelled; a failed refresh keeps the last view and says so. A run whose brief was not delivered says so.
+- **Elements**: `workflow-run-summary`, `workflow-run-steps`, `workflow-run-step-${stepId}`, `workflow-run-task-${taskId}`, `workflow-run-other`, `workflow-run-empty`.
+- **Backend**: `/api/workflows/runs?workflowId=`, `/api/workflows/runs/:runId` (`src/services/workflows.service.ts`).
+- **Source**: `src/pages/WorkflowRun.tsx`. Spec: `specs/2026-12-20-crewly-workflow-v1.md`.
 
 ### Connections (`/connections`)
 

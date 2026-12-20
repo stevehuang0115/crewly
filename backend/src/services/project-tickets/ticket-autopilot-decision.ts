@@ -784,7 +784,8 @@ const LIVE_WORK_ITEM_STATUSES = new Set(['queued', 'accepted', 'running', 'sched
 
 /**
  * In-progress tickets nobody is working on: the assignee is registered and
- * idle (no turn running), the linked WorkItem is still live, and neither the
+ * idle (no turn running), the ticket is not waiting on the owner (no
+ * `needs-owner` label), the linked WorkItem is still live, and neither the
  * ticket nor the WorkItem (nor the last autopilot action on it) changed for
  * the mode's stall threshold. A member that is not running or still
  * registering is not stalled yet — it is retried on the next tick, so a
@@ -798,6 +799,9 @@ export function findStalledWork(input: StalledWorkInput): StalledWork[] {
   for (const t of input.tickets) {
     if (t.status !== 'in_progress' || !t.assignee || !t.workItemId) continue;
     if (isParkedTicket(t, input.now, input.skipLabels)) continue;
+    // Asked the owner and waiting for the answer: an idle assignee is expected,
+    // and a re-sent brief only costs it a turn to say so again (INNO-21).
+    if (hasNeedsOwnerLabel(t)) continue;
     const member = input.members.find((m) => m.sessionName === t.assignee || m.agentId === t.assignee);
     // Registered (active) and idle; `started` is still registering — wait.
     if (!member || member.agentStatus !== 'active' || member.workingStatus !== 'idle') continue;

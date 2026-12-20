@@ -21,6 +21,8 @@ export const MARKETPLACE_SKILLS_REL_DIR = 'config/skills/agent/marketplace';
 export interface SkillManifest {
 	id?: string;
 	name?: string;
+	/** Readable display name shown in Crewly; `name` stays the folder-name form the Agent Skill spec requires. */
+	title?: string;
 	description?: string;
 	version?: string;
 	category?: string;
@@ -229,7 +231,7 @@ export function buildRegistry(
 		const draft: RegistryItem = {
 			id: prior?.id ?? dir,
 			type: 'skill',
-			name: manifest.name,
+			name: manifest.title || manifest.name,
 			description: manifest.description ?? '',
 			author: manifest.author || 'Crewly Team',
 			version: manifest.version || '1.0.0',

@@ -424,11 +424,14 @@ export class SessionStatePersistence {
 					const isStreamAgy =
 						sessionInfo.runtimeType === 'antigravity-cli' &&
 						(sessionInfo.args?.includes('stream-json') || isAntigravityStreamTransportEnabled());
-					if (isStreamAgy) {
+					// Claude Code on an API-key account runs the same way (`claude -p`, stream-json).
+					const isStreamClaude = sessionInfo.runtimeType === 'claude-code' && sessionInfo.args?.includes('stream-json') === true;
+					if (isStreamAgy || isStreamClaude) {
 						this.sessionMetadata.set(sessionInfo.name, sessionInfo);
 						this.restoredSessionNames.add(sessionInfo.name);
 						restored++;
-						this.logger.info('Restored Antigravity stream-json session metadata (non-PTY)', {
+						this.logger.info('Restored stream-json session metadata (non-PTY)', {
+							runtimeType: sessionInfo.runtimeType,
 							name: sessionInfo.name,
 							hasConversationId: !!sessionInfo.claudeSessionId,
 						});

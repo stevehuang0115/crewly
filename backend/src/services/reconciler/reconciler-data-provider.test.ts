@@ -308,9 +308,17 @@ describe('LiveReconcilerDataProvider', () => {
         { id: 'D-2', status: 'open', ticket: { projectId: 'p', projectPath: '/p', id: 'CREW-646', title: 't' } },
         { id: 'D-3', status: 'parked', workItemId: 'wi-3' },
         { id: 'D-4', status: 'open' },
+        // Asked by an agent with no item or ticket named: its holder still waits on it.
+        { id: 'D-5', status: 'open', asker: 'zoe' },
+        // Asked by the harness itself: no agent waits on it.
+        { id: 'D-6', status: 'open', asker: 'crewly-orc', system: { key: 'gemini' } },
       ]);
       DecisionService.setInstance({ list, stop: jest.fn() } as unknown as InstanceType<typeof DecisionService>);
-      expect(await provider.getOpenDecisionHolds()).toEqual([{ workItemId: 'wi-1' }, { ticket: { projectPath: '/p', id: 'CREW-646' } }]);
+      expect(await provider.getOpenDecisionHolds()).toEqual([
+        { id: 'D-1', workItemId: 'wi-1' },
+        { id: 'D-2', ticket: { projectPath: '/p', id: 'CREW-646' } },
+        { id: 'D-5', asker: 'zoe' },
+      ]);
       expect(list).toHaveBeenCalledWith('open');
     });
 

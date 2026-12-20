@@ -62,7 +62,7 @@ export function projectTabFromHash(hash: string): ProjectTab | null {
 }
 
 /** Marketplace: two libraries (Crewly official, Team & community), what is installed (former Settings › Skills), and skills submitted for review. */
-export const MARKETPLACE_TABS = ['official', 'community', 'installed', 'submissions'] as const;
+export const MARKETPLACE_TABS = ['official', 'community', 'workflows', 'installed', 'submissions'] as const;
 export type MarketplaceTab = (typeof MARKETPLACE_TABS)[number];
 
 /** Old `?tab=` values a Marketplace URL may still carry, mapped to the current id (the former single Browse tab is the official library). */
@@ -117,6 +117,11 @@ export const LINKS = {
 	/** Goal detail (former `/missions/:id`). */
 	goal: (id: string) => `${ROUTES.teams}/goals/${encodeURIComponent(id)}`,
 	installedSkills: () => withTab(ROUTES.marketplace, 'installed'),
+	workflows: () => withTab(ROUTES.marketplace, 'workflows'),
+	/** One workflow's page. */
+	workflow: (id: string) => `${ROUTES.marketplace}/workflows/${encodeURIComponent(id)}`,
+	/** One run of a workflow. */
+	workflowRun: (id: string, runId: string) => `${ROUTES.marketplace}/workflows/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}`,
 	settingsTab: (tab: SettingsTabId) => withTab(ROUTES.settings, tab, SETTINGS_TABS[0]),
 } as const;
 
