@@ -66,7 +66,7 @@ describe('decisions API', () => {
     const ok = await request(a).post('/api/decisions').set('X-Agent-Session', 'dev-ann').send({ question: 'Send it Monday?', options: ['Yes', 'No'], default: 'No' });
     expect(ok.status).toBe(201);
     expect(ok.body).toEqual({ success: true, data: { id: 'D-1', asker: 'dev-ann', status: 'open' } });
-    expect(svc.ask).toHaveBeenCalledWith('dev-ann', expect.objectContaining({ default: 'No' }));
+    expect(svc.ask).toHaveBeenCalledWith('dev-ann', expect.objectContaining({ default: 'No', requireChecked: true }));
     const bad = await request(a).post('/api/decisions').set('X-Agent-Session', 'dev-ann').send({ question: 'thoughts?' });
     expect(bad.status).toBe(400);
     expect(bad.body.error).toMatch(/too vague.*Example/);

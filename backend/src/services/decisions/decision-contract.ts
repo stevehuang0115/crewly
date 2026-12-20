@@ -23,7 +23,28 @@ export class DecisionContractError extends Error {
 
 /** The example appended to every contract error. */
 export const ASK_OWNER_EXAMPLE =
-  'Example: ask-owner --question "Send the partner email on Monday?" --option "Send Monday — after the review call" --option "Hold — wait for legal" [--option "Third choice"] --default "Hold" [--deadline 2026-10-02T12:00] [--ticket APP-12 --project P] [--sensitive email]';
+  'Example: ask-owner --question "Send the partner email on Monday?" --option "Send Monday — after the review call" --option "Hold — wait for legal" [--option "Third choice"] --default "Hold" --checked "The ticket and last week\'s thread: legal has not replied" [--deadline 2026-10-02T12:00] [--ticket APP-12 --project P] [--sensitive email]';
+
+/** A `checked` value that says nothing was looked at. */
+const EMPTY_CHECKED_RE = /^(?:n\s*\/?\s*a|none|nothing|no|nil|tbd|无|沒有|没有|不适用|没查|未查)[\s.。!！]*$/iu;
+
+/**
+ * Whether a `checked` line says where the asker looked.
+ *
+ * @param checked - The line, or undefined
+ * @returns False for a missing line, a placeholder ("n/a", "无") or fewer than 4 letters
+ */
+export function saysWhereItLooked(checked: string | undefined): boolean {
+  if (!checked) return false;
+  return !EMPTY_CHECKED_RE.test(checked.trim()) && letterCount(checked) >= 4;
+}
+
+/** The fix-it message for an ask that does not say where the asker looked. */
+export const CHECKED_REQUIRED_MESSAGE =
+  'say where you looked before asking, with --checked "<where you looked, and what you found>" ' +
+  '(JSON form: "context": {"checked": "…"}). The owner sees it on the card. ' +
+  'Look first: team-stats, search-chat, recall, wiki-query, the ticket, the project files, the web. ' +
+  'If the answer is there, do not ask. If only the owner can answer (a preference, a judgment), write what you looked at and why it does not settle it.';
 
 /** The example appended to a merge card's contract errors. */
 export const MERGE_ASK_EXAMPLE =
@@ -271,6 +292,12 @@ export function validateAskOwner(input: AskOwnerInput, now: Date = new Date()): 
         'Also say who asked for it and when (--requested-by) and what the owner said last about it (--owner-last-said) when you know. ' +
         MERGE_ASK_EXAMPLE,
     );
+  }
+  // An agent says where it looked before asking (2026-12-20: "only you can
+  // give this number" about a number Crewly records). Approvals are exempt:
+  // a sensitive action or a merge is the owner's to approve, not to look up.
+  if (input.requireChecked === true && !sensitive && !merge && !saysWhereItLooked(context?.checked)) {
+    throw new DecisionContractError(`${CHECKED_REQUIRED_MESSAGE} ${ASK_OWNER_EXAMPLE}`);
   }
   const ticketId = typeof input.ticket === 'string' && input.ticket.trim() ? input.ticket.trim() : undefined;
   const project = typeof input.project === 'string' && input.project.trim() ? input.project.trim() : undefined;

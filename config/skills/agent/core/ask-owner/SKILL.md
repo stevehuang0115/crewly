@@ -1,7 +1,7 @@
 ---
 name: Ask Owner
 description: Ask the owner ONE decision with 2–5 options, a default and a deadline. Your own Slack bot posts it as a card with buttons where your work is (the ticket's thread, or your team channel); the owner taps an answer and you get a [DECISION …] message. Never ask the owner open-ended questions in chat.
-version: 1.0.0
+version: 1.1.0
 category: communication
 skillType: claude-skill
 assignableRoles:
@@ -46,14 +46,22 @@ concrete question and offer the real choices.
 bash execute.sh --question "Send the partner email on Monday?" \
   --option "Send Monday — after the review call" \
   --option "Hold — wait for legal" \
-  --default "Hold"
+  --default "Hold" \
+  --checked "The ticket and last week's thread: legal has not replied yet"
 ```
+
+**Look before you ask.** `--checked` is required: one line saying where you looked and what you found,
+shown to the owner on the card. Try `team-stats` (dates and counts of the team's own work),
+`search-chat`, `recall`, `wiki-query`, the ticket, the project files, the web. If the answer is there,
+use it and do not ask. If you measured something, put the number in the question and ask the owner to
+confirm it. Cards with `--sensitive`, and merge cards, need no `--checked`: approving is the owner's.
 
 | Flag | Rule |
 |---|---|
 | `--question` | One line (8–280 characters). Name the decision, not "thoughts?" |
 | `--option` | 2–5 times, one per alternative. `"Label"` or `"Label — detail"`. The label is the button (short, ≤ 40 characters). The owner picks exactly one; the answer comes back as that label. |
 | `--default` | The option you will take if there is no answer by the deadline, or `wait` |
+| `--checked` | Where you looked before asking, and what you found (≤ 200 characters). Required, except with `--sensitive` and on merge cards. `n/a` or `none` is rejected |
 | `--deadline` | Optional, ISO (`2026-10-02T12:00`). Default: tomorrow 12:00 |
 | `--ticket APP-12 --project P` | Optional. Ask about a ticket; the card goes in the ticket's thread, asked by its assignee |
 | `--sensitive email\|publish\|deploy\|spend` | Required for messages to outside people, public publishing, prod deploys, spending money. These are never auto-applied: the owner is re-asked once, then the question is parked |

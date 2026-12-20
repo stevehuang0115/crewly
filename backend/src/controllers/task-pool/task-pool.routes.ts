@@ -31,6 +31,7 @@ import {
   appendItemNote,
   scoreItem,
 } from './task-pool.controller.js';
+import { getTeamStats } from './team-stats.handler.js';
 
 /**
  * Creates the task pool router with all endpoints.
@@ -42,6 +43,9 @@ export function createTaskPoolRouter(): Router {
 
   // Pool statistics (must be before parameterized routes)
   router.get('/stats', getStats);
+
+  // GET /api/task-pool/team-stats — a team's finished tasks and owner answers, recent vs before
+  router.get('/team-stats', getTeamStats);
 
   // GET /api/task-pool/give-up-stats — give-ups, retries, retry success rate per team (#841)
   router.get('/give-up-stats', getGiveUpStats);
