@@ -286,7 +286,7 @@ export async function getPluginDetail(deps: PluginLibraryDeps, id: string): Prom
 		owner: {
 			...(record?.ownerTeam ? { ownerTeam: record.ownerTeam } : {}),
 			...(record?.ownerNotice ? { ownerNotice: record.ownerNotice } : {}),
-			nobodyHandlesChanges: Boolean(record?.nobodyHandlesChanges),
+			nobodyHandlesChanges: Boolean(record) && (Boolean(record?.nobodyHandlesChanges) || !record?.ownerTeam),
 			ownerPending: Boolean(record?.ownerPending),
 		},
 		...(record?.pluginAppId ? { openUrl: `${CREWLY_APPS_CONSTANTS.APPS_ORIGIN}/${record.pluginAppId}` } : {}),
@@ -418,7 +418,7 @@ export async function setPluginOwner(deps: PluginLibraryDeps, id: string, team: 
 		return {
 			...(saved.ownerTeam ? { ownerTeam: saved.ownerTeam } : {}),
 			...(saved.ownerNotice ? { ownerNotice: saved.ownerNotice } : {}),
-			nobodyHandlesChanges: Boolean(saved.nobodyHandlesChanges),
+			nobodyHandlesChanges: Boolean(saved.nobodyHandlesChanges) || !saved.ownerTeam,
 			ownerPending: Boolean(saved.ownerPending),
 		};
 	});

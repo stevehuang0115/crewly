@@ -39,6 +39,17 @@ describe('PluginDetail', () => {
     expect(screen.getByTestId('plugin-uninstall')).toBeInTheDocument();
   });
 
+  it('says nobody is handling changes when no team is set (never "undefined")', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue({
+      ...detailFixture,
+      installed: true,
+      owner: { nobodyHandlesChanges: false, ownerPending: false },
+    });
+    renderPage();
+    expect(await screen.findByTestId('plugin-owner')).toHaveTextContent('Nobody is handling changes');
+    expect(screen.getByTestId('plugin-owner')).not.toHaveTextContent('undefined');
+  });
+
   it('shows the sign-in banner when signed out', async () => {
     vi.mocked(svc.fetchPluginDetail).mockResolvedValue({ ...detailFixture, installed: true, signedIn: false, publishPending: true });
     renderPage();

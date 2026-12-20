@@ -147,6 +147,12 @@ describe('plugin-library.service', () => {
 			expect(d.owner).toMatchObject({ nobodyHandlesChanges: true, ownerPending: true });
 		});
 
+		it('says nobody handles changes when an installed plugin has no owner team', async () => {
+			const h = harness([pluginRec({ pluginAppId: 'app9' })]);
+			const d = await getPluginDetail(h.deps, 'video-studio');
+			expect(d.owner.nobodyHandlesChanges).toBe(true);
+		});
+
 		it('reports an unreadable manifest instead of throwing', async () => {
 			const h = harness([pluginRec()]);
 			h.deps.readText = async () => { throw new Error('ENOENT'); };

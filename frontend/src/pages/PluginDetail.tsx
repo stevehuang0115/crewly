@@ -101,7 +101,7 @@ export default function PluginDetail() {
   const permissions = describePermissions(detail.permissions);
   const requirements = describeRequirements(detail);
   const boardOn = detail.hasUi && detail.signedIn && !detail.publishPending && Boolean(detail.openUrl);
-  const ownerLine = detail.owner.nobodyHandlesChanges
+  const ownerLine = detail.owner.nobodyHandlesChanges || !detail.owner.ownerTeam
     ? 'Nobody is handling changes'
     : `Changes made in ${boardTitle} are handled by ${detail.owner.ownerTeam}`;
 
