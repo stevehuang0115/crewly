@@ -11,10 +11,12 @@ Skills in this folder work on their own. You do not need Crewly to use them.
 
 | Skill | What it does |
 | --- | --- |
+| [`awesome-decks`](./awesome-decks) | Builds a polished HTML slide deck from your content, with style previews to pick from and a density check. |
 | [`daily-signal`](./daily-signal) | A personal daily newspaper on any topic, written as a local HTML report. No paid API keys. |
 
-Install it with:
+Install one with:
 
 ```bash
+npx skills add stevehuang0115/crewly --skill awesome-decks
 npx skills add stevehuang0115/crewly --skill daily-signal
 ```
