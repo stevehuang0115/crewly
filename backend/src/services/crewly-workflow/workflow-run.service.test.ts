@@ -132,6 +132,7 @@ describe('WorkflowRunService', () => {
     ]);
     const { run } = await service.start(contentWorkflow(), 'team-content', inputs);
     expect(run.decomposerSession).toBe('team-ella');
+    expect(run.decomposerName).toBe('Ella');
   });
 
   it('tells the decomposer once when the time is up and the request is still open', async () => {

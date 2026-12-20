@@ -47,18 +47,28 @@ export interface WorkflowLoaderDirs {
 /**
  * The folders of the running install.
  *
+ * @param packageRoot - The install's folder when the caller already knows it
+ *   (the CLI does: its compiled modules have no `__dirname`). Without one it is
+ *   found from this file, then from the working directory; when neither is
+ *   inside a Crewly install there are no built-in workflows, and the local
+ *   and plugin ones are still read.
  * @returns Built-in, local and plugin folders
  */
-export function defaultWorkflowDirs(): WorkflowLoaderDirs {
+export function defaultWorkflowDirs(packageRoot?: string | null): WorkflowLoaderDirs {
   const home = getCrewlyHomePath();
-  let packageRoot: string;
-  try {
-    packageRoot = findPackageRoot(__dirname);
-  } catch {
-    packageRoot = findPackageRoot(process.cwd());
+  let root = packageRoot ?? null;
+  if (!root) {
+    for (const start of [(): string => __dirname, (): string => process.cwd()]) {
+      try {
+        root = findPackageRoot(start());
+        break;
+      } catch {
+        // `__dirname` is not defined in an ES module, or the folder is outside an install.
+      }
+    }
   }
   return {
-    builtinDir: path.join(packageRoot, 'config', WORKFLOWS_DIR_NAME),
+    builtinDir: root ? path.join(root, 'config', WORKFLOWS_DIR_NAME) : '',
     localDir: path.join(home, WORKFLOWS_DIR_NAME),
     pluginsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, CREWLY_PLUGIN_CONSTANTS.INSTALL_DIR_NAME),
   };

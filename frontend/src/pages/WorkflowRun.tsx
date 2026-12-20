@@ -211,12 +211,12 @@ export const WorkflowRun: React.FC = () => {
 			{error && <Alert variant="warning">Could not refresh: {error.message}</Alert>}
 			{!run.briefDelivered && (
 				<Alert variant="warning" title="The brief was not delivered when the run started">
-					{run.decomposerSession} could not be reached then. The brief is in the request.
+					{run.decomposerName || run.decomposerSession || 'The decomposer'} could not be reached then. The brief is in the request.
 				</Alert>
 			)}
 			{open && taskCount === 0 && (
 				<p className="text-[13px] leading-snug text-text-2" data-testid="workflow-run-empty">
-					Nothing has been handed out yet. {run.decomposerSession} has the brief and breaks the job down first.
+					Nothing has been handed out yet. {run.decomposerName || run.decomposerSession || 'The decomposer'} has the brief and breaks the job down first.
 				</p>
 			)}
 

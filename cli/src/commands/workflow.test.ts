@@ -101,6 +101,15 @@ describe('crewly workflow', () => {
     expect(out).toContain('Run started. Request req-1, handed to team-ella.');
   });
 
+  it('names the agent by name, also when it has no session yet', async () => {
+    deps.post = jest.fn(async () => ({
+      status: 201,
+      body: { success: true, data: { fit: readyFit, run: { requestId: 'req-2', decomposerSession: '', decomposerName: 'Ella', briefDelivered: false, deadline: '2026-12-20T16:00:00.000Z' } } },
+    }));
+    expect(await workflowCommand('run', 'content-production', { team: 't1', input: ['topic=a'], port: '8787' }, deps)).toBe(0);
+    expect(out).toContain('Run started. Request req-2, handed to Ella.');
+  });
+
   it('shows what is missing when a run is refused, and a backend that is not running', async () => {
     const notReady = { ...readyFit, ready: false, agents: [{ ...readyFit.agents[0], status: 'needs', gaps: ['skill "x" is not installed for any "team-leader" member'] }] };
     deps.post = jest.fn(async () => ({ status: 409, body: { success: false, error: 'The team "Marketing" is not ready for this workflow', data: { fit: notReady } } }));
