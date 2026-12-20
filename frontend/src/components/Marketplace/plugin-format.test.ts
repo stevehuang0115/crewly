@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describePermissions, describeRequirements, joinNames } from './plugin-format';
+import { describePermissions, describeRequirements, humanizeId, joinNames, licenseLabel } from './plugin-format';
 
 describe('describePermissions', () => {
   it('returns nothing without permissions', () => {
@@ -57,5 +57,17 @@ describe('joinNames', () => {
     expect(joinNames(['a'])).toBe('a');
     expect(joinNames(['a', 'b'])).toBe('a and b');
     expect(joinNames(['a', 'b', 'c'])).toBe('a, b and c');
+  });
+});
+
+describe('humanizeId and licenseLabel', () => {
+  it('makes a skill id readable', () => {
+    expect(humanizeId('flow-generate-video')).toBe('Flow generate video');
+    expect(humanizeId('')).toBe('');
+  });
+  it('prints Free for official or free plugins', () => {
+    expect(licenseLabel({ license: 'MIT', official: true })).toBe('Free');
+    expect(licenseLabel({ license: 'free' })).toBe('Free');
+    expect(licenseLabel({ license: 'MIT', official: false })).toBe('MIT');
   });
 });

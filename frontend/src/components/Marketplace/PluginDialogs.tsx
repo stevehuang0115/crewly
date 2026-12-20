@@ -8,7 +8,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Modal, ModalBody, ModalFooter } from '@crewly/ui';
 import type { PluginDetail, PluginTeamList } from '../../services/crewly-plugin.service';
-import { describePermissions, joinNames } from './plugin-format';
+import { describePermissions, humanizeId, joinNames } from './plugin-format';
 
 /** Shared look of the permission list. */
 const PermissionList: React.FC<{ detail: PluginDetail; heading: string }> = ({ detail, heading }) => {
@@ -180,9 +180,9 @@ export interface UninstallPluginDialogProps {
  */
 export const UninstallPluginDialog: React.FC<UninstallPluginDialogProps> = ({ detail, busy, onCancel, onConfirm }) => {
   const [deleteData, setDeleteData] = useState(false);
-  const kept = detail.skills.filter((s) => s.state === 'adoptable').map((s) => s.id);
-  const brought = detail.skills.filter((s) => s.state === 'brought').map((s) => s.id);
-  const edited = detail.skills.filter((s) => s.state === 'edited').map((s) => s.id);
+  const kept = detail.skills.filter((s) => s.state === 'adoptable').map((s) => humanizeId(s.id));
+  const brought = detail.skills.filter((s) => s.state === 'brought').map((s) => humanizeId(s.id));
+  const edited = detail.skills.filter((s) => s.state === 'edited').map((s) => humanizeId(s.id));
   return (
     <Modal isOpen onClose={busy ? noop : onCancel} title={`Uninstall ${detail.name}?`} size="md" data-testid="plugin-uninstall-dialog">
       <ModalBody>

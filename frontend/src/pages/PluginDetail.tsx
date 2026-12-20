@@ -23,7 +23,7 @@ import {
   type PluginOperationResult,
   type PluginTeamList,
 } from '../services/crewly-plugin.service';
-import { describePermissions, describeRequirements } from '../components/Marketplace/plugin-format';
+import { describePermissions, describeRequirements, humanizeId, licenseLabel } from '../components/Marketplace/plugin-format';
 import { InstallPluginDialog, UninstallPluginDialog, UpdatePluginDialog } from '../components/Marketplace/PluginDialogs';
 import { PluginSettingsPanel } from '../components/Marketplace/PluginSettingsPanel';
 import { ROUTES } from '../constants/routes.constants';
@@ -159,7 +159,7 @@ export default function PluginDetail() {
           </Link>
         }
         title={detail.name}
-        subtitle={`Crewly Plugin · by ${detail.author} · Version ${detail.installedVersion ?? detail.version} · ${detail.license === 'free' ? 'Free' : detail.license}`}
+        subtitle={`Crewly Plugin · by ${detail.author} · Version ${detail.installedVersion ?? detail.version} · ${licenseLabel(detail)}`}
         actions={
           <div className="flex gap-2">
             {!detail.installed && (
@@ -187,21 +187,21 @@ export default function PluginDetail() {
         </Alert>
       )}
       {!detail.installed && detail.permissionsUnknown && (
-        <Alert variant="warning" title="Install is turned off" data-testid="plugin-install-blocked">
+        <Alert className="mb-4" variant="warning" title="Install is turned off" data-testid="plugin-install-blocked">
           Crewly could not read what this plugin can do, so it cannot ask you to allow it. Try again in a moment.
         </Alert>
       )}
 
       {detail.manifestError && (
-        <Alert variant="error" title="This plugin's description is damaged" data-testid="plugin-manifest-error">{detail.manifestError}</Alert>
+        <Alert className="mb-4" variant="error" title="This plugin's description is damaged" data-testid="plugin-manifest-error">{detail.manifestError}</Alert>
       )}
       {!detail.installed && detail.spendsMoney && (
-        <Alert variant="warning" title="This plugin spends money" data-testid="plugin-spends-money">
+        <Alert className="mb-4" variant="warning" title="This plugin spends money" data-testid="plugin-spends-money">
           It can use paid services while it works. You are asked before you install it.
         </Alert>
       )}
       {detail.updateAvailable && (
-        <Alert variant="warning" title={`Version ${detail.version} is available`} data-testid="plugin-update-banner">
+        <Alert className="mb-4" variant="warning" title={`Version ${detail.version} is available`} data-testid="plugin-update-banner">
           {detail.updateBlockedReason ?? `Version ${detail.installedVersion} keeps running until you update.`}{' '}
           {!detail.updateBlockedReason && (
             <Button variant="warning" onClick={() => setDialog('update')} data-testid="plugin-update">Review and update</Button>
@@ -209,7 +209,7 @@ export default function PluginDetail() {
         </Alert>
       )}
       {detail.installed && detail.hasUi && !boardOn && (
-        <Alert variant="info" title={detail.signedIn ? `${boardTitle} is not turned on yet` : `Sign in to turn on ${boardTitle}`} data-testid="plugin-signin-banner">
+        <Alert className="mb-4" variant="info" title={detail.signedIn ? `${boardTitle} is not turned on yet` : `Sign in to turn on ${boardTitle}`} data-testid="plugin-signin-banner">
           {detail.signedIn
             ? detail.publishError ?? 'It turns on in a moment.'
             : 'It lives on Crewly Cloud. Your skills, settings and prompts work now. It turns on after you sign in.'}
@@ -249,7 +249,7 @@ export default function PluginDetail() {
         <ul className="divide-y divide-border-soft">
           {detail.skills.map((s) => (
             <li key={s.id} className="flex items-center gap-2 py-1.5 text-[13px]" data-testid={`plugin-skill-${s.id}`}>
-              <span className="flex-1 text-text">{s.id}</span>
+              <span className="flex-1 text-text">{humanizeId(s.id)}</span>
               {s.state === 'edited' && <StatusLabel tone="attention" size="sm">Edited by you</StatusLabel>}
               {s.state === 'brought' && <StatusLabel tone="success" size="sm">Installed</StatusLabel>}
               {s.state === 'adoptable' && <StatusLabel tone="primary" size="sm">You have it</StatusLabel>}

@@ -82,3 +82,25 @@ export function joinNames(names: string[]): string {
   if (names.length <= 1) return names.join('');
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
+
+/**
+ * Turn a skill id such as "flow-generate-video" into "Flow generate video".
+ * The manifest has no friendly label field for skills yet, so this is the fallback.
+ *
+ * @param id - Skill id
+ * @returns Sentence-case label
+ */
+export function humanizeId(id: string): string {
+  const text = id.replace(/[-_]+/g, ' ').trim();
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : id;
+}
+
+/**
+ * What to print as the price: plugins are free (D-478), so official and "free" licences read "Free".
+ *
+ * @param detail - Plugin detail
+ * @returns Licence label
+ */
+export function licenseLabel(detail: { license: string; official?: boolean }): string {
+  return detail.official || detail.license === 'free' ? 'Free' : detail.license;
+}

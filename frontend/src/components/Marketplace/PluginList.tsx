@@ -13,7 +13,7 @@ import { Search } from 'lucide-react';
 import { Alert, Button, EmptyState, LoadingSpinner, StatusLabel } from '@crewly/ui';
 import { fetchPlugins, type PluginLibraryList } from '../../services/crewly-plugin.service';
 import { LINKS } from '../../constants/routes.constants';
-import { joinNames } from './plugin-format';
+import { humanizeId, joinNames } from './plugin-format';
 
 /**
  * Lists the plugins of the registry.
@@ -105,7 +105,7 @@ export const PluginList: React.FC = () => {
                 <p className="text-[13px] text-text-2">Plugin · by {p.author} · {p.description}</p>
                 {!p.installed && p.adoptableSkills.length > 0 && (
                   <p className="text-[12px] text-attention" data-testid={`plugin-adopt-note-${p.id}`}>
-                    You already have {p.adoptableSkills.length} of its skills ({joinNames(p.adoptableSkills)}). Installing keeps them.
+                    You already have {p.adoptableSkills.length} of its skills ({joinNames(p.adoptableSkills.map(humanizeId))}). Installing keeps them.
                   </p>
                 )}
               </div>
