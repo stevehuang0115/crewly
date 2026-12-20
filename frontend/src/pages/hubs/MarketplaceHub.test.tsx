@@ -72,6 +72,11 @@ describe('MarketplaceHub', () => {
 		expect(screen.getByRole('tab', { name: 'Team & community' })).toHaveAttribute('aria-selected', 'true');
 	});
 
+	it('opens the Crewly Plugins tab from ?tab=plugins', () => {
+		renderAt('/marketplace?tab=plugins');
+		expect(screen.getByRole('tab', { name: 'Crewly Plugins' })).toHaveAttribute('aria-selected', 'true');
+	});
+
 	it('maps the saved tab=browse parameter to Crewly official', () => {
 		renderAt('/marketplace?tab=browse');
 		expect(screen.getByText('Browse panel (official)')).toBeInTheDocument();

@@ -1,0 +1,62 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import PluginDetail from './PluginDetail';
+import { detailFixture } from '../components/Marketplace/plugin-fixtures';
+import * as svc from '../services/crewly-plugin.service';
+
+vi.mock('../services/crewly-plugin.service');
+vi.mock('../components/Marketplace/PluginSettingsPanel', () => ({ PluginSettingsPanel: () => <div data-testid="settings-stub" /> }));
+
+const renderPage = () =>
+  render(
+    <MemoryRouter initialEntries={['/marketplace/plugins/video-studio']}>
+      <Routes><Route path="/marketplace/plugins/:id" element={<PluginDetail />} /></Routes>
+    </MemoryRouter>,
+  );
+
+describe('PluginDetail', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(svc.fetchPluginTeams).mockResolvedValue({ teams: [{ id: 't1', name: 'Product' }], defaultTeam: 't1' });
+  });
+
+  it('installs through the dialog', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue(detailFixture);
+    vi.mocked(svc.installPlugin).mockResolvedValue({ success: true, message: 'ok' });
+    renderPage();
+    fireEvent.click(await screen.findByTestId('plugin-install'));
+    fireEvent.click(await screen.findByTestId('plugin-install-confirm'));
+    await waitFor(() => expect(svc.installPlugin).toHaveBeenCalledWith('video-studio', 't1'));
+  });
+
+  it('shows Open and Uninstall when installed and opens in a new window', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue({ ...detailFixture, installed: true, openUrl: 'https://apps.example/x' });
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    renderPage();
+    fireEvent.click(await screen.findByTestId('plugin-open'));
+    expect(open).toHaveBeenCalledWith('https://apps.example/x', '_blank', 'noopener');
+    expect(screen.getByTestId('plugin-uninstall')).toBeInTheDocument();
+  });
+
+  it('shows the sign-in banner when signed out', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue({ ...detailFixture, installed: true, signedIn: false, publishPending: true });
+    renderPage();
+    expect(await screen.findByTestId('plugin-signin-banner')).toBeInTheDocument();
+  });
+
+  it('shows a refusal as an error and not as success', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue(detailFixture);
+    vi.mocked(svc.installPlugin).mockResolvedValue({ success: false, message: 'Needs Crewly 1.50' });
+    renderPage();
+    fireEvent.click(await screen.findByTestId('plugin-install'));
+    fireEvent.click(await screen.findByTestId('plugin-install-confirm'));
+    expect(await screen.findByText('Needs Crewly 1.50')).toBeInTheDocument();
+  });
+
+  it('shows an error state when the plugin cannot load', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockRejectedValue(new Error('nope'));
+    renderPage();
+    expect(await screen.findByTestId('plugin-detail-error')).toBeInTheDocument();
+  });
+});

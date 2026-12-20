@@ -48,6 +48,11 @@ const mockUpdate = vi.fn();
 const mockRefresh = vi.fn();
 const mockFetchSubmissions = vi.fn();
 const mockReview = vi.fn();
+const mockFetchPlugins = vi.fn();
+
+vi.mock('../services/crewly-plugin.service', () => ({
+  fetchPlugins: (...args: unknown[]) => mockFetchPlugins(...args),
+}));
 
 vi.mock('../services/marketplace.service', () => ({
   fetchMarketplaceItems: (...args: unknown[]) => mockFetchItems(...args),
@@ -96,6 +101,7 @@ const TestWrapper: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 describe('Marketplace Page: two libraries', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockFetchPlugins.mockResolvedValue({ items: [], registryReachable: true });
     mockFetchItems.mockResolvedValue([
       createMockItem({ id: 'o1', name: 'Official One', author: 'Crewly Team', official: true }),
       createMockItem({ id: 'c1', name: 'Community One', author: 'Somebody Else', official: false, registrySource: 'public' }),
@@ -153,6 +159,17 @@ describe('Marketplace Page: two libraries', () => {
     fireEvent.change(screen.getByLabelText('Search marketplace'), { target: { value: 'official' } });
     await waitFor(() => expect(screen.getByText('Nothing here matches your search or filter.')).toBeInTheDocument());
     expect(screen.getByText('1 match is in the Crewly official tab.')).toBeInTheDocument();
+  });
+
+  it('hides skills that belong to a plugin from the Skills tab', async () => {
+    mockFetchPlugins.mockResolvedValue({ items: [{ id: 'video-studio', includesSkills: ['o1'] }], registryReachable: true });
+    mockFetchItems.mockResolvedValue([
+      createMockItem({ id: 'o1', name: 'Plugin Owned', official: true }),
+      createMockItem({ id: 'o2', name: 'Plain Official', official: true }),
+    ]);
+    render(<TestWrapper><Marketplace view="browse" library="official" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByText('Plain Official')).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Plugin Owned')).not.toBeInTheDocument());
   });
 
   it('isOfficialItem trusts only the backend flag', () => {
