@@ -10,6 +10,41 @@
 import { MARKETPLACE_CONSTANTS } from '../../../../config/constants.js';
 import type { PluginRegistryItem } from './plugin-manifest.types.js';
 
+/** The registry items plus whether the registry could be read at all. */
+export interface PluginRegistryStatus {
+	items: PluginRegistryItem[];
+	/** False when the registry was unreachable or malformed (an empty list is then not "no plugins"). */
+	reachable: boolean;
+}
+
+/**
+ * Downloads the plugin registry and says whether it could be read.
+ *
+ * @param fetchFn - fetch implementation (injected for tests)
+ * @returns The listed plugins and a reachability flag
+ */
+export async function fetchPluginRegistryStatus(
+	fetchFn: typeof fetch = fetch,
+): Promise<PluginRegistryStatus> {
+	try {
+		const res = await fetchFn(MARKETPLACE_CONSTANTS.PUBLIC_PLUGIN_REGISTRY_URL, {
+			signal: AbortSignal.timeout(MARKETPLACE_CONSTANTS.REGISTRY_FETCH_TIMEOUT),
+		});
+		if (!res.ok) return { items: [], reachable: false };
+		const data = (await res.json()) as { items?: unknown };
+		if (!data || !Array.isArray(data.items)) return { items: [], reachable: false };
+		return {
+			reachable: true,
+			items: data.items.filter(
+				(i): i is PluginRegistryItem =>
+					typeof i === 'object' && i !== null && (i as { type?: unknown }).type === 'plugin',
+			),
+		};
+	} catch {
+		return { items: [], reachable: false };
+	}
+}
+
 /**
  * Downloads the plugin registry and returns its items.
  *
@@ -19,18 +54,5 @@ import type { PluginRegistryItem } from './plugin-manifest.types.js';
 export async function fetchPluginRegistry(
 	fetchFn: typeof fetch = fetch,
 ): Promise<PluginRegistryItem[]> {
-	try {
-		const res = await fetchFn(MARKETPLACE_CONSTANTS.PUBLIC_PLUGIN_REGISTRY_URL, {
-			signal: AbortSignal.timeout(MARKETPLACE_CONSTANTS.REGISTRY_FETCH_TIMEOUT),
-		});
-		if (!res.ok) return [];
-		const data = (await res.json()) as { items?: unknown };
-		if (!data || !Array.isArray(data.items)) return [];
-		return data.items.filter(
-			(i): i is PluginRegistryItem =>
-				typeof i === 'object' && i !== null && (i as { type?: unknown }).type === 'plugin',
-		);
-	} catch {
-		return [];
-	}
+	return (await fetchPluginRegistryStatus(fetchFn)).items;
 }

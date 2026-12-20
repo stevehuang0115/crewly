@@ -1,4 +1,4 @@
-import { fetchPluginRegistry } from './plugin-registry.service.js';
+import { fetchPluginRegistry, fetchPluginRegistryStatus } from './plugin-registry.service.js';
 import { MARKETPLACE_CONSTANTS } from '../../../../config/constants.js';
 
 const reply = (body: unknown, ok = true): typeof fetch =>
@@ -19,5 +19,17 @@ describe('fetchPluginRegistry', () => {
 			throw new Error('offline');
 		}) as unknown as typeof fetch;
 		expect(await fetchPluginRegistry(boom)).toEqual([]);
+	});
+});
+
+describe('fetchPluginRegistryStatus', () => {
+	it('tells an empty registry from an unreachable one', async () => {
+		expect(await fetchPluginRegistryStatus(reply({ items: [] }))).toEqual({ items: [], reachable: true });
+		expect((await fetchPluginRegistryStatus(reply({}, false))).reachable).toBe(false);
+		expect((await fetchPluginRegistryStatus(reply({ items: 'no' }))).reachable).toBe(false);
+		const boom = jest.fn(async () => {
+			throw new Error('offline');
+		}) as unknown as typeof fetch;
+		expect((await fetchPluginRegistryStatus(boom)).reachable).toBe(false);
 	});
 });
