@@ -10,7 +10,7 @@ triggers:
   - ghost or dissolve in clip
 assignableRoles:
   - "*"
-version: "1.0.0"
+version: "1.1.0"
 tags:
   - video
   - qa
@@ -27,6 +27,16 @@ python3 <video-clip-judge skill folder>/clipkit.py judge --clip clip.mp4 [--star
 ```
 
 Writes `OUT_DIR/report.json`, `sheet.jpg` (12 frames across the clip) and `first.jpg` / `last.jpg` (the first and last 1.5 s at 8 fps). The verdict is `REVIEW` if anything is flagged, otherwise `PASS_AUTOMATIC`. `PASS_AUTOMATIC` is NOT a pass: step 2 below is always required.
+
+## Plugin settings
+
+This skill is part of the Crewly Plugin `video-studio`. The plugin is optional: with no plugin installed, use the checklist in this file. At the start of each run, read the maximum re-draws per clip (default 2; it prints the default when the plugin or the setting is missing, and exits 0):
+
+```bash
+~/.crewly/marketplace/_common/plugin-setting video-studio maxRedrawsPerClip 2
+```
+
+The visual checklist in step 2 can be edited by the user. Read it at the start of each run, never from an earlier run: `~/.crewly/marketplace/_common/plugin-prompt video-studio judge-checklist`. If it prints nothing or fails, use the checklist in step 2 below.
 
 ## 1. Automatic flags
 

@@ -18,6 +18,7 @@ import path from 'path';
 import { homedir, tmpdir } from 'os';
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'fs/promises';
 import { existsSync } from 'fs';
+import { findPackageRoot } from '../../utils/package-root.js';
 import { CREWLY_PLUGIN_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import { isTreeHashExcluded, treeHash, treeHashFromEntries } from '../../../../config/plugins/tree-hash.js';
 import type {
@@ -66,6 +67,11 @@ export interface PluginInstallerDeps {
   saveManifest(manifest: InstalledItemsManifest): Promise<void>;
   /** Refreshes skill registrations once, after the whole batch. */
   refresh(): Promise<void>;
+  /**
+   * Whether Crewly ships a skill with this id (core or marketplace), for `requires.skills`.
+   * Absent means unknown: a plugin that requires a skill outside its own list is then refused.
+   */
+  shippedSkillExists?(id: string): boolean;
   /** Settings merge (T3). Absent when the settings service is not wired. */
   applySettings?(
     pluginId: string,
@@ -209,8 +215,11 @@ async function readDefaultPrompts(stageDir: string): Promise<Record<string, stri
   const dir = path.join(stageDir, CREWLY_PLUGIN_CONSTANTS.PROMPTS_DIR);
   const out: Record<string, string> = {};
   if (!existsSync(dir)) return out;
-  for (const name of await readdir(dir)) {
-    out[name] = await readFile(path.join(dir, name), 'utf8');
+  for (const file of await readdir(dir)) {
+    // The settings service keys prompts by name without ".md" and rejects a name with a dot, so a key
+    // such as "brief.md" would fail the whole settings step. Other files (for example .DS_Store) are not prompts.
+    if (!file.endsWith('.md')) continue;
+    out[file.slice(0, -3)] = await readFile(path.join(dir, file), 'utf8');
   }
   return out;
 }
@@ -267,7 +276,10 @@ export async function installPlugin(
     const s = await deps.getSkillItem(ref.id);
     if (s) skillItems.set(ref.id, s);
   }
-  const validation = validatePluginManifest(manifest, { skillExists: (id) => skillItems.has(id) });
+  const validation = validatePluginManifest(manifest, {
+    skillExists: (id) => skillItems.has(id),
+    ...(deps.shippedSkillExists ? { shippedSkillExists: (id: string) => skillItems.has(id) || deps.shippedSkillExists!(id) } : {}),
+  });
   if (!validation.valid) {
     return { success: false, message: `plugin ${item.id} is invalid: ${validation.errors.map((e) => `${e.field}: ${e.message}`).join('; ')}` };
   }
@@ -614,6 +626,23 @@ async function uninstallPluginLocked(
 }
 
 /**
+ * True when the installed Crewly package ships a skill folder with this id.
+ * Anything that cannot be read counts as "no" (the plugin is then refused).
+ *
+ * @param id - Skill id from `requires.skills`
+ * @returns Whether a core or marketplace skill folder of that name exists
+ */
+export function shippedSkillExistsInPackage(id: string): boolean {
+  try {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) return false;
+    const root = findPackageRoot(__dirname);
+    return CREWLY_PLUGIN_CONSTANTS.SHIPPED_SKILL_REL_DIRS.some((d: string) => existsSync(path.join(root, d, id)));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Real wiring: CDN fetch, the marketplace installer and the skill registry.
  * Imports are lazy so unit tests of the installer never load the full service graph.
  *
@@ -662,6 +691,7 @@ export async function createDefaultDeps(): Promise<PluginInstallerDeps> {
     pluginsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, CREWLY_PLUGIN_CONSTANTS.INSTALL_DIR_NAME),
     dataDir: path.join(home, CREWLY_PLUGIN_CONSTANTS.DATA_DIR_NAME),
     skillsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, 'skills'),
+    shippedSkillExists: (id) => shippedSkillExistsInPackage(id),
     applySettings: async (id, m, prompts) => {
       const { getSharedPluginSettingsService } = await import('./plugin-settings.service.js');
       return getSharedPluginSettingsService().applyManifest(id, m, prompts);

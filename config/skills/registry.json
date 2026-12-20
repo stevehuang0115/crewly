@@ -450,7 +450,7 @@
       "name": "flow-generate-video",
       "description": "Make a short film from AI-generated clips in Google Flow (Veo) through Crewly in Chrome. Keyframe images first, then one clip per pair of neighbouring keyframes, a judge step per clip with re-draws, and a pixel-matched stitch. Use when asked to generate video with Veo/Flow. Costs credits: agree the budget with the user first.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "development",
       "tags": [
         "video",
@@ -462,12 +462,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-10-17T12:34:09.391Z",
-      "updatedAt": "2026-10-17T12:37:31.553Z",
+      "updatedAt": "2026-12-20T02:01:48.673Z",
       "source": "config/skills/agent/marketplace/flow-generate-video",
       "assets": {
         "archive": "config/skills/agent/marketplace/flow-generate-video",
         "checksum": "",
-        "sizeBytes": 7276
+        "sizeBytes": 11191
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -1313,7 +1313,7 @@
       "name": "video-clip-judge",
       "description": "Decide whether an AI-generated video clip (Veo, Flow and similar) is usable before it goes into a film. Runs automatic checks for ghost/dissolve, jump cuts, freezes, keyframe mismatch, look drift and audio, then a fixed visual checklist against the prompt. Use after every generated clip and before stitching. Generation is a lottery; this is the gate.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "development",
       "tags": [
         "video",
@@ -1325,12 +1325,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-10-17T12:34:09.391Z",
-      "updatedAt": "2026-10-17T12:37:31.553Z",
+      "updatedAt": "2026-12-20T01:39:10.663Z",
       "source": "config/skills/agent/marketplace/video-clip-judge",
       "assets": {
         "archive": "config/skills/agent/marketplace/video-clip-judge",
         "checksum": "",
-        "sizeBytes": 14250
+        "sizeBytes": 14914
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -1355,7 +1355,7 @@
       "name": "video-seamless-stitch",
       "description": "Join generated video clips so the seams are invisible. Picks, by pixel comparison, the last frame of clip A and the first frame of clip B that are the same picture and move at the same speed, trims both there, hard-cuts, and crossfades audio for 80 ms. Use instead of a plain ffmpeg concat for clips generated from first/last frames.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "development",
       "tags": [
         "video",
@@ -1367,12 +1367,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-10-17T12:34:09.391Z",
-      "updatedAt": "2026-10-17T12:37:31.553Z",
+      "updatedAt": "2026-12-20T01:39:10.663Z",
       "source": "config/skills/agent/marketplace/video-seamless-stitch",
       "assets": {
         "archive": "config/skills/agent/marketplace/video-seamless-stitch",
         "checksum": "",
-        "sizeBytes": 2536
+        "sizeBytes": 2952
       },
       "metadata": {
         "skillType": "claude-skill",
