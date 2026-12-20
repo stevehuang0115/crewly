@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import PluginDetail from './PluginDetail';
 import { detailFixture } from '../components/Marketplace/plugin-fixtures';
 import * as svc from '../services/crewly-plugin.service';
@@ -87,5 +87,46 @@ describe('PluginDetail', () => {
     vi.mocked(svc.fetchPluginDetail).mockRejectedValue(new Error('nope'));
     renderPage();
     expect(await screen.findByTestId('plugin-detail-error')).toBeInTheDocument();
+  });
+
+  it('still shows the page when the teams call fails', async () => {
+    vi.mocked(svc.fetchPluginDetail).mockResolvedValue(detailFixture);
+    vi.mocked(svc.fetchPluginTeams).mockRejectedValue(new Error('teams down'));
+    renderPage();
+    expect(await screen.findByTestId('plugin-install')).toBeInTheDocument();
+    expect(screen.queryByTestId('plugin-detail-error')).not.toBeInTheDocument();
+  });
+
+  it('keeps the page and the result when a reload fails after uninstall, and offers Try again', async () => {
+    vi.mocked(svc.fetchPluginDetail)
+      .mockResolvedValueOnce({ ...detailFixture, installed: true })
+      .mockRejectedValue(new Error('404'));
+    vi.mocked(svc.uninstallPlugin).mockResolvedValue({ success: true, message: 'ok' });
+    renderPage();
+    fireEvent.click(await screen.findByTestId('plugin-uninstall'));
+    fireEvent.click(await screen.findByTestId('plugin-uninstall-confirm'));
+    expect(await screen.findByTestId('plugin-detail-retry')).toBeInTheDocument();
+    expect(screen.getByTestId('plugin-uninstall')).toBeInTheDocument();
+  });
+
+  it('drops a late answer for the plugin that was open before', async () => {
+    let resolveOld: (v: typeof detailFixture) => void = () => undefined;
+    vi.mocked(svc.fetchPluginDetail).mockImplementation((pid: string) =>
+      pid === 'old'
+        ? new Promise((r) => { resolveOld = r; })
+        : Promise.resolve({ ...detailFixture, id: 'new', name: 'New One' }),
+    );
+    render(
+      <MemoryRouter initialEntries={['/marketplace/plugins/old']}>
+        <Link to="/marketplace/plugins/new" data-testid="go-new">go</Link>
+        <Routes><Route path="/marketplace/plugins/:id" element={<PluginDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByTestId('go-new'));
+    await waitFor(() => expect(svc.fetchPluginDetail).toHaveBeenCalled());
+    resolveOld({ ...detailFixture, id: 'old', name: 'Old One' });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(await screen.findByText('New One')).toBeInTheDocument();
+    expect(screen.queryByText('Old One')).not.toBeInTheDocument();
   });
 });

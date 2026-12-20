@@ -8,7 +8,7 @@
  * @module pages/PluginDetail
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { Alert, Button, LoadingSpinner, PageHeader, StatusLabel } from '@crewly/ui';
@@ -26,9 +26,13 @@ import {
 import { describePermissions, describeRequirements } from '../components/Marketplace/plugin-format';
 import { InstallPluginDialog, UninstallPluginDialog, UpdatePluginDialog } from '../components/Marketplace/PluginDialogs';
 import { PluginSettingsPanel } from '../components/Marketplace/PluginSettingsPanel';
-import { LINKS, ROUTES } from '../constants/routes.constants';
+import { ROUTES } from '../constants/routes.constants';
 import { useToast } from '../hooks/useToast';
 import ToastContainer from '../components/Toast';
+
+/** How often, and how many times, the page re-checks a board that is still turning on. */
+const BOARD_POLL_MS = 4000;
+const BOARD_POLL_MAX = 15;
 
 type Dialog = 'install' | 'update' | 'uninstall' | null;
 
@@ -48,26 +52,52 @@ export default function PluginDetail() {
   const [picking, setPicking] = useState(false);
   const { toasts, addToast, dismissToast } = useToast();
 
+  // The id the page currently shows; an answer for an older id is dropped.
+  const currentId = useRef(id);
+  currentId.current = id;
+
   const load = useCallback(async () => {
     if (!id) return;
+    const stale = () => currentId.current !== id;
     try {
+      const next = await fetchPluginDetail(id);
+      if (stale()) return;
       setError(null);
-      setDetail(await fetchPluginDetail(id));
+      setDetail(next);
     } catch (err) {
+      if (stale()) return;
       setError(err instanceof Error ? err.message : 'Could not load this plugin');
     }
     // Teams only feed the owner pickers; their failure must not hide the page.
     try {
-      setTeams(await fetchPluginTeams());
+      const nextTeams = await fetchPluginTeams();
+      if (stale()) return;
+      setTeams(nextTeams);
       setTeamsError(false);
     } catch {
-      setTeamsError(true);
+      if (!stale()) setTeamsError(true);
     }
   }, [id]);
 
+  // When the page is installed and signed in but not on yet, check again a few times.
+  const waitingForBoard = Boolean(detail?.installed && detail.hasUi && detail.signedIn && detail.publishPending);
   useEffect(() => {
+    if (!waitingForBoard) return undefined;
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries += 1;
+      if (tries > BOARD_POLL_MAX) window.clearInterval(timer);
+      else void load();
+    }, BOARD_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [waitingForBoard, load]);
+
+  useEffect(() => {
+    // A different plugin: drop the old page so it is never shown under the new id.
+    setDetail((d) => (d && d.id !== id ? null : d));
+    setError(null);
     void load();
-  }, [load]);
+  }, [load, id]);
 
   const notice = useCallback((m: string, kind: 'success' | 'error') => addToast(m, kind), [addToast]);
 

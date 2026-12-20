@@ -60,4 +60,14 @@ describe('PluginDialogs', () => {
     fireEvent.click(screen.getByTestId('plugin-uninstall-confirm'));
     expect(onConfirm).toHaveBeenLastCalledWith(true);
   });
+
+  it('does not close on Esc while the action runs, and does when idle', () => {
+    const onCancel = vi.fn();
+    const { rerender } = render(<InstallPluginDialog detail={detailFixture} teams={teams} busy onCancel={onCancel} onConfirm={vi.fn()} />);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onCancel).not.toHaveBeenCalled();
+    rerender(<InstallPluginDialog detail={detailFixture} teams={teams} busy={false} onCancel={onCancel} onConfirm={vi.fn()} />);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onCancel).toHaveBeenCalled();
+  });
 });

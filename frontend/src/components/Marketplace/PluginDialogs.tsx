@@ -54,6 +54,9 @@ export interface InstallPluginDialogProps {
   onConfirm: (ownerTeam: string) => void;
 }
 
+/** Ignore close requests (Esc, backdrop) while an action is running. */
+const noop = (): void => undefined;
+
 /**
  * Install dialog: shows everything the plugin can do before it is allowed.
  *
@@ -65,7 +68,7 @@ export const InstallPluginDialog: React.FC<InstallPluginDialogProps> = ({ detail
   useEffect(() => setTeam(teams.defaultTeam ?? ''), [teams.defaultTeam]);
   const title = detail.manifest?.ui?.title ?? 'a page';
   return (
-    <Modal isOpen onClose={onCancel} title={`Install ${detail.name}?`} size="lg" data-testid="plugin-install-dialog">
+    <Modal isOpen onClose={busy ? noop : onCancel} title={`Install ${detail.name}?`} size="lg" data-testid="plugin-install-dialog">
       <ModalBody>
         <p className="mb-3 text-[13px] text-text-2">
           Crewly Plugin · by {detail.author} · {detail.license === 'free' ? 'Free' : detail.license}
@@ -130,7 +133,7 @@ export interface UpdatePluginDialogProps {
  * @returns The dialog
  */
 export const UpdatePluginDialog: React.FC<UpdatePluginDialogProps> = ({ detail, busy, onCancel, onConfirm }) => (
-  <Modal isOpen onClose={onCancel} title={`Update ${detail.name} to ${detail.version}?`} size="lg" data-testid="plugin-update-dialog">
+  <Modal isOpen onClose={busy ? noop : onCancel} title={`Update ${detail.name} to ${detail.version}?`} size="lg" data-testid="plugin-update-dialog">
     <ModalBody>
       {detail.permissionsAdded === null && (
         <p className="mb-3 rounded-md bg-attention-soft px-3 py-2 text-[13px] text-text" data-testid="plugin-update-unchecked">
@@ -181,7 +184,7 @@ export const UninstallPluginDialog: React.FC<UninstallPluginDialogProps> = ({ de
   const brought = detail.skills.filter((s) => s.state === 'brought').map((s) => s.id);
   const edited = detail.skills.filter((s) => s.state === 'edited').map((s) => s.id);
   return (
-    <Modal isOpen onClose={onCancel} title={`Uninstall ${detail.name}?`} size="md" data-testid="plugin-uninstall-dialog">
+    <Modal isOpen onClose={busy ? noop : onCancel} title={`Uninstall ${detail.name}?`} size="md" data-testid="plugin-uninstall-dialog">
       <ModalBody>
         {kept.length > 0 && (
           <div className="mb-3 rounded-md bg-surface-2 px-3 py-2 text-[13px] text-text-2" data-testid="plugin-uninstall-kept">
