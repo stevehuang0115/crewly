@@ -60,5 +60,39 @@ check "a missing --pr is refused" 2 "$(run --repo o/r)"
 check "a PR that moved since gh looked is refused" 1 "$(PR_SHA=deadbeefdeadbeef run --repo o/r --pr 7)"
 check "no record for the moved head" 0 "$(find "$T/home" -name 'pr-7-deadbeef*' 2>/dev/null | wc -l | tr -d ' ')"
 
+# gh can print a hint on stderr while it succeeds; that must not reach the JSON or the record
+cat > "$T/gh-noisy" <<EOF
+#!/bin/bash
+echo "hint: a notice that gh prints on stderr" >&2
+exec "$T/gh" "\$@"
+EOF
+chmod +x "$T/gh-noisy"
+rm -f "$REC"
+gates '["true"]'
+check "a stderr hint from gh does not break the gate" 0 "$(CREWLY_GUARD_GH="$T/gh-noisy" run --repo o/r --pr 7)"
+check "record sha is clean with a stderr hint" "$SHA" "$(jq -r .sha "$REC" 2>/dev/null)"
+check "record base ref is clean with a stderr hint" main "$(jq -r .baseRef "$REC" 2>/dev/null)"
+check "record base sha is clean with a stderr hint" basesha0001 "$(jq -r .baseSha "$REC" 2>/dev/null)"
+
+# when gh really fails, the reason it printed on stderr stays in the error
+cat > "$T/gh-fail-view" <<EOF
+#!/bin/bash
+echo "reason-for-view-failure" >&2
+exit 1
+EOF
+cat > "$T/gh-fail-api" <<EOF
+#!/bin/bash
+if [ "\$1" = api ]; then echo "reason-for-api-failure" >&2; exit 1; fi
+exec "$T/gh" "\$@"
+EOF
+chmod +x "$T/gh-fail-view" "$T/gh-fail-api"
+rm -f "$REC"
+check "a failing gh pr view is refused" 1 "$(CREWLY_GUARD_GH="$T/gh-fail-view" run --repo o/r --pr 7)"
+check "the pr view error carries gh's stderr" 1 "$(grep -c 'could not read PR #7 with gh: reason-for-view-failure' "$T/err")"
+check "a failing gh api is refused" 1 "$(CREWLY_GUARD_GH="$T/gh-fail-api" run --repo o/r --pr 7)"
+check "the base head error carries gh's stderr" 1 "$(grep -c 'could not read the head of main: reason-for-api-failure' "$T/err")"
+check "no record after gh failures" no "$([ -f "$REC" ] && echo yes || echo no)"
+check "no gh stderr temp files are left behind" 0 "$(find "$T" -maxdepth 1 -name 'local-gate-gh.*' | wc -l | tr -d ' ')"
+
 echo "Passed: $PASS  Failed: $FAIL"
 [ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ]

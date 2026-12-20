@@ -96,13 +96,13 @@ export const API_KEY_PLACEHOLDERS: Partial<Record<HarnessId, string>> = {
 };
 
 /**
- * Extra note under a harness's API-key field. Antigravity: Crewly uses only
- * a Gemini API key, never the Google account login (Google does not allow
- * third-party tools to use it), and agy's own settings are switched to it.
+ * Extra note under a harness's API-key field. Antigravity: optional
+ * alternative to Google OAuth; saving a key switches agy's settings to
+ * API-key mode (`modelProvider: "gemini"`).
  */
 export const API_KEY_NOTES: Partial<Record<HarnessId, string>> = {
   'antigravity-cli':
-    'Crewly runs Antigravity with a Gemini API key only — never your Google account login (Google does not allow third-party tools to do that). After you save, ~/.gemini/antigravity-cli/settings.json on this machine switches to API-key mode.',
+    'Optional alternative to Google sign-in. After you save, ~/.gemini/antigravity-cli/settings.json on this machine switches to API-key mode (`modelProvider: "gemini"`).',
 };
 
 /** Labels per `${harnessId}:${methodId}`; falls back to the backend label. */
@@ -111,6 +111,7 @@ export const LOGIN_METHOD_LABELS: Record<string, string> = {
   'claude-code:api_key': 'Use an API key',
   'codex-cli:device': 'Sign in with ChatGPT',
   'codex-cli:api_key': 'Use an OpenAI API key',
+  'antigravity-cli:oauth': 'Sign in with Google',
   'antigravity-cli:api_key': 'Use a Gemini API key',
 };
 

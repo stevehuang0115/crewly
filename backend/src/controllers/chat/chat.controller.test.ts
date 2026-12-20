@@ -280,6 +280,17 @@ describe('Chat Controller', () => {
       expect(enqueue.mock.calls[0][0]).toMatchObject({ content: 'Plan my week', conversationId: result.conversation.id, source: 'web_chat' });
     });
 
+    it.each([
+      [{ ownerVerified: true }, true],
+      [{}, false],
+      [{ ownerVerified: true, agentSession: 'sam' }, false],
+    ])('passes the verified-owner flag on only for the owner (%j)', async (extra, expected) => {
+      const spy = jest.spyOn(getChatService(), 'sendMessage');
+      await sendChatMessageToOrchestrator({ content: 'go ahead', forwardToOrchestrator: false, ...extra });
+      expect(spy).toHaveBeenLastCalledWith(expect.objectContaining({ ownerVerified: expected }));
+      spy.mockRestore();
+    });
+
     it('does not forward when asked not to', async () => {
       const { orchestrator } = await sendChatMessageToOrchestrator({ content: 'note to self', forwardToOrchestrator: false });
       expect(orchestrator).toEqual({ forwarded: false });

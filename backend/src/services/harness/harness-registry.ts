@@ -7,9 +7,8 @@
  * harness's own login command, which the login broker runs in a PTY; an
  * `api_key` method is a pasted key.
  *
- * - Antigravity CLI is **API key only**: Google does not allow third-party
- *   tools to use Antigravity product OAuth, so there is deliberately no
- *   broker method for it (specs/antigravity-runtime.md).
+ * - Antigravity CLI supports both Google OAuth (`agy login --no-browser`)
+ *   and a Gemini API key (`specs/antigravity-runtime.md`).
  * - Gemini CLI is detect-only (no methods) and retired: kept working for
  *   existing / enterprise users, not offered to new ones.
  *
@@ -43,13 +42,16 @@ export interface NpmInstallSpec {
 }
 
 /**
- * Installed with the vendor's official shell installer, downloaded over
- * https from exactly `scriptUrl` and run with bash. An installed binary is
- * updated with `<binary> <updateArgs>` instead.
+ * Installed with the vendor's official installer script, downloaded over
+ * https from exactly `scriptUrl` (Unix/bash) or `windowsScriptUrl`
+ * (Windows/PowerShell). An installed binary is updated with
+ * `<binary> <updateArgs>` instead.
  */
 export interface ScriptInstallSpec {
 	kind: 'script';
 	scriptUrl: string;
+	/** Official PowerShell installer URL on Windows (when supported) */
+	windowsScriptUrl?: string;
 	updateArgs: readonly string[];
 }
 
@@ -113,11 +115,19 @@ export const HARNESS_DEFINITIONS: readonly HarnessDefinition[] = [
 		install: {
 			kind: 'script',
 			scriptUrl: ANTIGRAVITY_CONSTANTS.INSTALL_SCRIPT_URL,
+			windowsScriptUrl: ANTIGRAVITY_CONSTANTS.WINDOWS_INSTALL_SCRIPT_URL,
 			updateArgs: ANTIGRAVITY_CONSTANTS.UPDATE_ARGS,
 		},
 		versionArgs: ['--version'],
-		// API key only — never a broker/OAuth login (Google policy).
-		loginMethods: [{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' }],
+		loginMethods: [
+			{
+				id: 'oauth',
+				label: 'Google account (OAuth)',
+				kind: 'broker',
+				broker: { command: ANTIGRAVITY_CONSTANTS.BINARY, args: [...ANTIGRAVITY_CONSTANTS.OAUTH_SETTINGS_ARGS, 'login', '--no-browser'] },
+			},
+			{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' },
+		],
 		retired: false,
 	},
 	{
@@ -185,12 +195,17 @@ export function toPublicLoginMethods(def: HarnessDefinition): HarnessLoginMethod
  * The install command a person would run by hand, for hints and prompts.
  *
  * @param def - Harness definition
- * @returns e.g. `npm install -g @openai/codex` or `curl -fsSL https://antigravity.google/cli/install.sh | bash`
+ * @param platform - Target OS platform (defaults to `process.platform`)
+ * @returns e.g. `npm install -g @openai/codex`, `curl -fsSL … | bash`, or `irm … | iex`
  */
-export function describeInstallCommand(def: HarnessDefinition): string {
-	return def.install.kind === 'npm'
-		? `npm install -g ${def.install.npmPackage}`
-		: `curl -fsSL ${def.install.scriptUrl} | ${HARNESS_CONSTANTS.ANTIGRAVITY.INSTALL_SHELL}`;
+export function describeInstallCommand(def: HarnessDefinition, platform: NodeJS.Platform = process.platform): string {
+	if (def.install.kind === 'npm') {
+		return `npm install -g ${def.install.npmPackage}`;
+	}
+	if (platform === 'win32' && def.install.windowsScriptUrl) {
+		return `irm ${def.install.windowsScriptUrl} | iex`;
+	}
+	return `curl -fsSL ${def.install.scriptUrl} | ${HARNESS_CONSTANTS.ANTIGRAVITY.INSTALL_SHELL}`;
 }
 
 /**

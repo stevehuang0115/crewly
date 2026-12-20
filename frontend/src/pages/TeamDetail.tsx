@@ -518,35 +518,23 @@ export const TeamDetail: React.FC = () => {
     }
   };
 
+  /**
+   * Save an agent edit. A regular team member is saved in one request so every
+   * edited field persists, including the runtime. The orchestrator team is
+   * virtual and only stores its runtime, through the dedicated endpoint.
+   *
+   * @param memberId - Member being edited
+   * @param updates - Edited fields from the agent dialog
+   */
   const handleUpdateMember = async (memberId: string, updates: Partial<TeamMember>) => {
     try {
-      // If updating runtime type, use the specific runtime endpoint
-      if ('runtimeType' in updates && updates.runtimeType) {
-        const response = await fetch(`/api/teams/${id}/members/${memberId}/runtime`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ runtimeType: updates.runtimeType }),
-        });
-
-        if (response.ok) {
-          fetchTeamData();
-          return;
-        } else {
-          const result = await response.json();
-          showError('Failed to update member runtime: ' + (result.error || 'Unknown error'));
-          return;
-        }
-      }
-
-      // For other updates, use the general member update endpoint
-      const response = await fetch(`/api/teams/${id}/members/${memberId}`, {
+      const isOrchestrator = team?.id === 'orchestrator' || team?.name === 'Orchestrator Team';
+      const runtimeOnly = isOrchestrator && Boolean(updates.runtimeType);
+      const memberUrl = `/api/teams/${id}/members/${memberId}`;
+      const response = await fetch(runtimeOnly ? `${memberUrl}/runtime` : memberUrl, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(updates),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(runtimeOnly ? { runtimeType: updates.runtimeType } : updates)
       });
 
       if (response.ok) {

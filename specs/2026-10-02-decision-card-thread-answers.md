@@ -162,3 +162,21 @@ team channel) and links the old thread (`Earlier ticket thread`) instead of revi
 `DECISION_CONSTANTS.WAIT_REMINDER_DELAY_MS`, `CLOSED_REASON_MAX_CHARS`;
 `OPEN_ITEMS_CONSTANTS.CONTEXT_EXCERPT_MAX_CHARS`, `CONTEXT_BLOCK_MAX_CHARS`, `CONTEXT_ABOUT_MAX_CHARS`,
 `STALE_THREAD_MS`, `REFERS_BACK_PATTERNS`, `DRAFT_WORD_PATTERN`.
+
+## Typed replies that reach another machine
+
+A direct message is delivered to one machine of the account, which may not be the
+one holding the card.
+
+1. The receiving machine, having no open card in that thread, reads the thread and
+   finds the card buttons; their value names the machine that posted the card.
+2. It sends that machine `decision_thread_reply {channel, ts, threadTs}` over the
+   Cloud relay. No text and no user id travel.
+3. The holding machine acts only with an open card in that thread posted before
+   the message (and after any earlier answer there). It reads the message from
+   Slack itself, requires the author to be the owner configured on that machine
+   and not an app or bot, and applies the usual reply rules (`answeredVia=reply`).
+
+Lookups are deduplicated per message and rate limited. Typed words only: a file
+or voice note sent as the answer is not carried across machines. Both machines
+need this release.

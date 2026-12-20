@@ -23,7 +23,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(body).encode())
     def do_GET(self):
         u = urlparse(self.path); q = parse_qs(u.query)
-        open(LOG, 'w').write(json.dumps({'path': u.path, 'query': q, 'agent': self.headers.get('X-Agent-Session')}))
+        open(LOG, 'w').write(json.dumps({'path': u.path, 'query': q, 'agent': self.headers.get('X-Agent-Session'), 'skill': self.headers.get('X-Crewly-Skill')}))
         if q.get('query', [''])[0] == 'boom':
             return self.reply(500, {'success': False, 'error': 'registry exploded'})
         self.reply(200, {'success': True, 'data': {'query': q['query'][0], 'registryAvailable': True,
@@ -48,6 +48,7 @@ check "path" "$(jq -r .path "$STUB_LOG")" "/api/skill-setup/find"
 check "query encoded + sent" "$(jq -r '.query.query[0]' "$STUB_LOG")" "transcribe a voice message (m4a)"
 check "limit sent" "$(jq -r '.query.limit[0]' "$STUB_LOG")" "3"
 check "agent header" "$(jq -r .agent "$STUB_LOG")" "test-agent"
+check "names itself for skill usage counts (X-Crewly-Skill)" "$(jq -r .skill "$STUB_LOG")" "find-skill"
 check "success" "$(printf '%s' "$OUT" | jq -r .success)" "true"
 check "next passed through" "$(printf '%s' "$OUT" | jq -r '.next | startswith("transcribe-audio is an official skill")')" "true"
 check "candidate fields" "$(printf '%s' "$OUT" | jq -c '.candidates[0] | {id, official, ready, source, missing: .setup.missing}')" '{"id":"transcribe-audio","official":true,"ready":false,"source":"bundled","missing":["whisper-cli"]}'

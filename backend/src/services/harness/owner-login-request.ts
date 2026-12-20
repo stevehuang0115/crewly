@@ -39,6 +39,11 @@ export type OwnerLoginRequest =
 	/** A login request without a harness Crewly knows; `name` is what was written, or null. */
 	| { kind: 'unknown'; name: string | null; switchAccount: boolean };
 
+/** A recognised owner harness install request (`install antigravity`, `install agy`, `安装 claude`…). */
+export interface OwnerInstallRequest {
+	harnessId: HarnessId;
+}
+
 /** Harness names and aliases → id, longest first so "claude code" wins over "claude". */
 const HARNESS_NAME_PATTERNS: ReadonlyArray<{ re: RegExp; id: HarnessId }> = [
 	{ re: /^claude[\s_-]*code$/, id: HARNESS_CONSTANTS.IDS.CLAUDE_CODE },
@@ -117,6 +122,15 @@ const SWITCH_NAME = new RegExp(
 
 /** A bare verb ("重新登录", "login") — a request with no harness named. */
 const BARE_VERB = new RegExp(`^${PREFIX}(${ZH_VERB}|${EN_VERB})${SUFFIX}$`, 'i');
+
+/** Install verbs (English + Chinese). */
+const INSTALL_VERB = '(?:install|安装|装)';
+
+/** "install antigravity" / "install agy" / "install claude code" / "安装 codex". */
+const INSTALL_VERB_FIRST = new RegExp(`^${PREFIX}${INSTALL_VERB}\\s+${NAME}${SUFFIX}$`, 'i');
+
+/** "安装antigravity" / "安装agy" (Chinese verb with no space before ASCII harness name). */
+const INSTALL_ZH_NO_SPACE = new RegExp(`^${PREFIX}(?:安装|装)\\s*${NAME}${SUFFIX}$`, 'i');
 
 /** Words that mark an account switch. */
 const SWITCH_WORDS = /换|切换|switch|another\s+account|different\s+account|other\s+account|另一个账号|别的账号|其他账号/i;
@@ -218,6 +232,27 @@ export function parseOwnerLoginRequest(text: string, options: ParseOwnerLoginOpt
 	if (fromSwitch) return fromSwitch;
 	if (BARE_VERB.test(normalised)) return { kind: 'unknown', name: null, switchAccount };
 	return null;
+}
+
+/**
+ * Recognise an owner's DM that asks Crewly to install a known harness
+ * (`install antigravity`, `install agy`, `install claude`, `install claude code`,
+ * `install codex`, `安装 agy`…). Strict whole-message match against known
+ * harness names only, so unrelated install messages (e.g. `install pdf-tools`)
+ * still go to the orchestrator.
+ *
+ * @param text - Owner DM text
+ * @returns The matched harness install request, or null
+ */
+export function parseOwnerInstallRequest(text: string): OwnerInstallRequest | null {
+	if (typeof text !== 'string') return null;
+	const normalised = normaliseLoginText(text);
+	if (!normalised || normalised.length > HARNESS_CONSTANTS.OWNER_LOGIN.MAX_TRIGGER_LENGTH) return null;
+	const match = INSTALL_VERB_FIRST.exec(normalised) ?? INSTALL_ZH_NO_SPACE.exec(normalised);
+	if (!match) return null;
+	const harnessId = resolveHarnessName(match[1]);
+	if (!harnessId) return null;
+	return { harnessId };
 }
 
 /** A login verb anywhere in a message (evidence check; broader than the trigger). */

@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ApiKeysTab } from './ApiKeysTab';
+import { settingsService } from '../../services/settings.service';
 
 // Mock useSettings hook
 const mockUpdateSettings = vi.fn().mockResolvedValue({});
@@ -34,10 +35,24 @@ vi.mock('../../hooks/useSettings', () => ({
 vi.mock('../../services/settings.service', () => ({
   settingsService: {
     testApiKey: vi.fn().mockResolvedValue({ valid: true }),
+    getOllamaModels: vi.fn().mockResolvedValue({
+      reachable: true,
+      models: [
+        { id: 'ollama/llama3:latest', name: 'llama3:latest', capabilities: ['completion'] },
+        { id: 'ollama/qwen2.5:7b', name: 'qwen2.5:7b', capabilities: ['completion', 'tools'] },
+      ],
+    }),
   },
 }));
 
+vi.mock('./KeySyncCard', () => ({ KeySyncCard: () => <div data-testid="keysync-card-stub" /> }));
+
 describe('ApiKeysTab', () => {
+  it('mounts the Key sync card', () => {
+    render(<ApiKeysTab />);
+    expect(screen.getByTestId('keysync-card-stub')).toBeInTheDocument();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockUseSettings.mockReturnValue({
@@ -109,7 +124,7 @@ describe('ApiKeysTab', () => {
   it('should render test buttons for each provider', () => {
     render(<ApiKeysTab />);
     const testButtons = screen.getAllByText('Test');
-    expect(testButtons.length).toBe(4); // One per global provider (gemini, anthropic, openai, deepseek)
+    expect(testButtons.length).toBe(9); // One per global provider (4 built-in + qwen, kimi, glm, minimax, openrouter)
   });
 
   it('should show env var hints', () => {
@@ -144,7 +159,7 @@ describe('ApiKeysTab', () => {
   it('should show "Not set" for unconfigured keys', () => {
     render(<ApiKeysTab />);
     const notSetElements = screen.getAllByText('Not set');
-    expect(notSetElements.length).toBe(4);
+    expect(notSetElements.length).toBe(9);
   });
 
   it('should accept input on the DeepSeek global key field', () => {
@@ -175,7 +190,7 @@ describe('ApiKeysTab', () => {
     // Three providers (gemini/anthropic/openai) report "Not set"; deepseek reports "Saved".
     await waitFor(() => {
       expect(screen.getByText('Saved')).toBeInTheDocument();
-      expect(screen.getAllByText('Not set').length).toBe(3);
+      expect(screen.getAllByText('Not set').length).toBe(8);
     });
   });
 
@@ -209,6 +224,17 @@ describe('ApiKeysTab', () => {
     expect(screen.getByText(/1 with their own key/)).toBeInTheDocument();
     expect(screen.getByText('Own key: Anthropic')).toBeInTheDocument();
   });
+  it('marks discovered models without tool support after Test & Discover', async () => {
+    render(<ApiKeysTab />);
+    fireEvent.click(screen.getByText('Local Models (Ollama)'));
+    fireEvent.click(screen.getByRole('button', { name: /Test & Discover/ }));
+
+    const noTools = await screen.findByText(/ollama\/llama3:latest/);
+    expect(noTools).toHaveTextContent('(no tool support)');
+    expect(screen.getByText('ollama/qwen2.5:7b')).not.toHaveTextContent('no tool support');
+    expect(screen.getByText(/cannot run an agent/)).toBeInTheDocument();
+  });
+
   describe('editing a saved (masked) key (#1024)', () => {
     beforeEach(() => {
       mockUseSettings.mockReturnValue({
@@ -246,6 +272,45 @@ describe('ApiKeysTab', () => {
       fireEvent.change(input, { target: { value: '••••••••abcdx' } });
       fireEvent.change(input, { target: { value: 'sk-new-key' } });
       expect(screen.queryByTestId('masked-key-hint-global-openai')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('hosted open-model providers', () => {
+    it('shows a Base URL field for each of the five and none for deepseek', () => {
+      render(<ApiKeysTab />);
+      for (const p of ['qwen', 'kimi', 'glm', 'minimax', 'openrouter']) {
+        expect(document.getElementById(`base-url-${p}`)).not.toBeNull();
+      }
+      expect(document.getElementById('base-url-deepseek')).toBeNull();
+      expect(screen.getByText('KIMI_API_KEY')).toBeInTheDocument();
+    });
+
+    it('sends the typed base URL with the connection test', async () => {
+      render(<ApiKeysTab />);
+      fireEvent.change(document.getElementById('base-url-qwen') as HTMLInputElement, {
+        target: { value: ' https://ws.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1 ' },
+      });
+      fireEvent.change(screen.getByPlaceholderText('Enter QWEN_API_KEY'), { target: { value: 'sk-test-qwen' } });
+      const row = screen.getByTestId('api-key-row-qwen');
+      fireEvent.click(row.querySelector('button:not([aria-label])') as HTMLButtonElement);
+      await waitFor(() => {
+        expect(settingsService.testApiKey).toHaveBeenCalledWith(
+          'qwen',
+          'sk-test-qwen',
+          'https://ws.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+        );
+      });
+    });
+
+    it('saves non-empty base URLs under general.compatibleBaseUrls', async () => {
+      render(<ApiKeysTab />);
+      fireEvent.change(document.getElementById('base-url-kimi') as HTMLInputElement, {
+        target: { value: 'https://api.moonshot.ai/v1' },
+      });
+      fireEvent.click(screen.getByText('Save changes'));
+      await waitFor(() => expect(mockUpdateSettings).toHaveBeenCalled());
+      const payload = mockUpdateSettings.mock.calls[0][0];
+      expect(payload.general.compatibleBaseUrls).toEqual({ kimi: 'https://api.moonshot.ai/v1' });
     });
   });
 });

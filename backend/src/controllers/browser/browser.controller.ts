@@ -31,7 +31,7 @@ import {
 	type Viewport,
 } from '../../services/browser/owner-browser-input.js';
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
-import { BROWSER_BRIDGE_CONSTANTS, BROWSER_OWNER_INPUT_CONSTANTS, BROWSER_SESSION_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
+import { BROWSER_BRIDGE_CONSTANTS, BROWSER_LIVE_CONSTANTS, BROWSER_OWNER_INPUT_CONSTANTS, BROWSER_SESSION_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import { LoggerService } from '../../services/core/logger.service.js';
 import { isOwnerCaller } from '../../middleware/caller-identity.middleware.js';
 
@@ -1052,8 +1052,25 @@ export async function getElement(req: Request, res: Response): Promise<void> {
  * @param res - Express response
  */
 export async function waitForSelector(req: Request, res: Response): Promise<void> {
-	const timeout = req.body?.timeout;
-	await sendToolCommand(req, res, 'waitForSelector', req.body || {}, timeout ? timeout + 5000 : undefined);
+	await sendToolCommand(req, res, 'waitForSelector', req.body || {}, commandTimeoutFor(req.body?.timeout));
+}
+
+/**
+ * Relay timeout for a command whose caller asked for its own wait timeout:
+ * max(default, requested + margin), capped at MAX_COMMAND_TIMEOUT_MS, so a
+ * 45 s wait is not cut at the 30 s default.
+ *
+ * @param requested - The caller's timeout in ms (number or numeric string)
+ * @returns Timeout in ms, or undefined to use the default
+ */
+export function commandTimeoutFor(requested: unknown): number | undefined {
+	const ms = typeof requested === 'string' ? Number(requested) : requested;
+	if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return undefined;
+	const wanted = ms + BROWSER_BRIDGE_CONSTANTS.REQUESTED_TIMEOUT_MARGIN_MS;
+	return Math.min(
+		Math.max(BROWSER_BRIDGE_CONSTANTS.COMMAND_TIMEOUT_MS, wanted),
+		BROWSER_BRIDGE_CONSTANTS.MAX_COMMAND_TIMEOUT_MS,
+	);
 }
 
 /**
@@ -1439,6 +1456,54 @@ export function stopBrowserSession(req: Request, res: Response): void {
 }
 
 /**
+ * GET /api/browser/sessions/live-endpoint
+ * Where the owner's portal reaches this machine for the live channel.
+ *
+ * The portal asks this over the relay's HTTP queue, then opens a WebSocket to
+ * the relay and addresses the machine by `deviceId`. An older backend answers
+ * 404 (the path reads as a session id), which the portal takes as "keep
+ * polling".
+ *
+ * @param _req - Express request
+ * @param res - Express response
+ */
+export function getBrowserLiveEndpoint(_req: Request, res: Response): void {
+	const proxy = BrowserProxyService.getInstance();
+	res.json({
+		success: true,
+		data: {
+			v: BROWSER_LIVE_CONSTANTS.VERSION,
+			deviceId: proxy.getDeviceId(),
+			relayConnected: proxy.isConnected(),
+		},
+	});
+}
+
+/**
+ * Take control of a session, hand it back, or stop it, for the live channel.
+ * Same effect as the three REST routes.
+ *
+ * @param sessionId - Session id
+ * @param action - What the owner chose
+ * @returns Status 200 on success, else the status and error body
+ */
+export async function applyOwnerControl(sessionId: string, action: 'take' | 'release' | 'stop'): Promise<OwnerInputOutcome> {
+	const sessions = getBrowserSessions();
+	if (!sessions.getSession(sessionId)) {
+		return { status: 404, body: { success: false, error: 'No browser session for that agent' } };
+	}
+	if (action === 'take') {
+		sessions.takeControl(sessionId);
+	} else if (action === 'release') {
+		const session = sessions.releaseControl(sessionId);
+		await notifyAgentControlReturned(sessionId, session?.url);
+	} else {
+		sessions.endSession(sessionId, 'stopped');
+	}
+	return { status: 200, body: { success: true } };
+}
+
+/**
  * POST /api/browser/sessions/:id/take-control
  * Take the wheel from the agent.
  *
@@ -1480,7 +1545,11 @@ async function sendOwnerCommand(tool: string, params: Record<string, unknown>): 
 	const timeoutMs = BROWSER_OWNER_INPUT_CONSTANTS.COMMAND_TIMEOUT_MS;
 	const errors: string[] = [];
 
-	if (bridge.isConnected()) {
+	// Only a real direct socket counts here. `bridge.isConnected()` is also
+	// true when just the relay proxy is up, and `bridge.sendCommand` then goes
+	// through that proxy itself: a tap that was slow, not lost, was sent a
+	// second time by the fallback below and the owner waited twice the timeout.
+	if (bridge.hasDirectClient()) {
 		try {
 			const result = await bridge.sendCommand(tool, params, timeoutMs);
 			logDispatch('direct-ws', tool, undefined, undefined, tabId, 'ok');
@@ -1560,6 +1629,10 @@ async function ownerInputViewport(sessionId: string, tabId: number, input: Owner
  * @returns The viewport, or undefined when the page could not be measured
  */
 async function measuredViewport(sessionId: string, tabId: number): Promise<Viewport | undefined> {
+	// A screencast frame carries the viewport it shows: exact, and no round trip.
+	const streamed = getBrowserSessions().peekFrame(sessionId);
+	if (streamed?.streamed && streamed.viewport) return streamed.viewport;
+
 	const cached = viewportCache.get(sessionId);
 	if (cached && Date.now() - cached.at <= BROWSER_OWNER_INPUT_CONSTANTS.VIEWPORT_CACHE_MS) return cached.viewport;
 
@@ -1616,36 +1689,76 @@ export async function sendOwnerBrowserInput(req: Request, res: Response): Promis
 	}
 
 	const sessionId = req.params.id;
-	const sessions = getBrowserSessions();
-	const session = sessions.getSession(sessionId);
-	if (!session) {
-		res.status(404).json({ success: false, error: 'No browser session for that agent' });
-		return;
-	}
-	if (session.control !== 'owner') {
-		res.status(409).json({
-			success: false,
-			code: 'not_owner_control',
-			error: 'Take control of this browser first.',
-		});
+	const outcome = await driveOwnerInput(sessionId, req.body, { waitForFrame: true });
+	if (outcome.status !== 200) {
+		res.status(outcome.status).json(outcome.body);
 		return;
 	}
 
-	const parsed = parseOwnerInput(req.body);
+	const sessions = getBrowserSessions();
+	const frame = sessions.getFrame(sessionId);
+	res.setHeader('Cache-Control', 'no-store, private');
+	res.json({
+		success: true,
+		data: {
+			session: sessions.getSession(sessionId),
+			...(frame
+				? {
+						frame: {
+							base64: frame.base64,
+							mimeType: frame.mimeType,
+							capturedAt: frame.capturedAt,
+							...(frame.devicePixelRatio !== undefined ? { devicePixelRatio: frame.devicePixelRatio } : {}),
+						},
+					}
+				: {}),
+		},
+	});
+}
+
+/** What {@link driveOwnerInput} did: an HTTP-style status and, on failure, the body to answer with. */
+export interface OwnerInputOutcome {
+	status: number;
+	body: { success: boolean; code?: string; error?: string };
+}
+
+/**
+ * Carry out one owner input on a session the owner holds. The REST route and
+ * the live channel both come through here, so the checks are the same.
+ *
+ * @param sessionId - Session being driven
+ * @param body - The input, as posted (validated here)
+ * @param options - `waitForFrame`: return only once a picture taken after the
+ *                  input is held (REST answers with it). The live channel
+ *                  does not wait: the picture is pushed when it arrives.
+ * @returns Status 200 on success, else the status and error body
+ */
+export async function driveOwnerInput(
+	sessionId: string,
+	body: unknown,
+	options: { waitForFrame: boolean },
+): Promise<OwnerInputOutcome> {
+	const sessions = getBrowserSessions();
+	const session = sessions.getSession(sessionId);
+	if (!session) {
+		return { status: 404, body: { success: false, error: 'No browser session for that agent' } };
+	}
+	if (session.control !== 'owner') {
+		return { status: 409, body: { success: false, code: 'not_owner_control', error: 'Take control of this browser first.' } };
+	}
+
+	const parsed = parseOwnerInput(body);
 	if (!parsed.ok) {
-		res.status(400).json({ success: false, code: 'invalid_input', error: parsed.error });
-		return;
+		return { status: 400, body: { success: false, code: 'invalid_input', error: parsed.error } };
 	}
 	const input: OwnerInput = parsed.input;
 
 	const tabId = BrowserBridgeService.getInstance().getBinding(sessionId)?.tabId ?? session.tabId;
 	if (typeof tabId !== 'number') {
-		res.status(409).json({
-			success: false,
-			code: 'no_bound_tab',
-			error: 'This agent has no browser tab right now, so there is nothing to drive.',
-		});
-		return;
+		return {
+			status: 409,
+			body: { success: false, code: 'no_bound_tab', error: 'This agent has no browser tab right now, so there is nothing to drive.' },
+		};
 	}
 
 	try {
@@ -1656,6 +1769,7 @@ export async function sendOwnerBrowserInput(req: Request, res: Response): Promis
 		// document scroll instead of asking again on every swipe.
 		const legacy = legacyScrollFor(planned);
 		const command = legacy && sessions.isLegacyExtension(sessionId) ? legacy : planned;
+		const sentAt = Date.now();
 		let result = await sendOwnerCommand(command.tool, { ...command.params, tabId });
 		if (legacy && command === planned && result.success === false && isUnknownToolError(result.error, command.tool)) {
 			sessions.markLegacyExtension(sessionId);
@@ -1669,48 +1783,32 @@ export async function sendOwnerBrowserInput(req: Request, res: Response): Promis
 			(result.result as { success?: unknown } | undefined)?.success === false;
 		if (result.success === false || insertFailed) {
 			logger.warn('Owner browser input failed', { sessionId, ...ownerInputLogFields(input) });
-			res.status(failure?.status ?? 502).json({
-				success: false,
-				...(failure ? { code: failure.code } : { code: 'input_failed' }),
-				// The extension's message names the operation, never its text.
-				error: result.error ?? (result.result as { error?: string } | undefined)?.error ?? 'The browser did not accept that',
-			});
-			return;
+			return {
+				status: failure?.status ?? 502,
+				body: {
+					success: false,
+					code: failure ? failure.code : 'input_failed',
+					// The extension's message names the operation, never its text.
+					error: result.error ?? (result.result as { error?: string } | undefined)?.error ?? 'The browser did not accept that',
+				},
+			};
 		}
 
 		logger.info('Owner drove a browser session', { sessionId, tabId, ...ownerInputLogFields(input) });
 		sessions.noteOwnerAction(sessionId, describeOwnerInput(input), input.kind === 'navigate' ? input.url : undefined);
 
-		if (input.kind !== 'navigate' && input.kind !== 'type') {
-			await new Promise((resolve) => setTimeout(resolve, BROWSER_OWNER_INPUT_CONSTANTS.SETTLE_BEFORE_FRAME_MS));
-		}
-		await sessions.captureFrame(sessionId);
-		const frame = sessions.getFrame(sessionId);
-
-		res.setHeader('Cache-Control', 'no-store, private');
-		res.json({
-			success: true,
-			data: {
-				session: sessions.getSession(sessionId),
-				...(frame
-					? {
-							frame: {
-								base64: frame.base64,
-								mimeType: frame.mimeType,
-								capturedAt: frame.capturedAt,
-								...(frame.devicePixelRatio !== undefined ? { devicePixelRatio: frame.devicePixelRatio } : {}),
-							},
-						}
-					: {}),
-			},
-		});
+		const settleMs = input.kind === 'navigate' || input.kind === 'type' ? 0 : BROWSER_OWNER_INPUT_CONSTANTS.SETTLE_BEFORE_FRAME_MS;
+		const pictured = sessions.frameAfter(sessionId, sentAt, settleMs);
+		if (options.waitForFrame) await pictured;
+		else void pictured.catch(() => undefined);
+		return { status: 200, body: { success: true } };
 	} catch (err) {
 		logger.warn('Owner browser input could not be delivered', {
 			sessionId,
 			...ownerInputLogFields(input),
 			error: (err as Error).message,
 		});
-		res.status(503).json({ success: false, code: 'NO_BROWSER_CLIENT', error: (err as Error).message });
+		return { status: 503, body: { success: false, code: 'NO_BROWSER_CLIENT', error: (err as Error).message } };
 	}
 }
 

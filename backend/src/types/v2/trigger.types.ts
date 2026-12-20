@@ -31,7 +31,7 @@ export const TRIGGER_TYPES: readonly TriggerType[] = ['time', 'signal', 'compoun
 export type TriggerStatus =
   | 'active'
   | 'paused'
-  | 'exhausted'   // maxFires reached
+  | 'exhausted'   // maxFires reached, or a one-shot has fired
   | 'cancelled';
 
 /**
@@ -501,6 +501,19 @@ export function isInternalByDefault(createdBy: TriggerCreator): boolean {
  */
 export function isRecurringTrigger(trigger: Pick<Trigger, 'config'>): boolean {
   return trigger.config?.type === 'time' && !!trigger.config.cronExpression;
+}
+
+/**
+ * Whether a trigger fires at one moment only: a time trigger with `fireAt` or
+ * `delayMs` and no cron expression. Such a trigger is finished once it has
+ * fired, with or without `maxFires`.
+ *
+ * @param trigger - Any object carrying the trigger `config`
+ * @returns True for a delay / fireAt time trigger
+ */
+export function isOneShotTrigger(trigger: Pick<Trigger, 'config'>): boolean {
+  const config = trigger.config;
+  return config?.type === 'time' && !config.cronExpression && !!(config.fireAt || config.delayMs);
 }
 
 /**

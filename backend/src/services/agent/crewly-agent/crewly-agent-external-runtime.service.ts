@@ -24,7 +24,7 @@ import { updateAgentHeartbeat } from '../agent-heartbeat.service.js';
 import { PtyActivityTrackerService } from '../pty-activity-tracker.service.js';
 import { TokenUsageService } from '../../monitoring/token-usage.service.js';
 import { getSettingsService } from '../../settings/settings.service.js';
-import { API_KEY_ENV_VARS, API_KEY_PROVIDERS } from '../../../types/settings.types.js';
+import { API_KEY_ENV_VARS, API_KEY_PROVIDERS, COMPATIBLE_BASE_URL_ENV_VARS } from '../../../types/settings.types.js';
 import { LoggerService } from '../../core/logger.service.js';
 import {
   ADDON_CONSTANTS,
@@ -38,7 +38,8 @@ import {
   type RuntimeType,
 } from '../../../constants.js';
 import { getLocalApiBaseUrl } from '../../../utils/local-api-url.utils.js';
-import { reportRuntimeOutput } from '../../runtime-fallback/effective-runtime.js';
+import { effectiveRuntimeAccount, reportRuntimeOutput } from '../../runtime-fallback/effective-runtime.js';
+import { crewlyAgentProfileEnv } from '../../harness/runtime-accounts.js';
 import { detectUsageLimit } from '../../runtime-fallback/usage-limit-rules.js';
 import { mintAgentBadge } from '../../core/owner-auth.service.js';
 import { credentialGuardEnvFor } from '../credential-guard.service.js';
@@ -91,6 +92,7 @@ type WorkerMessage =
   | { type: 'state'; data: { historyLength: number; isProcessing: boolean; isInitialized: boolean } };
 
 export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
+  readonly runtimeType: RuntimeType = RUNTIME_TYPES.CREWLY_AGENT as RuntimeType;
   private initialized = false;
   private ready = false;
   private currentSessionName: string | null = null;
@@ -364,9 +366,10 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
    */
   private resolveIpcTimeoutMs(): number {
     const modelId = this.storedConfig?.model.modelId ?? '';
+    const provider = this.storedConfig?.model.provider;
     const childBudget =
       CREWLY_AGENT_DEFAULTS.MODEL_TIMEOUT_MS[modelId]
-      ?? CREWLY_AGENT_DEFAULTS.MESSAGE_TIMEOUT_MS;
+      ?? (provider === 'ollama' ? CREWLY_AGENT_DEFAULTS.OLLAMA_TIMEOUT_MS : CREWLY_AGENT_DEFAULTS.MESSAGE_TIMEOUT_MS);
     return childBudget + CREWLY_AGENT_DEFAULTS.IPC_RUN_TIMEOUT_GRACE_MS;
   }
 
@@ -418,6 +421,10 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
 
   isReady(): boolean {
     return this.initialized && this.ready && this.child !== null && !this.child.killed;
+  }
+
+  isBusy(): boolean {
+    return this.pendingRuns.size > 0;
   }
 
   shutdown(): void {
@@ -535,6 +542,27 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
       for (const envVar of API_KEY_ENV_VARS[provider]) {
         env[envVar] = key;
       }
+    }
+
+    // Moved by the runtime fallback onto a Crewly Agent profile
+    // (`crewly-agent@<name>`): that profile's own key wins for its provider.
+    const profile = effectiveRuntimeAccount(config.sessionName, RUNTIME_TYPES.CREWLY_AGENT);
+    if (profile) Object.assign(env, crewlyAgentProfileEnv(profile));
+
+    // Bridge configured Ollama base URL (local or LAN server) to crewly-agent.
+    try {
+      const fullSettings = await settings.getSettings();
+      const ollamaBaseUrl = fullSettings.general?.ollamaBaseUrl?.trim();
+      if (ollamaBaseUrl) {
+        env.OLLAMA_BASE_URL = ollamaBaseUrl;
+      }
+      // Base URLs of the hosted open-model providers (Qwen has no default).
+      for (const [provider, value] of Object.entries(fullSettings.general?.compatibleBaseUrls ?? {})) {
+        const envVar = COMPATIBLE_BASE_URL_ENV_VARS[provider];
+        if (envVar && typeof value === 'string' && value.trim()) env[envVar] = value.trim();
+      }
+    } catch {
+      // Non-fatal: fall back to inherited OLLAMA_BASE_URL or localhost default.
     }
 
     // The owner's API token never reaches an agent (#999). PTY sessions strip

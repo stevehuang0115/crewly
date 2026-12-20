@@ -11,12 +11,14 @@
  * @module services/harness/harness.service
  */
 
-import { HARNESS_CONSTANTS } from '../../constants.js';
+import { ANTIGRAVITY_CONSTANTS, HARNESS_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../core/logger.service.js';
 import { claudeAccountConfigDir } from './claude-accounts.js';
+import { antigravityAccountHome, codexAccountHome } from './runtime-accounts.js';
 import { probeClaudeNativeLogin } from './claude-native-login.js';
 import { getClaudeTokenMigrationService } from './claude-token-migration.service.js';
 import { HarnessApiKeyService } from './harness-api-key.service.js';
+import { buildHarnessPath, runCommand } from './harness-exec.utils.js';
 import { HarnessInstallService } from './harness-install.service.js';
 import { getHarnessDefinition } from './harness-registry.js';
 import { HarnessStatusService } from './harness-status.service.js';
@@ -233,6 +235,28 @@ export function createHarnessService(options: CreateHarnessServiceOptions = {}):
 			const def = getHarnessDefinition(harnessId);
 			if (!def) return false;
 			const installed = await status.getInstalledInfo(def);
+			if (harnessId === HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI) {
+				// Verify the Google OAuth login directly via `agy login --status` without GEMINI_API_KEY
+				// so a previously saved key does not mask an unsuccessful OAuth login.
+				if (!installed.path) return false;
+				const cleanEnv: NodeJS.ProcessEnv = { ...env, PATH: buildHarnessPath(env.PATH) };
+				delete cleanEnv[ANTIGRAVITY_CONSTANTS.API_KEY_ENV];
+				// Another of the owner's Antigravity accounts: its own HOME.
+				if (account) cleanEnv.HOME = antigravityAccountHome(account);
+				const probe = await runCommand(installed.path, ['login', '--status'], {
+					env: cleanEnv,
+					timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS,
+				});
+				return probe.code === 0;
+			}
+			if (harnessId === HARNESS_CONSTANTS.IDS.CODEX_CLI && account) {
+				// Another of the owner's Codex accounts: `codex login status` on its own CODEX_HOME.
+				if (!installed.path) return false;
+				const accountEnv: NodeJS.ProcessEnv = { ...env, PATH: buildHarnessPath(env.PATH), [HARNESS_CONSTANTS.CODEX.HOME_ENV]: codexAccountHome(account) };
+				delete accountEnv.OPENAI_API_KEY;
+				const probe = await runCommand(installed.path, ['login', 'status'], { env: accountEnv, timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS });
+				return probe.code === 0;
+			}
 			const login = await status.getLoginInfo(def, installed.path);
 			return login.loginState === 'logged_in';
 		},

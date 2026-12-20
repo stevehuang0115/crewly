@@ -53,7 +53,8 @@ function makeFakeBus() {
 }
 
 function makeRequest(over: Partial<Request> = {}): Request {
-  const now = new Date().toISOString();
+  // An hour old by default: a heartbeat is only owed after a long silence.
+  const now = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   return {
     id: over.id ?? 'req-x',
     sourceConversationItemId:
@@ -399,6 +400,19 @@ describe('RequestStatusUpdateSubscriber — heartbeat sweep', () => {
     expect(posted).toBe(1);
     expect(posts[0].text).toContain('1/3');   // 1 done out of 3
     expect(posts[0].text).toContain('1');     // running
+  });
+
+  it('says nothing about a Request made moments ago, then reports once the silence is long', async () => {
+    const wi = makeWI({ id: 'wi-new', requestId: 'req-new', status: 'queued', target: '' });
+    const r = makeRequest({ id: 'req-new', status: 'ready', createdAt: new Date().toISOString() });
+    const { sub, posts } = makeSubscriber({ request: r, pool: [wi], heartbeatMinutes: 30 });
+
+    expect(await sub.runHeartbeat()).toBe(0);
+    jest.setSystemTime(new Date(Date.now() + 29 * 60 * 1000));
+    expect(await sub.runHeartbeat()).toBe(0);
+    jest.setSystemTime(new Date(Date.now() + 2 * 60 * 1000));
+    expect(await sub.runHeartbeat()).toBe(1);
+    expect(posts).toHaveLength(1);
   });
 
   it('reports reported-but-unreviewed work as to review, not done (#813)', async () => {

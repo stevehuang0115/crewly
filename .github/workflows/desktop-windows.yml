@@ -1,0 +1,247 @@
+# Crewly for Windows: build the one-click installer (Node.js, Git Bash, jq and
+# Crewly inside), install it on a clean-PATH runner, and check that Crewly
+# starts, an agent tool installs from the app, and uninstall cleans up.
+# The installer is kept as a workflow artifact; on a release tag it is also
+# attached to the GitHub release, after every check passed.
+name: Windows desktop installer
+
+on:
+  workflow_dispatch:
+  # A release tag: build, test, then attach the installer to that GitHub release
+  # (Crewly-Setup.exe is what crewlyai.com/download and the README link to).
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'cli/src/commands/service-windows.ts'
+      - '.github/workflows/desktop-windows.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write   # attach the installer to the release (tag runs only)
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build Crewly and pack it
+        shell: pwsh
+        run: |
+          npm ci 2>&1 | Select-Object -Last 10
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          npm run build 2>&1 | Select-Object -Last 20
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          npm pack 2>&1 | Select-Object -Last 3
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $tgz = (Get-ChildItem crewly-*.tgz | Select-Object -First 1).FullName
+          "CREWLY_TGZ=$tgz" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CREWLY_VERSION=$((Get-Content package.json -Raw | ConvertFrom-Json).version)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build the seed (Node.js, Git Bash, jq, Crewly)
+        shell: pwsh
+        run: pwsh desktop/scripts/build-seed.ps1 -Tarball $env:CREWLY_TGZ
+
+      - name: Build the installer
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          npm ci 2>&1 | Select-Object -Last 5
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          npm version $env:CREWLY_VERSION --no-git-tag-version --allow-same-version | Out-Null
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          npx electron-builder --win nsis --x64 --publish never
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-ChildItem release/*.exe | ForEach-Object { '{0}  {1:N1} MB' -f $_.Name, ($_.Length / 1MB) }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crewly-Setup
+          path: desktop/release/Crewly-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      # From here on PATH holds Windows only: no Node.js, Git or jq from the runner image.
+      - name: Install silently and start (clean PATH)
+        shell: pwsh
+        run: |
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $setup = (Get-ChildItem desktop/release/Crewly-Setup-*.exe | Select-Object -First 1).FullName
+          for ($try = 1; $try -le 3; $try++) {
+            $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru -Wait
+            "installer exit code: $($p.ExitCode) (try $try)"
+            if ($p.ExitCode -eq 0) { break }
+            # Say what crashed: the installer has been seen to die at start on this runner.
+            Start-Sleep -Seconds 5
+            Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000, 1001, 1005 } -MaxEvents 4 -ErrorAction SilentlyContinue | ForEach-Object { "--- $($_.TimeCreated) $($_.ProviderName) $($_.Id)"; $_.Message } | Out-String -Width 300
+          }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\crewly\Crewly.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { 'Crewly.exe was not installed'; exit 1 }
+          # Start it ourselves so it takes a picture of the first screen (a silent install does not launch the app).
+          Get-Process Crewly -ErrorAction SilentlyContinue | Stop-Process -Force
+          $env:CREWLY_DESKTOP_SCREENSHOT = "$env:RUNNER_TEMP\first-screen.png"
+          Start-Process -FilePath $exe
+          $ok = $false
+          for ($i = 0; $i -lt 120; $i++) {
+            Start-Sleep -Seconds 5
+            try { $r = Invoke-WebRequest -Uri http://127.0.0.1:8787/api/health -UseBasicParsing -TimeoutSec 4; "healthy after $(($i + 1) * 5)s: $($r.Content.Substring(0, [Math]::Min(200, $r.Content.Length)))"; $ok = $true; break } catch { }
+          }
+          if (-not $ok) { 'Crewly did not become healthy'; exit 1 }
+          for ($i = 0; $i -lt 12; $i++) { if (Test-Path -LiteralPath $env:CREWLY_DESKTOP_SCREENSHOT) { break }; Start-Sleep -Seconds 5 }
+          if (-not (Test-Path -LiteralPath $env:CREWLY_DESKTOP_SCREENSHOT)) { 'the app did not show the dashboard'; exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: first-screen
+          path: ${{ runner.temp }}/first-screen.png
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: The runtime is in place and self-contained
+        shell: pwsh
+        run: |
+          $rt = Join-Path $env:LOCALAPPDATA 'Crewly\rt'
+          Get-Content (Join-Path $rt 'installed.json')
+          Get-Content (Join-Path $env:USERPROFILE '.crewly\service.env')
+          $env:Path = "$rt\npm;$rt\node;$rt\git\cmd;$rt\git\bin;$rt\bin;$env:SystemRoot\System32;$env:SystemRoot"
+          & "$rt\git\bin\bash.exe" -lc 'set -e; echo "bash $BASH_VERSION"; jq --version; curl --version | head -1; node --version; crewly --version'
+          if ($LASTEXITCODE -ne 0) { 'a shipped tool is missing inside Git Bash'; exit 1 }
+          & "$rt\node\node.exe" "$rt\npm\node_modules\crewly\dist\cli\cli\src\index.js" doctor
+          # doctor reports one problem here by design: no agent tool is installed yet (the next step installs one).
+          "doctor exit code: $LASTEXITCODE"
+          exit 0
+
+      - name: An agent tool installs from the app (Claude Code)
+        shell: pwsh
+        run: |
+          $rt = Join-Path $env:LOCALAPPDATA 'Crewly\rt'
+          # The dashboard carries the owner's credential; a script has to send the token itself.
+          $token = (& "$rt\node\node.exe" "$rt\npm\node_modules\crewly\dist\cli\cli\src\index.js" token | Select-Object -Last 1).Trim()
+          if (-not $token) { 'crewly token printed nothing'; exit 1 }
+          $start = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8787/api/harness/claude-code/install -ContentType 'application/json' -Body '{}' -Headers @{ Authorization = "Bearer $token" }
+          $start | ConvertTo-Json -Depth 6 -Compress
+          $found = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            Start-Sleep -Seconds 5
+            if (Test-Path -LiteralPath "$rt\npm\claude.cmd") { $found = $true; break }
+          }
+          Invoke-RestMethod -Uri "http://127.0.0.1:8787/api/harness/install/$($start.data.jobId)" -Headers @{ Authorization = "Bearer $token" } | ConvertTo-Json -Depth 6 -Compress | ForEach-Object { $_.Substring(0, [Math]::Min(1500, $_.Length)) }
+          if (-not $found) { 'Claude Code was not installed into the runtime'; exit 1 }
+          $env:Path = "$rt\npm;$rt\node;$rt\git\cmd;$rt\git\bin;$rt\bin;$env:SystemRoot\System32;$env:SystemRoot"
+          & "$rt\npm\claude.cmd" --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Logs
+        if: always()
+        shell: pwsh
+        run: |
+          $home2 = Join-Path $env:USERPROFILE '.crewly'
+          $rt = Join-Path $env:LOCALAPPDATA 'Crewly\rt'
+          '===== .crewly'; Get-ChildItem -LiteralPath $home2 -ErrorAction SilentlyContinue | Select-Object Name, Length | Format-Table -AutoSize | Out-String
+          '===== launcher'; Get-Content -LiteralPath (Join-Path $home2 'crewly-start.vbs') -ErrorAction SilentlyContinue
+          '===== Run entry'; reg.exe query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Run' /v CrewlyBackend 2>&1
+          '===== task'; schtasks.exe /Query /TN CrewlyWatchdog 2>&1 | Select-Object -Last 3
+          '===== processes'; Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'node|wscript|Crewly|bash' } | Select-Object ProcessId, Name, CommandLine | Format-List | Out-String -Width 400
+          '===== port 8787'; Test-NetConnection -ComputerName 127.0.0.1 -Port 8787 -InformationLevel Quiet -WarningAction SilentlyContinue
+          if ((Test-Path -LiteralPath "$rt\node\node.exe") -and -not (Test-NetConnection -ComputerName 127.0.0.1 -Port 8787 -InformationLevel Quiet -WarningAction SilentlyContinue)) {
+            '===== run the supervisor by hand for 90 seconds'
+            $sup = Start-Process -FilePath "$rt\node\node.exe" -ArgumentList "`"$home2\crewly-supervisor.cjs`"" -PassThru -WindowStyle Hidden -RedirectStandardOutput "$env:RUNNER_TEMP\sup.out" -RedirectStandardError "$env:RUNNER_TEMP\sup.err"
+            Start-Sleep -Seconds 90
+            "supervisor exited: $($sup.HasExited)"; Get-Content "$env:RUNNER_TEMP\sup.out", "$env:RUNNER_TEMP\sup.err" -ErrorAction SilentlyContinue | Select-Object -Last 30
+            try { (Invoke-WebRequest -Uri http://127.0.0.1:8787/api/health -UseBasicParsing -TimeoutSec 4).StatusCode } catch { "health: $($_.Exception.Message)" }
+          }
+          foreach ($f in @("$env:LOCALAPPDATA\Crewly\desktop.log", "$env:USERPROFILE\.crewly\logs\service.log")) {
+            "===== $f"
+            if (Test-Path -LiteralPath $f) { Get-Content -LiteralPath $f -Tail 80 } else { '(missing)' }
+          }
+
+      - name: Uninstall with the app running leaves only the user data
+        shell: pwsh
+        run: |
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          # The app is left running in the tray, as it is on a user's PC: the uninstaller has to end it itself.
+          $un = Join-Path $env:LOCALAPPDATA 'Programs\crewly\Uninstall Crewly.exe'
+          $p = Start-Process -FilePath $un -ArgumentList '/S' -PassThru -Wait
+          "uninstaller exit code: $($p.ExitCode)"
+          $free = $false
+          for ($i = 0; $i -lt 36; $i++) {
+            Start-Sleep -Seconds 5
+            if (-not (Test-NetConnection -ComputerName 127.0.0.1 -Port 8787 -InformationLevel Quiet -WarningAction SilentlyContinue)) { $free = $true; break }
+          }
+          if (-not $free) { 'Crewly still listens after uninstall'; exit 1 }
+          # The uninstaller hands over to a copy of itself and returns early; wait for that copy to finish.
+          for ($i = 0; $i -lt 24; $i++) { if (-not (Get-Process 'Un_*', 'Au_*' -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 5 }
+          $left = @()
+          foreach ($d in @((Join-Path $env:LOCALAPPDATA 'Crewly'), (Join-Path $env:APPDATA 'crewly'), (Join-Path $env:LOCALAPPDATA 'Programs\crewly'))) {
+            if (Test-Path -LiteralPath $d) {
+              $size = [Math]::Round(((Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum) / 1MB)
+              $left += "$d ($size MB)"
+              Get-ChildItem -LiteralPath $d -Recurse -Force -File -ErrorAction SilentlyContinue | Select-Object -First 15 -ExpandProperty FullName
+            }
+          }
+          if ($left.Count) {
+            '===== what is left, folders included'
+            foreach ($d in @((Join-Path $env:LOCALAPPDATA 'Crewly'), (Join-Path $env:APPDATA 'crewly'), (Join-Path $env:LOCALAPPDATA 'Programs\crewly'))) {
+              if (Test-Path -LiteralPath $d) {
+                try { Get-ChildItem -LiteralPath $d -Recurse -Force -ErrorAction Stop | Select-Object -First 30 -ExpandProperty FullName } catch { "cannot list ${d}: $($_.Exception.Message)" }
+                try { [System.IO.Directory]::Delete($d, $false); "deleting $d by hand worked" } catch { "deleting $d by hand failed: $($_.Exception.Message)" }
+                "still there right after: $(Test-Path -LiteralPath $d)"
+              }
+            }
+            '===== every process'
+            Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine | Format-Table -AutoSize | Out-String -Width 260
+          }
+          if ($left.Count) { "left behind after uninstall: $($left -join '; ')"; exit 1 }
+          if (Get-Process Crewly -ErrorAction SilentlyContinue) { 'the app still runs after uninstall'; exit 1 }
+          if (-not (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.crewly'))) { 'the user data was removed'; exit 1 }
+          'uninstall is clean'
+
+      - name: Attach the installer to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $versioned = (Get-ChildItem desktop/release/Crewly-Setup-*.exe | Select-Object -First 1).FullName
+          $stable = Join-Path $env:RUNNER_TEMP 'Crewly-Setup.exe'
+          Copy-Item -LiteralPath $versioned -Destination $stable -Force
+          $hash = (Get-FileHash -LiteralPath $stable -Algorithm SHA256).Hash.ToLower()
+          $size = [Math]::Round((Get-Item -LiteralPath $stable).Length / 1MB)
+          $notes = @"
+          ## Crewly for Windows (installer)
+
+          **[Download Crewly-Setup.exe](https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Crewly-Setup.exe)** ($size MB, Windows 10/11, 64-bit)
+
+          One download with everything Crewly needs inside: Node.js, Git Bash, jq and Crewly itself. After the install, the app opens the first-run setup, where you pick an AI tool and sign in with your subscription or an API key.
+
+          The installer is not code-signed yet, so Windows shows a SmartScreen notice the first time: choose **More info**, then **Run anyway**.
+
+          macOS and Linux: ``curl -fsSL https://crewlyai.com/install.sh | bash``
+
+          SHA-256 of Crewly-Setup.exe: ``$hash``
+          "@ -replace '(?m)^          ', ''
+          $notesFile = Join-Path $env:RUNNER_TEMP 'notes.md'
+          Set-Content -LiteralPath $notesFile -Value $notes -Encoding utf8
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "Crewly $($tag.TrimStart('v'))" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          gh release upload $tag $stable $versioned --clobber
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "attached to $tag"

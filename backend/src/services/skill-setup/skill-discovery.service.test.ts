@@ -171,6 +171,29 @@ describe('SkillDiscoveryService', () => {
 		fs.writeFileSync(path.join(bundled, '_common', 'SKILL.md'), '---\nname: nope\n---\n');
 	});
 
+	it('finds a skill created on this machine, and never offers one that is switched off', async () => {
+		const user = path.join(tmp, 'user');
+		writeSkill(user, 'weekly-report-123', undefined, 'name: Weekly Report\ndescription: How the team writes its weekly report\ntags:\n  - report\n  - weekly');
+		writeSkill(user, 'old-report-9', undefined, 'name: Old Report\ndescription: Retired weekly report flow\ntags:\n  - report\n  - weekly\nisEnabled: false');
+		const svc = new SkillDiscoveryService({
+			bundledRoot: path.join(tmp, 'bundled'),
+			installedRoot: path.join(tmp, 'installed'),
+			userRoot: user,
+			fetchRegistry: async () => {
+				throw new Error('offline');
+			},
+			loadManifest: async () => ({ schemaVersion: 1, items: [] }),
+			runner: stubRunner(true),
+		});
+		const { candidates } = await svc.find('weekly report');
+		const ids = candidates.map((c) => c.id);
+		expect(ids).toContain('weekly-report-123');
+		expect(ids).not.toContain('old-report-9');
+		const own = candidates.find((c) => c.id === 'weekly-report-123');
+		expect(own?.installed).toBe(true);
+		expect(own?.officialReason).toBe('created on this machine, not from a registry');
+	});
+
 	it('finds a bundled skill with no registry at all, and reports its setup state', async () => {
 		const { candidates, registryAvailable } = await service(new Error('offline')).find('voice message');
 		expect(registryAvailable).toBe(false);

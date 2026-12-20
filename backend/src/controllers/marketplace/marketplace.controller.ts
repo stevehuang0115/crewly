@@ -27,6 +27,8 @@ import {
   getSubmission,
   reviewSubmission,
 } from '../../services/marketplace/index.js';
+import { isOwnerCaller, rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
+import { registryOfficial } from '../../services/skill-setup/skill-discovery.service.js';
 import type { MarketplaceItemType, MarketplaceCategory, SortOption, SubmissionStatus, MarketplaceItem } from '../../types/marketplace.types.js';
 import { asyncHandler } from '../../utils/async-handler.js';
 import { CloudClientService } from '../../services/cloud/cloud-client.service.js';
@@ -101,6 +103,8 @@ export const handleListItems = asyncHandler(async (req: Request, res: Response):
   const annotated = items.map((item) => ({
     ...item,
     accessible: item.metadata?.premium !== true || canAccessPremium,
+    // The official rule lives in registryOfficial(); the UI must not re-derive it from the author text.
+    official: registryOfficial(item).official,
   }));
 
   res.json({ success: true, data: annotated });
@@ -164,7 +168,7 @@ export const handleGetItem = asyncHandler(async (req: Request, res: Response): P
     res.status(404).json({ success: false, error: 'Item not found' });
     return;
   }
-  res.json({ success: true, data: item });
+  res.json({ success: true, data: { ...item, official: registryOfficial(item).official } });
 });
 
 /**
@@ -190,6 +194,32 @@ export const handleRefresh = asyncHandler(async (_req: Request, res: Response): 
 });
 
 /**
+ * The trust rule of the skill installer, for the direct marketplace routes:
+ * an official item installs for any caller; a third-party item only for the
+ * owner. An agent is pointed at `install-skill`, which checks the owner's yes
+ * in chat (specs/skill-auto-install.md). Without this an agent could install
+ * any third-party item by calling this route.
+ *
+ * @param req - Request
+ * @param res - Response (written when the caller is refused)
+ * @param item - The item to install or update
+ * @returns True when the request was refused
+ */
+function refuseThirdPartyForNonOwner(req: Request, res: Response, item: MarketplaceItem): boolean {
+  if (isOwnerCaller(req)) return false;
+  const { official, reason } = registryOfficial(item);
+  if (official) return false;
+  return rejectNonOwner(req, res, {
+    success: false,
+    code: 'owner_approval_required',
+    error:
+      `"${item.id}" is a third-party item (${reason}), so only the owner installs it here. Ask the owner in chat whether to install it; ` +
+      `after they say yes run: install-skill --id ${item.id} --approved-by-owner`,
+  });
+}
+
+
+/**
  * POST /api/marketplace/:id/install - Install a marketplace item.
  *
  * Downloads and installs the item identified by :id from the registry.
@@ -211,6 +241,7 @@ export const handleInstall = asyncHandler(async (req: Request, res: Response): P
     return;
   }
 
+  if (refuseThirdPartyForNonOwner(req, res, item)) return;
   if (!checkPremiumAccess(item, res)) return;
 
   const result = await installItem(item);
@@ -232,6 +263,7 @@ export const handleInstall = asyncHandler(async (req: Request, res: Response): P
  * ```
  */
 export const handleUninstall = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  if (rejectNonOwner(req, res, { success: false, error: 'Only the owner can uninstall a marketplace item.' })) return;
   const result = await uninstallItem(req.params.id);
   res.json(result);
 });
@@ -259,6 +291,7 @@ export const handleUpdate = asyncHandler(async (req: Request, res: Response): Pr
 
   if (!checkPremiumAccess(item, res)) return;
 
+  if (refuseThirdPartyForNonOwner(req, res, item)) return;
   const result = await updateItem(item);
   res.json(result);
 });
@@ -368,6 +401,8 @@ export const handleGetSubmission = asyncHandler(async (req: Request, res: Respon
  * ```
  */
 export const handleReviewSubmission = asyncHandler(async (req: Request, res: Response): Promise<void> => {
+  // A submitter must not approve its own submission: the review is the owner's.
+  if (rejectNonOwner(req, res, { success: false, error: 'Only the owner can review a marketplace submission.' })) return;
   const { action, notes } = req.body as { action?: string; notes?: string };
   if (action !== 'approve' && action !== 'reject') {
     res.status(400).json({ success: false, error: 'action must be "approve" or "reject"' });

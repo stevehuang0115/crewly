@@ -43,6 +43,12 @@ jest.mock('../../services/session/index.js', () => ({
 				const { TuiInputGuardError } = jest.requireActual<typeof import('../../services/session/tui-input-guard.js')>('../../services/session/tui-input-guard.js');
 				throw new TuiInputGuardError('before-submit', { state: 'foreign', text: '按这个草稿回吧GUARD', lineCount: 1 });
 			}
+			if (message === 'NOPAINT') {
+				// Pasted into a box proved empty; the paste never rendered in time.
+				const { TuiInputGuardError } = jest.requireActual<typeof import('../../services/session/tui-input-guard.js')>('../../services/session/tui-input-guard.js');
+				backend.getSession(name).write(`\x1b[200~${message}\x1b[201~`);
+				throw new TuiInputGuardError('before-submit', { state: 'empty', text: '', lineCount: 0 });
+			}
 			const session = backend.getSession(name);
 			session.write(`\x1b[200~${message}\x1b[201~`);
 			await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -85,11 +91,13 @@ jest.mock('../../constants.js', () => ({
 	// waitForReady fallback, so the mock must carry it. Without this the
 	// constant is `undefined` here and the fallback path throws in tests
 	// while working fine in production — the worst kind of gap.
+	AUTORUN_CONSTANTS: { QUEUED_MARKER: '[QUEUED]' },
 	EVENT_DELIVERY_CONSTANTS: {
 		TOTAL_DELIVERY_TIMEOUT: 30000,
 		AGENT_READY_TIMEOUT: 120000,
 	},
 	AGENT_MESSAGE_DELIVERY_CONSTANTS: jest.requireActual<typeof import('../../constants.js')>('../../constants.js').AGENT_MESSAGE_DELIVERY_CONSTANTS,
+	AGENT_FYI_CONSTANTS: jest.requireActual<typeof import('../../constants.js')>('../../constants.js').AGENT_FYI_CONSTANTS,
 	MESSAGE_ROUTE_CONSTANTS: jest.requireActual<typeof import('../../constants.js')>('../../constants.js').MESSAGE_ROUTE_CONSTANTS,
 	TERMINAL_CONTROLLER_CONSTANTS: {
 		DEFAULT_CAPTURE_LINES: 50,
@@ -147,7 +155,10 @@ jest.mock('../../services/core/storage.service.js', () => ({
 const mockEnqueue = jest.fn();
 const mockGetQueueSize = jest.fn().mockReturnValue(1);
 const mockPositionOf = jest.fn().mockReturnValue(null);
-const mockQueueInstance = { enqueue: mockEnqueue, getQueueSize: mockGetQueueSize, positionOf: mockPositionOf };
+// Held colleague FYIs (none unless a test holds some).
+const mockTakeHeldFyi = jest.fn<(session: string) => Array<{ id: string; data: string; heldAt: number }>>();
+const mockRestoreHeldFyi = jest.fn();
+const mockQueueInstance = { enqueue: mockEnqueue, getQueueSize: mockGetQueueSize, positionOf: mockPositionOf, takeHeldFyi: mockTakeHeldFyi, restoreHeldFyi: mockRestoreHeldFyi };
 jest.mock('../../services/messaging/sub-agent-message-queue.service.js', () => ({
 	SubAgentMessageQueue: {
 		getInstance: () => mockQueueInstance,
@@ -213,7 +224,7 @@ jest.mock('../../services/agent/adaptive-heartbeat.service.js', () => ({
 const mockFreshWaitIfClearing = jest.fn();
 const mockFreshNoteDelivery = jest.fn();
 const mockFreshBeginDelivery = jest.fn();
-const mockFreshPrepareForTask = jest.fn<(s: string, wi: unknown) => Promise<{ cleared: boolean; handoverPath?: string }>>();
+const mockFreshPrepareForTask = jest.fn<(s: string, wi: unknown) => Promise<{ cleared: boolean; handoverPath?: string; held?: boolean }>>();
 jest.mock('../../services/agent/fresh-task-conversation.service.js', () => ({
 	FreshTaskConversationService: {
 		getInstance: () => ({
@@ -240,12 +251,16 @@ jest.mock('../../services/task-pool/task-pool.service.js', () => ({
 const mockClaimDirectDelivery = jest.fn<(id: string, target: string) => boolean>();
 const mockReleaseDirectDelivery = jest.fn();
 const mockConfirmDirectDelivery = jest.fn();
+const mockHoldForClear = jest.fn();
 jest.mock('../../services/v3/workitem-dispatch.subscriber.js', () => ({
 	WorkItemDispatchSubscriber: {
 		getInstance: () => ({
 			claimDirectDelivery: (id: string, target: string) => mockClaimDirectDelivery(id, target),
 			confirmDirectDelivery: (...args: unknown[]) => mockConfirmDirectDelivery(...args),
+			holdForQueuedBrief: jest.fn(),
+			isHeldForQueuedBrief: () => false,
 			releaseDirectDelivery: (...args: unknown[]) => mockReleaseDirectDelivery(...args),
+			holdForClear: (...args: unknown[]) => mockHoldForClear(...args),
 		}),
 	},
 }));
@@ -318,6 +333,7 @@ describe('TerminalController', () => {
 
 		// Default: agent not found in teams (delivers normally)
 		mockFindMemberBySessionName.mockResolvedValue(null);
+		mockTakeHeldFyi.mockReturnValue([]);
 	});
 
 	afterEach(() => {
@@ -551,6 +567,23 @@ describe('TerminalController', () => {
 			jest.useRealTimers();
 			expect(mockRes.status).toHaveBeenCalledWith(409);
 			expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'input_not_ours' }));
+			expect(mockSession.write).not.toHaveBeenCalledWith('\r');
+		});
+
+		// CREW-1152 / CREW-842: a paste that did not render in time left the box
+		// reading empty; the sender got a 409 and resent by hand. Our paste is on
+		// record and goes out later, so the message is queued, not refused.
+		it('queues with 202, not 409, when the box is still empty after our paste (CREW-1152)', async () => {
+			mockReq = {
+				params: { sessionName: 'test-session' } as any,
+				body: { data: 'NOPAINT', mode: 'message' },
+			};
+			mockGetQueueSize.mockReturnValue(1);
+			await terminalController.writeToSession(mockReq as Request, mockRes as Response);
+			expect(mockEnqueue).toHaveBeenCalledWith('test-session', 'NOPAINT');
+			expect(mockRes.status).toHaveBeenCalledWith(202);
+			expect(mockRes.status).not.toHaveBeenCalledWith(409);
+			expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ queued: true, position: 1, queueSize: 1 }));
 			expect(mockSession.write).not.toHaveBeenCalledWith('\r');
 		});
 
@@ -838,7 +871,7 @@ describe('TerminalController', () => {
 
 				expect(mockRes.status).toHaveBeenCalledWith(202);
 				expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, queued: true, waking: true }));
-				expect(mockEnqueue).toHaveBeenCalledWith('crewly-marketing-dana-45506487', 'WorkItem wi-9 — do the thing');
+				expect(mockEnqueue).toHaveBeenCalledWith('crewly-marketing-dana-45506487', 'WorkItem wi-9 — do the thing', { workItemId: 'wi-9' });
 				expect(wake).toHaveBeenCalledWith('crewly-marketing-dana-45506487');
 			});
 
@@ -1657,6 +1690,21 @@ describe('TerminalController', () => {
 			expect(mockReleaseDirectDelivery).not.toHaveBeenCalled();
 		});
 
+		it('a hand-over whose clear waits for approval is held for the dispatcher, not written (202)', async () => {
+			mockClaimDirectDelivery.mockReturnValue(true);
+			mockReleaseDirectDelivery.mockClear();
+			mockHoldForClear.mockClear();
+			mockFreshPrepareForTask.mockResolvedValue({ cleared: false, held: true });
+			await deliver({ message: 'WorkItem wi-new — do the thing', workItemId: 'wi-new' });
+			expect(mockRes.statusCode).toBe(202);
+			expect(mockApiContext.agentRegistrationService.sendMessageToAgent).not.toHaveBeenCalled();
+			expect(mockReleaseDirectDelivery).toHaveBeenCalledWith('wi-new', 'test-session');
+			expect(mockHoldForClear).toHaveBeenCalledWith(
+				expect.objectContaining({ id: 'wi-new', target: 'test-session' }),
+				expect.stringContaining('do the thing'),
+			);
+		});
+
 		it('without a workItemId nothing is prepared or claimed', async () => {
 			await deliver({ message: 'hello' });
 			expect(mockFreshPrepareForTask).not.toHaveBeenCalled();
@@ -1867,14 +1915,14 @@ describe('TerminalController', () => {
 			};
 
 			it('a queued message keeps the header (it is part of the text)', async () => {
-				await write({ 'x-agent-session': ATLAS }, { data: 'Thanks. Two things.', mode: 'message' });
-				expect(ctx.agentRegistrationService.holdIfMidTurn).toHaveBeenCalledWith('test-session', `${HEADER}\nThanks. Two things.`);
+				await write({ 'x-agent-session': ATLAS }, { data: 'Two things.', mode: 'message' });
+				expect(ctx.agentRegistrationService.holdIfMidTurn).toHaveBeenCalledWith('test-session', `${HEADER}\nTwo things.`);
 			});
 
 			it('an idle recipient gets the header typed in with the text', async () => {
 				ctx.agentRegistrationService.holdIfMidTurn.mockResolvedValue(null);
-				await write({ 'x-agent-session': ATLAS }, { data: 'Thanks.', mode: 'message' });
-				expect(mockSession.write).toHaveBeenCalledWith(`\x1b[200~${HEADER}\nThanks.\x1b[201~`);
+				await write({ 'x-agent-session': ATLAS }, { data: 'Deck is done.', mode: 'message' });
+				expect(mockSession.write).toHaveBeenCalledWith(`\x1b[200~${HEADER}\nDeck is done.\x1b[201~`);
 			});
 
 			// Message-routing audit 2026-10-18: the route the sender is answering
@@ -1882,7 +1930,7 @@ describe('TerminalController', () => {
 			it('the header carries the route the sender is answering', async () => {
 				ctx.agentRegistrationService.holdIfMidTurn.mockResolvedValue(null);
 				mockCurrentRouteOf.mockResolvedValueOnce({ kind: 'owner', conversationId: 'room-1', thread: 'C0A:1.2' });
-				await write({ 'x-agent-session': ATLAS }, { data: 'Thanks.', mode: 'message' });
+				await write({ 'x-agent-session': ATLAS }, { data: 'Deck is done.', mode: 'message' });
 				const typed = String((mockSession.write as jest.Mock).mock.calls[0]?.[0]);
 				expect(typed).toContain("the owner's thread C0A:1.2 in conversation room-1 {route: owner room-1 thread C0A:1.2}");
 				expect(typed).toContain('Atlas answers the owner on it');
@@ -1910,6 +1958,70 @@ describe('TerminalController', () => {
 			it('raw keystrokes (no message mode) are not wrapped', async () => {
 				await write({ 'x-agent-session': ATLAS }, { data: 'ls' });
 				expect(mockSession.write).toHaveBeenCalledWith('ls\r');
+			});
+
+			// 2026-11-28 usage audit: acks and "no reply needed" notes between
+			// agents started a full turn each. They are held for the next turn.
+			describe('colleague FYIs start no turn', () => {
+				beforeEach(() => {
+					ctx.agentRegistrationService.holdIfMidTurn.mockResolvedValue(null);
+					ctx.agentRegistrationService.holdFyi = jest.fn(() => ({ held: 1 }));
+				});
+				const typedText = (): string => String((mockSession.write as jest.Mock).mock.calls[0]?.[0] ?? '');
+
+				it.each([
+					['a pure ack', { data: '收到，谢谢。没回不再追问。' }],
+					['a no-reply marker', { data: 'G1：SALT 结果收到。这两篇不用再看。不用回。' }],
+					['an explicit fyi flag', { data: 'Deploy 1.2.3 is live on staging.', fyi: true }],
+				])('%s is held, not typed, and the sender gets a 202 saying so', async (_label, body) => {
+					await write({ 'x-agent-session': ATLAS }, { ...body, mode: 'message' });
+					expect(ctx.agentRegistrationService.holdFyi).toHaveBeenCalledWith('test-session', expect.stringContaining(HEADER));
+					expect(mockSession.write).not.toHaveBeenCalled();
+					expect(ctx.agentRegistrationService.holdIfMidTurn).not.toHaveBeenCalled();
+					expect(mockRes.status).toHaveBeenCalledWith(202);
+					expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, queued: true, fyi: true, heldFyi: 1 }));
+				});
+
+				it('an urgent message is never held, even with the fyi flag', async () => {
+					await write({ 'x-agent-session': ATLAS }, { data: 'Thanks', mode: 'message', urgent: true, fyi: true });
+					expect(ctx.agentRegistrationService.holdFyi).not.toHaveBeenCalled();
+				});
+
+				it('a WorkItem hand-over is never held', async () => {
+					await write({ 'x-agent-session': ATLAS }, { data: 'Thanks', mode: 'message', workItemId: 'wi-1', fyi: true });
+					expect(ctx.agentRegistrationService.holdFyi).not.toHaveBeenCalled();
+				});
+
+				it('the owner and the orchestrator are never held', async () => {
+					mockReq = markOwner({ params: { sessionName: 'test-session' } as any, headers: {}, body: { data: 'Thanks', mode: 'message', fyi: true } } as Partial<Request>);
+					await terminalController.writeToSession.call(ctx, mockReq as Request, mockRes as Response);
+					await write({ 'x-agent-session': 'crewly-orc' }, { data: 'Thanks', mode: 'message', fyi: true });
+					expect(ctx.agentRegistrationService.holdFyi).not.toHaveBeenCalled();
+				});
+
+				it('a message with a question is delivered now', async () => {
+					await write({ 'x-agent-session': ATLAS }, { data: '收到，能帮我看一下 PR #42 吗？', mode: 'message' });
+					expect(ctx.agentRegistrationService.holdFyi).not.toHaveBeenCalled();
+					expect(mockSession.write).toHaveBeenCalled();
+				});
+
+				it('held FYIs ride along after the next message typed into the session', async () => {
+					mockTakeHeldFyi.mockReturnValue([{ id: 'f1', data: `${HEADER}\n收到`, heldAt: 1 }]);
+					await write({ 'x-agent-session': ATLAS }, { data: 'Deck is done.', mode: 'message' });
+					const typed = typedText();
+					expect(typed.startsWith(`\x1b[200~${HEADER}\nDeck is done.`)).toBe(true);
+					expect(typed).toContain('FYI notes from colleagues');
+					expect(typed.indexOf('Deck is done.')).toBeLessThan(typed.indexOf('收到'));
+					expect(mockRestoreHeldFyi).not.toHaveBeenCalled();
+				});
+
+				it('held FYIs go back when the write fails', async () => {
+					const fyis = [{ id: 'f1', data: 'note', heldAt: 1 }];
+					mockTakeHeldFyi.mockReturnValue(fyis);
+					mockSession.write.mockImplementation(() => { throw new Error('pty gone'); });
+					await write({ 'x-agent-session': ATLAS }, { data: 'Deck is done.', mode: 'message' });
+					expect(mockRestoreHeldFyi).toHaveBeenCalledWith('test-session', fyis);
+				});
 			});
 		});
 
@@ -2042,6 +2154,29 @@ describe('TerminalController', () => {
 				expect(mockEnqueue).toHaveBeenCalledWith('test-session', 'Hello agent');
 				expect(mockRes.status).toHaveBeenCalledWith(202);
 				expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ queued: true, spendCapped: true }));
+			});
+		});
+
+		describe('force delivery when the guard refuses (CREW-1152)', () => {
+			const force = async (message: string): Promise<void> => {
+				mockReq = { params: { sessionName: 'test-session' } as any, body: { message, force: true } };
+				await terminalController.deliverMessage.call(mockApiContext, mockReq as Request, mockRes as Response);
+			};
+
+			it('queues with 202 when the box is still empty after our paste', async () => {
+				const holdForBusyAgent = jest.fn<() => { position: number; queueSize: number }>().mockReturnValue({ position: 1, queueSize: 1 });
+				mockApiContext.agentRegistrationService.holdForBusyAgent = holdForBusyAgent;
+				await force('NOPAINT');
+				expect(holdForBusyAgent).toHaveBeenCalledWith('test-session', 'NOPAINT');
+				expect(mockRes.status).toHaveBeenCalledWith(202);
+				expect(mockRes.status).not.toHaveBeenCalledWith(409);
+				expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ queued: true }));
+			});
+
+			it('still refuses with 409 when the box holds text the harness did not write', async () => {
+				await force('GUARD');
+				expect(mockRes.status).toHaveBeenCalledWith(409);
+				expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ code: 'input_not_ours' }));
 			});
 		});
 

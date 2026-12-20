@@ -156,6 +156,11 @@ describe('CommunicationModule', () => {
 			expect(result).toContain('[SLACK:...]');
 			expect(result).toContain('[REMOTE:...]');
 			expect(result).toContain('Match the reply skill to the message source prefix');
+			// reply-remote now gets 403, so the prompt must not tell the orchestrator to use it.
+			expect(result).toContain('message-colleague --to <name>');
+			expect(result).toContain('are retired');
+			expect(result).not.toContain('answer with `reply-remote`');
+			expect(result).not.toContain('/ `reply-remote`');
 		});
 
 		it('should include NOTIFY marker handling', async () => {

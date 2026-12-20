@@ -129,6 +129,7 @@ const ROUTES: RouteCase[] = [
   { name: 'cloud device cancel', method: 'post', path: '/api/cloud/device/cancel', relay: true },
   // Routes that hand out credentials (specs/2026-10-04-agent-credential-isolation.md)
   { name: 'cloud mobile-pair (Cloud tokens)', method: 'post', path: '/api/cloud/mobile-pair', relay: true },
+  { name: 'raw cross-machine send', method: 'post', path: '/api/cloud/send', relay: true },
   { name: 'workspace token (raw Google token)', method: 'get', path: '/api/workspace/token?userId=nobody', relay: true },
   // Connector sharing and management
   { name: 'google sharing', method: 'post', path: '/api/google/sharing', body: {} },
@@ -152,6 +153,9 @@ const ROUTES: RouteCase[] = [
   { name: 'signal digest item', method: 'post', path: '/api/signal-digests/SD-404/items/1', body: { choice: 'skip' } },
   // Desktop remote
   { name: 'desktop remote input', method: 'post', path: '/api/desktop/remote/input', body: {}, relay: true },
+  // Computer control setup: opens System Settings on the machine. The body
+  // names no known switch, so the owner case stops at the handler's 400/409.
+  { name: 'desktop permissions open', method: 'post', path: '/api/desktop/permissions/open', body: { permission: 'none' } },
   // Terminal sessions (#1012): opening, typing into, closing one. Bodies are
   // invalid on purpose so the owner case stops at the handler's 400/404.
   { name: 'sessions create', method: 'post', path: '/api/sessions', body: {} },

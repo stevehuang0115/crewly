@@ -240,6 +240,7 @@ export class CloudTalkInboundService {
     let recorded: ReturnType<typeof recordCloudTalkTurn>;
     try {
       recorded = recordCloudTalkTurn(this.deps.chat, {
+        ownerVerified: true,
         agentSession,
         text: message.text,
         clientMessageId: message.clientMessageId,

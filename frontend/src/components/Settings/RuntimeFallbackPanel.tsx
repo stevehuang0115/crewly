@@ -3,8 +3,9 @@
  *
  * When a runtime runs out of usage (Claude's 5-hour limit, a DeepSeek
  * balance, a Gemini daily quota), Crewly moves the affected agents to the
- * next runtime of this order until it resets. The Runtimes tab shows the
- * order and its switch up top; the per-agent orders, the orchestrator rule
+ * next login of its order until it resets: the agent's own order, else its
+ * runtime's order and then the default order. The Runtimes tab shows the
+ * orders and the switch up top; the per-agent orders, the orchestrator rule
  * and the runtime test sit under Advanced. All pieces share one draft from
  * {@link useRuntimeFallback}, saved together.
  *
@@ -18,11 +19,12 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, FlaskConical, LogIn, Plus, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, FlaskConical, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@crewly/ui';
 import { Toggle } from '@crewly/ui/Toggle';
 import type { ExhaustedRuntime, RuntimeAvailability } from '../../services/runtime-fallback.service';
 import { isTestRunning, type UseRuntimeFallbackResult } from '../../hooks/useRuntimeFallback';
+import { FallbackPreview, RuntimeOrderSection, loginView } from './RuntimeLogins';
 
 /**
  * Format an ISO time for the owner.
@@ -78,6 +80,8 @@ export interface ChainEditorProps {
   runtimes: RuntimeAvailability[];
   onChange: (chain: string[]) => void;
   testIdPrefix: string;
+  /** Why an entry is skipped right now ("Skipped until ~4:10 PM"), shown dimmed; null when usable */
+  skipNoteOf?: (runtime: string) => string | null;
 }
 
 /**
@@ -86,7 +90,7 @@ export interface ChainEditorProps {
  * @param props - Chain, availability, change handler
  * @returns Editor
  */
-export const ChainEditor: React.FC<ChainEditorProps> = ({ chain, runtimes, onChange, testIdPrefix }) => {
+export const ChainEditor: React.FC<ChainEditorProps> = ({ chain, runtimes, onChange, testIdPrefix, skipNoteOf }) => {
   const byId = useMemo(() => new Map(runtimes.map((r) => [r.runtime, r])), [runtimes]);
   const addable = runtimes.filter((r) => !chain.includes(r.runtime));
   const move = (i: number, d: -1 | 1): void => {
@@ -102,11 +106,16 @@ export const ChainEditor: React.FC<ChainEditorProps> = ({ chain, runtimes, onCha
         {chain.map((runtime, i) => {
           const r = byId.get(runtime);
           const status = runtimeStatus(r);
+          const skip = skipNoteOf?.(runtime) ?? null;
           return (
             <li key={runtime} className="flex items-center gap-3 border-b border-border-soft py-2.5 last:border-b-0" data-testid={`${testIdPrefix}-item-${runtime}`}>
               <span className="w-5 text-[13px] tabular-nums text-text-3">{i + 1}</span>
-              <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-text">{r?.label ?? runtime}</span>
-              {status.tone !== 'ok' && <span className={`truncate text-[13px] ${TONE_CLASS[status.tone]}`}>{status.text}</span>}
+              <span className={`min-w-0 flex-1 truncate text-[15px] font-semibold text-text ${skip ? 'opacity-50' : ''}`}>{r?.label ?? runtime}</span>
+              {skip ? (
+                <span className="truncate text-[13px] text-attention">{skip}</span>
+              ) : (
+                status.tone !== 'ok' && <span className={`truncate text-[13px] ${TONE_CLASS[status.tone]}`}>{status.text}</span>
+              )}
               <button type="button" className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-text disabled:opacity-30" aria-label={`Move ${r?.label ?? runtime} up`} disabled={i === 0} onClick={() => move(i, -1)}>
                 <ArrowUp className="h-4 w-4" />
               </button>
@@ -220,22 +229,27 @@ export const FallbackStatus: React.FC<FallbackPieceProps> = ({ fb }) => {
 };
 
 /**
- * The fallback switch and the global order.
+ * "When a login runs out": the fallback switch, the default order, the
+ * per-runtime orders, the per-agent entry and the preview.
  *
- * @param props - Hook result
+ * @param props - Hook result, and what "Manage" on the per-agent line opens
  * @returns Section body
  */
-export const FallbackOrderSection: React.FC<FallbackPieceProps> = ({ fb }) => {
-  const { state, draft, setDraft } = fb;
+export const FallbackOrderSection: React.FC<FallbackPieceProps & { onManageAgents?: () => void }> = ({ fb, onManageAgents }) => {
+  const { state, draft, setDraft, memberName } = fb;
   if (!state || !draft) return null;
+  const skipNoteOf = (runtime: string): string | null => loginView(runtime, state).skip;
+  const ownOrders = Object.keys(draft.memberChains);
   return (
-    <div className="flex flex-col gap-3" data-testid="runtime-fallback-panel">
+    <div className="flex flex-col gap-5" data-testid="runtime-fallback-panel">
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h2 id="fallback-heading" className="text-[15px] font-semibold text-text">
-            When one runs out, switch to the next
+            When a login runs out
           </h2>
-          <p className="text-[13px] text-text-2">Agents move back when the limit resets.</p>
+          <p className="text-[13px] text-text-2">
+            Crewly tries the agent&apos;s own order, then its runtime&apos;s order, then the default order. Agents move back when the limit resets.
+          </p>
         </div>
         <Toggle
           aria-labelledby="fallback-heading"
@@ -245,7 +259,27 @@ export const FallbackOrderSection: React.FC<FallbackPieceProps> = ({ fb }) => {
         />
       </div>
       <FallbackStatus fb={fb} />
-      <ChainEditor chain={draft.chain} runtimes={state.runtimes} onChange={(chain) => setDraft({ ...draft, chain })} testIdPrefix="fallback-global" />
+      <div className="flex flex-col gap-2">
+        <div>
+          <p className="text-[15px] font-semibold text-text">Default order</p>
+          <p className="text-[13px] text-text-2">For every agent, after its runtime&apos;s own logins.</p>
+        </div>
+        <ChainEditor chain={draft.chain} runtimes={state.runtimes} onChange={(chain) => setDraft({ ...draft, chain })} testIdPrefix="fallback-global" skipNoteOf={skipNoteOf} />
+      </div>
+      <RuntimeOrderSection fb={fb} />
+      <div className="flex flex-col gap-2 border-t border-border-soft pt-3 text-[13px] text-text-2 sm:flex-row sm:items-center sm:justify-between" data-testid="fallback-own-orders-line">
+        <span>
+          {ownOrders.length === 0
+            ? 'No agent has its own order.'
+            : `${ownOrders.length} agent${ownOrders.length === 1 ? ' has its' : 's have their'} own order (${ownOrders.map((id) => memberName(id).replace(/ \(.*\)$/, '')).join(', ')})`}
+        </span>
+        {onManageAgents && (
+          <Button type="button" size="xs" variant="ghost" onClick={onManageAgents} data-testid="fallback-manage-agents">
+            Manage per-agent orders
+          </Button>
+        )}
+      </div>
+      <FallbackPreview fb={fb} />
       <FallbackSaveBar fb={fb} />
     </div>
   );
@@ -385,104 +419,6 @@ export function testableRuntimes(runtimes: RuntimeAvailability[]): RuntimeAvaila
 }
 
 /** Account names the backend accepts. */
-const ACCOUNT_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-
-/**
- * The owner's other Claude Code accounts (issue #942): add one (its sign-in
- * link goes to the owner's Slack DM), sign it in again, remove it. An added
- * account appears in the fallback order's "Add a runtime" list as
- * "Claude Code (name)".
- *
- * @param props - Hook result
- * @returns Section body
- */
-export const ClaudeAccountsSection: React.FC<FallbackPieceProps> = ({ fb }) => {
-  const [name, setName] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const accounts = fb.state?.claudeAccounts ?? [];
-  const normalised = name.trim().toLowerCase();
-  const valid = ACCOUNT_NAME.test(normalised) && !accounts.some((a) => a.name === normalised);
-  const run = async (action: () => Promise<string | null | void>): Promise<void> => {
-    setBusy(true);
-    try {
-      const next = await action();
-      setNotice(typeof next === 'string' ? next : null);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="flex flex-col gap-3" data-testid="claude-accounts">
-      <div>
-        <p className="text-[15px] font-semibold text-text">More Claude Code accounts</p>
-        <p className="text-[13px] text-text-2">
-          Your own other Claude Code accounts on this machine, each with its own login. Add one to the order above (e.g. right after Claude Code) and agents move to
-          it when Claude Code runs out. Add only Claude Code accounts that you own.
-        </p>
-      </div>
-      {accounts.length > 0 && (
-        <ul className="flex flex-col" aria-label="Claude Code accounts">
-          {accounts.map((a) => (
-            <li key={a.name} className="flex items-center gap-3 border-b border-border-soft py-2 last:border-b-0" data-testid={`claude-account-${a.name}`}>
-              <span className="min-w-0 flex-1 truncate text-sm font-semibold text-text">{a.name}</span>
-              <span className={`text-[13px] ${a.signedIn ? TONE_CLASS.ok : TONE_CLASS.warn}`}>{a.signedIn ? 'Signed in' : 'Not signed in'}</span>
-              <button
-                type="button"
-                className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-text disabled:opacity-30"
-                aria-label={`Sign in ${a.name} again`}
-                disabled={busy}
-                onClick={() => void run(() => fb.signInClaudeAccount(a.name))}
-              >
-                <LogIn className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                className="rounded p-1.5 text-text-2 hover:bg-surface-2 hover:text-danger disabled:opacity-30"
-                aria-label={`Remove ${a.name}`}
-                disabled={busy}
-                onClick={() => void run(() => fb.removeClaudeAccount(a.name))}
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <form
-        className="flex flex-col gap-2 sm:flex-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!valid) return;
-          void run(async () => {
-            const next = await fb.addClaudeAccount(normalised);
-            if (next) setName('');
-            return next;
-          });
-        }}
-      >
-        <input
-          className={`${SELECT} sm:w-56`}
-          value={name}
-          placeholder="Account name, e.g. work"
-          aria-label="New Claude Code account name"
-          maxLength={32}
-          onChange={(e) => setName(e.target.value)}
-          data-testid="claude-account-name"
-        />
-        <Button type="submit" size="sm" variant="secondary" icon={Plus} disabled={!valid || busy} data-testid="claude-account-add">
-          Add and sign in
-        </Button>
-      </form>
-      {notice && (
-        <p className="text-[13px] text-text-2" role="status" data-testid="claude-account-notice">
-          {notice}
-        </p>
-      )}
-    </div>
-  );
-};
-
 /**
  * Test a runtime end to end: pick one, Test, see the result.
  *

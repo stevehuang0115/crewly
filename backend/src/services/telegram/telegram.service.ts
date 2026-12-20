@@ -383,6 +383,17 @@ export class TelegramService extends EventEmitter {
 	}
 
 	/**
+	 * Whether a Telegram user is the owner: on a non-empty allow list. Without a
+	 * list nobody counts as the owner (people can still chat).
+	 *
+	 * @param userId - Telegram user id of the sender
+	 * @returns True only for a listed user
+	 */
+	isOwnerUser(userId: string): boolean {
+		return this.config?.allowedUserIds?.includes(userId) ?? false;
+	}
+
+	/**
 	 * Process a single Telegram update and emit events.
 	 *
 	 * @param update - The update to process

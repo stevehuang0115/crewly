@@ -478,6 +478,10 @@ export function planOwnerInput(input: OwnerInput, viewport?: Viewport): OwnerCom
 					y: point.y,
 					reactIdleQuietMs: BROWSER_OWNER_INPUT_CONSTANTS.TAP_IDLE_QUIET_MS,
 					reactIdleMaxWaitMs: BROWSER_OWNER_INPUT_CONSTANTS.TAP_IDLE_MAX_WAIT_MS,
+					// The moving cursor shows an agent's click to someone watching
+					// the tab. The owner is the one tapping, and it cost up to
+					// 700 ms per tap (extension >= 0.4.30; older ones ignore it).
+					noCursor: true,
 				},
 			};
 		}

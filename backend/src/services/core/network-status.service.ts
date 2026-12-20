@@ -25,6 +25,7 @@
 import { EventEmitter } from 'events';
 import { NETWORK_STATUS_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from './logger.service.js';
+import { describeFetchFailure, isFetchTransportFailure, resetFetchDispatcher } from './fetch-pool-reset.js';
 
 /** Snapshot of the breaker, for `/health`-style reporting and tests. */
 export interface NetworkStatus {
@@ -116,8 +117,14 @@ export class NetworkStatusService extends EventEmitter {
 	private lastErrorCode?: string;
 	/** Per source: when it last got a full-volume log line */
 	private readonly lastLoggedAt = new Map<string, number>();
+	/** Times of the latest fetch transport failures (pool rebuild trigger) */
+	private fetchFailureTimes: number[] = [];
+	/** When the fetch pool was last rebuilt */
+	private lastPoolResetAt = 0;
 	/** Clock, replaceable in tests */
 	now: () => number = () => Date.now();
+	/** Rebuilds the fetch pool, replaceable in tests */
+	poolReset: () => boolean = () => resetFetchDispatcher();
 
 	private constructor() {
 		super();
@@ -151,6 +158,7 @@ export class NetworkStatusService extends EventEmitter {
 	 * @returns true when the failure counted (an offline-class error)
 	 */
 	recordFailure(source: string, error: unknown): boolean {
+		this.noteFetchFailure(source, error);
 		const code = extractOfflineErrorCode(error);
 		if (!code) return false;
 		this.consecutiveFailures++;
@@ -172,11 +180,42 @@ export class NetworkStatusService extends EventEmitter {
 	}
 
 	/**
+	 * Log why a fetch failed (its real code, never a URL) and, after
+	 * {@link NETWORK_STATUS_CONSTANTS.POOL_RESET_AFTER_FAILURES} transport
+	 * failures inside {@link NETWORK_STATUS_CONSTANTS.POOL_RESET_WINDOW_MS}, rebuild the
+	 * process-wide fetch pool so dead pooled connections cannot keep every later
+	 * call failing. A success clears the count; a rebuild waits out
+	 * {@link NETWORK_STATUS_CONSTANTS.POOL_RESET_COOLDOWN_MS}.
+	 *
+	 * @param source - Short caller name
+	 * @param error - The error that was thrown
+	 */
+	private noteFetchFailure(source: string, error: unknown): void {
+		if (!isFetchTransportFailure(error)) return;
+		const info = describeFetchFailure(error);
+		if (this.shouldLog(`${source}:fetch-cause`)) {
+			this.logger.warn('Fetch failed', { source, ...(info.code ? { code: info.code } : {}), message: info.message });
+		}
+		const now = this.now();
+		this.fetchFailureTimes = [...this.fetchFailureTimes, now].filter((t) => now - t <= NETWORK_STATUS_CONSTANTS.POOL_RESET_WINDOW_MS);
+		if (this.fetchFailureTimes.length < NETWORK_STATUS_CONSTANTS.POOL_RESET_AFTER_FAILURES) return;
+		if (this.lastPoolResetAt && now - this.lastPoolResetAt < NETWORK_STATUS_CONSTANTS.POOL_RESET_COOLDOWN_MS) return;
+		this.lastPoolResetAt = now;
+		this.fetchFailureTimes = [];
+		const rebuilt = this.poolReset();
+		this.logger.warn(rebuilt ? 'Fetch pool rebuilt after repeated failures' : 'Fetch pool could not be rebuilt (no pool in use yet)', {
+			source,
+			...(info.code ? { code: info.code } : {}),
+		});
+	}
+
+	/**
 	 * Report a successful network call. Ends an offline episode if one is open.
 	 *
 	 * @param source - Short caller name
 	 */
 	recordSuccess(source: string): void {
+		this.fetchFailureTimes = [];
 		this.consecutiveFailures = 0;
 		this.lastLoggedAt.clear();
 		if (this.offlineSinceMs === null) return;

@@ -218,7 +218,7 @@ describe('SkillInstallJobService — official skills', () => {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	});
 
-	it('falls back to the public registry copy when the premium archive fails', async () => {
+	it('falls back to the Cloud copy when the public archive fails', async () => {
 		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'install-job-fb-'));
 		const pub = { id: 'code-review', type: 'skill', name: 'Code Review', version: '1.0.0', assets: { archive: 'config/skills/agent/marketplace/code-review' } } as MarketplaceItem;
 		const premium = { ...pub, assets: { archive: 'skills/code-review/code-review-1.0.0.tar.gz' }, fallback: pub } as MarketplaceItem;
@@ -233,7 +233,7 @@ describe('SkillInstallJobService — official skills', () => {
 		const done = await svc.waitForJob('job1');
 		expect(install.mock.calls.map((c) => c[0])).toEqual([premium, pub]);
 		expect(done.state).toBe('succeeded');
-		expect(done.log).toMatch(/404 Not Found; trying the public registry copy/);
+		expect(done.log).toMatch(/404 Not Found; trying the Crewly Cloud copy/);
 		fs.rmSync(tmp, { recursive: true, force: true });
 	});
 

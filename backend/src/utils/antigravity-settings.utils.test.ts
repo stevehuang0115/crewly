@@ -11,6 +11,8 @@ import * as os from 'os';
 import * as path from 'path';
 import {
 	ensureAntigravityApiKeyProvider,
+	ensureAntigravityOAuthProvider,
+	ensureAntigravitySettings,
 	getAntigravityConfigDir,
 	getAntigravitySettingsPath,
 	hasGeminiProvider,
@@ -43,34 +45,64 @@ describe('parseAntigravitySettings', () => {
 });
 
 describe('mergeAntigravitySettings', () => {
-	it('selects the gemini provider and keeps other keys', () => {
-		const { settings, changed } = mergeAntigravitySettings({ colorScheme: 'dark' });
+	it('preserves modelProvider by default while merging trustedWorkspaces (Google OAuth mode)', () => {
+		const { settings, changed } = mergeAntigravitySettings({ colorScheme: 'dark' }, ['/proj']);
+		expect(changed).toBe(true);
+		expect(settings).toEqual({ colorScheme: 'dark', trustedWorkspaces: ['/proj'] });
+		expect(hasGeminiProvider(settings)).toBe(false);
+	});
+
+	it('reports no change in preserve mode when trustedWorkspaces already contains the path', () => {
+		const { settings, changed } = mergeAntigravitySettings({ colorScheme: 'dark', trustedWorkspaces: ['/proj'] }, ['/proj']);
+		expect(changed).toBe(false);
+		expect(settings).toEqual({ colorScheme: 'dark', trustedWorkspaces: ['/proj'] });
+	});
+
+	it('selects the gemini provider and keeps other keys in gemini mode', () => {
+		const { settings, changed } = mergeAntigravitySettings({ colorScheme: 'dark' }, [], 'gemini');
 		expect(changed).toBe(true);
 		expect(settings).toEqual({ colorScheme: 'dark', modelProvider: 'gemini' });
 		expect(hasGeminiProvider(settings)).toBe(true);
 	});
 
-	it('overrides any other provider value (agy only accepts "gemini"; anything else means account login)', () => {
-		const { settings } = mergeAntigravitySettings({ modelProvider: 'google-account' });
+	it('overrides any other provider value in gemini mode', () => {
+		const { settings } = mergeAntigravitySettings({ modelProvider: 'google-account' }, [], 'gemini');
 		expect(settings.modelProvider).toBe('gemini');
+	});
+
+	it('removes modelProvider="gemini" in oauth mode while keeping other keys and trustedWorkspaces', () => {
+		const { settings, changed } = mergeAntigravitySettings(
+			{ colorScheme: 'dark', modelProvider: 'gemini', trustedWorkspaces: ['/a'] },
+			['/b'],
+			'oauth',
+		);
+		expect(changed).toBe(true);
+		expect(settings).toEqual({ colorScheme: 'dark', trustedWorkspaces: ['/a', '/b'] });
+		expect(hasGeminiProvider(settings)).toBe(false);
+	});
+
+	it('reports no change in oauth mode when modelProvider is already absent', () => {
+		const { changed } = mergeAntigravitySettings({ colorScheme: 'dark', trustedWorkspaces: ['/a'] }, ['/a'], 'oauth');
+		expect(changed).toBe(false);
 	});
 
 	it('appends new trusted folders once, keeping existing order', () => {
 		const { settings, changed } = mergeAntigravitySettings(
 			{ modelProvider: 'gemini', trustedWorkspaces: ['/a', '/b'] },
 			['/b', '/c', '/c'],
+			'gemini',
 		);
 		expect(changed).toBe(true);
 		expect(settings.trustedWorkspaces).toEqual(['/a', '/b', '/c']);
 	});
 
 	it('reports no change when everything is already in place', () => {
-		const { changed } = mergeAntigravitySettings({ modelProvider: 'gemini', trustedWorkspaces: ['/a'] }, ['/a']);
+		const { changed } = mergeAntigravitySettings({ modelProvider: 'gemini', trustedWorkspaces: ['/a'] }, ['/a'], 'gemini');
 		expect(changed).toBe(false);
 	});
 
 	it('replaces a malformed trustedWorkspaces value with a list', () => {
-		const { settings, changed } = mergeAntigravitySettings({ modelProvider: 'gemini', trustedWorkspaces: 'oops' }, []);
+		const { settings, changed } = mergeAntigravitySettings({ modelProvider: 'gemini', trustedWorkspaces: 'oops' }, [], 'gemini');
 		expect(changed).toBe(true);
 		expect(settings.trustedWorkspaces).toEqual([]);
 	});
@@ -131,6 +163,19 @@ describe('ensureAntigravityApiKeyProvider', () => {
 	it('reports read errors other than a missing file', async () => {
 		await fsPromises.mkdir(settingsPath, { recursive: true }); // a directory where the file should be
 		await expect(ensureAntigravityApiKeyProvider({ settingsPath })).resolves.toBe('error');
+	});
+
+	it('ensureAntigravitySettings preserves OAuth mode (no modelProvider) while writing trustedWorkspaces', async () => {
+		await expect(ensureAntigravitySettings({ settingsPath, trustedPaths: ['/oauth-proj'], providerMode: 'preserve' })).resolves.toBe('written');
+		expect(await read()).toEqual({ trustedWorkspaces: ['/oauth-proj'] });
+		await expect(ensureAntigravitySettings({ settingsPath, trustedPaths: ['/oauth-proj'], providerMode: 'preserve' })).resolves.toBe('unchanged');
+	});
+
+	it('ensureAntigravityOAuthProvider removes modelProvider="gemini" and preserves trustedWorkspaces', async () => {
+		await fsPromises.mkdir(path.dirname(settingsPath), { recursive: true });
+		await fsPromises.writeFile(settingsPath, JSON.stringify({ modelProvider: 'gemini', showFeedbackSurvey: false, trustedWorkspaces: ['/a'] }));
+		await expect(ensureAntigravityOAuthProvider({ settingsPath, trustedPaths: ['/b'] })).resolves.toBe('written');
+		expect(await read()).toEqual({ showFeedbackSurvey: false, trustedWorkspaces: ['/a', '/b'] });
 	});
 });
 

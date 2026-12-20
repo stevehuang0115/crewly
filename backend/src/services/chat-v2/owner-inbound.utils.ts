@@ -74,6 +74,8 @@ export function recordMessengerOwnerTurn(
     content: string;
     senderId: string;
     source: MessengerOwnerSource;
+    /** The sender is on the owner list configured for this messenger. */
+    ownerVerified?: boolean;
     metadata?: Record<string, unknown>;
   },
 ): string | null {
@@ -88,6 +90,7 @@ export function recordMessengerOwnerTurn(
       senderType: 'user',
       senderId: args.senderId || args.source,
       content: args.content,
+      ownerVerified: args.ownerVerified === true,
       metadata: { ...(args.metadata ?? {}), source: args.source },
     });
     return channel.id;
@@ -183,7 +186,7 @@ export interface CloudTalkChat {
  */
 export function recordCloudTalkTurn(
   chat: CloudTalkChat,
-  args: { agentSession: string; text: string; clientMessageId: string; ownerUserId: string },
+  args: { agentSession: string; text: string; clientMessageId: string; ownerUserId: string; ownerVerified?: boolean },
 ): RecordTurnResult & { channelId: string } {
   const { channel } = chat.ensureDmChannel({
     agentSession: args.agentSession,
@@ -195,6 +198,7 @@ export function recordCloudTalkTurn(
     senderId: args.ownerUserId,
     content: args.text,
     clientMessageId: args.clientMessageId,
+    ownerVerified: args.ownerVerified === true,
     metadata: { source: 'cloud-talk' },
   });
   return { ...result, channelId: channel.id };

@@ -89,6 +89,24 @@ You get, in at most `--max-chars` (default 4000):
   counted).
 - **Links** — the dashboard page with its Timeline tab, and the API.
 
+## Which tools cost the most time
+
+```bash
+bash execute.sh --tools                         # last 7 days, all agents
+bash execute.sh --tools --since 24h --session crewly-product-team-quinn-47ce967d
+bash execute.sh --tools --since 2026-11-25T00:00:00Z --until 2026-12-02T00:00:00Z --limit 30 --json
+```
+
+A ranking by total time of the agents' own tool calls: tool (and, for Bash,
+the Crewly skill it ran), calls, total, median, failed calls and **retries**
+(the same call repeated after it failed). Then one line per agent: time in
+tools, calls, and the tool that took the most. Names and numbers only: no
+command text, arguments, paths, URLs or output are ever recorded.
+
+Covered: Claude Code agents (they run the status hook). Not covered: Codex,
+Gemini CLI and in-process agents; the output says so every time. Calls made
+while an agent is on no run trace are not recorded.
+
 ## Where a request is now
 
 ```bash

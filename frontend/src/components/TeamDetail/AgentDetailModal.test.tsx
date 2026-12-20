@@ -8,14 +8,18 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { AgentDetailModal } from './AgentDetailModal';
 import { rolesService } from '../../services/roles.service';
+import { settingsService } from '../../services/settings.service';
 import type { TeamMember } from '../../types';
 import type { RoleWithPrompt } from '../../types/role.types';
 
 vi.mock('../../services/roles.service', () => ({
   rolesService: { getRole: vi.fn() },
 }));
+// The array is stable, as the real hook's state is: a new one per render makes the
+// modal's skill effect loop once the role has loaded.
+const skillsMock = vi.hoisted(() => ({ skills: [{ id: 'code-review', name: 'Code Review' }] }));
 vi.mock('../../hooks/useSkills', () => ({
-  useSkills: () => ({ skills: [{ id: 'code-review', name: 'Code Review' }] }),
+  useSkills: () => skillsMock,
 }));
 vi.mock('../../hooks/usePeople', () => ({
   usePeople: () => ({
@@ -26,7 +30,9 @@ vi.mock('../../hooks/usePeople', () => ({
   }),
 }));
 vi.mock('../TeamBuilder/ExpertSelector', () => ({
-  ExpertSelector: () => <div data-testid="expert-selector" />,
+  ExpertSelector: ({ onChange }: { onChange: (id: string | undefined) => void }) => (
+    <button type="button" data-testid="expert-selector" onClick={() => onChange(undefined)}>No expert</button>
+  ),
 }));
 
 const member: TeamMember = {
@@ -71,6 +77,27 @@ describe('AgentDetailModal', () => {
     expect(screen.getByText('Codex CLI')).toBeInTheDocument();
   });
 
+  it('does not offer a model without tool support and warns when one is typed', async () => {
+    const spy = vi.spyOn(settingsService, 'getOllamaModels').mockResolvedValue({
+      reachable: true,
+      models: [
+        { id: 'ollama/llama3:latest', name: 'llama3:latest', capabilities: ['completion'] },
+        { id: 'ollama/qwen2.5:7b', name: 'qwen2.5:7b', capabilities: ['completion', 'tools'] },
+      ],
+    });
+    render(<AgentDetailModal member={{ ...member, runtimeType: 'crewly-agent' }} onClose={vi.fn()} isEditable onSave={vi.fn()} />);
+
+    const options = () =>
+      Array.from(document.querySelectorAll('#crewly-agent-models-detail option')).map((o) => o.getAttribute('value'));
+    await waitFor(() => expect(options()).toContain('ollama/qwen2.5:7b'));
+    expect(options()).not.toContain('ollama/llama3:latest');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('AI Model'), { target: { value: 'ollama/llama3' } });
+    expect(screen.getByRole('alert')).toHaveTextContent('cannot run an agent');
+    spy.mockRestore();
+  });
+
   it('closes from the Close button in read-only mode', () => {
     const onClose = vi.fn();
     render(<AgentDetailModal member={member} onClose={onClose} />);
@@ -89,6 +116,14 @@ describe('AgentDetailModal', () => {
       expect(onSave).toHaveBeenCalledWith('m1', expect.objectContaining({ runtimeType: 'claude-code', modelId: 'opus' })),
     );
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it('sends an empty expertId when the expert is removed, so the removal is saved', async () => {
+    const onSave = vi.fn();
+    render(<AgentDetailModal member={{ ...member, expertId: 'architect' }} onClose={vi.fn()} isEditable onSave={onSave} />);
+    fireEvent.click(screen.getByTestId('expert-selector'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('m1', expect.objectContaining({ expertId: '' })));
   });
 
   it('offers Antigravity CLI and hides the retired Gemini CLI for a member not on it', () => {

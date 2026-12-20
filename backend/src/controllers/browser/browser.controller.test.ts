@@ -11,13 +11,14 @@
 import express from 'express';
 import request from 'supertest';
 import { createBrowserRouter } from './browser.routes.js';
-import { classifyDispatchFailure, classifyExtensionFailure, clearOwnerViewportCache } from './browser.controller.js';
+import { commandTimeoutFor, classifyDispatchFailure, classifyExtensionFailure, clearOwnerViewportCache } from './browser.controller.js';
 import {
 	BrowserBridgeService,
 	type BrowserCommandResponse,
 } from '../../services/browser/browser-bridge.service.js';
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
 import { ownerUnlessAgentForTests } from '../../middleware/caller-identity.testing.js';
+import { BROWSER_BRIDGE_CONSTANTS } from '../../constants.js';
 
 // Mock the task pool so agentGoal auto-derive is deterministic: by default no
 // active claim → no derived goal (keeps tests that don't care unaffected).
@@ -115,6 +116,36 @@ describe('Browser Controller', () => {
 			const res = await request(app).post('/api/browser/screenshot');
 			expect(res.status).toBe(503);
 			expect(res.body.code).toBe('NO_BROWSER_CLIENT');
+		});
+	});
+
+	describe('wait-for-selector honours the caller timeout', () => {
+		it('does not cut a 45000ms wait at the 30000ms default', async () => {
+			const bridge = BrowserBridgeService.getInstance();
+			markBridgeConnected(bridge);
+			const sendSpy = jest
+				.spyOn(bridge, 'sendCommand')
+				.mockResolvedValue({ id: 'w1', success: true, result: {} } as Awaited<ReturnType<typeof bridge.sendCommand>>);
+			await request(app).post('/api/browser/wait-for-selector').send({ selector: '#x', timeout: 45000 });
+			expect(sendSpy.mock.calls[0][2]).toBe(50000);
+		});
+
+		it('caps a huge timeout at the named maximum', async () => {
+			const bridge = BrowserBridgeService.getInstance();
+			markBridgeConnected(bridge);
+			const sendSpy = jest
+				.spyOn(bridge, 'sendCommand')
+				.mockResolvedValue({ id: 'w2', success: true, result: {} } as Awaited<ReturnType<typeof bridge.sendCommand>>);
+			await request(app).post('/api/browser/wait-for-selector').send({ selector: '#x', timeout: 99999999 });
+			expect(sendSpy.mock.calls[0][2]).toBe(BROWSER_BRIDGE_CONSTANTS.MAX_COMMAND_TIMEOUT_MS);
+		});
+
+		it('never goes below the default and ignores junk values', () => {
+			expect(commandTimeoutFor(1000)).toBe(30000);
+			expect(commandTimeoutFor('45000')).toBe(50000);
+			expect(commandTimeoutFor(undefined)).toBeUndefined();
+			expect(commandTimeoutFor('abc')).toBeUndefined();
+			expect(commandTimeoutFor(-5)).toBeUndefined();
 		});
 	});
 
@@ -499,6 +530,7 @@ describe('Browser Controller', () => {
  */
 function markBridgeConnected(bridge: BrowserBridgeService): void {
 	jest.spyOn(bridge, 'isConnected').mockReturnValue(true);
+	jest.spyOn(bridge, 'hasDirectClient').mockReturnValue(true);
 }
 
 describe('Browser Controller — per-tab dispatch (M2)', () => {
@@ -1538,9 +1570,60 @@ describe('POST /api/browser/sessions/:id/input (owner drives)', () => {
 		expect(res.headers['cache-control']).toContain('no-store');
 	});
 
+	it('does not send a tap twice when only the relay proxy is connected', async () => {
+		// `isConnected()` is true for the proxy alone, and `bridge.sendCommand`
+		// then goes through that proxy: the fallback sent the tap again.
+		const { BrowserProxyService } = await import('../../services/browser/browser-proxy.service.js');
+		const bridge = BrowserBridgeService.getInstance();
+		jest.spyOn(bridge, 'hasDirectClient').mockReturnValue(false);
+		const proxy = BrowserProxyService.getInstance();
+		jest.spyOn(proxy, 'isAvailable').mockReturnValue(true);
+		const viaProxy = jest.spyOn(proxy, 'sendCommand').mockRejectedValue(new Error("Browser command 'executeJs' timed out after 15000ms"));
+		sessions.takeControl('pia');
+
+		const res = await post({ kind: 'back' });
+
+		expect(res.status).toBe(503);
+		expect(viaProxy).toHaveBeenCalledTimes(1);
+		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
+	it('for the live channel, answers as soon as the input is delivered and pictures it afterwards', async () => {
+		const { driveOwnerInput } = await import('./browser.controller.js');
+		sessions.takeControl('pia');
+		const pictured = jest.spyOn(sessions, 'frameAfter').mockReturnValue(new Promise(() => undefined));
+
+		const outcome = await driveOwnerInput('pia', { kind: 'key', key: 'Enter' }, { waitForFrame: false });
+
+		expect(outcome).toEqual({ status: 200, body: { success: true } });
+		expect(pictured).toHaveBeenCalledWith('pia', expect.any(Number), expect.any(Number));
+	});
+
+	it('the live channel is refused like the REST route when the owner does not hold the session', async () => {
+		const { driveOwnerInput, applyOwnerControl } = await import('./browser.controller.js');
+
+		await expect(driveOwnerInput('pia', { kind: 'back' }, { waitForFrame: false })).resolves.toMatchObject({ status: 409, body: { code: 'not_owner_control' } });
+		await expect(driveOwnerInput('nobody', { kind: 'back' }, { waitForFrame: false })).resolves.toMatchObject({ status: 404 });
+		await expect(applyOwnerControl('nobody', 'take')).resolves.toMatchObject({ status: 404 });
+
+		await expect(applyOwnerControl('pia', 'take')).resolves.toMatchObject({ status: 200 });
+		expect(sessions.getSession('pia')!.control).toBe('owner');
+		await expect(applyOwnerControl('pia', 'stop')).resolves.toMatchObject({ status: 200 });
+		expect(sessions.getSession('pia')!.status).toBe('stopped');
+	});
+
+	it('tells the portal where to open the live channel', async () => {
+		const res = await request(app).get('/api/browser/sessions/live-endpoint');
+
+		expect(res.status).toBe(200);
+		expect(res.body.data).toMatchObject({ v: 1, relayConnected: expect.any(Boolean) });
+		expect(res.body.data).toHaveProperty('deviceId');
+	});
+
 	it('is a 503 when no browser is connected', async () => {
 		sessions.takeControl('pia');
 		jest.spyOn(BrowserBridgeService.getInstance(), 'isConnected').mockReturnValue(false);
+		jest.spyOn(BrowserBridgeService.getInstance(), 'hasDirectClient').mockReturnValue(false);
 
 		const res = await post({ kind: 'back' });
 

@@ -5,7 +5,7 @@ import { RuntimeAgentService, type McpConfigResult } from './runtime-agent.servi
 import { SessionCommandHelper } from '../session/index.js';
 import { RUNTIME_TYPES, CLAUDE_FATAL_PATTERNS, CLAUDE_STARTUP_CONSTANTS, RUNTIME_INPUT_READY_PATTERNS, type RuntimeType } from '../../constants.js';
 import { RuntimeStartupBlockedError, detectRuntimeCliMissing } from './runtime-startup-blocked.error.js';
-import { findStartupErrorPattern, readFullscreenRendererMenu, showsBypassConsentMenu } from './runtime-startup-screen.js';
+import { findStartupErrorPattern, readAccountMismatchMenu, readCopySessionConfirmMenu, readFullscreenRendererMenu, showsBypassConsentMenu, type FullscreenRendererMenuState } from './runtime-startup-screen.js';
 import { delay } from '../../utils/async.utils.js';
 
 /**
@@ -162,30 +162,40 @@ export class ClaudeRuntimeService extends RuntimeAgentService {
 	}
 
 	/**
-	 * Answer the "Try the new fullscreen renderer?" menu with "Not now".
+	 * Answer a start-up menu by highlighting one option and confirming it.
 	 *
-	 * The option's position is not assumed: Down is pressed, re-reading the
-	 * screen each time, until the highlight is on "Not now", and Enter is
+	 * The option's position is not assumed: the arrow key is pressed, re-reading
+	 * the screen each time, until the highlight is on the option, and Enter is
 	 * pressed only then. When the highlight cannot be brought there, Esc
 	 * cancels the menu instead. Enter is never pressed on another option. A
 	 * menu that goes away on its own is left alone.
 	 *
 	 * @param sessionName - Session showing the menu
 	 * @param screen - The captured screen the menu was seen on
+	 * @param read - Reads the menu's state off a screen
+	 * @param limits - Arrow presses allowed and the repaint wait after a key
+	 * @param label - The option's label, for logs
+	 * @param key - The arrow that moves toward the option (Down unless the option is above the opening highlight)
 	 */
-	private async declineFullscreenRendererMenu(sessionName: string, screen: string): Promise<void> {
-		const M = CLAUDE_STARTUP_CONSTANTS.FULLSCREEN_RENDERER_MENU;
-		let state = readFullscreenRendererMenu(screen);
-		for (let presses = 0; state === 'other_selected' && presses < M.MAX_DOWN_PRESSES; presses++) {
-			await this.sessionHelper.sendKey(sessionName, 'Down');
-			await delay(M.KEY_SETTLE_MS);
-			state = readFullscreenRendererMenu(this.sessionHelper.capturePane(sessionName));
+	private async chooseStartupMenuOption(
+		sessionName: string,
+		screen: string,
+		read: (output: string) => FullscreenRendererMenuState,
+		limits: { MAX_DOWN_PRESSES: number; KEY_SETTLE_MS: number },
+		label: string,
+		key: 'Down' | 'Up' = 'Down',
+	): Promise<void> {
+		let state = read(screen);
+		for (let presses = 0; state === 'other_selected' && presses < limits.MAX_DOWN_PRESSES; presses++) {
+			await this.sessionHelper.sendKey(sessionName, key);
+			await delay(limits.KEY_SETTLE_MS);
+			state = read(this.sessionHelper.capturePane(sessionName));
 		}
 		if (state === 'decline_selected') {
-			this.logger.info('Fullscreen renderer menu: choosing "Not now"', { sessionName });
+			this.logger.info(`Start-up menu: choosing "${label}"`, { sessionName });
 			await this.sessionHelper.sendEnter(sessionName);
 		} else if (state === 'other_selected') {
-			this.logger.warn('Fullscreen renderer menu: could not highlight "Not now"; cancelling with Esc', { sessionName });
+			this.logger.warn(`Start-up menu: could not highlight "${label}"; cancelling with Esc`, { sessionName });
 			await this.sessionHelper.sendEscape(sessionName);
 		}
 	}
@@ -210,6 +220,8 @@ export class ClaudeRuntimeService extends RuntimeAgentService {
 		const startTime = Date.now();
 		let trustPromptAttempts = 0;
 		let fullscreenMenuAttempts = 0;
+		let accountMenuAttempts = 0;
+		let copyConfirmAttempts = 0;
 
 		this.logger.info('Waiting for Claude Code to be ready (with trust prompt detection)', {
 			sessionName,
@@ -239,7 +251,50 @@ export class ClaudeRuntimeService extends RuntimeAgentService {
 					readFullscreenRendererMenu(output) !== 'absent'
 				) {
 					fullscreenMenuAttempts++;
-					await this.declineFullscreenRendererMenu(sessionName, output);
+					await this.chooseStartupMenuOption(
+						sessionName,
+						output,
+						readFullscreenRendererMenu,
+						CLAUDE_STARTUP_CONSTANTS.FULLSCREEN_RENDERER_MENU,
+						CLAUDE_STARTUP_CONSTANTS.FULLSCREEN_RENDERER_MENU.DECLINE_OPTION,
+					);
+					await delay(checkInterval);
+					continue;
+				}
+
+				// Resumed on another Claude account (usage-limit failover):
+				// copy the conversation to this account and continue.
+				if (
+					accountMenuAttempts < CLAUDE_STARTUP_CONSTANTS.ACCOUNT_MISMATCH_MENU.MAX_ATTEMPTS &&
+					readAccountMismatchMenu(output) !== 'absent'
+				) {
+					accountMenuAttempts++;
+					await this.chooseStartupMenuOption(
+						sessionName,
+						output,
+						readAccountMismatchMenu,
+						CLAUDE_STARTUP_CONSTANTS.ACCOUNT_MISMATCH_MENU,
+						'Copy to … and continue',
+					);
+					await delay(checkInterval);
+					continue;
+				}
+
+				// The confirmation that follows the copy option: it opens on
+				// "Go Back", and "Continue" is the line above.
+				if (
+					copyConfirmAttempts < CLAUDE_STARTUP_CONSTANTS.COPY_SESSION_CONFIRM_MENU.MAX_ATTEMPTS &&
+					readCopySessionConfirmMenu(output) !== 'absent'
+				) {
+					copyConfirmAttempts++;
+					await this.chooseStartupMenuOption(
+						sessionName,
+						output,
+						readCopySessionConfirmMenu,
+						CLAUDE_STARTUP_CONSTANTS.COPY_SESSION_CONFIRM_MENU,
+						'Continue (copy this session)',
+						'Up',
+					);
 					await delay(checkInterval);
 					continue;
 				}

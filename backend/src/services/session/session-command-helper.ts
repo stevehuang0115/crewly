@@ -25,7 +25,7 @@ import { delay } from '../../utils/async.utils.js';
 import { assertNotSecretEnvKey } from '../../utils/secret-env.js';
 import { quietShellLine } from '../../utils/shell-history.js';
 import { PtyActivityTrackerService } from '../agent/pty-activity-tracker.service.js';
-import { attributeOwnPastes, boxIsOnlyMarkersAndPiecesOf, classifyTuiInput, isPasteMarker, pasteShowsAs, pasteShowsAsSplit, screenShowsTurnInProgress, TuiInputGuardError, TuiPasteHoldError, type TuiInputReading, type TuiInputStage } from './tui-input-guard.js';
+import { attributeOwnPastes, boxIsOnlyMarkersAndPiecesOf, classifyTuiInput, isPasteMarker, pasteShowsAs, pasteShowsAsSplit, screenShowsTurnInProgress, scrolledBoxMatchesOwnPaste, TuiInputGuardError, TuiPasteHoldError, type TuiInputReading, type TuiInputStage } from './tui-input-guard.js';
 import { forgetInputCircuit, noteInputDelivered, noteInputRefused } from './input-circuit-breaker.js';
 import { redactedScreenExcerpt } from '../../utils/screen-excerpt.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
@@ -1047,7 +1047,11 @@ export class SessionCommandHelper {
 				}
 				SessionCommandHelper.forgetOwnPaste(sessionName);
 			} else if (reading.state !== 'empty') {
-				if (pasteShowsAs(reading.text, rec.message) || pasteShowsAsSplit(reading.text, rec.message)) {
+				if (
+					pasteShowsAs(reading.text, rec.message)
+					|| pasteShowsAsSplit(reading.text, rec.message)
+					|| (reading.scrolled && scrolledBoxMatchesOwnPaste(reading.text, rec.message))
+				) {
 					rec.shown = reading.text.trim();
 					rec.lastSeenAt = now;
 					noteHarnessPastesSeen(sessionName, [rec.message]);
@@ -1066,6 +1070,7 @@ export class SessionCommandHelper {
 			reading.text,
 			harnessPastesSinceOutsideInput(sessionName).map((p) => p.message),
 			shownMarkers(sessionName),
+			{ scrolled: reading.scrolled },
 		);
 		if (attribution) {
 			noteHarnessPastesSeen(sessionName, attribution.messages);

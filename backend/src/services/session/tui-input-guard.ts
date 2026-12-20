@@ -81,6 +81,12 @@ export interface TuiInputReading {
 	ownPasteMessages?: string[];
 	/** With `ownPasteMarker`: which messages those are is a guess (see OwnPasteAttribution.ambiguous) */
 	ownPasteAmbiguous?: boolean;
+	/**
+	 * True when the runtime clipped the box and rendered scroll indicators
+	 * (e.g. Antigravity's `↑ N more lines` / `↓ N more lines`), which were
+	 * stripped from `text` and added to `lineCount`.
+	 */
+	scrolled?: boolean;
 }
 
 /** A captured screen: rows (faint text blanked) and the cursor row. */
@@ -100,6 +106,42 @@ export type TuiInputStage = 'before-write' | 'after-paste' | 'recovery';
 interface FoundBox {
 	layout: TuiInputLayout;
 	lines: string[];
+	/** Extra scrolled-off lines indicated by the runtime (e.g. Antigravity `↑ N more lines`) */
+	hiddenLines?: number;
+}
+
+/** Antigravity TUI scroll indicators rendered inside a clipped input box. */
+const ANTIGRAVITY_SCROLL_TOP_RE = /^↑\s+(\d+)\s+more\s+lines?$/i;
+const ANTIGRAVITY_SCROLL_BOTTOM_RE = /^↓\s+(\d+)\s+more\s+lines?$/i;
+
+/**
+ * Strip Antigravity's `↑ N more lines` / `↓ N more lines` viewport markers from
+ * the top and bottom of a ruled box and sum the hidden line count so callers
+ * compare only real input text while still clearing every hidden line.
+ *
+ * @param lines - Box lines (first line already has `>` stripped)
+ * @returns Stripped lines and total hidden lines reported by the markers
+ */
+export function stripAntigravityScrollIndicators(lines: readonly string[]): { lines: string[]; hiddenLines: number } {
+	const out = [...lines];
+	let hiddenLines = 0;
+	while (out.length > 0) {
+		const m = ANTIGRAVITY_SCROLL_TOP_RE.exec(out[0].trim());
+		if (!m) break;
+		hiddenLines += Number(m[1]);
+		out.shift();
+	}
+	// Find and strip any trailing `↓ N more lines` (ignoring trailing blank rows).
+	while (out.length > 0) {
+		let last = out.length - 1;
+		while (last >= 0 && out[last].trim() === '') last--;
+		if (last < 0) break;
+		const m = ANTIGRAVITY_SCROLL_BOTTOM_RE.exec(out[last].trim());
+		if (!m) break;
+		hiddenLines += Number(m[1]);
+		out.splice(last, 1);
+	}
+	return { lines: out, hiddenLines };
 }
 
 /**
@@ -194,6 +236,10 @@ function findRuledBox(lines: string[]): FoundBox | null {
 	if (!m) return null;
 	const layout: TuiInputLayout = m[1] === '>' ? 'antigravity' : 'claude-code';
 	const body = [m[2] ?? '', ...lines.slice(top + 2, bottom).map(dedent)];
+	if (layout === 'antigravity') {
+		const stripped = stripAntigravityScrollIndicators(body);
+		return { layout, lines: stripped.lines, ...(stripped.hiddenLines > 0 ? { hiddenLines: stripped.hiddenLines } : {}) };
+	}
 	return { layout, lines: body };
 }
 
@@ -329,11 +375,21 @@ export function isPasteMarker(text: string): boolean {
  */
 const SPINNER_LINE = /^\s*[·✢✳✶✻✽]\s+\p{Lu}[\p{L}'’-]*…(?:\s+\(.*\))?\s*$/u;
 
+/**
+ * Antigravity CLI's spinner line directly above the top rule (or one `└ Tip:`
+ * line above it): an 8-dot braille glyph followed by a capitalised activity
+ * label ending in `...` or `…`, e.g. `⣾  Running command...`, `⣯  Generating...`.
+ */
+const ANTIGRAVITY_SPINNER_LINE = /^\s*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s+\p{Lu}[\p{L}\s'’-]+(?:\.{1,3}|\u2026)(?:\s+\(.*\))?\s*$/u;
+
+/** Hint line Antigravity occasionally draws between its spinner and top rule. */
+const ANTIGRAVITY_TIP_LINE = /^\s*└\s+Tip:/;
+
 /** What a screen says about a turn in progress, read from its structure. */
 export interface TurnScreenSignals {
 	/** A Claude Code / Antigravity input box (two rules) was found */
 	box: boolean;
-	/** "esc to interrupt" in the footer rows below the box (or, without a box, in the bottom rows) */
+	/** "esc to interrupt" / "esc to cancel" in the footer rows below the box (or, without a box, in the bottom rows) */
 	busyBar: boolean;
 	/** The spinner line directly above the box's top rule, if any */
 	spinner: string | null;
@@ -347,7 +403,8 @@ export interface TurnScreenSignals {
  *   (at most FOOTER_MAX_LINES); without a box (Codex), only in the bottom
  *   FOOTER_MAX_LINES non-empty rows;
  * - the spinner only as the single non-empty line directly above the box's
- *   top rule, in Claude Code's spinner shape.
+ *   top rule (skipping Antigravity's `└ Tip:` footer hint), in Claude Code's
+ *   or Antigravity's spinner shape.
  *
  * @param screen - Plain screen text (bottom of the screen)
  * @returns The signals
@@ -356,7 +413,7 @@ export function readTurnSignals(screen: string): TurnScreenSignals {
 	const lines = (screen || '').split('\n');
 	const rules: number[] = [];
 	lines.forEach((l, i) => { if (isInputBoxRule(l)) rules.push(i); });
-	const bar = (text: string): boolean => /esc\s+to\s+interrupt/i.test(text);
+	const bar = (text: string): boolean => /esc\s+to\s+(?:interrupt|cancel)/i.test(text);
 	if (rules.length < 2) {
 		const bottom = lines.filter((l) => l.trim() !== '').slice(-TUI_INPUT_GUARD.FOOTER_MAX_LINES);
 		return { box: false, busyBar: bar(bottom.join('\n')), spinner: null };
@@ -365,9 +422,14 @@ export function readTurnSignals(screen: string): TurnScreenSignals {
 	const bottomRule = rules[rules.length - 1];
 	const footer = lines.slice(bottomRule + 1, bottomRule + 1 + TUI_INPUT_GUARD.FOOTER_MAX_LINES).join('\n');
 	let spinner: string | null = null;
+	let skippedTip = false;
 	for (let i = top - 1; i >= 0; i--) {
 		if (lines[i].trim() === '') continue;
-		if (SPINNER_LINE.test(lines[i])) spinner = lines[i].trim();
+		if (!skippedTip && ANTIGRAVITY_TIP_LINE.test(lines[i])) {
+			skippedTip = true;
+			continue;
+		}
+		if (SPINNER_LINE.test(lines[i]) || ANTIGRAVITY_SPINNER_LINE.test(lines[i])) spinner = lines[i].trim();
 		break;
 	}
 	return { box: true, busyBar: bar(footer), spinner };
@@ -463,28 +525,57 @@ export interface OwnPasteAttribution {
 }
 
 /**
+ * Whether visible text from a scrolled input box (where the runtime clipped
+ * top/bottom lines with `↑ N more lines` / `↓ N more lines`) is a substantial
+ * verbatim slice of one of our own pastes. Only call when `reading.scrolled`
+ * is true and no outside input arrived since the paste.
+ *
+ * @param text - Visible input-box text (scroll indicators already stripped)
+ * @param message - A message the harness pasted
+ * @returns True when the visible text is a verbatim slice of `message`
+ */
+export function scrolledBoxMatchesOwnPaste(text: string, message: string): boolean {
+	const boxSquashed = squash(text);
+	const msgSquashed = squash(message);
+	if (boxSquashed.length < TUI_INPUT_GUARD.SCROLLED_OWN_PASTE_MIN_CHARS) return false;
+	if (msgSquashed.length <= boxSquashed.length) return false;
+	return msgSquashed.includes(boxSquashed);
+}
+
+/**
  * {@link boxHoldsOnlyOwnPastes}, also saying whether the match is certain.
  *
  * @param text - The input box text
  * @param pastes - Harness paste messages since the last outside input, oldest first
  * @param shownMarkers - Exact markers the box showed for harness pastes
+ * @param options - Optional scrolled-viewport flag (Antigravity `↑ N more lines`)
  * @returns The attribution, or null when the box is not only our pastes
  */
 export function attributeOwnPastes(
 	text: string,
 	pastes: readonly string[],
 	shownMarkers: ReadonlyArray<{ marker: string; message: string }> = [],
+	options?: { scrolled?: boolean },
 ): OwnPasteAttribution | null {
 	const body = text.replace(/\s+/g, ' ').trim();
 	if (body === '') return null;
 	const parts = splitBoxParts(body);
 	const found = attributeFrom(parts, 0, 0, pastes, shownMarkers);
-	if (!found) return null;
-	// Uncertain only when an alternative was left out: then which messages
-	// the box holds is a guess. (Two markers for two same-shaped pastes
-	// account for both, whichever is which.)
-	const ambiguous = [...found.alternatives].some((m) => !found.used.includes(m));
-	return { messages: found.used, ambiguous };
+	if (found) {
+		// Uncertain only when an alternative was left out: then which messages
+		// the box holds is a guess. (Two markers for two same-shaped pastes
+		// account for both, whichever is which.)
+		const ambiguous = [...found.alternatives].some((m) => !found.used.includes(m));
+		return { messages: found.used, ambiguous };
+	}
+	if (options?.scrolled) {
+		const matches = pastes.filter((p) => scrolledBoxMatchesOwnPaste(text, p));
+		if (matches.length > 0) {
+			const distinct = [...new Set(matches)];
+			return { messages: [distinct[distinct.length - 1]], ambiguous: distinct.length > 1 };
+		}
+	}
+	return null;
 }
 
 /**
@@ -732,11 +823,13 @@ export function classifyTuiInput(
 	const lines = [...box.lines];
 	while (lines.length > 0 && lines[lines.length - 1].trim() === '') lines.pop();
 	const text = lines.join('\n');
+	const hiddenLines = box.hiddenLines ?? 0;
+	const scrolled = hiddenLines > 0;
 	const verified = TUI_INPUT_GUARD.VERIFIED_LAYOUTS.includes(box.layout);
-	const base = { layout: box.layout, lineCount: lines.length, verified };
+	const base = { layout: box.layout, lineCount: lines.length + hiddenLines, verified, ...(scrolled ? { scrolled: true } : {}) };
 	const placeholder = TUI_INPUT_GUARD.SOLID_PLACEHOLDERS.some((p) => text.trim().toLowerCase() === p)
 		|| (!verified && TUI_INPUT_GUARD.UNVERIFIED_PLACEHOLDERS.some((p) => text.trim().toLowerCase().startsWith(p)));
-	if (text.trim() === '' || placeholder) return { state: 'empty', text: '', ...base, lineCount: 0 };
+	if (!scrolled && (text.trim() === '' || placeholder)) return { state: 'empty', text: '', ...base, lineCount: 0 };
 
 	const boxSquashed = squash(text);
 	const messageSquashed = squash(message);
@@ -788,7 +881,7 @@ export function classifyWithOwnPastes(
 ): TuiInputReading {
 	const reading = classifyTuiInput(view, message, stage);
 	if (reading.state !== 'foreign') return reading;
-	const attribution = attributeOwnPastes(reading.text, pastes, shown);
+	const attribution = attributeOwnPastes(reading.text, pastes, shown, { scrolled: reading.scrolled });
 	if (!attribution) return reading;
 	return { ...reading, state: 'ours', ownPasteMarker: true, ownPasteMessages: attribution.messages, ownPasteAmbiguous: attribution.ambiguous };
 }

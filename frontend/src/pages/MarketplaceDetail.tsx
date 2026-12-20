@@ -21,6 +21,9 @@ import { Alert, Button, LoadingSpinner, PageHeader, StatusLabel } from '@crewly/
 import { ITEM_TYPE_LABEL, formatDownloads } from '../components/Marketplace/marketplace-format';
 import { ROUTES } from '../constants/routes.constants';
 
+/** Item type as it reads inside a sentence. */
+const TYPE_NOUN: Record<string, string> = { skill: 'skill', model: '3D model', role: 'role', mcp_tool: 'MCP tool' };
+
 /**
  * Marketplace detail page component.
  *
@@ -168,6 +171,12 @@ export default function MarketplaceDetail() {
 
       {/* One quiet meta line; the install state as a word */}
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-text-2" data-testid="item-meta">
+        {item.official === true && (
+          <StatusLabel tone="primary" size="sm" data-testid="item-official">Crewly official</StatusLabel>
+        )}
+        {item.official !== true && item.registrySource === 'local' && (
+          <StatusLabel tone="neutral" size="sm" data-testid="item-local">Made on this machine</StatusLabel>
+        )}
         {item.installStatus === 'installed' && <StatusLabel tone="success" size="sm">Installed</StatusLabel>}
         {item.installStatus === 'update_available' && <StatusLabel tone="attention" size="sm">Update available</StatusLabel>}
         <span>{ITEM_TYPE_LABEL[item.type] ?? item.type}</span>
@@ -178,6 +187,15 @@ export default function MarketplaceDetail() {
         <span className="inline-flex items-center gap-1" title="Licence"><Shield className="h-3.5 w-3.5 text-text-3" aria-hidden="true" />{item.license}</span>
         <span className="inline-flex items-center gap-1" title="Last updated"><Calendar className="h-3.5 w-3.5 text-text-3" aria-hidden="true" />{new Date(item.updatedAt).toLocaleDateString()}</span>
       </div>
+
+      {/* Where the skill comes from. Uses the backend flag, never the author text. */}
+      <p className="mb-3 text-[13px] text-text-2" data-testid="item-provenance">
+        {item.official === true
+          ? 'From the official Crewly library.'
+          : item.registrySource === 'local'
+            ? 'Made on this machine. It is not from the official Crewly library.'
+            : `Third-party ${TYPE_NOUN[item.type] ?? 'item'} by ${item.author}. It is not from the official Crewly library.`}
+      </p>
 
       {item.tags && item.tags.length > 0 && (
         <div className="mb-6 flex flex-wrap items-center gap-2">

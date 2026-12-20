@@ -183,16 +183,92 @@ const withoutBoxBorder = (line: string): string => line.replace(/^\s*│/, '').r
  */
 export function readFullscreenRendererMenu(output: string): FullscreenRendererMenuState {
 	const M = CLAUDE_STARTUP_CONSTANTS.FULLSCREEN_RENDERER_MENU;
+	return readStartupMenu(output, { ...M, OPTION: escapeRegExp(M.DECLINE_OPTION) });
+}
+
+/** Where a start-up menu is and which option Crewly confirms on it. */
+export interface StartupMenuSpec {
+	/** The menu's title, alone on a line */
+	TITLE: string;
+	/** Regex source matching the whole title line, for a title that varies (used in place of TITLE) */
+	TITLE_PATTERN?: string;
+	/** Regex source matching the whole label of the option Crewly confirms */
+	OPTION: string;
+	/** The key hint below the options (compared case-insensitively) */
+	FOOTER: string;
+	/** How far below the title the option may be (non-empty lines) */
+	MAX_OPTION_DISTANCE: number;
+	/** How far below the option the footer may be (non-empty lines) */
+	MAX_FOOTER_DISTANCE: number;
+	/** Non-empty lines the screen may show below the footer */
+	MAX_LINES_BELOW_FOOTER: number;
+}
+
+/** Escape a literal for use inside a RegExp. */
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Read a start-up selection menu off a captured screen: whether it is up and
+ * whether the option Crewly confirms is highlighted.
+ *
+ * The words alone prove nothing (a resumed conversation re-renders its
+ * transcript). The menu counts only when the title is alone on a line, the
+ * option is alone on a line below it (with or without the highlight marker),
+ * and the key hint below that is the end of the screen.
+ *
+ * @param output - Captured pane text
+ * @param spec - The menu's title, option, footer and distances
+ * @returns 'absent', 'decline_selected' (the option is highlighted) or 'other_selected'
+ */
+export function readStartupMenu(output: string, spec: StartupMenuSpec): FullscreenRendererMenuState {
 	const lines = output
 		.split('\n')
 		.map((line) => withoutBoxBorder(line.replace(/\r/g, '')))
 		.filter((line) => line.trim().length > 0);
-	const title = lines.map((line) => line.trim()).lastIndexOf(M.TITLE);
+	const titleLine = spec.TITLE_PATTERN ? new RegExp(`^${spec.TITLE_PATTERN}$`) : undefined;
+	const trimmed = lines.map((line) => line.trim());
+	const title = titleLine ? trimmed.reduce((found, line, i) => (titleLine.test(line) ? i : found), -1) : trimmed.lastIndexOf(spec.TITLE);
 	if (title === -1) return 'absent';
-	const optionLine = menuOptionLine(M.DECLINE_OPTION);
-	const option = lines.findIndex((line, i) => i > title && i <= title + M.MAX_OPTION_DISTANCE && optionLine.test(line));
+	const optionLine = menuOptionLine(spec.OPTION);
+	const option = lines.findIndex((line, i) => i > title && i <= title + spec.MAX_OPTION_DISTANCE && optionLine.test(line));
 	if (option === -1) return 'absent';
-	const footer = lines.findIndex((line, i) => i > option && i <= option + M.MAX_FOOTER_DISTANCE && line.includes(M.FOOTER));
-	if (footer === -1 || lines.length - 1 - footer > M.MAX_LINES_BELOW_FOOTER) return 'absent';
-	return new RegExp(`^\\s*[❯>]\\s*${M.DECLINE_OPTION}\\s*$`).test(lines[option]) ? 'decline_selected' : 'other_selected';
+	const footerText = spec.FOOTER.toLowerCase();
+	const footer = lines.findIndex((line, i) => i > option && i <= option + spec.MAX_FOOTER_DISTANCE && line.toLowerCase().includes(footerText));
+	if (footer === -1 || lines.length - 1 - footer > spec.MAX_LINES_BELOW_FOOTER) return 'absent';
+	return new RegExp(`^\\s*[❯>]\\s*${spec.OPTION}\\s*$`).test(lines[option]) ? 'decline_selected' : 'other_selected';
+}
+
+/**
+ * Read Claude Code's "This session belongs to another account" menu, shown
+ * when Crewly resumes a conversation on another Claude account. The option
+ * Crewly confirms is "Copy to <account> and continue".
+ *
+ * @param output - Captured pane text
+ * @returns 'absent', 'decline_selected' (the copy option is highlighted) or 'other_selected'
+ *
+ * @example
+ * ```ts
+ * readAccountMismatchMenu(' This session belongs to another account\n ❯ Exit Claude Code\n   Change login\n   Copy to a@b.c and continue\n enter to confirm · esc to exit'); // 'other_selected'
+ * ```
+ */
+export function readAccountMismatchMenu(output: string): FullscreenRendererMenuState {
+	return readStartupMenu(output, CLAUDE_STARTUP_CONSTANTS.ACCOUNT_MISMATCH_MENU);
+}
+
+/**
+ * Read Claude Code's "Copy this session to <account>?" confirmation, shown
+ * after "Copy to <account> and continue" is chosen on the account-mismatch
+ * menu. It opens with "Go Back" highlighted; the option Crewly confirms is
+ * "Continue", one line above.
+ *
+ * @param output - Captured pane text
+ * @returns 'absent', 'decline_selected' ("Continue" is highlighted) or 'other_selected'
+ *
+ * @example
+ * ```ts
+ * readCopySessionConfirmMenu(' Copy this session to a@b.c?\n   Continue\n ❯ Go Back\n enter to confirm · esc to cancel'); // 'other_selected'
+ * ```
+ */
+export function readCopySessionConfirmMenu(output: string): FullscreenRendererMenuState {
+	return readStartupMenu(output, CLAUDE_STARTUP_CONSTANTS.COPY_SESSION_CONFIRM_MENU);
 }

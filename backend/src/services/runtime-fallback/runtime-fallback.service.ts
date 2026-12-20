@@ -22,7 +22,12 @@
  *    interval); each agent reverts at its next idle boundary. A runtime that
  *    is out of money/credit (`billing`) has no reset time and is probed at
  *    most every BILLING_PROBE_INTERVAL_MS. A switch-back that fails (the limit
- *    comes straight back) doubles the next probe interval.
+ *    comes back within FAILED_REVERT_WINDOW_MS) doubles the wait before the
+ *    next one (REVERT_BACKOFF_BASE_MS up to MAX_REVERT_BACKOFF_MS). A runtime
+ *    that came back on a clock rather than a passing probe is first tried by
+ *    one agent (the canary); the others follow after CANARY_CONFIRM_MS
+ *    without a limit, so a runtime still out costs one relaunch, not one per
+ *    agent.
  * 7. **Tell the owner once** per event, and once when it is over.
  * 8. **Prefer the better target.** While the configured runtime is still out,
  *    an agent on a fallback moves (at an idle boundary, or when it is next
@@ -45,6 +50,11 @@
  * expires the agent moves on along its chain, and the account comes back
  * once the owner signs it in again ({@link RuntimeFallbackService.onAccountLogin}).
  *
+ * Antigravity CLI and Codex CLI accounts (`antigravity-cli@b`, `codex-cli@b`)
+ * and Crewly Agent profiles (`crewly-agent@b`) work the same way
+ * (services/harness/runtime-accounts.ts); their sessions learn their account
+ * from {@link RuntimeFallbackService.runtimeAccountFor}.
+ *
  * Nothing here throws into its callers: delivery and launch fall back to the
  * configured runtime on any error.
  *
@@ -56,11 +66,14 @@ import { detectUsageLimit, type UsageLimitMatch } from './usage-limit-rules.js';
 import { clearUsageLimit } from './usage-limit-state.js';
 import { traceRuntimeBlocked } from '../trace/trace-recorder.js';
 import { accountOf, baseRuntimeOf, parseRuntimeTarget, runtimeTarget } from '../harness/claude-accounts.js';
+import { isRuntimeAccountTarget } from '../harness/runtime-accounts.js';
 import type { LaunchRuntimeDecision, LaunchRuntimeInput, RuntimeFallbackHooks, RuntimeOutputSource } from './effective-runtime.js';
 import type { RuntimeFallbackStore } from './runtime-fallback.store.js';
 import {
 	applySettingsPatch,
+	isAntigravityApiTarget,
 	runtimeLabel,
+	resolveChain,
 	runtimeShortLabel,
 	type ExhaustedRuntime,
 	type RuntimeAvailability,
@@ -81,6 +94,41 @@ const LOGIN_RECHECK_MS = 2 * 60_000;
  * reset time can bring it back).
  */
 export type ProbeResult = 'available' | 'limited' | 'unknown' | 'unsupported';
+
+/**
+ * Wait before switching a runtime back after failed switch-backs:
+ * REVERT_BACKOFF_BASE_MS (or the probe interval, when longer) doubled for each
+ * failed switch-back after the first, at most MAX_REVERT_BACKOFF_MS.
+ *
+ * @param failedReverts - Failed switch-backs in a row (at least 1)
+ * @param probeIntervalMs - The owner's probe interval
+ * @returns Milliseconds
+ * @example
+ * ```ts
+ * revertBackoffMs(1, 15 * 60_000); // 30 minutes
+ * revertBackoffMs(3, 15 * 60_000); // 2 hours
+ * ```
+ */
+export function revertBackoffMs(failedReverts: number, probeIntervalMs: number): number {
+	const base = Math.max(C.REVERT_BACKOFF_BASE_MS, probeIntervalMs);
+	return Math.min(base * 2 ** Math.min(Math.max(failedReverts - 1, 0), 16), Math.max(base, C.MAX_REVERT_BACKOFF_MS));
+}
+
+/**
+ * A fallback order with the entries of one runtime moved to the front:
+ * `claude-code@a, antigravity-cli, antigravity-cli@api` for an
+ * `antigravity-cli` agent reads `antigravity-cli, antigravity-cli@api,
+ * claude-code@a`. Order within each part is kept.
+ *
+ * @param chain - Fallback order
+ * @param primary - The agent's configured runtime target
+ * @returns The reordered chain (a new array)
+ */
+export function sameRuntimeFirstOrder(chain: readonly string[], primary: string): string[] {
+	const base = baseRuntimeOf(primary);
+	const same = chain.filter((r) => baseRuntimeOf(r) === base);
+	return [...same, ...chain.filter((r) => baseRuntimeOf(r) !== base)];
+}
 
 /** What the service needs to know about an agent. */
 export interface FallbackAgentInfo {
@@ -128,6 +176,8 @@ export interface RuntimeFallbackDeps {
 	store: RuntimeFallbackStore;
 	/** Configured agent behind a session (null when unknown) */
 	getAgent: (sessionName: string) => Promise<FallbackAgentInfo | null>;
+	/** provider/model of a Crewly Agent profile (`crewly-agent@<name>`), or null */
+	crewlyAgentProfileModel?: (name: string) => string | null;
 	/** Session names of every configured agent (orc included); used to re-evaluate agents on an exhausted runtime */
 	listSessions?: () => Promise<string[]>;
 	/** Number of agents configured on a runtime (orc included), for the notice */
@@ -140,6 +190,12 @@ export interface RuntimeFallbackDeps {
 	getAvailability: (settings: RuntimeFallbackSettings) => Promise<RuntimeAvailability[]>;
 	/** Does the runtime (target: `claude-code@work` probes that account) have usage again? */
 	probe: (runtime: string) => Promise<ProbeResult>;
+	/**
+	 * True when a passing probe says nothing about credit on this target: a Claude
+	 * API-key account, whose probe runs in print mode while agents run interactive
+	 * sessions — the API bills (and refuses) the two separately.
+	 */
+	probeMissesBilling?: (runtime: string) => Promise<boolean>;
 	/** Write the handover file; returns its path */
 	writeHandover: (req: HandoverRequest) => Promise<string | null>;
 	/** WorkItem the agent is on */
@@ -150,14 +206,6 @@ export interface RuntimeFallbackDeps {
 		set: (sessionName: string, id: string) => void;
 		clear: (sessionName: string) => void;
 	};
-	/**
-	 * Carry a Claude Code conversation from one Claude Code target to another
-	 * (the default login and the owner's other accounts keep their transcripts
-	 * in different config dirs): copy the transcript so `--resume` finds it on
-	 * the target. True when the conversation can be resumed there; false (or
-	 * absent) means the target starts fresh with the handover (crewly#1344).
-	 */
-	carryConversation?: (args: { sessionName: string; from: string; to: string; conversationId: string }) => Promise<boolean>;
 	/** Stop the session and start it again (the launch resolves the runtime) */
 	relaunch: (agent: FallbackAgentInfo) => Promise<boolean>;
 	/** After a relaunch: re-deliver unanswered owner messages */
@@ -219,7 +267,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	/** Runtimes whose detection is being confirmed by a probe */
 	private readonly confirming = new Map<string, Promise<boolean>>();
 	/** A probe said the runtime is fine: ignore matches until then */
-	private readonly mutedUntil = new Map<string, number>();
+	/** Runtimes whose last detection the probe called a false positive: until when, and for which kind of limit. */
+	private readonly mutedUntil = new Map<string, { until: number; billing: boolean }>();
 	/** Recent transient rate limits per session */
 	private readonly transients = new Map<string, number[]>();
 	/** Owner notice due time per exhausted runtime */
@@ -230,6 +279,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private readonly workingSeen = new Map<string, number>();
 	/** Last switch-back per runtime, to recognise one that failed */
 	private readonly recentRecoveries = new Map<string, { at: number; failedReverts: number; notified: boolean }>();
+	/**
+	 * Runtimes back on a clock, being tried by one agent before the others
+	 * follow: the canary's session (null until one is idle) and when it moved.
+	 */
+	private readonly trials = new Map<string, { canary: string | null; startedAt: number }>();
 	private availability: { at: number; list: RuntimeAvailability[] } | null = null;
 	private timer: NodeJS.Timeout | null = null;
 	private ticking = false;
@@ -308,7 +362,42 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	accountFor(sessionName: string): string | null {
 		const target = this.state.overrides[sessionName]?.runtime;
-		return target ? accountOf(target) : null;
+		return target && baseRuntimeOf(target) === RUNTIME_TYPES.CLAUDE_CODE ? accountOf(target) : null;
+	}
+
+	/**
+	 * The full runtime target a session runs on instead of its configured
+	 * runtime (`codex-cli@work`), or null.
+	 *
+	 * @param sessionName - Session
+	 * @returns Target, or null
+	 */
+	targetFor(sessionName: string): string | null {
+		return this.state.overrides[sessionName]?.runtime ?? null;
+	}
+
+	/**
+	 * The owner's other Antigravity / Codex account, or Crewly Agent profile,
+	 * a session runs on.
+	 *
+	 * @param sessionName - Session
+	 * @returns `{ runtime, account }`, or null (the runtime's default login, or a Claude Code account)
+	 */
+	runtimeAccountFor(sessionName: string): { runtime: string; account: string } | null {
+		const target = this.state.overrides[sessionName]?.runtime;
+		if (!target || !isRuntimeAccountTarget(target)) return null;
+		const { runtime, account } = parseRuntimeTarget(target);
+		return account ? { runtime, account } : null;
+	}
+
+	/**
+	 * Whether a session runs Antigravity CLI on the fallback Gemini API key.
+	 *
+	 * @param sessionName - Session
+	 * @returns True while its override is `antigravity-cli@api`
+	 */
+	antigravityApiKeyFor(sessionName: string): boolean {
+		return isAntigravityApiTarget(this.state.overrides[sessionName]?.runtime);
 	}
 
 	/**
@@ -324,6 +413,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		if (!this.state.settings.enabled || this.isExempt(sessionName)) return false;
 		const target = this.state.overrides[sessionName]?.runtime;
 		if (!target || !accountOf(target)) return false;
+		// The fallback Gemini API key and Crewly Agent profiles have no login to expire.
+		if (baseRuntimeOf(target) !== RUNTIME_TYPES.CLAUDE_CODE && !(isRuntimeAccountTarget(target) && baseRuntimeOf(target) !== RUNTIME_TYPES.CREWLY_AGENT)) return false;
 		void this.onAccountSignedOut(sessionName, target).catch((err) =>
 			this.logger.warn('Runtime fallback failed after an account sign-out', { sessionName, error: err instanceof Error ? err.message : String(err) }),
 		);
@@ -337,16 +428,16 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * @param account - Account name
 	 * @returns Resolves when done; never rejects
 	 */
-	async onAccountLogin(account: string): Promise<void> {
+	async onAccountLogin(account: string, runtime: string = RUNTIME_TYPES.CLAUDE_CODE): Promise<void> {
 		this.availability = null;
-		const target = runtimeTarget(RUNTIME_TYPES.CLAUDE_CODE, account);
+		const target = runtimeTarget(runtime, account);
 		try {
 			await this.recheckAfterLogin(target);
 		} finally {
 			// The owner is away: a freshly signed-in account must be usable at once,
 			// without a trip to Settings, and agents stuck on an exhausted runtime
 			// move to it now rather than on their next message.
-			if (this.addToChains(target)) this.logger.info('Added the signed-in Claude Code account to the fallback order', { runtime: target });
+			if (this.addToChains(target)) this.logger.info('Added the signed-in account to the fallback order', { runtime: target });
 			this.availability = null;
 			void this.reevaluateExhausted().catch((err) =>
 				this.logger.warn('Re-evaluating agents after an account sign-in failed', { runtime: target, error: err instanceof Error ? err.message : String(err) }),
@@ -355,19 +446,22 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
-	 * Insert a target right after the last `claude-code` / `claude-code@*`
-	 * entry of the global chain (first when there is none), and of every
-	 * member chain that already holds a Claude Code entry. Saves when changed.
+	 * Insert a target right after the last entry of its runtime
+	 * (`claude-code` / `claude-code@*` for a Claude Code account) of the global
+	 * chain (first when there is none for Claude Code, last for any other
+	 * runtime), and of every member chain that already holds an entry of
+	 * that runtime. Saves when changed.
 	 *
-	 * @param target - `claude-code@<account>`
+	 * @param target - `<runtime>@<account>`
 	 * @returns True when a chain changed
 	 */
-	private addToChains(target: string): boolean {
+	addToChains(target: string): boolean {
+		const base = baseRuntimeOf(target);
 		const insert = (chain: string[]): string[] => {
 			if (chain.includes(target)) return chain;
-			let at = -1;
+			let at = base === RUNTIME_TYPES.CLAUDE_CODE ? -1 : chain.length - 1;
 			chain.forEach((r, i) => {
-				if (baseRuntimeOf(r) === RUNTIME_TYPES.CLAUDE_CODE) at = i;
+				if (baseRuntimeOf(r) === base) at = i;
 			});
 			const next = [...chain];
 			next.splice(at + 1, 0, target);
@@ -381,12 +475,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			changed = true;
 		}
 		for (const [memberId, own] of Object.entries(settings.memberChains)) {
-			if (!own.some((r) => baseRuntimeOf(r) === RUNTIME_TYPES.CLAUDE_CODE)) continue;
+			if (!own.some((r) => baseRuntimeOf(r) === base)) continue;
 			const next = insert(own);
 			if (next !== own) {
 				settings.memberChains[memberId] = next;
 				changed = true;
 			}
+		}
+		const runtimeOwn = settings.runtimeChains?.[base];
+		if (runtimeOwn && !runtimeOwn.includes(target)) {
+			settings.runtimeChains[base] = [...runtimeOwn, target];
+			changed = true;
 		}
 		if (changed) this.save();
 		return changed;
@@ -449,6 +548,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			await this.recover(target);
 			return;
 		}
+		if (result === 'unsupported' && entry.kind === 'login') {
+			// No usage probe for this runtime (Antigravity, Codex): the sign-in itself ends a sign-out mark.
+			this.logger.info('Signed in again — clearing the signed-out mark', { runtime: target });
+			await this.recover(target);
+			return;
+		}
 		if (result === 'limited' && entry.kind === 'login') {
 			// Signed in again, but that account is out of usage too.
 			entry.kind = 'usage_limit';
@@ -470,7 +575,14 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	reportWorking(sessionName: string): void {
 		if (!this.state.settings.enabled || this.isExempt(sessionName)) return;
-		if (!Object.keys(this.state.exhausted).some((r) => baseRuntimeOf(r) === RUNTIME_TYPES.CLAUDE_CODE)) return;
+		if (
+			!Object.keys(this.state.exhausted).some((r) => {
+				const base = baseRuntimeOf(r);
+				return base === RUNTIME_TYPES.CLAUDE_CODE || base === RUNTIME_TYPES.ANTIGRAVITY_CLI;
+			})
+		) {
+			return;
+		}
 		if (this.switching.has(sessionName)) return;
 		const now = this.now();
 		if (now - (this.workingSeen.get(sessionName) ?? Number.NEGATIVE_INFINITY) < C.WORKING_EVIDENCE_THROTTLE_MS) return;
@@ -487,9 +599,10 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	private async onWorking(sessionName: string): Promise<void> {
 		const target = this.state.overrides[sessionName]?.runtime ?? (await this.deps.getAgent(sessionName).catch(() => null))?.primary;
-		if (!target || baseRuntimeOf(target) !== RUNTIME_TYPES.CLAUDE_CODE) return;
+		const base = target ? baseRuntimeOf(target) : null;
+		if (!target || (base !== RUNTIME_TYPES.CLAUDE_CODE && base !== RUNTIME_TYPES.ANTIGRAVITY_CLI)) return;
 		const entry = this.state.exhausted[target];
-		if (!entry) return;
+		if (!entry || entry.kind === 'login') return;
 		if (this.now() - Date.parse(entry.since) < C.WORKING_EVIDENCE_GRACE_MS) return;
 		this.logger.info('A session is working on a runtime marked out of usage — clearing the mark', { runtime: target, sessionName, since: entry.since });
 		await this.recover(target);
@@ -521,9 +634,13 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		if (!this.state.settings.enabled || source === 'screen' || this.isExempt(sessionName)) return false;
 		// On another Claude Code account the account is what ran out, not the default login.
 		const target = this.targetOf(sessionName, runtime);
-		if ((this.mutedUntil.get(target) ?? 0) > this.now()) return false;
 		let match = detectUsageLimit(text, runtime, this.now(), this.deps.timeZone);
 		if (!match) return false;
+		// A false positive mutes only its own kind: "out of credit" on an API-key
+		// account is not the usage-limit text an earlier probe dismissed (a resumed
+		// conversation re-renders the old account's limit notice).
+		const muted = this.mutedUntil.get(target);
+		if (muted && muted.until > this.now() && muted.billing === (match.kind === 'billing')) return false;
 		if (match.kind === 'transient') {
 			match = this.escalateTransient(sessionName, match);
 			if (!match) return false;
@@ -568,6 +685,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				// The owner changed the member's runtime: the override is stale.
 				delete this.state.overrides[input.sessionName];
 				this.save();
+			} else if (!this.state.exhausted[existing.primary] && this.trials.has(existing.primary)) {
+				// Its runtime is being tried by one agent first: stay on the fallback until it works.
+				return this.decision(existing.runtime);
 			} else if (existing.revertPending && !this.state.exhausted[existing.primary]) {
 				// A stopped agent being started after its runtime came back.
 				await this.finishRevertOffline(input.sessionName, existing);
@@ -692,7 +812,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			};
 			this.availability = null;
 			this.save();
-			this.logger.info('Claude Code account is signed out — its agents move on along their chain', { runtime: target });
+			this.logger.info('Account is signed out — its agents move on along their chain', { runtime: target });
 		} else if (known.kind !== 'login') {
 			known.kind = 'login';
 			known.ruleId = 'login_expired';
@@ -745,7 +865,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				this.save();
 			}
 		} else {
-			const confirmed = await this.confirm(runtime);
+			const confirmed = await this.confirm(runtime, billing);
 			if (!confirmed) {
 				// The probe answered normally: the session is not out of usage either.
 				clearUsageLimit(sessionName);
@@ -758,6 +878,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				const failedRevert = recent !== undefined && this.now() - recent.at < C.FAILED_REVERT_WINDOW_MS;
 				this.recentRecoveries.delete(runtime);
 				const failedReverts = failedRevert ? recent.failedReverts + 1 : 0;
+				const trial = this.trials.get(runtime);
+				if (trial) {
+					// The canary (or an agent already on it) hit the limit: nobody else moves.
+					this.trials.delete(runtime);
+					this.logger.info('Runtime is still out — the others stay on their fallback', { runtime, canary: trial.canary });
+				}
 				this.state.exhausted[runtime] = {
 					runtime,
 					since: new Date(this.now()).toISOString(),
@@ -787,15 +913,18 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * Confirm a detection with the runtime's probe (one probe per runtime at a time).
 	 *
 	 * @param runtime - Runtime
+	 * @param billing - Whether the detection was "out of credit" (the mute covers only that kind)
 	 * @returns False when the probe shows the runtime works (a false positive)
 	 */
-	private confirm(runtime: string): Promise<boolean> {
+	private confirm(runtime: string, billing: boolean): Promise<boolean> {
 		const running = this.confirming.get(runtime);
 		if (running) return running;
 		const run = (async () => {
+			// The agent's own session was refused for credit, and this probe cannot contradict that.
+			if (billing && (await this.probeMissesBilling(runtime))) return true;
 			const result = await this.deps.probe(runtime).catch((): ProbeResult => 'unknown');
 			if (result === 'available') {
-				this.mutedUntil.set(runtime, this.now() + C.FALSE_POSITIVE_MUTE_MS);
+				this.mutedUntil.set(runtime, { until: this.now() + C.FALSE_POSITIVE_MUTE_MS, billing });
 				this.logger.info('Usage-limit text seen but the runtime answers normally — ignoring it', { runtime });
 				return false;
 			}
@@ -804,6 +933,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		this.confirming.set(runtime, run);
 		void run.finally(() => this.confirming.delete(runtime));
 		return run;
+	}
+
+	/**
+	 * Whether a passing probe says nothing about credit on a runtime target.
+	 *
+	 * @param runtime - Runtime target
+	 * @returns True for a target whose probe is billed apart from its agents' sessions
+	 */
+	private async probeMissesBilling(runtime: string): Promise<boolean> {
+		if (!this.deps.probeMissesBilling) return false;
+		return this.deps.probeMissesBilling(runtime).catch(() => false);
 	}
 
 	// ------------------------------------------------------------------ switch
@@ -911,12 +1051,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		// account's config dir and resumed there (crewly#1344). Any other hop
 		// starts fresh with the handover.
 		const primarySessionId = existing?.primarySessionId ?? (from === agent.primary ? currentId : undefined);
-		const carried = currentId ? await this.carryConversation(sessionName, from, target, currentId) : false;
+		// The conversation stays with the runtime (and Claude account) that made
+		// it: the target starts fresh with the hand-over file.
 		this.deps.conversation.clear(sessionName);
-		if (carried) this.deps.conversation.set(sessionName, currentId as string);
 		if (target === agent.primary) {
 			delete this.state.overrides[sessionName];
-			if (!carried && primarySessionId) this.deps.conversation.set(sessionName, primarySessionId);
+			if (primarySessionId) this.deps.conversation.set(sessionName, primarySessionId);
 		} else {
 			this.state.overrides[sessionName] = {
 				runtime: target,
@@ -936,33 +1076,10 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		this.kickoffNotes.set(
 			sessionName,
 			direction === 'upgrade'
-				? this.upgradeNote(agent.primary, from, target, handover, workItem, carried)
-				: this.switchNote(from, target, exhausted?.until, handover, workItem, carried),
+				? this.upgradeNote(agent.primary, from, target, handover, workItem)
+				: this.switchNote(from, target, exhausted?.until, handover, workItem),
 		);
-		if (carried) this.logger.info('Conversation carried to the target Claude Code account', { sessionName, from, to: target, conversationId: currentId });
 		this.scheduleNotice(from);
-	}
-
-	/**
-	 * Whether the conversation can continue on the target: both targets run
-	 * Claude Code (different accounts or the default login) and the wiring
-	 * copied its transcript there. Never throws.
-	 *
-	 * @param sessionName - Session
-	 * @param from - Target it leaves
-	 * @param to - Target it goes to
-	 * @param conversationId - Its conversation on `from`
-	 * @returns True when `--resume <conversationId>` works on `to`
-	 */
-	private async carryConversation(sessionName: string, from: string, to: string, conversationId: string): Promise<boolean> {
-		if (!this.deps.carryConversation) return false;
-		if (baseRuntimeOf(from) !== RUNTIME_TYPES.CLAUDE_CODE || baseRuntimeOf(to) !== RUNTIME_TYPES.CLAUDE_CODE) return false;
-		try {
-			return await this.deps.carryConversation({ sessionName, from, to, conversationId });
-		} catch (err) {
-			this.logger.warn('Could not carry the conversation to the target account; it starts fresh with the handover', { sessionName, from, to, error: err instanceof Error ? err.message : String(err) });
-			return false;
-		}
 	}
 
 	/**
@@ -998,14 +1115,26 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
-	 * The agent's chain: its own, or the global one.
+	 * The agent's chain: its own order, or its runtime's order and then the
+	 * default order ({@link resolveChain}). Logins Crewly knows of (cached
+	 * availability) that a runtime's order leaves out follow that order.
 	 *
 	 * @param agent - Agent
 	 * @returns Chain
 	 */
-	private chainFor(agent: Pick<FallbackAgentInfo, 'memberId'>): string[] {
-		const own = agent.memberId ? this.state.settings.memberChains[agent.memberId] : undefined;
-		return own && own.length > 0 ? own : this.state.settings.chain;
+	private chainFor(agent: Pick<FallbackAgentInfo, 'memberId' | 'primary'>): string[] {
+		const known = this.availability?.list.map((a) => a.runtime) ?? [];
+		return resolveChain(this.state.settings, agent, known);
+	}
+
+	/**
+	 * Every target any order names (default, per-runtime, per-agent).
+	 *
+	 * @returns Targets (may repeat)
+	 */
+	private allChainTargets(): string[] {
+		const { chain, memberChains, runtimeChains } = this.state.settings;
+		return [...chain, ...Object.values(memberChains).flat(), ...Object.values(runtimeChains ?? {}).flat()];
 	}
 
 	/**
@@ -1041,9 +1170,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * @returns True when a candidate exists
 	 */
 	private hasCandidateSync(current: string): boolean {
-		const candidates = this.state.settings.chain.filter((r) => r !== current && !this.state.exhausted[r]);
-		const memberCandidates = Object.values(this.state.settings.memberChains).flat().filter((r) => r !== current && !this.state.exhausted[r]);
-		const all = [...candidates, ...memberCandidates];
+		const all = this.allChainTargets().filter((r) => r !== current && !this.state.exhausted[r]);
 		if (!this.availability) return all.length > 0;
 		const selectable = new Set(this.availability.list.filter((a) => a.selectable).map((a) => a.runtime));
 		return all.some((r) => selectable.has(r));
@@ -1115,14 +1242,24 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			else this.save();
 			return;
 		}
+		if (entry.kind === 'billing' && (await this.probeMissesBilling(runtime))) {
+			// Its probe cannot see credit, so nothing here can show it was topped up:
+			// it comes back when the owner saves the key again (recheckAfterLogin).
+			entry.lastProbeAt = new Date(now).toISOString();
+			this.save();
+			return;
+		}
 		const result = await this.deps.probe(runtime).catch((): ProbeResult => 'unknown');
 		entry.lastProbeAt = new Date(now).toISOString();
 		const until = entry.until ? Date.parse(entry.until) : null;
 		const resetPassed = until !== null && now >= until;
-		// Only a probe that answered normally proves the runtime works. A
-		// runtime without a probe (`unsupported`) may come back on its parsed
-		// reset time; a billing limit has none and never comes back on a clock.
-		const back = result === 'available' || (result === 'unsupported' && entry.kind !== 'billing' && resetPassed);
+		// A runtime without a probe (`unsupported`, e.g. antigravity-cli) cannot
+		// prove recovery actively: when it has a parsed reset time, wait until
+		// that time passes; when it has no reset time (e.g. 429 quota/RPM burst),
+		// recover once isRecoveryCheckDue's cooldown/backoff interval has elapsed
+		// so it never deadlocks forever. Billing limits still never recover on a clock.
+		const resetOrCooldownPassed = until !== null ? resetPassed : true;
+		const back = result === 'available' || (result === 'unsupported' && entry.kind !== 'billing' && resetOrCooldownPassed);
 		if (!back) {
 			// The reset time passed but it is still limited: probe on the interval from now on.
 			if (result === 'limited' && resetPassed) delete entry.until;
@@ -1130,7 +1267,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			this.logger.info(entry.kind === 'billing' ? 'Runtime is still out of credit' : 'Runtime is still out of usage', { runtime, probe: result });
 			return;
 		}
-		await this.recover(runtime);
+		// Back on a clock, not on a passing probe: one agent tries it first.
+		await this.recover(runtime, { trial: result !== 'available' });
 	}
 
 	/**
@@ -1140,7 +1278,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * - With a reset time: once it (plus a grace) passed.
 	 * - Otherwise: on the owner's probe interval.
 	 *
-	 * Each failed switch-back doubles the interval (up to MAX_PROBE_BACKOFF_MS).
+	 * After failed switch-backs: {@link revertBackoffMs} (30m, 1h, 2h, … up to
+ * MAX_REVERT_BACKOFF_MS), counted from the last check, and never before a
+ * known reset time.
 	 *
 	 * @param entry - Exhausted runtime
 	 * @param now - Current time
@@ -1149,7 +1289,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private isRecoveryCheckDue(entry: ExhaustedRuntime, now: number): boolean {
 		const lastCheck = Date.parse(entry.lastProbeAt ?? entry.since);
 		const baseMs = entry.kind === 'billing' ? C.BILLING_PROBE_INTERVAL_MS : this.state.settings.probeIntervalMinutes * 60_000;
-		const backoffMs = Math.min(baseMs * 2 ** Math.min(entry.failedReverts ?? 0, 16), Math.max(baseMs, C.MAX_PROBE_BACKOFF_MS));
+		const failed = entry.failedReverts ?? 0;
+		const backoffMs =
+			entry.kind === 'billing' || failed === 0
+				? Math.min(baseMs * 2 ** Math.min(failed, 16), Math.max(baseMs, C.MAX_PROBE_BACKOFF_MS))
+				: revertBackoffMs(failed, baseMs);
 		const sinceLast = now - lastCheck;
 		if (entry.kind === 'login' && !accountOf(entry.runtime)) return sinceLast >= LOGIN_RECHECK_MS;
 		if (entry.kind === 'billing') return sinceLast >= backoffMs;
@@ -1163,10 +1307,14 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 
 	/**
 	 * A runtime has usage again: mark every agent that left it for revert and tell the owner.
+	 * With `trial` (it came back on a clock, no probe proved it) and more than
+	 * one agent to move, one agent goes first and the others wait for it
+	 * ({@link CANARY_CONFIRM_MS}).
 	 *
 	 * @param runtime - Runtime
+	 * @param opts - `trial`: try it with one agent first
 	 */
-	async recover(runtime: string): Promise<void> {
+	async recover(runtime: string, opts: { trial?: boolean } = {}): Promise<void> {
 		const entry = this.state.exhausted[runtime];
 		if (!entry) return;
 		delete this.state.exhausted[runtime];
@@ -1179,16 +1327,68 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				reverting.push(override);
 			}
 		}
+		const trial = opts.trial === true && reverting.length > 1;
+		if (trial) this.trials.set(runtime, { canary: null, startedAt: this.now() });
+		else this.trials.delete(runtime);
 		this.save();
-		this.logger.info('Runtime has usage again', { runtime, agentsToRevert: reverting.length });
+		this.logger.info('Runtime has usage again', { runtime, agentsToRevert: reverting.length, ...(trial ? { canaryFirst: true } : {}) });
 		if (entry.notified && reverting.length > 0) {
 			const fallbacks = [...new Set(reverting.map((o) => this.label(o.runtime)))];
 			await this.notify(
 				`${this.label(runtime)} is available again on ${this.deps.machineName()}. ` +
-					`${agents(reverting.length)} ${reverting.length === 1 ? 'is' : 'are'} switching back from ${fallbacks.join(' / ')} as ${reverting.length === 1 ? 'it finishes its' : 'they finish their'} current turn.`,
+					(trial
+						? `One agent tries it first; the other ${reverting.length - 1} switch back from ${fallbacks.join(' / ')} once it works.`
+						: `${agents(reverting.length)} ${reverting.length === 1 ? 'is' : 'are'} switching back from ${fallbacks.join(' / ')} as ${reverting.length === 1 ? 'it finishes its' : 'they finish their'} current turn.`),
 			);
 		}
 		await this.revertIdle();
+	}
+
+	/**
+	 * Advance each canary trial: pick the canary when none has moved yet (an
+	 * idle, running agent; not the orchestrator when another will do), and end
+	 * the trial once the canary has run on the runtime for CANARY_CONFIRM_MS
+	 * without a limit. A canary that hits the limit ends the trial in
+	 * {@link onUsageLimit} instead (a failed switch-back).
+	 */
+	private async runTrials(): Promise<void> {
+		for (const [runtime, trial] of [...this.trials]) {
+			if (this.state.exhausted[runtime]) {
+				this.trials.delete(runtime);
+				continue;
+			}
+			const waiting = Object.entries(this.state.overrides).filter(([, o]) => o.primary === runtime);
+			if (waiting.length === 0) {
+				this.trials.delete(runtime);
+				continue;
+			}
+			if (trial.canary) {
+				if (!this.deps.isLive(trial.canary)) {
+					// It stopped before it proved anything: try another.
+					trial.canary = null;
+				} else if (this.now() - trial.startedAt >= C.CANARY_CONFIRM_MS) {
+					this.trials.delete(runtime);
+					this.logger.info('The first agent works on the runtime again — the others follow', { runtime, canary: trial.canary, agents: waiting.length });
+				}
+				continue;
+			}
+			const candidates: Array<{ sessionName: string; orc: boolean }> = [];
+			for (const [sessionName] of waiting) {
+				if (this.switching.has(sessionName) || !this.deps.isLive(sessionName)) continue;
+				if (await this.deps.isBusy(sessionName).catch(() => true)) continue;
+				const agent = await this.deps.getAgent(sessionName).catch(() => null);
+				if (agent) candidates.push({ sessionName, orc: agent.isOrchestrator });
+			}
+			candidates.sort((a, b) => Number(a.orc) - Number(b.orc));
+			for (const { sessionName } of candidates) {
+				if ((await this.revertSession(sessionName)) === 'reverted') {
+					trial.canary = sessionName;
+					trial.startedAt = this.now();
+					this.logger.info('Trying the runtime with one agent first', { runtime, canary: sessionName, waiting: waiting.length - 1 });
+					break;
+				}
+			}
+		}
 	}
 
 	/**
@@ -1197,11 +1397,14 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * entry of its chain ({@link betterTarget}).
 	 */
 	private async revertIdle(): Promise<void> {
+		await this.runTrials();
 		for (const [sessionName, override] of Object.entries(this.state.overrides)) {
 			if (this.state.exhausted[override.primary]) {
 				await this.upgradeIfBetter(sessionName, override);
 				continue;
 			}
+			// Waiting for the canary on this runtime (the canary itself has no override left).
+			if (this.trials.has(override.primary)) continue;
 			if (!override.revertPending) {
 				// State from before a restart whose primary is no longer marked out of usage.
 				override.revertPending = true;
@@ -1227,8 +1430,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private async upgradeIfBetter(sessionName: string, override: RuntimeOverride): Promise<void> {
 		if (this.switching.has(sessionName) || this.isExempt(sessionName) || !this.deps.isLive(sessionName)) return;
 		// Cheap filter before reading the agent: some other chain entry must be open.
-		const { chain, memberChains } = this.state.settings;
-		const open = [...chain, ...Object.values(memberChains).flat()].some((r) => r !== override.runtime && r !== override.primary && !this.state.exhausted[r]);
+		const open = this.allChainTargets().some((r) => r !== override.runtime && r !== override.primary && !this.state.exhausted[r]);
 		if (!open) return;
 		const agent = await this.deps.getAgent(sessionName).catch(() => null);
 		if (!agent || agent.primary !== override.primary) return;
@@ -1290,16 +1492,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	private async finishRevertOffline(sessionName: string, override: RuntimeOverride): Promise<void> {
 		delete this.state.overrides[sessionName];
-		const currentId = this.deps.conversation.get(sessionName);
-		// The conversation that went on on the fallback account comes back with
-		// the agent when both sides are Claude Code (crewly#1344); otherwise the
-		// primary's own conversation from before the switch is resumed.
-		const carried = currentId ? await this.carryConversation(sessionName, override.runtime, override.primary, currentId) : false;
-		if (carried) this.deps.conversation.set(sessionName, currentId as string);
-		else if (override.primarySessionId) this.deps.conversation.set(sessionName, override.primarySessionId);
+		// The primary's own conversation from before the switch is resumed; the
+		// fallback's one stays with the runtime (and account) that made it.
+		if (override.primarySessionId) this.deps.conversation.set(sessionName, override.primarySessionId);
 		else this.deps.conversation.clear(sessionName);
 		this.save();
-		this.logger.info('Fallback ended for a stopped agent (its next start uses its own runtime)', { sessionName, runtime: override.primary, carried });
+		this.logger.info('Fallback ended for a stopped agent (its next start uses its own runtime)', { sessionName, runtime: override.primary });
 	}
 
 	/**
@@ -1341,15 +1539,10 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				})
 				.catch(() => null);
 			delete this.state.overrides[sessionName];
-			const currentId = this.deps.conversation.get(sessionName);
-			// Both sides Claude Code: the conversation that went on while on the
-			// fallback account comes back with the agent (crewly#1344).
-			const carried = currentId ? await this.carryConversation(sessionName, override.runtime, override.primary, currentId) : false;
-			if (carried) this.deps.conversation.set(sessionName, currentId as string);
-			else if (override.primarySessionId) this.deps.conversation.set(sessionName, override.primarySessionId);
+			if (override.primarySessionId) this.deps.conversation.set(sessionName, override.primarySessionId);
 			else this.deps.conversation.clear(sessionName);
 			this.save();
-			this.kickoffNotes.set(sessionName, this.revertNote(override, handover, workItem, carried));
+			this.kickoffNotes.set(sessionName, this.revertNote(override, handover, workItem));
 			this.logger.info('Switching agent back to its own runtime at an idle boundary', { sessionName, from: override.runtime, to: override.primary });
 			const ok = await this.deps.relaunch(agent).catch(() => false);
 			if (!ok) {
@@ -1429,7 +1622,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			const targets = entry.switchedTo.map((r) => this.label(r)).join(' / ');
 			return n === 0 ? `${base} No other runtime is available: they wait.` : `${base} ${agents(n)} switched to ${targets}; they switch back by themselves.`;
 		}
-		const head = `${this.label(entry.runtime)} is signed out on ${this.deps.machineName()}. Reply \`login claude ${account}\` to sign it in again.`;
+		const how =
+			baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.CLAUDE_CODE
+				? `Reply \`login claude ${account}\` to sign it in again.`
+				: 'Sign it in again in Settings → Runtimes → More accounts.';
+		const head = `${this.label(entry.runtime)} is signed out on ${this.deps.machineName()}. ${how}`;
 		const n = entry.switched.length;
 		if (n === 0) return `${head} No other runtime is available meanwhile.`;
 		const targets = entry.switchedTo.map((r) => this.label(r)).join(' / ');
@@ -1446,7 +1643,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private async billingNoticeText(entry: ExhaustedRuntime): Promise<string> {
 		const label = this.label(entry.runtime);
 		const url = this.topUpUrl(entry);
-		const head = `${label} is out of credit — ${url ? `top up at ${url}` : 'top up its account'}.`;
+		const manual = await this.probeMissesBilling(entry.runtime);
+		const head = `${label} is out of credit — ${url ? `top up at ${url}` : 'top up its account'}${manual ? ', then save its key again in Settings → Runtimes to switch back' : ''}.`;
 		if (entry.switched.length === 0) {
 			return `${head} Its agents wait until it is topped up: no fallback runtime is available (set one in Settings → Runtimes).`;
 		}
@@ -1471,8 +1669,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private topUpUrl(entry: ExhaustedRuntime): string | null {
 		let provider: string | null = null;
 		if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.CLAUDE_CODE) provider = 'anthropic';
-		else if (entry.runtime === RUNTIME_TYPES.CODEX_CLI) provider = 'openai';
-		else if (entry.runtime === RUNTIME_TYPES.CREWLY_AGENT) {
+		else if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.CODEX_CLI) provider = 'openai';
+		else if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.ANTIGRAVITY_CLI) provider = 'google';
+		else if (baseRuntimeOf(entry.runtime) === RUNTIME_TYPES.CREWLY_AGENT && accountOf(entry.runtime)) {
+			provider = this.deps.crewlyAgentProfileModel?.(accountOf(entry.runtime) as string)?.split('/')[0] ?? null;
+		} else if (entry.runtime === RUNTIME_TYPES.CREWLY_AGENT) {
 			// "Insufficient Balance" is DeepSeek's wording.
 			if (entry.ruleId.endsWith('insufficient_balance')) provider = 'deepseek';
 			else provider = this.state.settings.crewlyAgentModel.split('/')[0] ?? null;
@@ -1506,14 +1707,13 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/** The second sentence of a kickoff note: whether the conversation came along. */
-	private continuity(handover: string | null, carried: boolean): string {
-		if (carried) return 'Your conversation came with you — carry on where you were; nothing was lost.';
+	private continuity(handover: string | null): string {
 		return handover
 			? `This is a fresh conversation: after registering, read ${handover} once — it holds the end of your previous conversation.`
 			: 'This is a fresh conversation: your tasks, teams and wiki are all still in Crewly.';
 	}
 
-	private switchNote(from: string, to: string, until: string | undefined, handover: string | null, workItem: { id: string; title: string } | null, carried = false): string {
+	private switchNote(from: string, to: string, until: string | undefined, handover: string | null, workItem: { id: string; title: string } | null): string {
 		const reset = until ? ` (it resets ~${this.formatTime(Date.parse(until))})` : '';
 		const kind = this.state.exhausted[from]?.kind;
 		const parts = [
@@ -1524,29 +1724,27 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 					: kind === 'login'
 					? `Crewly moved you from ${this.label(from)} to ${this.label(to)} because the ${this.label(from)} login expired.`
 					: `Crewly moved you from ${this.label(from)} to ${this.label(to)} because ${this.label(from)} hit its usage limit${reset}; you will be moved back when it resets.`,
-			this.continuity(handover, carried),
+			this.continuity(handover),
 		];
 		if (workItem) parts.push(`Then continue WorkItem ${workItem.id} ("${workItem.title}") where you left off.`);
 		return parts.join(' ');
 	}
 
-	private upgradeNote(primary: string, from: string, to: string, handover: string | null, workItem: { id: string; title: string } | null, carried = false): string {
+	private upgradeNote(primary: string, from: string, to: string, handover: string | null, workItem: { id: string; title: string } | null): string {
 		const parts = [
 			`${this.label(to)} has usage again, so Crewly moved you there from ${this.label(from)}; ${this.label(primary)} is still unavailable and you will be moved back to it once it is.`,
-			this.continuity(handover, carried),
+			this.continuity(handover),
 		];
 		if (workItem) parts.push(`Then continue WorkItem ${workItem.id} ("${workItem.title}") where you left off.`);
 		return parts.join(' ');
 	}
 
-	private revertNote(override: RuntimeOverride, handover: string | null, workItem: { id: string; title: string } | null, carried = false): string {
+	private revertNote(override: RuntimeOverride, handover: string | null, workItem: { id: string; title: string } | null): string {
 		const parts = [
 			`${this.label(override.primary)} is available again, so Crewly moved you back from ${this.label(override.runtime)}.`,
-			carried
-				? 'Your conversation came back with you — carry on where you were.'
-				: handover
-					? `Work went on while you were away: read ${handover} once for what happened since.`
-					: 'Work went on while you were away: check your WorkItems and wiki for what happened since.',
+			handover
+				? `Work went on while you were away: read ${handover} once for what happened since.`
+				: 'Work went on while you were away: check your WorkItems and wiki for what happened since.',
 		];
 		if (workItem) parts.push(`Then continue WorkItem ${workItem.id} ("${workItem.title}").`);
 		return parts.join(' ');
@@ -1598,11 +1796,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 
 	private decision(target: string): LaunchRuntimeDecision {
 		const { runtime, account } = parseRuntimeTarget(target);
+		const agyApi = isAntigravityApiTarget(target);
+		const claudeAccount = runtime === RUNTIME_TYPES.CLAUDE_CODE ? account : undefined;
+		const runtimeAccount = account && !agyApi && runtime !== RUNTIME_TYPES.CLAUDE_CODE ? account : undefined;
+		const profileModel = runtime === RUNTIME_TYPES.CREWLY_AGENT && runtimeAccount ? (this.deps.crewlyAgentProfileModel?.(runtimeAccount) ?? null) : null;
 		return {
 			runtime,
 			overridden: true,
-			...(account ? { claudeAccount: account } : {}),
-			...(runtime === RUNTIME_TYPES.CREWLY_AGENT ? { crewlyAgentModel: this.state.settings.crewlyAgentModel } : {}),
+			...(claudeAccount ? { claudeAccount } : {}),
+			...(runtimeAccount ? { runtimeAccount } : {}),
+			...(agyApi ? { antigravityApiKey: true } : {}),
+			...(runtime === RUNTIME_TYPES.CREWLY_AGENT ? { crewlyAgentModel: profileModel ?? this.state.settings.crewlyAgentModel } : {}),
 		};
 	}
 

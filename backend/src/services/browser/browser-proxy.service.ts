@@ -20,6 +20,9 @@ import type { BrowserCommandResponse } from './browser-bridge.service.js';
 import { BROWSER_BRIDGE_CONSTANTS, BROWSER_PROXY_CONSTANTS } from '../../constants.js';
 import { getRegisteredBridge, registerProxyAccessor } from './browser-services.registry.js';
 import { chooseBrowser, type BrowserPinStore } from './browser-target.js';
+import { getBrowserLive, isLivePayload } from './browser-live.service.js';
+import { handleBrowserStreamEvent } from './browser-stream-events.js';
+import { getBrowserSessions } from './browser-session.service.js';
 
 /** Minimal info about a connected browser instance. */
 export interface BrowserInstanceInfo {
@@ -275,8 +278,10 @@ export class BrowserProxyService {
       role: 'agent',
       pairingCode,
       token: this.authToken,
-      // OBSERVABILITY ONLY — never consulted for routing (the relay scopes by
-      // userId). See DEVICE-OBSERVABILITY-NOT-ROUTING invariant.
+      // Never consulted for routing to a BROWSER (the relay scopes those by
+      // userId; see DEVICE-OBSERVABILITY-NOT-ROUTING). It is how the owner's
+      // portal addresses this machine on the live browser channel
+      // (`relay_peer`, same account only).
       ...(this.deviceId ? { deviceId: this.deviceId } : {}),
     };
   }
@@ -410,8 +415,18 @@ export class BrowserProxyService {
       // included if already cached; otherwise the frame omits it (backward
       // compatible) and a background ensureDeviceId() primes it so subsequent
       // re-registers (token refresh / reconnect) carry the tag.
+      const socket = this.ws;
+      const registeredWithDeviceId = this.deviceId !== null;
       this.sendRaw(this.buildRegisterFrame());
-      void this.ensureDeviceId();
+      // The live browser channel reaches this backend by its deviceId
+      // (`relay_peer`). A first registration sent before the id was known
+      // would leave the portal unable to find this machine until the next
+      // token refresh, so register again on the same socket once it is.
+      void this.ensureDeviceId().then(() => {
+        if (!registeredWithDeviceId && this.deviceId && this.ws === socket && socket?.readyState === WebSocket.OPEN) {
+          this.sendRaw(this.buildRegisterFrame());
+        }
+      });
     });
 
     this.ws.on('message', (data: Buffer | string) => {
@@ -593,6 +608,9 @@ export class BrowserProxyService {
         // deliver to whichever of them registered first.
         targetInstance: targetInstance.instanceId,
         payload,
+        // Echoed by the relay on BROWSER_NOT_FOUND / BROWSER_UNAVAILABLE, so
+        // this command fails at once instead of waiting out its timeout.
+        ref: id,
       });
 
       this.logger.debug('Command sent via relay_to', {
@@ -736,7 +754,7 @@ export class BrowserProxyService {
           }
         }
         const payload = msg.payload as string;
-        this.handleRelayPayload(payload);
+        this.handleRelayPayload(payload, senderSessionId);
         break;
       }
 
@@ -798,6 +816,16 @@ export class BrowserProxyService {
         });
     } else if (code === 'BROWSER_NOT_FOUND' || code === 'BROWSER_UNAVAILABLE') {
       this.logger.warn('Browser not reachable via relay', { code });
+      // The relay names the command it could not deliver (`ref`); without
+      // this the caller sat through the whole command timeout for an answer
+      // that was never coming.
+      const ref = typeof msg.ref === 'string' ? msg.ref : undefined;
+      const pending = ref ? this.pendingCommands.get(ref) : undefined;
+      if (ref && pending) {
+        clearTimeout(pending.timer);
+        this.pendingCommands.delete(ref);
+        pending.reject(new Error(`Browser command '${pending.tool}' could not be delivered: ${message || code}`));
+      }
     }
   }
 
@@ -1029,11 +1057,13 @@ export class BrowserProxyService {
   }
 
   /**
-   * Handle a relay payload (response from a browser instance).
+   * Handle a relay payload: a command response or a screencast event from a
+   * browser instance, or a live-channel message from the owner's portal.
    *
-   * @param payload - JSON string containing the command response
+   * @param payload - JSON string
+   * @param senderSessionId - Relay session that sent it, when the relay said
    */
-  private handleRelayPayload(payload: string): void {
+  private handleRelayPayload(payload: string, senderSessionId?: string): void {
     let response: BrowserCommandResponse;
     try {
       response = JSON.parse(payload) as BrowserCommandResponse;
@@ -1041,6 +1071,12 @@ export class BrowserProxyService {
       this.logger.warn('Failed to parse relay payload as command response');
       return;
     }
+
+    if (isLivePayload(response)) {
+      if (senderSessionId) getBrowserLive().handle(senderSessionId, response);
+      return;
+    }
+    if (handleBrowserStreamEvent(response)) return;
 
     if (!response.id) return;
 
@@ -1055,6 +1091,19 @@ export class BrowserProxyService {
         success: response.success,
       });
     }
+  }
+
+  /**
+   * Send a payload to one relay session — a live viewer of the browser view.
+   *
+   * @param sessionId - The viewer's relay session id
+   * @param payload - JSON string
+   * @returns False when the relay connection is not open
+   */
+  sendToSession(sessionId: string, payload: string): boolean {
+    if (this.state !== 'connected' || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.sendRaw({ type: 'relay_response', senderSessionId: sessionId, payload });
+    return true;
   }
 
   /**
@@ -1281,6 +1330,9 @@ export class BrowserProxyService {
     const previousState = this.state;
     this.state = 'disconnected';
     this.sessionId = null;
+    // Screencasts started over this connection send their frames to a relay
+    // session that no longer exists; they are started again after reconnect.
+    getBrowserSessions().resetStreams();
     this.stopHeartbeat();
     this.stopSweepTimer();
 

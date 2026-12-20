@@ -97,8 +97,11 @@ describe('HarnessStatusService', () => {
 		expect(claude.retired).toBe(false);
 	});
 
-	it('reports Antigravity CLI from `agy --version` with no latest version (no npm package) and API-key login only', async () => {
-		const run = fakeRun({ 'agy --version': { stdout: '1.2.11\n' } });
+	it('reports Antigravity CLI from `agy --version` with no latest version (no npm package) and Google OAuth + API-key methods', async () => {
+		const run = fakeRun({
+			'agy --version': { stdout: '1.2.11\n' },
+			'agy login --status': { code: 1, stderr: "Error: not signed in; run 'agy login' to sign in\n" },
+		});
 		const status = await make({ run, resolveCommand: (cmd) => (cmd === 'agy' ? `${home}/.local/bin/agy` : null) }).getStatus('antigravity-cli');
 		expect(status).toMatchObject({
 			id: 'antigravity-cli',
@@ -109,7 +112,10 @@ describe('HarnessStatusService', () => {
 			updateAvailable: false,
 			loginState: 'logged_out',
 			retired: false,
-			loginMethods: [{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' }],
+			loginMethods: [
+				{ id: 'oauth', label: 'Google account (OAuth)', kind: 'broker' },
+				{ id: 'api_key', label: 'Gemini API key', kind: 'api_key' },
+			],
 		});
 		expect(run.mock.calls.some(([cmd, args]) => cmd === 'npm' && args.includes('view'))).toBe(false);
 	});
@@ -223,7 +229,7 @@ describe('HarnessStatusService', () => {
 		});
 	});
 
-	describe('Antigravity login (Gemini API key only)', () => {
+	describe('Antigravity login (Google OAuth and Gemini API key)', () => {
 		it('prefers the key Crewly stores', async () => {
 			credentials.setAntigravityGeminiApiKey(`AIzaSy${'k'.repeat(33)}`);
 			const status = await make().getStatus('antigravity-cli');
@@ -235,6 +241,33 @@ describe('HarnessStatusService', () => {
 			const status = await make({ env: { PATH: '/usr/bin', GEMINI_API_KEY: 'AIza-secret' } }).getStatus('antigravity-cli');
 			expect(status).toMatchObject({ loginState: 'logged_in', loginSource: 'env:GEMINI_API_KEY' });
 			expect(JSON.stringify(status)).not.toContain('AIza-secret');
+		});
+
+		it('detects Google OAuth login via `agy login --status`', async () => {
+			const run = fakeRun({
+				'agy --version': { stdout: '1.2.11\n' },
+				'agy login --status': { code: 0, stdout: 'Signed in as user@example.com\n' },
+			});
+			const status = await make({ run, resolveCommand: (cmd) => (cmd === 'agy' ? `${home}/.local/bin/agy` : null) }).getStatus('antigravity-cli');
+			expect(status).toMatchObject({ loginState: 'logged_in', loginSource: 'google-oauth' });
+		});
+
+		it('detects API-key status output from `agy login --status`', async () => {
+			const run = fakeRun({
+				'agy --version': { stdout: '1.2.11\n' },
+				'agy login --status': { code: 0, stdout: 'Signed in via Gemini API key (GEMINI_API_KEY).\n' },
+			});
+			const status = await make({ run, resolveCommand: (cmd) => (cmd === 'agy' ? `${home}/.local/bin/agy` : null) }).getStatus('antigravity-cli');
+			expect(status).toMatchObject({ loginState: 'logged_in', loginSource: 'api_key' });
+		});
+
+		it('reports unknown when `agy login --status` fails to spawn', async () => {
+			const run: jest.MockedFunction<RunCommand> = jest.fn(async (_cmd, args) => {
+				if (args.includes('--version')) return { code: 0, stdout: '1.2.11\n', stderr: '' };
+				return { code: null, stdout: '', stderr: '', error: 'timeout' };
+			});
+			const status = await make({ run, resolveCommand: (cmd) => (cmd === 'agy' ? `${home}/.local/bin/agy` : null) }).getStatus('antigravity-cli');
+			expect(status).toMatchObject({ loginState: 'unknown', loginSource: null });
 		});
 
 		it.each([
@@ -250,8 +283,7 @@ describe('HarnessStatusService', () => {
 			expect(status).toMatchObject({ loginState: 'logged_out', loginSource: null });
 		});
 
-		it('ignores keys agy does not read and never counts an account login', async () => {
-			// agy reads only GEMINI_API_KEY; an account session in its keyring is not usable by Crewly (policy).
+		it('ignores keys agy does not read when not signed in', async () => {
 			const status = await make({ env: { PATH: '/usr/bin', GOOGLE_API_KEY: 'x', GOOGLE_GENERATIVE_AI_API_KEY: 'y' } }).getStatus('antigravity-cli');
 			expect(status).toMatchObject({ loginState: 'logged_out', loginSource: null });
 		});

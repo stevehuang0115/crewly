@@ -40,6 +40,7 @@ import { isLogArchivePath } from './wiki-vault-walk.js';
 import { redactSensitive } from './wiki-redaction.js';
 import { WikiHistoryService } from './wiki-history.service.js';
 import { WikiIndexService } from './wiki-index.service.js';
+import { hashPageContent, isKeepInForce, loadKeeps, recordKeeps, type WikiCleanupReview } from './wiki-cleanup-keeps.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -97,6 +98,8 @@ export interface WikiCleanupCandidate {
   originalId: string | null;
   /** File size in bytes. */
   bytes: number;
+  /** Hash of the file as scanned; a keep decision is tied to it. */
+  contentHash: string;
 }
 
 export interface WikiCleanupScanInput {
@@ -104,6 +107,8 @@ export interface WikiCleanupScanInput {
   vaultPath: string;
   /** Rule overrides; defaults applied for any missing key. */
   rules?: WikiCleanupRules;
+  /** Clock for keep holds (ms); defaults to now. */
+  nowMs?: number;
 }
 
 export interface WikiCleanupScanResult {
@@ -120,6 +125,8 @@ export interface WikiCleanupScanResult {
     lowConfidence: number;
     agentMemoryDump: number;
     perAgentCapped: number;
+    /** Flagged pages left out because a review kept them and the hold still applies. */
+    keptOnHold: number;
   };
 }
 
@@ -152,6 +159,13 @@ export type WikiCleanupOutcome =
   | WikiCleanupScanResult
   | WikiCleanupApplyResult
   | { ok: false; reason: 'invalid_input' | 'vault_missing'; message: string };
+
+interface ScannedPage {
+  relPath: string;
+  frontmatter: Record<string, unknown>;
+  bytes: number;
+  contentHash: string;
+}
 
 interface ArchiveEntry {
   relPath: string;
@@ -203,7 +217,7 @@ export class WikiCleanupService {
     };
 
     const llmCuratedRoot = path.join(input.vaultPath, LLM_CURATED_DIR);
-    const allPages: Array<{ relPath: string; frontmatter: Record<string, unknown>; bytes: number }> = [];
+    const allPages: ScannedPage[] = [];
     let truncated = false;
     if (existsSync(llmCuratedRoot)) {
       truncated = await this.walkPages(llmCuratedRoot, input.vaultPath, allPages, SCAN_HARD_CAP);
@@ -213,7 +227,7 @@ export class WikiCleanupService {
     // which needs the global view of all pages first).
     type Flag = { reasons: string[]; meta: { confidence: number | null; originalAuthor: string | null; originalDate: string | null } };
     const flagged = new Map<string, Flag>();
-    const summary = { lowConfidence: 0, agentMemoryDump: 0, perAgentCapped: 0 };
+    const summary = { lowConfidence: 0, agentMemoryDump: 0, perAgentCapped: 0, keptOnHold: 0 };
 
     for (const page of allPages) {
       const fm = page.frontmatter;
@@ -288,10 +302,16 @@ export class WikiCleanupService {
       }
     }
 
+    const keeps = await loadKeeps(input.vaultPath, this.logger);
+    const nowMs = input.nowMs ?? Date.now();
     const candidates: WikiCleanupCandidate[] = [];
     for (const page of allPages) {
       const flag = flagged.get(page.relPath);
       if (!flag) continue;
+      if (isKeepInForce(keeps[page.relPath], page.contentHash, nowMs)) {
+        summary.keptOnHold++;
+        continue;
+      }
       const fm = page.frontmatter;
       candidates.push({
         relPath: page.relPath,
@@ -301,6 +321,7 @@ export class WikiCleanupService {
         migratedFrom: typeof fm['migrated_from'] === 'string' ? fm['migrated_from'] : null,
         originalId: typeof fm['original_id'] === 'string' ? fm['original_id'] : null,
         bytes: page.bytes,
+        contentHash: page.contentHash,
       });
       if (candidates.length >= SCAN_HARD_CAP) {
         truncated = true;
@@ -324,6 +345,19 @@ export class WikiCleanupService {
       truncated,
       summary,
     };
+  }
+
+  /**
+   * Remember what a finished review kept, so {@link scan} leaves those pages
+   * out until they change or the hold runs out.
+   *
+   * @param review - The pages the review listed and when it finished
+   * @param nowMs - Current time
+   * @returns How many pages were newly recorded as kept
+   */
+  async recordReview(review: WikiCleanupReview, nowMs: number = Date.now()): Promise<number> {
+    if (!this.validateVault(review.vaultPath).ok) return 0;
+    return recordKeeps(review, nowMs, this.logger);
   }
 
   /**
@@ -459,7 +493,7 @@ export class WikiCleanupService {
   private async walkPages(
     dir: string,
     vaultPath: string,
-    accumulator: Array<{ relPath: string; frontmatter: Record<string, unknown>; bytes: number }>,
+    accumulator: ScannedPage[],
     cap: number,
   ): Promise<boolean> {
     let entries: import('fs').Dirent[];
@@ -494,6 +528,7 @@ export class WikiCleanupService {
           relPath: path.relative(vaultPath, abs).split(path.sep).join('/'),
           frontmatter,
           bytes: stat.size,
+          contentHash: hashPageContent(raw),
         });
       } catch (err) {
         this.logger.debug('walkPages: skipping unreadable file', {

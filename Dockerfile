@@ -103,5 +103,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 
 ENV NODE_ENV=production
 ENV WEB_PORT=8787
+# A container must listen on every interface or published ports cannot reach it.
+ENV CREWLY_BIND_HOST=0.0.0.0
 
 CMD ["node", "dist/cli/cli/src/index.js", "start", "--no-browser"]

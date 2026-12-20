@@ -1,3 +1,4 @@
+import * as autorunWiring from '../autorun/autorun.wiring.js';
 import {
 	AntigravityRuntimeService,
 	antigravityScreenIncludes,
@@ -141,7 +142,8 @@ describe('Antigravity screen helpers', () => {
 		expect(detectAntigravityStartupBlocker(MISSING_KEY)?.reason).toBe('api_key_required');
 		expect(detectAntigravityStartupBlocker(MISSING_KEY)?.message).toBe(ANTIGRAVITY_CONSTANTS.MESSAGES.KEY_NOT_IN_SESSION);
 		expect(detectAntigravityStartupBlocker(MISSING_KEY_80)?.reason).toBe('api_key_required');
-		expect(detectAntigravityStartupBlocker(ACCOUNT_LOGIN)?.reason).toBe('account_login_refused');
+		expect(detectAntigravityStartupBlocker(ACCOUNT_LOGIN)?.reason).toBe('auth_required');
+		expect(detectAntigravityStartupBlocker(ACCOUNT_LOGIN)?.message).toBe(ANTIGRAVITY_CONSTANTS.MESSAGES.AUTH_REQUIRED);
 		for (const screen of [IDLE_FRESH, BUSY, AFTER_TURN_ERROR, TRUST_SCREEN, TYPED]) {
 			expect(detectAntigravityStartupBlocker(screen)).toBeNull();
 		}
@@ -181,6 +183,10 @@ describe('Antigravity screen helpers', () => {
 		expect(isTextInAntigravityInputBox(AFTER_TURN_ERROR, 'say hello')).toBe(false);
 		const wrapped = [RULE, '> Read the file at /home/me/.crewly/prompts/team-dev-1-init.md and follow all', '  instructions in it.', RULE, ''].join('\n');
 		expect(isTextInAntigravityInputBox(wrapped, 'Read the file at /home/me/.crewly/prompts/team-dev-1-init.md and follow all instructions in it.')).toBe(true);
+		const scrolled = [RULE, '> ↑ 2 more lines', '  Agent status: [DONE] Agent crewly-product-team-sam-9487fefe:', '  [TL_REPORT] Done.', RULE, '? for shortcuts'].join('\n');
+		const longMsg = 'Line 1\nLine 2\nAgent status: [DONE] Agent crewly-product-team-sam-9487fefe:\n[TL_REPORT] Done.';
+		expect(getAntigravityInputBoxText(scrolled)).toBe('Agent status: [DONE] Agent crewly-product-team-sam-9487fefe: [TL_REPORT] Done.');
+		expect(isTextInAntigravityInputBox(scrolled, longMsg)).toBe(true);
 		expect(isTextInAntigravityInputBox(TYPED, '')).toBe(false);
 	});
 });
@@ -317,13 +323,69 @@ describe('AntigravityRuntimeService', () => {
 			expect(cmd.match(/AGY_CLI_DISABLE_AUTO_UPDATE/g)).toHaveLength(1);
 		});
 
-		it('refuses to launch without a Gemini API key (never falls back to an account login)', async () => {
-			resolveApiKey.mockResolvedValue(null);
+		it('allows launch in Google OAuth mode when no API key is configured and writes trustedWorkspaces with preserve mode', async () => {
+			const ensureSettings = jest.fn().mockResolvedValue('written');
+			service = new AntigravityRuntimeService(mockSessionHelper, '/test/project', {
+				resolveApiKey: jest.fn().mockResolvedValue(null),
+				hasStoredApiKey: () => false,
+				isGeminiProviderConfigured: jest.fn().mockResolvedValue(false),
+				ensureSettings,
+				crewlyHome: () => '/home/me/.crewly',
+				tmpDir: () => '/tmp',
+			});
+			const send = captureLaunch();
+			await service.executeRuntimeInitScript('s1', '/work/proj');
+			expect(ensureSettings).toHaveBeenCalledWith(['/work/proj', '/home/me/.crewly', '/tmp'], 'preserve');
+			expect(send).toHaveBeenCalled();
+		});
+
+		it('uses gemini providerMode when an explicit Antigravity API key is stored in Crewly', async () => {
+			const ensureSettings = jest.fn().mockResolvedValue('written');
+			service = new AntigravityRuntimeService(mockSessionHelper, '/test/project', {
+				resolveApiKey: jest.fn().mockResolvedValue('AIza-stored'),
+				hasStoredApiKey: () => true,
+				isGeminiProviderConfigured: jest.fn().mockResolvedValue(false),
+				ensureSettings,
+				crewlyHome: () => '/home/me/.crewly',
+				tmpDir: () => '/tmp',
+			});
+			const send = captureLaunch();
+			await service.executeRuntimeInitScript('s1', '/work/proj');
+			expect(ensureSettings).toHaveBeenCalledWith(['/work/proj', '/home/me/.crewly', '/tmp'], 'gemini');
+			expect(send).toHaveBeenCalled();
+		});
+
+		it('preserves OAuth mode when only a global/env Gemini key exists and modelProvider is not gemini', async () => {
+			const ensureSettings = jest.fn().mockResolvedValue('written');
+			service = new AntigravityRuntimeService(mockSessionHelper, '/test/project', {
+				resolveApiKey: jest.fn().mockResolvedValue('AIza-global-env'),
+				hasStoredApiKey: () => false,
+				isGeminiProviderConfigured: jest.fn().mockResolvedValue(false),
+				ensureSettings,
+				crewlyHome: () => '/home/me/.crewly',
+				tmpDir: () => '/tmp',
+			});
+			const send = captureLaunch();
+			await service.executeRuntimeInitScript('s1', '/work/proj');
+			expect(ensureSettings).toHaveBeenCalledWith(['/work/proj', '/home/me/.crewly', '/tmp'], 'preserve');
+			expect(send).toHaveBeenCalled();
+		});
+
+		it('refuses to launch with api_key_required when settings.json has modelProvider="gemini" but no API key is available', async () => {
+			const ensureSettings = jest.fn().mockResolvedValue('written');
+			service = new AntigravityRuntimeService(mockSessionHelper, '/test/project', {
+				resolveApiKey: jest.fn().mockResolvedValue(null),
+				hasStoredApiKey: () => false,
+				isGeminiProviderConfigured: jest.fn().mockResolvedValue(true),
+				ensureSettings,
+				crewlyHome: () => '/home/me/.crewly',
+				tmpDir: () => '/tmp',
+			});
 			const send = captureLaunch();
 			const error = await service.executeRuntimeInitScript('s1', '/work/proj').catch((e: unknown) => e);
 			expect(error).toBeInstanceOf(RuntimeStartupBlockedError);
 			expect(error).toMatchObject({ reason: 'api_key_required', message: ANTIGRAVITY_CONSTANTS.MESSAGES.NO_API_KEY });
-			expect(ensureProvider).not.toHaveBeenCalled();
+			expect(ensureSettings).not.toHaveBeenCalled();
 			expect(send).not.toHaveBeenCalled();
 		});
 
@@ -390,17 +452,17 @@ describe('AntigravityRuntimeService', () => {
 			}
 		});
 
-		it('refuses an account sign-in screen and leaves agy', async () => {
+		it('fails fast with auth_required on a signed-out login screen and leaves agy', async () => {
 			mockSessionHelper.capturePane.mockReturnValue(ACCOUNT_LOGIN);
-			await expect(service.waitForRuntimeReady('s1', 1000, 1)).rejects.toMatchObject({ reason: 'account_login_refused' });
+			await expect(service.waitForRuntimeReady('s1', 1000, 1)).rejects.toMatchObject({ reason: 'auth_required' });
 			expect(mockSessionHelper.sendCtrlC).toHaveBeenCalledTimes(2);
 			expect(mockSessionHelper.sendEnter).not.toHaveBeenCalled();
 		});
 
-		it('refuses a session that came up on an account instead of the Gemini API key', async () => {
+		it('accepts a ready Google OAuth account session (no Gemini API key header)', async () => {
 			mockSessionHelper.capturePane.mockReturnValue(ACCOUNT_SESSION);
-			await expect(service.waitForRuntimeReady('s1', 1000, 1)).rejects.toMatchObject({ reason: 'account_login_refused' });
-			expect(mockSessionHelper.sendCtrlC).toHaveBeenCalledTimes(2);
+			await expect(service.waitForRuntimeReady('s1', 1000, 1)).resolves.toBe(true);
+			expect(mockSessionHelper.sendCtrlC).not.toHaveBeenCalled();
 		});
 
 		it('fails fast when agy is not installed', async () => {
@@ -493,6 +555,16 @@ describe('AntigravityRuntimeService', () => {
 			await expect(service.addWorkspaceDir('crewly-orc', '/work/new')).resolves.toBe(true);
 			await expect(service.addWorkspaceDir('crewly-orc', '/work/other')).resolves.toBe(false);
 			expect(mockSessionHelper.sendMessage.mock.calls.map((c) => c[1])).toEqual(['/add-dir /work/new']);
+		});
+
+		it('does not add a folder with unapproved auto-run commands', async () => {
+			const wiring = jest
+				.spyOn(autorunWiring, 'clearedDirs')
+				.mockReturnValue([]);
+			await expect(service.addWorkspaceDir('crewly-orc', '/work/new')).resolves.toBe(false);
+			expect(wiring).toHaveBeenCalledWith(['/work/new']);
+			expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+			wiring.mockRestore();
 		});
 
 		it('refuses unusable paths and survives a dead session', async () => {

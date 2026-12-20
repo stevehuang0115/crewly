@@ -1,8 +1,6 @@
-# Antigravity CLI (`agy`) runtime — Gemini API key only
+# Antigravity CLI (`agy`) runtime — Google OAuth & Gemini API Key
 
-Status: implemented on `feat/antigravity-runtime` (backend, CLI, web). Not
-yet verified against a real Gemini API key (see "Unverified until a live
-key test").
+Status: implemented (backend, CLI, web). Updated 2026-12-11 (owner-approved Option 1 in D-315) to support **both Google OAuth account login and Gemini API key**.
 
 ## Why
 
@@ -11,22 +9,25 @@ AI Pro/Ultra) and replaced it with the closed-source **Antigravity CLI**,
 binary `agy`. Crewly adds it as the runtime `antigravity-cli` and stops
 offering Gemini CLI to new users.
 
-### Policy: API key only
+### Auth modes: Google OAuth and Gemini API key (D-315)
 
-Google's policy prohibits third-party tools from using Antigravity (or
-Gemini CLI) **product OAuth**. Crewly therefore never drives `agy` through a
-user's Google account or subscription login. The only supported auth is a
-**Gemini API key**. Concretely:
+Crewly supports both authentication methods offered by `agy`:
 
-| Guard | Where |
+1. **Google OAuth account login** (`oauth` broker method):
+   - Crewly runs `agy login --no-browser` in the login broker PTY (stripping `GEMINI_API_KEY` from the login env), relays the `https://accounts.google.com/o/oauth2/auth?...` URL, and feeds the pasted authorization code / callback URL back to `agy`.
+   - Before verifying the new OAuth login, Crewly removes `"modelProvider": "gemini"` from `~/.gemini/antigravity-cli/settings.json` (`ensureAntigravityOAuthProvider`), verifies via `agy login --status`, and clears any stored `antigravity.geminiApiKey` once verified.
+   - At agent launch, Crewly preserves `modelProvider` (`providerMode: 'preserve'`) and still merges `trustedWorkspaces` into `~/.gemini/antigravity-cli/settings.json` so agents never block on folder-trust prompts.
+   - Sessions that boot with an account header (instead of `Gemini API key`) are accepted as ready.
+2. **Gemini API key** (`api_key` method):
+   - Saving a key in **Settings → Runtimes → Antigravity CLI** (or `crewly login antigravity`) validates it against the Gemini models endpoint, stores it in `<crewlyHome>/harness-credentials.json`, and sets `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json`.
+   - At agent launch, if an explicit Antigravity key is stored in Crewly (or `settings.json` already has `modelProvider: "gemini"`), Crewly ensures `providerMode: 'gemini'` + `trustedWorkspaces`. If `modelProvider: "gemini"` is set with no key available, launch fails fast with `api_key_required`.
+
+| Guard / Behavior | Where |
 |---|---|
-| No broker / OAuth login method for the harness; `api_key` is the only one | `harness-registry.ts` |
-| Launch refused without a key (`RuntimeStartupBlockedError` `api_key_required`) | `AntigravityRuntimeService.prepareLaunch` |
-| `modelProvider: "gemini"` written to agy's settings before **every** launch; an unreadable / unwritable file blocks the launch (`settings_unreadable`) instead of letting agy fall back to an account | `utils/antigravity-settings.utils.ts`, `prepareLaunch` |
-| An account sign-in screen, or a session that comes up without the `Gemini API key` header, is refused (`account_login_refused`) and agy is exited | `waitForRuntimeReady` |
-| The OAuth relogin monitor never types `/login` into an agy session | `oauth-relogin-monitor.service.ts` |
-| Harness status never counts an account login in agy's keyring as "logged in" | `harness-status.service.ts`, CLI `runtime-auth.ts` |
-| Antigravity sign-in screens are **not** login-required patterns (the owner is never asked to sign in) | `LOGIN_REQUIRED_PATTERN_SETS` test |
+| Offers both `oauth` (`agy login --no-browser`) and `api_key` login methods | `harness-registry.ts`, `login-rules.ts`, `login-broker.service.ts` |
+| Pre-launch merges `trustedWorkspaces` in both auth modes; only forces `modelProvider: "gemini"` when using an explicit Antigravity API key; fails fast with `api_key_required` only if `modelProvider: "gemini"` has no key | `utils/antigravity-settings.utils.ts`, `AntigravityRuntimeService.prepareLaunch` |
+| Signed-out sign-in screen fails fast with `auth_required` and exits `agy`; ready Google OAuth account sessions are accepted | `AntigravityRuntimeService.waitForRuntimeReady` |
+| Harness status & live probe detect both Gemini API key (`crewly-api-key`, `env:GEMINI_API_KEY`) and Google OAuth (`agy login --status`) | `harness-status.service.ts`, `harness-login-probe.ts`, CLI `runtime-auth.ts` |
 
 ## Sources
 
@@ -163,8 +164,8 @@ mention the agent's `<session>-init.md`, else the workspace's latest id.
 | "Welcome to Antigravity CLI!" / "Choose your color scheme:" | Fail fast, `first_run_setup` |
 | "Terms of Service & Data Use" (data-use consent pre-ticked) | Fail fast, `first_run_setup` — Crewly never accepts Google's terms or the data-use consent for the user. Message: run `GEMINI_API_KEY=<key> agy` once, finish the screens, `/exit`. |
 | "Do you trust the contents of this project?" / "> Yes, I trust this folder" | Normally skipped by pre-trusting; else Enter on the pre-selected "Yes" |
-| Account sign-in ("Select login method:", "Other sign-in options", "You are currently not signed in.", "Waiting for authentication...", "Select Google Cloud sign-in method:") | Refuse, `account_login_refused`, exit agy |
-| Missing key refusal | `api_key_required` |
+| Account sign-in ("Select login method:", "Other sign-in options", "You are currently not signed in.", "Waiting for authentication...", "Select Google Cloud sign-in method:") | Fail fast, `auth_required`, exit agy |
+| Missing key refusal (`modelProvider: "gemini"` without `GEMINI_API_KEY`) | `api_key_required` |
 
 ## Detection patterns
 

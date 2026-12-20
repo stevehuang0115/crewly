@@ -49,7 +49,7 @@ export function traceLinks(root: TraceRoot, events: ReadonlyArray<TraceEvent> = 
 }
 
 /** Event types never listed as key events (counted or summed instead). */
-const ROUTINE = new Set(['skill.call', 'usage', 'turn.ended', 'trace.root']);
+const ROUTINE = new Set(['skill.call', 'tool.call', 'usage', 'turn.ended', 'trace.root']);
 
 /**
  * How much an event matters for the key-event list (0 = never listed).

@@ -31,6 +31,7 @@ import type { BrokerLoginMethodId, HarnessId } from '../types/harness.types';
 const BROKER_LOGINS: Readonly<Record<string, { harnessId: HarnessId; method: BrokerLoginMethodId; label: string }>> = {
   'claude-code': { harnessId: 'claude-code', method: 'subscription', label: 'Sign in to Claude Code from here' },
   'codex-cli': { harnessId: 'codex-cli', method: 'device', label: 'Sign in to Codex from here' },
+  'antigravity-cli': { harnessId: 'antigravity-cli', method: 'oauth', label: 'Sign in to Antigravity CLI from here' },
 };
 
 /**

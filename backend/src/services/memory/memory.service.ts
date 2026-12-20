@@ -69,6 +69,8 @@ export interface RememberParams {
   metadata?: {
     /** Task ID where this was learned */
     taskId?: string;
+    /** Machine writer of an agent-scope entry (`MEMORY_CONSTANTS.ENTRY_SOURCE`) */
+    source?: string;
     /** Title for patterns/decisions/gotchas */
     title?: string;
     /** Pattern category */
@@ -853,6 +855,7 @@ export class MemoryService implements IMemoryService {
           category: this.mapToKnowledgeCategory(params.category),
           content: params.content,
           learnedFrom: params.metadata?.taskId,
+          ...(params.metadata?.source ? { source: params.metadata.source } : {}),
           confidence: 0.5,
           // v2: Task-linked provenance
           sourceTaskId: params.metadata?.sourceTaskId || params.metadata?.taskId,

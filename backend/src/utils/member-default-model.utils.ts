@@ -3,9 +3,10 @@
  *
  * A member that has someone above it reviewing its work (its parent member,
  * else the team lead — the same rule the bridge uses to pick a reviewer)
- * runs on Sonnet unless a model was chosen for it. Leads, and members with no
- * separate reviewer, keep Claude Code's own default (Opus). An explicit
- * `modelId` always wins, and the orchestrator is never touched.
+ * runs on Sonnet unless a model was chosen for it. Leads, members with no
+ * separate reviewer and the orchestrator get no model here; the launcher
+ * then passes {@link claudeUnpinnedModel} (Opus) so they never follow Claude
+ * Code's own default. An explicit `modelId` always wins.
  *
  * `CREWLY_MEMBER_DEFAULT_MODEL` replaces `sonnet`; `''` or `off` turns the
  * default off entirely. A member's tier (crewly#1173) comes before this
@@ -35,6 +36,38 @@ type TeamLike = Pick<Team, 'id' | 'name' | 'members' | 'leaderIds' | 'leaderId'>
 export function reviewedMemberDefaultModel(env: NodeJS.ProcessEnv = process.env): string | null {
   const raw = env[MEMBER_MODEL_DEFAULT_CONSTANTS.ENV_OVERRIDE];
   if (raw === undefined) return MEMBER_MODEL_DEFAULT_CONSTANTS.DEFAULT_REVIEWED_MEMBER_MODEL;
+  const value = raw.trim();
+  if (!value || value.toLowerCase() === 'off') return null;
+  return value;
+}
+
+/**
+ * The model a Claude Code agent launches with when no model was chosen for
+ * it, after the env override. Crewly passes it explicitly so the agent does
+ * not follow Claude Code's own default, which moves with CLI updates.
+ *
+ * @param env - Environment (tests)
+ * @returns The model name, or null when the pin is disabled
+ */
+export function claudeUnpinnedModel(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = env[MEMBER_MODEL_DEFAULT_CONSTANTS.CLAUDE_UNPINNED_ENV_OVERRIDE];
+  if (raw === undefined) return MEMBER_MODEL_DEFAULT_CONSTANTS.CLAUDE_UNPINNED_MODEL;
+  const value = raw.trim();
+  if (!value || value.toLowerCase() === 'off') return null;
+  return value;
+}
+
+/**
+ * The model reviewed Antigravity CLI members get when they have no `modelId`
+ * or `tier`, after the env override. Prevents concurrent workers from
+ * inheriting a slow/heavy personal default from `~/.gemini/antigravity-cli/settings.json`.
+ *
+ * @param env - Environment (tests)
+ * @returns The model slug, or null when the default is disabled
+ */
+export function reviewedAntigravityDefaultModel(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = env[MEMBER_MODEL_DEFAULT_CONSTANTS.ANTIGRAVITY_ENV_OVERRIDE];
+  if (raw === undefined) return MEMBER_MODEL_DEFAULT_CONSTANTS.DEFAULT_REVIEWED_ANTIGRAVITY_MODEL;
   const value = raw.trim();
   if (!value || value.toLowerCase() === 'off') return null;
   return value;
@@ -73,7 +106,7 @@ export function memberHasReviewer(team: Pick<Team, 'id' | 'name' | 'members' | '
  * @example
  * ```typescript
  * defaultModelForMember(team, worker); // 'sonnet'
- * defaultModelForMember(team, lead);   // null → Claude Code's own default (Opus)
+ * defaultModelForMember(team, lead);   // null → the launcher passes claudeUnpinnedModel() (opus)
  * ```
  */
 export function defaultModelForMember(
@@ -82,10 +115,13 @@ export function defaultModelForMember(
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
   if (member.modelId) return null;
-  if ((member.runtimeType ?? RUNTIME_TYPES.CLAUDE_CODE) !== RUNTIME_TYPES.CLAUDE_CODE) return null;
+  const runtime = member.runtimeType ?? RUNTIME_TYPES.CLAUDE_CODE;
+  if (runtime !== RUNTIME_TYPES.CLAUDE_CODE && runtime !== RUNTIME_TYPES.ANTIGRAVITY_CLI) return null;
   if (member.role === 'orchestrator' || member.sessionName === ORCHESTRATOR_SESSION_NAME) return null;
   if (!memberHasReviewer(team, member)) return null;
-  return reviewedMemberDefaultModel(env);
+  return runtime === RUNTIME_TYPES.ANTIGRAVITY_CLI
+    ? reviewedAntigravityDefaultModel(env)
+    : reviewedMemberDefaultModel(env);
 }
 
 /**
@@ -126,14 +162,18 @@ export function effectiveMemberModelId(
 /** Model names Claude Code accepts: the aliases, or a full `claude-*` id. */
 const CLAUDE_MODEL_PATTERN = /^(sonnet|opus|haiku|opusplan|default|claude-[A-Za-z0-9._:\-[\]]+)$/i;
 
+/** Model slugs Antigravity CLI (`agy --model`) accepts (`gemini-*`). */
+const ANTIGRAVITY_MODEL_PATTERN = /^gemini-[A-Za-z0-9._-]+$/i;
+
 /**
  * The model a member launches with when it runs on a fallback runtime (its
  * own runtime is out of usage). The member's `modelId` is kept only when the
  * fallback runtime can use it (a Claude alias / `claude-*` id for Claude Code;
- * a Codex `gpt-*` id is ignored). Otherwise its tier's model on the fallback
- * runtime applies (a tier is runtime-neutral, crewly#1173), then the
- * reviewed-member default for that runtime. Other fallback runtimes without a
- * tier model get no model (their own default).
+ * a `gemini-*` slug for Antigravity CLI; a Codex `gpt-*` id is ignored).
+ * Otherwise its tier's model on the fallback runtime applies (a tier is
+ * runtime-neutral, crewly#1173), then the reviewed-member default for that
+ * runtime (Sonnet for Claude Code, Flash for Antigravity CLI). Other fallback
+ * runtimes without a tier model get no model (their own default).
  *
  * @param team - The member's team
  * @param member - The member (its configured runtime does not matter here)
@@ -148,10 +188,15 @@ export function fallbackRuntimeModelId(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   const isClaude = fallbackRuntime === RUNTIME_TYPES.CLAUDE_CODE;
-  const own = isClaude && member.modelId && CLAUDE_MODEL_PATTERN.test(member.modelId.trim()) ? member.modelId : undefined;
+  const isAntigravity = fallbackRuntime === RUNTIME_TYPES.ANTIGRAVITY_CLI;
+  const own =
+    (isClaude && member.modelId && CLAUDE_MODEL_PATTERN.test(member.modelId.trim()))
+    || (isAntigravity && member.modelId && ANTIGRAVITY_MODEL_PATTERN.test(member.modelId.trim()))
+      ? member.modelId
+      : undefined;
   if (own) return own;
   const tiered = tierModelForMember(team, member, fallbackRuntime);
   if (tiered) return tiered;
-  if (!isClaude) return undefined;
+  if (!isClaude && !isAntigravity) return undefined;
   return defaultModelForMember(team, { ...member, modelId: undefined, runtimeType: fallbackRuntime }, env) ?? undefined;
 }

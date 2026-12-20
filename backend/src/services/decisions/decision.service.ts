@@ -123,6 +123,8 @@ export interface DecisionServiceDeps {
   instanceId: () => string;
   /** Whether a Slack user may answer (the owner) */
   isOwner: (slackUserId: string) => boolean;
+  /** Whether any Slack owner is known; absent = assume so (no hint) */
+  ownerConfigured?: () => boolean;
   /** The owner's Slack user id, for mentions in reminders */
   ownerUserId?: () => string | null;
   /** Display name of a Slack user ("Steve") */
@@ -436,7 +438,7 @@ function tomorrowAt(now: Date, hour: number): Date {
 
 /** The fields of an inbound Slack message a thread reply needs. */
 export type ThreadReplyMessage = Pick<SlackIncomingMessage, 'channelId' | 'threadTs' | 'ts' | 'text' | 'userId' | 'authorAgentSession'> &
-  Partial<Pick<SlackIncomingMessage, 'files'>>;
+  Partial<Pick<SlackIncomingMessage, 'files' | 'handoffTo'>>;
 
 /**
  * What makes two calls the same thread reply (besides channel and ts).
@@ -445,7 +447,7 @@ export type ThreadReplyMessage = Pick<SlackIncomingMessage, 'channelId' | 'threa
  * @returns A fingerprint
  */
 function threadReplyFingerprint(m: ThreadReplyMessage): string {
-  return [m.userId ?? '', m.authorAgentSession ?? '', String(m.files?.length ?? 0), m.text ?? ''].join('\u0000');
+  return [m.userId ?? '', m.authorAgentSession ?? '', m.handoffTo ?? '', String(m.files?.length ?? 0), m.text ?? ''].join('\u0000');
 }
 
 /** Why a decision was withdrawn because its team moved to another machine. */
@@ -869,15 +871,47 @@ export class DecisionService {
         ...(place.teamId && !decision.teamId ? { teamId: place.teamId } : {}),
         ...(deadline !== decision.deadline ? { deadline } : {}),
         postError: undefined,
+        postAttempts: undefined,
+        postFailed: undefined,
       }));
       this.logger.info('Decision card posted', { decisionId: decision.id, channel: place.slackChannelId, threaded: !!place.threadTs, ownBot });
       this.emitCardEvent(updated ?? decision, 'posted');
       return updated ?? decision;
     } catch (err) {
       const msg = err instanceof DecisionError ? err.message : errText(err);
-      this.logger.warn('Decision card not posted (retried on the next tick)', { decisionId: decision.id, error: msg });
-      return (await this.deps.store.update(decision.id, () => ({ postError: msg }))) ?? decision;
+      // Attempts so far: a card stuck before this counter existed has a postError and no count.
+      const attempts = (decision.postAttempts ?? (decision.postError ? 1 : 0)) + 1;
+      const permanent = DECISION_CONSTANTS.POST_PERMANENT_ERRORS.some((code) => msg.includes(code));
+      const giveUp = permanent && attempts >= DECISION_CONSTANTS.POST_PERMANENT_MAX_ATTEMPTS;
+      if (giveUp) {
+        this.logger.warn('Decision card abandoned: Slack refused it permanently (open on the dashboard, not retried)', {
+          decisionId: decision.id,
+          error: msg,
+          attempts,
+        });
+      } else {
+        this.logger.debug('Decision card not posted (retried with backoff)', { decisionId: decision.id, error: msg, attempts });
+      }
+      return (
+        (await this.deps.store.update(decision.id, () => ({
+          postError: msg,
+          postAttempts: attempts,
+          ...(giveUp ? { postFailed: true } : {}),
+        }))) ?? decision
+      );
     }
+  }
+
+  /**
+   * How long a card whose post failed waits before the next try: doubles per
+   * failed attempt from POST_RETRY_MS, capped at POST_RETRY_MAX_MS.
+   *
+   * @param d - Decision with a postError
+   * @returns Milliseconds to wait since its last update
+   */
+  private postRetryWait(d: OwnerDecision): number {
+    const attempts = Math.max(1, d.postAttempts ?? 1);
+    return Math.min(DECISION_CONSTANTS.POST_RETRY_MS * 2 ** (attempts - 1), DECISION_CONSTANTS.POST_RETRY_MAX_MS);
   }
 
   /**
@@ -1069,7 +1103,7 @@ export class DecisionService {
       try {
         return { ts: await slack.sendMessage({ ...base, botToken: identity.botToken }), ownBot: true };
       } catch (err) {
-        this.logger.warn("Agent's own bot could not post the decision card — using the shared bot", { channel: message.channelId, error: errText(err) });
+        this.logger.debug("Agent's own bot could not post the decision card — using the shared bot", { channel: message.channelId, error: errText(err) });
       }
     }
     const { botToken: _drop, ...shared } = identity;
@@ -1107,6 +1141,7 @@ export class DecisionService {
     const user = payload.user?.id ?? '';
     if (!user || !this.deps.isOwner(user)) {
       this.logger.info('Decision click by someone other than the owner — ignored', { decisionId: decision.id, user });
+      await this.hintNoOwner(decision);
       return this.redrawRejected({ handled: false, reason: 'not the owner', decision });
     }
     if (decision.status !== 'open') return this.redrawRejected({ handled: false, reason: `already ${decision.status}`, decision });
@@ -1114,6 +1149,38 @@ export class DecisionService {
       value.o === 'remind' ? { kind: 'remind' } : value.o === DECISION_CONSTANTS.SKIP_OPTION ? skipChoice(decision) : { kind: 'option', key: value.o };
     const out = await this.apply(decision, choice, 'button', user);
     return out.handled ? out : this.redrawRejected(out);
+  }
+
+  /**
+   * On an install with no known Slack owner every answer is ignored, so say
+   * why in the card's thread — once per card, however often it is used.
+   *
+   * @param decision - The card's decision
+   */
+  private async hintNoOwner(decision: OwnerDecision): Promise<void> {
+    if (decision.status !== 'open' || !decision.card || this.deps.ownerConfigured?.() !== false) return;
+    // Claimed in the store first, so two clicks at once post one line.
+    const claimed = await this.deps.store
+      .update(decision.id, (cur) => (cur.ownerHintAt ? null : { ownerHintAt: this.now().toISOString() }))
+      .catch(() => null);
+    if (claimed) await this.postInThread(claimed, DECISION_CONSTANTS.NO_OWNER_HINT);
+  }
+
+  /**
+   * {@link hintNoOwner} for a reply written in a card's thread.
+   *
+   * @param message - The thread reply
+   */
+  private async hintNoOwnerInThread(message: ThreadReplyMessage): Promise<void> {
+    if (this.deps.ownerConfigured?.() !== false) return;
+    const [card] = await this.deps.store.list(
+      (d) =>
+        d.status === 'open' &&
+        !!d.card &&
+        d.card.slackChannelId === message.channelId &&
+        (d.card.threadTs === message.threadTs || d.card.messageTs === message.threadTs),
+    );
+    if (card) await this.hintNoOwner(card);
   }
 
   /**
@@ -1144,7 +1211,10 @@ export class DecisionService {
     const decision = await this.deps.store.findByCard(channel, ts);
     if (!decision) return { handled: false, reason: 'not a decision card' };
     if (decision.status !== 'open') return { handled: false, reason: `already ${decision.status}`, decision };
-    if (!event.user || !this.deps.isOwner(event.user)) return { handled: false, reason: 'not the owner', decision };
+    if (!event.user || !this.deps.isOwner(event.user)) {
+      if (event.user) await this.hintNoOwner(decision);
+      return { handled: false, reason: 'not the owner', decision };
+    }
     const choice = choiceFromReaction(decision, event.reaction);
     if (!choice) return { handled: false, reason: `reaction :${event.reaction}: means nothing here`, decision };
     // A system decision takes only an unambiguous answer: ❌ = its "no" option.
@@ -1214,7 +1284,12 @@ export class DecisionService {
   private async answerThreadReply(message: ThreadReplyMessage): Promise<InteractionOutcome> {
     if (!message.threadTs || message.threadTs === message.ts) return { handled: false, reason: 'not a thread reply' };
     if (message.authorAgentSession) return { handled: false, reason: 'written by an agent' };
-    if (!message.userId || !this.deps.isOwner(message.userId)) return { handled: false, reason: 'not the owner' };
+    // A hand-off copy routes work to an agent; it is not an answer.
+    if (message.handoffTo) return { handled: false, reason: 'a hand-off copy' };
+    if (!message.userId || !this.deps.isOwner(message.userId)) {
+      if (message.userId) await this.hintNoOwnerInThread(message);
+      return { handled: false, reason: 'not the owner' };
+    }
     const candidates = await this.deps.store.list(
       (d) =>
         d.status === 'open' &&
@@ -1722,8 +1797,10 @@ export class DecisionService {
       for (const d of await this.deps.store.list((x) => x.status === 'open')) {
         try {
           if (!d.card) {
-            // A card Slack refused is retried every few minutes, not every tick.
-            if (d.postError && now.getTime() - Date.parse(d.updatedAt) < DECISION_CONSTANTS.POST_RETRY_MS) continue;
+            // A card Slack refused for good is not retried: it stays open on the dashboard.
+            if (d.postFailed) continue;
+            // A card Slack refused is retried with a growing wait, not every tick.
+            if (d.postError && now.getTime() - Date.parse(d.updatedAt) < this.postRetryWait(d)) continue;
             if ((await this.postCard(d)).card) acted.push(d.id);
             continue;
           }

@@ -19,7 +19,7 @@ describe('SpendLedger (tokens)', () => {
 
   /** A DeepSeek in-process run: cachedInput is part of input. */
   function deepseekRun(session: string, when: Date, input = 70_000, cached = 60_000, output = 500): void {
-    usage.recordUsage(session, session, input, output, 'deepseek/deepseek-chat', undefined, { cachedInput: cached, timestamp: when.toISOString() });
+    usage.recordUsage(session, session, input, output, 'deepseek/deepseek-flash', undefined, { cachedInput: cached, timestamp: when.toISOString() });
   }
 
   /** A Claude Code transcript turn: input is fresh only; cachedInput = read + write on top. */
@@ -35,8 +35,8 @@ describe('SpendLedger (tokens)', () => {
   const ORC_RUN = 70_000 + 500; // cached is inside input
   const ELLA_TURN = 10 + 102_000 + 400; // cached on top
   const NOVA_CALL = 2_337 + 11_648 + 209;
-  // Budget (cost-weighted) figures: cache reads x0.1 (DeepSeek x0.259), cache writes x1.25 (Claude).
-  const ORC_RUN_BUDGET = 10_000 + 500 + 60_000 * 0.259; // 26_040
+  // Budget (cost-weighted) figures: cache reads x0.1 (DeepSeek Flash x0.02), cache writes x1.25 (Claude).
+  const ORC_RUN_BUDGET = 10_000 + 500 + 60_000 * 0.02; // 11_700
   const ELLA_TURN_BUDGET = 10 + 400 + 100_000 * 0.1 + 2_000 * 1.25; // 12_920
   const NOVA_CALL_BUDGET = Math.round(2_337 + 209 + 11_648 * 0.1); // unknown model: Claude weights
 
@@ -67,7 +67,7 @@ describe('SpendLedger (tokens)', () => {
     expect(ella.runtimes).toEqual(['claude-code']);
     expect(ella.todayTokens).toBe(2 * ELLA_TURN_BUDGET);
     expect(ella.windowRawTokens).toBe(2 * ELLA_TURN);
-    expect(s.agents[0].session).toBe('crewly-orc'); // most budget tokens first (its cache reads weigh more than Claude's)
+    expect(s.agents[0].session).toBe('ella'); // most budget tokens first (2 Claude turns outweigh one DeepSeek run, whose cache reads are cheap)
   });
 
   it('usedToday matches getSessionUsageSince(...).budgetTokens from local midnight (the autopilot computation)', () => {
@@ -114,7 +114,7 @@ describe('runtimeOfEvent', () => {
 
 describe('runtimeOfModel', () => {
   it.each([
-    ['deepseek/deepseek-chat', 'crewly-agent'],
+    ['deepseek/deepseek-flash', 'crewly-agent'],
     ['google/gemini-3-flash-preview', 'crewly-agent'],
     ['claude-opus-5-5', 'claude-code'],
     ['claude-fable-5-1', 'claude-code'],

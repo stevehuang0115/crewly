@@ -11,7 +11,7 @@
 
 import React, { useState } from 'react';
 import { Badge, Button, Card, SegmentedControl } from '@crewly/ui';
-import type { HarnessLoginMethodId, HarnessStatus } from '../../types/harness.types';
+import type { BrokerLoginMethodId, HarnessLoginMethodId, HarnessStatus } from '../../types/harness.types';
 import { LOGIN_STATE_BADGES, harnessDisplayName, loginMethodLabel } from '../../constants/harness.constants';
 import { ApiKeyForm } from './ApiKeyForm';
 import { BrokerLoginPanel } from './BrokerLoginPanel';
@@ -91,7 +91,7 @@ export const HarnessLoginCard: React.FC<HarnessLoginCardProps> = ({ harness, onL
           <BrokerLoginPanel
             key={`${harness.id}-${method.id}`}
             harnessId={harness.id}
-            method={method.id === 'device' ? 'device' : 'subscription'}
+            method={method.id as BrokerLoginMethodId}
             label={loginMethodLabel(harness.id, method.id, method.label)}
             onSucceeded={() => onLoggedIn?.()}
           />

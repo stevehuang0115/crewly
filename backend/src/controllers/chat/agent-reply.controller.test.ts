@@ -11,7 +11,7 @@ import {
   OwnerMessageWatchdogService,
   setOwnerMessageWatchdog,
 } from '../../services/messaging/owner-message-watchdog.service.js';
-import { createAgentReplyHandler, type AgentReplyDeps } from './agent-reply.controller.js';
+import { createAgentReplyHandler, withDeliveredPromises, type AgentReplyDeps } from './agent-reply.controller.js';
 import type { WorkDestinationDeps } from '../../services/orc/work-item-destination.wiring.js';
 import { deliverReply, resetReplyDeliveryGuardForTesting, type ReplyDeliveryDeps } from '../../services/orc/reply-destination.wiring.js';
 import { AgentPromptReferenceService } from '../../services/orc/agent-prompt-reference.service.js';
@@ -118,6 +118,7 @@ function makeDeps(over: Partial<AgentReplyDeps> = {}) {
     deliver: deliver as unknown as AgentReplyDeps['deliver'],
     ownsConversation: async (_s, c) => c === 'dm-ella' || c === 'room-1' || c === 'broken',
     postOrcSlack,
+    decisionTarget: async (id) => ({ ok: false, decisionId: id, error: 'no such card' }),
     workDestination: async () => makeWorkDeps().wd,
     deliverReply: (input) => deliverReply(input, replyDeliveryFor(deps)),
     ...over,
@@ -304,6 +305,40 @@ describe('POST /api/chat/reply', () => {
     // Unnamed: the harness places the post (agent-response defaults to the turn origin).
     expect(r.body).toEqual(expect.objectContaining({ senderType: 'orchestrator' }));
     expect(r.body.conversationId).toBeUndefined();
+  });
+
+  describe('the orchestrator naming a decision (reply --decision)', () => {
+    const card = { ok: true as const, decisionId: 'D-178', slackChannelId: 'D0OWNER', threadTs: '1796.8', thread: 'D0OWNER:1796.8' };
+
+    it('answers in the card thread even when its turn came from another Slack thread', async () => {
+      OrcReplyRouteService.getInstance().noteDelivery('crewly-orc', '[CHAT:colleague-orc:abcd1234] hi [SLACK:D0COLLEAGUE:1790.5]');
+      const { deps, postOrcSlack, agentResponse } = makeDeps({ decisionTarget: async () => card });
+      const res = mockRes();
+      await createAgentReplyHandler(deps)(req({ content: 'Context.', decision: 'D-178' }, 'crewly-orc'), res, next);
+      expect(postOrcSlack).toHaveBeenCalledWith({ channelId: 'D0OWNER', threadTs: '1796.8', text: 'Context.' });
+      expect(agentResponse).not.toHaveBeenCalled();
+    });
+
+    it('a card thread that has a chat conversation goes through chat routing with the decision named', async () => {
+      OrcReplyRouteService.getInstance().noteDelivery('crewly-orc', '[CHAT:colleague-orc:abcd1234] hi [SLACK:D0COLLEAGUE:1790.5]');
+      const { deps, postOrcSlack, agentResponse } = makeDeps({ decisionTarget: async () => ({ ...card, conversationId: 'orc-dm' }) });
+      const r = req({ content: 'Context.', decision: 'D-178' }, 'crewly-orc');
+      await createAgentReplyHandler(deps)(r, mockRes(), next);
+      expect(postOrcSlack).not.toHaveBeenCalled();
+      expect(agentResponse).toHaveBeenCalled();
+      expect(r.body).toEqual(expect.objectContaining({ decisionId: 'D-178' }));
+    });
+
+    it('a card that cannot take the post refuses it and posts nowhere', async () => {
+      OrcReplyRouteService.getInstance().noteDelivery('crewly-orc', '[CHAT:colleague-orc:abcd1234] hi [SLACK:D0COLLEAGUE:1790.5]');
+      const { deps, postOrcSlack, agentResponse, deliver } = makeDeps({ decisionTarget: async (id) => ({ ok: false, decisionId: id, error: 'no thread' }) });
+      const res = mockRes();
+      await createAgentReplyHandler(deps)(req({ content: 'Context.', decision: 'D-178' }, 'crewly-orc'), res, next);
+      expect(res.statusCode).toBe(409);
+      expect(postOrcSlack).not.toHaveBeenCalled();
+      expect(agentResponse).not.toHaveBeenCalled();
+      expect(deliver).not.toHaveBeenCalled();
+    });
   });
 
   it('the orchestrator\'s named thread and work item are passed on for placement', async () => {
@@ -671,5 +706,14 @@ describe('POST /api/chat/reply — references (2026-10-02)', () => {
     await createAgentReplyHandler(deps)(req({ content: 'x', ticket: 'TKT-999' }, 'owen'), res, next);
     expect(res.statusCode).toBe(409);
     expect((res.body as { error: string }).error).toBe('Your message was NOT delivered: there is no ticket TKT-999. Run: reply "<your message>"');
+  });
+});
+
+describe('withDeliveredPromises (reply --none on a delivered promise)', () => {
+  const base = { closed: 0, ticket: 'TKT-170', status: 'running' as const, message: 'TKT-170 is running: no confirmation is pending on it.' };
+  it('counts and says what it closed; leaves the answer alone otherwise', () => {
+    expect(withDeliveredPromises(base, 1)).toMatchObject({ closed: 1, message: `Closed 1 promise already delivered in the thread. ${base.message}` });
+    expect(withDeliveredPromises(base, 0)).toBe(base);
+    expect(withDeliveredPromises(null, 2)).toBeNull();
   });
 });

@@ -281,7 +281,7 @@ export class AppCommentRoomService {
     };
     await this.deps.links.saveLink(link);
     // A thread opened only to carry a later reply is not dispatched itself.
-    if (!quiet) await this.dispatch(room, root, root.id, mentions);
+    if (!quiet) await this.dispatch(room, root, root.id, mentions, input.appId);
     this.log('info', 'App comment posted to the room that owns the app', { appId: input.appId, room: room.label, slack: !!slack, addressed: mentions.length });
     return link;
   }
@@ -311,15 +311,25 @@ export class AppCommentRoomService {
         ...(slackTs ? { slackChannelId: link.channel, slackTs } : {}),
       },
     } as RecordTurnInput);
-    await this.dispatch(room, message, link.chatRootId ?? message.id, mentions);
+    await this.dispatch(room, message, link.chatRootId ?? message.id, mentions, link.appId);
   }
 
   /**
-   * Dispatch with the room rules: @mentioned members must answer; otherwise
-   * the members awake here read it and decide, and with nobody awake the
-   * room's lead is woken (the dispatcher's no-presence rule).
+   * Dispatch with the room rules: @mentioned members must answer. A comment
+   * that @mentions nobody is addressed to the app's publisher when it is in
+   * the room: it built the app, so it must answer (2026-12-07: three comments
+   * without an @ went to the one member awake, as optional reading; it closed
+   * them as "no answer needed" and the owner got no reply). Only when the
+   * publisher is not in the room do the members awake here read it and
+   * decide, and with nobody awake the room's lead is woken (the dispatcher's
+   * no-presence rule).
    */
-  private async dispatch(room: ResolvedRoom, message: ChatMessageDTO, threadId: string, mentions: string[]): Promise<void> {
+  private async dispatch(room: ResolvedRoom, message: ChatMessageDTO, threadId: string, addressed: string[], appId: string): Promise<void> {
+    let mentions = addressed;
+    if (mentions.length === 0) {
+      const publisher = this.deps.publisherOf ? await this.deps.publisherOf(appId).catch(() => null) : null;
+      if (publisher && room.members.includes(publisher)) mentions = [publisher];
+    }
     const dispatch = this.deps.dispatch();
     const chat = this.deps.chat();
     const channel = chat?.getChannelForBridge(room.chatChannelId) ?? null;

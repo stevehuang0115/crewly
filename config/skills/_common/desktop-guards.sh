@@ -49,8 +49,60 @@ cu_fail() {
 # So the answer names the process, otherwise the owner cannot tell what to tick.
 # ---------------------------------------------------------------------------
 asking_process() {
-  # The nearest ancestor the user would recognise in the TCC pane.
+  # The nearest ancestor that is an app: that is the name System Settings
+  # lists (Terminal, iTerm). `node` or `bash` is not in that list, so naming
+  # the direct parent sent the owner looking for something that is not there.
+  local pid="${PPID:-$$}" line comm hop=0
+  while [ "$hop" -lt 12 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
+    line=$(ps -o ppid=,comm= -p "$pid" 2>/dev/null) || break
+    [ -n "$line" ] || break
+    comm=$(printf '%s' "$line" | sed -E 's/^[[:space:]]*[0-9]+[[:space:]]+//')
+    case "$comm" in
+      *.app/Contents/MacOS/*)
+        printf '%s\n' "$comm" | sed -E 's:^(.*/)?([^/]+)\.app/Contents/MacOS/.*$:\2:'
+        return 0 ;;
+    esac
+    pid=$(printf '%s' "$line" | awk '{print $1}')
+    hop=$((hop+1))
+  done
+  # No app above us (started by launchd, or the backend restarted itself):
+  # the name Settings › Computer control last found, else the direct parent.
+  local saved
+  saved=$(jq -r '.name // empty' "${CREWLY_HOME_DIR}/desktop-grant-target.json" 2>/dev/null || true)
+  if [ -n "$saved" ]; then printf '%s\n' "$saved"; return 0; fi
   ps -o comm= -p "${PPID:-$$}" 2>/dev/null | sed 's:.*/::' || echo "your terminal"
+}
+
+# ---------------------------------------------------------------------------
+# cu_permission_blocked permission → "true" when the owner has been told.
+#
+# A missing switch is something only the owner can fix, and an agent that is
+# refused had no way to say so: it stopped, and the owner found out when they
+# looked. This tells the backend, which tells the owner (with a link to
+# Settings › Computer control) and messages the agent once the switch is on.
+# Best effort: no backend, or a caller that is not an agent, answers "false".
+# ---------------------------------------------------------------------------
+cu_permission_blocked() {
+  local permission="$1" body reply auth=() line
+  [ "${CREWLY_DESKTOP_DRY_RUN:-}" = "1" ] && { echo false; return 0; }
+  [ -n "${CREWLY_SESSION_NAME:-}" ] || { echo false; return 0; }
+  body=$(jq -nc --arg p "$permission" --arg t "${CREWLY_AGENT_GOAL:-}" '{permission:$p} + (if $t == "" then {} else {task:$t} end)')
+  if declare -F agent_auth_curl_args >/dev/null 2>&1; then
+    while IFS= read -r line; do auth+=("$line"); done < <(agent_auth_curl_args)
+  fi
+  reply=$(printf '%s' "$body" | curl -s --max-time "${CREWLY_DESKTOP_CONFIRM_TIMEOUT:-8}" -X POST \
+    -H 'Content-Type: application/json' -H "X-Agent-Pid: $$" ${auth[@]+"${auth[@]}"} \
+    --data-binary @- "${CREWLY_API_URL:-http://localhost:${WEB_PORT:-8787}}/api/desktop/permissions/blocked" 2>/dev/null || true)
+  [ "$(printf '%s' "$reply" | jq -r '.data.ownerTold // false' 2>/dev/null || true)" = "true" ] && echo true || echo false
+}
+
+# What the agent does next, by whether the owner was told.
+cu_permission_next() {
+  if [ "$1" = "true" ]; then
+    echo "The owner has been told and can turn it on in Settings › Computer control. You will get a [DESKTOP] message when it is on; until then do not retry."
+  else
+    echo "Tell the owner: it is turned on in Crewly under Settings › Computer control."
+  fi
 }
 
 has_screen_recording() {
@@ -69,16 +121,18 @@ has_accessibility() {
 
 require_screen_recording() {
   [ "$(has_screen_recording)" = "yes" ] && return 0
+  local told; told=$(cu_permission_blocked screen-recording)
   cu_fail "permission_required" \
-    "Screen Recording is not granted to $(asking_process), so every screenshot comes back blank. Grant it, then quit and reopen that app — macOS only applies the change on restart." \
-    "$(jq -n --arg p "$(asking_process)" '{permission:"screen-recording", grantTo:$p, howTo:"System Settings → Privacy & Security → Screen & System Audio Recording"}')"
+    "Screen Recording is not granted to $(asking_process), so every screenshot comes back blank. $(cu_permission_next "$told")" \
+    "$(jq -n --arg p "$(asking_process)" --argjson o "$told" '{permission:"screen-recording", grantTo:$p, ownerTold:$o, howTo:"Crewly → Settings → Computer control, or System Settings → Privacy & Security → Screen & System Audio Recording"}')"
 }
 
 require_accessibility() {
   [ "$(has_accessibility)" = "yes" ] && return 0
+  local told; told=$(cu_permission_blocked accessibility)
   cu_fail "permission_required" \
-    "Accessibility is not granted to $(asking_process), so clicks and keystrokes are silently discarded. Grant it, then quit and reopen that app." \
-    "$(jq -n --arg p "$(asking_process)" '{permission:"accessibility", grantTo:$p, howTo:"System Settings → Privacy & Security → Accessibility"}')"
+    "Accessibility is not granted to $(asking_process), so clicks and keystrokes are silently discarded. $(cu_permission_next "$told")" \
+    "$(jq -n --arg p "$(asking_process)" --argjson o "$told" '{permission:"accessibility", grantTo:$p, ownerTold:$o, howTo:"Crewly → Settings → Computer control, or System Settings → Privacy & Security → Accessibility"}')"
 }
 
 # ---------------------------------------------------------------------------
@@ -309,7 +363,7 @@ do_check_permissions() {
     '{success:true, action:"check-permissions", askingProcess:$p,
       screenRecording:$s, accessibility:$a,
       ready:($s and $a),
-      howTo:"System Settings → Privacy & Security → (Screen & System Audio Recording | Accessibility). Grant to the process named above, then quit and reopen it."}'
+      howTo:"Crewly → Settings → Computer control opens the right page of System Settings. Turn on the app named above in Screen & System Audio Recording and in Accessibility."}'
 }
 
 # ---------------------------------------------------------------------------
@@ -400,6 +454,191 @@ require_not_paused() {
 }
 
 # ---------------------------------------------------------------------------
+# Irreversible actions: the owner says yes first
+#
+# Pressing "Send", "Delete" or "Pay" cannot be taken back, and until now only
+# one runtime asked before doing it. This rail is in the skill, so every agent
+# that drives the desktop gets it.
+#
+# What is recognised:
+#   - click-ref / click / click-text on something whose name says so
+#     (a coordinate click is named by asking accessibility what is under it);
+#   - Return when the window's default button says so, or in a messaging app
+#     (where Return sends), and Mail's ⌘⇧D;
+#   - typing text that contains a line break into a messaging app.
+# What is not: an element with no accessible name (a canvas, an icon-only
+# button), and anything the app does that its label does not say.
+#
+# The answer comes from the backend, which asks the owner with a card and lets
+# the same action through once after "Let it". Nothing in the skill's input
+# can stand in for that: an agent adding a flag to its own call approves
+# nothing. Without the backend the action stays refused.
+# ---------------------------------------------------------------------------
+IRREVERSIBLE_WORDS='send|resend|submit|publish|post|delete|remove|erase|empty trash|move to trash|pay|purchase|buy|transfer|confirm order|place order|checkout|check out|deploy|merge'
+IRREVERSIBLE_CJK='发送 提交 发布 删除 移除 清空 付款 支付 购买 转账 下单 發送 發佈 刪除 購買 轉賬'
+# A label that says the opposite ("Don't Send", "Cancel", "不发送").
+NEGATED_LABEL='^(don.?t|do not|never|not now|cancel|undo|stop|skip)([^a-z]|$)'
+NEGATED_CJK='不 取消 暂不 暫不 撤销 撤銷'
+# Typing into these is not pressing them, and a container's name says nothing
+# about a click somewhere inside it.
+NOT_PRESSED_ROLES='^(AXTextField|AXTextArea|AXSecureTextField|AXSearchField|AXComboBox|AXWindow|AXApplication|AXSheet|AXScrollArea|AXWebArea|AXTable|AXOutline|AXList|AXToolbar|AXSplitGroup|AXTabGroup)$'
+# Apps where Return sends what was typed.
+MESSAGING_APPS='^(messages|信息|訊息|mail|邮件|郵件|slack|wechat|微信|telegram|whatsapp|discord|signal|microsoft teams|teams|lark|feishu|飞书|dingtalk|钉钉|wecom|企业微信|qq|line|messenger|outlook|microsoft outlook|spark|airmail|imessage)$'
+
+# cu_irreversible_match <label> → prints the phrase that matched; 1 when none.
+cu_irreversible_match() {
+  local lower word re="[^a-z]($IRREVERSIBLE_WORDS)[^a-z]"
+  lower=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr '\n\t' '  ')
+  [ -n "$lower" ] || return 1
+  [[ "$lower" =~ $NEGATED_LABEL ]] && return 1
+  for word in $NEGATED_CJK; do
+    case "$lower" in "$word"*) return 1 ;; esac
+  done
+  if [[ " $lower " =~ $re ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+    return 0
+  fi
+  for word in $IRREVERSIBLE_CJK; do
+    case "$lower" in *"$word"*) printf '%s' "$word"; return 0 ;; esac
+  done
+  return 1
+}
+
+# cu_perceive_soft <args…> — the perception helper, for a rail. Never fatal:
+# a rail that cannot look must not turn into a different refusal.
+cu_perceive_soft() {
+  if [ ! -x "$PERCEIVE_BIN" ] || [ "$PERCEIVE_SRC" -nt "$PERCEIVE_BIN" ]; then
+    command -v swiftc >/dev/null 2>&1 || return 0
+    mkdir -p "$(dirname "$PERCEIVE_BIN")" 2>/dev/null || return 0
+    swiftc -O -o "$PERCEIVE_BIN" "$PERCEIVE_SRC" 2>"${CREWLY_HOME_DIR}/desktop-perceive-build.log" || return 0
+  fi
+  "$PERCEIVE_BIN" "$@" 2>/dev/null || true
+}
+
+# Sets CU_IRR_TARGET / CU_IRR_APP / CU_IRR_MATCHED / CU_IRR_KEY when $ACTION
+# looks irreversible; leaves CU_IRR_TARGET empty when it does not.
+cu_detect_irreversible() {
+  CU_IRR_TARGET=""; CU_IRR_APP=""; CU_IRR_MATCHED=""; CU_IRR_KEY=""
+  local info name role matched label app key default focused
+  case "$ACTION" in
+    click-ref)
+      info=$(cu_perceive_soft resolve --ref "$(printf '%s' "$INPUT" | jq -r '.ref // empty')")
+      role=$(printf '%s' "$info" | jq -r '.role // empty' 2>/dev/null || true)
+      name=$(printf '%s' "$info" | jq -r '.name // empty' 2>/dev/null || true)
+      printf '%s' "$role" | grep -qE "$NOT_PRESSED_ROLES" && return 0
+      matched=$(cu_irreversible_match "$name") || return 0
+      app=$(jq -r '.app // empty' "${CREWLY_HOME_DIR}/desktop-refs.json" 2>/dev/null || true)
+      label="$name" ;;
+    click)
+      # A right click opens a menu; it presses nothing.
+      [ "$(printf '%s' "$INPUT" | jq -r '.button // "left"')" = "right" ] && return 0
+      info=$(cu_perceive_soft at --x "$(printf '%s' "$INPUT" | jq -r '.x // empty')" --y "$(printf '%s' "$INPUT" | jq -r '.y // empty')")
+      [ "$(printf '%s' "$info" | jq -r '.success // false' 2>/dev/null)" = "true" ] || return 0
+      app=$(printf '%s' "$info" | jq -r '.app // empty')
+      # Innermost first: the text under the pointer, then the button it sits in.
+      while IFS=$'\t' read -r role name; do
+        printf '%s' "$role" | grep -qE "$NOT_PRESSED_ROLES" && return 0
+        if matched=$(cu_irreversible_match "$name"); then label="$name"; break; fi
+      done < <(printf '%s' "$info" | jq -r '.elements[]? | [.role // "", (.name // "" | gsub("[\\t\\n]"; " "))] | @tsv')
+      [ -n "${label:-}" ] || return 0 ;;
+    click-text)
+      label=$(printf '%s' "$INPUT" | jq -r '.target // .text // empty')
+      matched=$(cu_irreversible_match "$label") || return 0
+      app=$(cu_perceive_soft key-context | jq -r '.app // empty' 2>/dev/null || true) ;;
+    key)
+      key=$(printf '%s' "$INPUT" | jq -r '.key // empty' | tr '[:upper:]' '[:lower:]' | tr -d ' ')
+      key=${key//cmd/command}; key=${key//enter/return}
+      case "$key" in
+        return|command+return|command+shift+d) ;;
+        *) return 0 ;;
+      esac
+      info=$(cu_perceive_soft key-context)
+      app=$(printf '%s' "$info" | jq -r '.app // empty' 2>/dev/null || true)
+      default=$(printf '%s' "$info" | jq -r '.defaultButton // empty' 2>/dev/null || true)
+      focused=$(printf '%s' "$info" | jq -r '.focusedRole // empty' 2>/dev/null || true)
+      if [ "$key" = "command+shift+d" ]; then
+        printf '%s' "$app" | tr '[:upper:]' '[:lower:]' | grep -qE '^(mail|邮件|郵件)$' || return 0
+        matched="send"; CU_IRR_TARGET="press ⌘⇧D (Send)"
+      elif matched=$(cu_irreversible_match "$default"); then
+        CU_IRR_TARGET="press Return on \"$default\""
+      elif printf '%s' "$app" | tr '[:upper:]' '[:lower:]' | grep -qE "$MESSAGING_APPS" && [ "$focused" != "AXSearchField" ]; then
+        matched="send"; CU_IRR_TARGET="press Return (sends the message)"
+      else
+        return 0
+      fi
+      CU_IRR_APP="$app"; CU_IRR_MATCHED="$matched"; CU_IRR_KEY="key|$key"
+      return 0 ;;
+    type)
+      # Asked of jq, not of a shell variable: $(…) drops a trailing line break.
+      printf '%s' "$INPUT" | jq -e '(.text // "") | tostring | test("[\\n\\r]")' >/dev/null 2>&1 || return 0
+      app=$(cu_perceive_soft key-context | jq -r '.app // empty' 2>/dev/null || true)
+      printf '%s' "$app" | tr '[:upper:]' '[:lower:]' | grep -qE "$MESSAGING_APPS" || return 0
+      CU_IRR_TARGET="type text with a line break (sends the message)"
+      CU_IRR_APP="$app"; CU_IRR_MATCHED="send"; CU_IRR_KEY="type|linebreak"
+      return 0 ;;
+    *) return 0 ;;
+  esac
+  label=$(printf '%s' "$label" | tr '\n\t' '  ' | cut -c1-120)
+  CU_IRR_TARGET="click \"$label\""
+  CU_IRR_APP="$app"; CU_IRR_MATCHED="$matched"
+  # One key for every way of pressing the same thing, so the owner's yes to
+  # "click Send" holds whether the retry uses a ref, a point or the text.
+  CU_IRR_KEY="press|$(printf '%s' "$label" | tr '[:upper:]' '[:lower:]')"
+}
+
+# cu_confirmation_extra <asked true|false> [id] → the JSON every refusal here carries.
+cu_confirmation_extra() {
+  jq -n --arg t "$CU_IRR_TARGET" --arg a "$CU_IRR_APP" --arg m "$CU_IRR_MATCHED" --argjson asked "$1" --arg id "${2:-}" \
+    '{target:$t, matched:$m, asked:$asked} + (if $a == "" then {} else {app:$a} end) + (if $id == "" then {} else {confirmationId:$id} end)'
+}
+
+guard_irreversible() {
+  cu_detect_irreversible
+  [ -n "$CU_IRR_TARGET" ] || return 0
+  local what="$CU_IRR_TARGET" fingerprint body reply state id detail
+  [ -n "$CU_IRR_APP" ] && what="$what in $CU_IRR_APP"
+
+  # A dry run asks nobody and spends nothing.
+  if [ "${CREWLY_DESKTOP_DRY_RUN:-}" = "1" ]; then
+    cu_fail "confirmation_required" \
+      "This looks irreversible ($CU_IRR_MATCHED): $what. A real run asks the owner first." \
+      "$(cu_confirmation_extra false | jq -c '. + {dryRun:true}')"
+  fi
+
+  fingerprint=$(printf '%s|%s' "$CU_IRR_KEY" "$(printf '%s' "$CU_IRR_APP" | tr '[:upper:]' '[:lower:]')" | shasum -a 256 2>/dev/null | cut -c1-32)
+  [ -n "$fingerprint" ] || fingerprint=$(printf '%s|%s' "$CU_IRR_KEY" "$CU_IRR_APP" | cksum | tr -d ' ')
+  body=$(jq -nc --arg a "$ACTION" --arg t "$CU_IRR_TARGET" --arg w "$CU_IRR_APP" --arg m "$CU_IRR_MATCHED" \
+    --arg f "$fingerprint" --arg p "${CREWLY_DESKTOP_OWNER_PASS:-}" \
+    '{action:$a, target:$t, where:$w, matched:$m, fingerprint:$f} + (if $p == "" then {} else {ownerPass:$p} end)')
+  local auth=() line
+  if declare -F agent_auth_curl_args >/dev/null 2>&1; then
+    while IFS= read -r line; do auth+=("$line"); done < <(agent_auth_curl_args)
+  fi
+  reply=$(printf '%s' "$body" | curl -s --max-time "${CREWLY_DESKTOP_CONFIRM_TIMEOUT:-8}" -X POST \
+    -H 'Content-Type: application/json' -H "X-Agent-Pid: $$" ${auth[@]+"${auth[@]}"} \
+    --data-binary @- "${CREWLY_API_URL:-http://localhost:${WEB_PORT:-8787}}/api/desktop/confirmations/check" 2>/dev/null || true)
+  state=$(printf '%s' "$reply" | jq -r '.data.state // empty' 2>/dev/null || true)
+  id=$(printf '%s' "$reply" | jq -r '.data.id // empty' 2>/dev/null || true)
+  detail=$(printf '%s' "$reply" | jq -r '.data.message // empty' 2>/dev/null || true)
+
+  case "$state" in
+    allowed) return 0 ;;
+    pending)
+      cu_fail "confirmation_required" \
+        "This looks irreversible ($CU_IRR_MATCHED): $what. The owner has been asked with a card; you will get a [DESKTOP] message with their answer. Until then do not retry it and do not do it another way — no other click, key, script or app." \
+        "$(cu_confirmation_extra true "$id")" ;;
+    rejected)
+      cu_fail "confirmation_denied" \
+        "The owner said No to this: $what. Do not do it and do not work around it. Say what you will do instead, or ask." \
+        "$(cu_confirmation_extra true "$id")" ;;
+    *)
+      cu_fail "confirmation_required" \
+        "This looks irreversible ($CU_IRR_MATCHED): $what. It needs the owner's OK and the owner could not be asked from here${detail:+ ($detail)}. Do not do it another way. Tell the owner what you were about to do and let them do this step, or call request-human." \
+        "$(cu_confirmation_extra false)" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
 # cu_apply_guards
 #
 # Run every rail that applies to $ACTION. Call once, before dispatch.
@@ -454,6 +693,13 @@ cu_apply_guards() {
   # reads the target element's role directly instead of guessing from focus.
   case "$ACTION" in
     type) guard_secure_input ;;
+  esac
+
+  # Reads what the action would press, so it also needs the screen unlocked
+  # and accessibility granted. Before the lock: a held action must not keep
+  # the desktop from the other agents while the owner decides.
+  case "$ACTION" in
+    click|click-ref|click-text|key|type) guard_irreversible ;;
   esac
 
   # Only actions that change something take the lock. Looking (snapshot, ocr,

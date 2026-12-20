@@ -103,7 +103,7 @@ describe('AppCommentRoomService', () => {
   afterEach(() => fs.rm(home, { recursive: true, force: true }));
 
   it('a new comment: one Slack thread root (publisher member\'s bot, inert @), one room thread root linked to it, dispatched with room presence', async () => {
-    const svc = make();
+    const svc = make({ publisherOf: async () => 'crewly-other-pub-99999999' });
     expect(await svc.deliver({ appId: APP, appName: 'Daily brief', room: ROOM_REF, comments: [change('add', thread())] })).toBe(true);
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ agentSession: ELLA, target: 'C123' });
@@ -128,6 +128,14 @@ describe('AppCommentRoomService', () => {
     await svc.deliver({ appId: APP, appName: 'Daily brief', room: ROOM_REF, comments: [change('add', thread())] });
     expect(posts).toHaveLength(1);
     expect(rows).toHaveLength(1);
+  });
+
+  it('a comment with no @ is addressed to the app\'s publisher when it is in the room, awake or not (it must answer)', async () => {
+    running = new Set([KAI]);
+    await make().deliver({ appId: APP, appName: 'Daily brief', room: ROOM_REF, comments: [change('add', thread({ body: 'can you research this tomorrow' }))] });
+    expect(rows[0].mentions).toBeUndefined();
+    expect(dispatched[0].message.mentions).toEqual([ELLA]);
+    expect(dispatched[0].options).toEqual({ threadId: 'm1', replyVia: 'reply-channel' });
   });
 
   it('an @mention of a member addresses it (no presence fan-out); a mention of an agent on another machine does not', async () => {

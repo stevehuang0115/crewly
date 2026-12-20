@@ -25,6 +25,7 @@ import type {
 } from '../cloud/cloud-sync.types.js';
 import { isAgentMessagePayload } from '../cloud/cloud-sync.types.js';
 import { ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
+import { formatRemoteMessage, remoteId, remoteLabel } from './remote-message-framing.js';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -356,7 +357,7 @@ export class MessageRouterService {
     try {
       const result = await this.localDeliveryHandler(
         payload.targetSession,
-        payload.message,
+        formatRemoteMessage(payload.fromDeviceName || msg.fromDeviceName, payload.message),
       );
 
       if (result.success) {
@@ -399,9 +400,10 @@ export class MessageRouterService {
    */
   private async handleCrossMachineMessage(msg: IncomingMessage): Promise<void> {
     const payload = msg.payload as Record<string, unknown> | undefined;
-    const fromName = (payload?.fromName as string) || msg.fromDeviceName || msg.from;
-    const fromDeviceId = (payload?.from as string) || msg.from;
-    const msgType = (payload?.type as string) || 'unknown';
+    // All sender-written: reduced to harmless tokens before they reach a header.
+    const fromName = remoteLabel(payload?.fromName || msg.fromDeviceName || msg.from);
+    const fromDeviceId = remoteId(payload?.from || msg.from);
+    const msgType = remoteLabel(payload?.type);
     const innerPayload = (payload?.payload as Record<string, unknown>) || {};
     const messageContent = (innerPayload?.message as string)
       || (payload?.message as string)
@@ -416,10 +418,11 @@ export class MessageRouterService {
 
     // Enqueue through the message queue (same as Slack/Chat messages) so the
     // orchestrator gets proper routing metadata. The [REMOTE:deviceId] prefix
-    // tells the orchestrator to use reply-remote skill for responses.
+    // tells the orchestrator the message came from another machine; it answers
+    // with message-colleague or in a shared Slack channel.
     try {
       const conversationId = `remote-${fromDeviceId}`;
-      const content = `[REMOTE from ${fromName}] (${msgType}) ${messageContent}`;
+      const content = formatRemoteMessage(fromName, messageContent, msgType);
 
       if (this.messageEnqueueHandler) {
         this.messageEnqueueHandler({

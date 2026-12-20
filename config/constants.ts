@@ -314,11 +314,11 @@ export const WEB_CONSTANTS = {
 export const API_SECURITY_CONSTANTS = {
 	/** Environment variable names */
 	ENV: {
-		/** Host/interface the HTTP server binds to (default: all interfaces) */
+		/** Host/interface the HTTP server binds to (default: DEFAULT_BIND_HOST, this machine only) */
 		BIND_HOST: 'CREWLY_BIND_HOST',
 		/** Pinned API token; when unset one is generated on first boot */
 		API_TOKEN: 'CREWLY_API_TOKEN',
-		/** Set to `1` to honour `X-Forwarded-For` when classifying loopback callers */
+		/** Set to `1` to report the client address from `X-Forwarded-For` (logs); it never makes a request local */
 		TRUST_PROXY: 'CREWLY_TRUST_PROXY',
 		/** Set to `1`/`true` to force headless (no display) detection */
 		HEADLESS: 'CREWLY_HEADLESS',
@@ -336,8 +336,8 @@ export const API_SECURITY_CONSTANTS = {
 	 * scrollback and its session log.
 	 */
 	AGENT_ENV_DENYLIST: ['SLACK_BOT_TOKEN', 'SLACK_APP_TOKEN', 'SLACK_SIGNING_SECRET'] as readonly string[],
-	/** Default bind host — every interface, for backward compatibility */
-	DEFAULT_BIND_HOST: '0.0.0.0',
+	/** Default bind host — this machine only. Set CREWLY_BIND_HOST=0.0.0.0 to listen on every interface (Docker images do). */
+	DEFAULT_BIND_HOST: '127.0.0.1',
 	/** Loopback-only bind host suggested in the startup warning */
 	LOOPBACK_BIND_HOST: '127.0.0.1',
 	/** File (relative to CREWLY_HOME) holding the generated API token */
@@ -383,6 +383,8 @@ export const API_SECURITY_CONSTANTS = {
 		'Non-loopback callers must send the API token: `Authorization: Bearer <token>`, `X-Crewly-Token: <token>` or a `crewly_token` cookie. Run `crewly token` on the server to print it.',
 	/** Loopback addresses that bypass token auth */
 	LOOPBACK_ADDRESSES: ['127.0.0.1', '::1', '::ffff:127.0.0.1'],
+	/** A request carrying any of these was forwarded by a proxy, so it is not treated as local */
+	PROXY_HEADERS: ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip'],
 } as const;
 
 /**
@@ -863,6 +865,20 @@ export const MEMORY_CONSTANTS = {
     ARCHIVED_TASK_DECISIONS: 'task-completion-decisions.json',
     /** Archived task-completion learnings (markdown, #833) */
     ARCHIVED_TASK_LEARNINGS: 'task-completion-learnings.md',
+  },
+
+  /**
+   * Machine-written values of a role-knowledge entry's `source`. An entry
+   * without a source is knowledge somebody chose to record.
+   */
+  ENTRY_SOURCE: {
+    /**
+     * poll-tasks' "Claimed WorkItem ..." note. Kept for restart recovery,
+     * but not an input of the agent's standing page: counting it made every
+     * refresh claim queue the next refresh. The poll-tasks skill sends this
+     * value literally.
+     */
+    TASK_CLAIM: 'task-claim',
   },
 
   /**
@@ -1356,6 +1372,15 @@ export const AUTO_UPDATE_CONSTANTS = {
 	FAILURE_BACKOFF_MS: 6 * 60 * 60 * 1000,
 	/** Consecutive failures before the owner is told (once per target version) */
 	FAILURE_NOTIFY_THRESHOLD: 2,
+	/**
+	 * The same failure (same kind, same reason) for the same target version this
+	 * many times in a row stops the retries until a newer version is published.
+	 * A machine that fails the same way twice will fail it a third time (npm
+	 * EBUSY on Windows retried 49 times, 2026-12-02); the owner is told once.
+	 */
+	FAILURE_STOP_THRESHOLD: 2,
+	/** Characters of the failure reason compared to decide that two failures are the same */
+	FAILURE_SIGNATURE_MAX_CHARS: 120,
 	/** Upper bound for one `npm install -g` (ms) — 10 minutes */
 	INSTALL_TIMEOUT_MS: 10 * 60 * 1000,
 	/** Sanitised npm output lines written to the backend log when an install fails */
@@ -1403,6 +1428,45 @@ export const AUTO_UPDATE_CONSTANTS = {
 	CLI_ENTRY: 'dist/cli/cli/src/index.js',
 } as const;
 
+// ========================= CREWLY PLUGIN DATA CONSTANTS =========================
+
+/**
+ * Crewly Plugin customisation store (specs/2026-12-19-crewly-plugin.md section 3).
+ * Lives outside the plugin's install folder so updates never touch it.
+ */
+export const CREWLY_PLUGIN_DATA_CONSTANTS = {
+	/** Directory under CREWLY_HOME holding one folder per plugin id */
+	DIR_NAME: 'plugin-data',
+	/** The user's current setting values */
+	SETTINGS_FILE: 'settings.json',
+	/** Copy of the plugin's settings schema + defaults, written on install/update */
+	SCHEMA_FILE: 'settings-schema.json',
+	/** Folder of the user's prompt overrides (`<name>.md`) */
+	PROMPTS_DIR: 'prompts',
+	/** Mirror of the plugin's shipped prompts, so helpers and diffs need no install path */
+	DEFAULT_PROMPTS_DIR: 'prompts-default',
+	/** Per-prompt hash of the default the user edited from */
+	PROMPT_META_FILE: 'prompts-meta.json',
+	/** Setting keys already reported as removed, so each is reported once */
+	REPORTED_REMOVED_FILE: 'removed-reported.json',
+	/** Suffix of an unreadable settings file kept aside (followed by a timestamp) */
+	CORRUPT_SUFFIX: '.corrupt-',
+	/** Valid plugin id: lowercase letters, digits, hyphens */
+	ID_PATTERN: /^[a-z0-9][a-z0-9-]{0,63}$/,
+	/** Valid prompt name: lowercase letters, digits, hyphens, underscores */
+	PROMPT_NAME_PATTERN: /^[a-z0-9][a-z0-9_-]{0,63}$/,
+	/** Valid setting key */
+	SETTING_KEY_PATTERN: /^[A-Za-z][A-Za-z0-9_]{0,63}$/,
+	/** Setting keys that look like credentials are refused (spec section 6.5) */
+	SECRET_KEY_PATTERN: /(token|secret|password|passwd|api[-_]?key|credential|private[-_]?key)/i,
+	/** Largest prompt override accepted (bytes) */
+	MAX_PROMPT_BYTES: 100000,
+	/** Longest string setting value */
+	MAX_STRING_LENGTH: 10000,
+	/** Largest number of settings per plugin */
+	MAX_SETTINGS: 200,
+} as const;
+
 // ========================= MARKETPLACE CONSTANTS =========================
 
 /**
@@ -1413,6 +1477,8 @@ export const AUTO_UPDATE_CONSTANTS = {
 export const MARKETPLACE_CONSTANTS = {
 	/** GitHub raw content URL for the public skills registry index */
 	PUBLIC_REGISTRY_URL: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main/config/skills/registry.json',
+	/** GitHub raw URL for the Crewly Plugin registry. Only plugin-aware clients fetch it; registry.json never lists plugins. */
+	PUBLIC_PLUGIN_REGISTRY_URL: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main/config/plugins/registry.json',
 	/** GitHub raw content base URL for downloading public skill files */
 	PUBLIC_CDN_BASE: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main',
 	/** Base URL for the Crewly marketplace webapp (premium/private registry) */
@@ -1861,3 +1927,78 @@ export type OrchestratorCommand =
 export type HTTPStatusCode =
 	(typeof BACKEND_CONSTANTS.NETWORK.HTTP_STATUS_CODES)[keyof typeof BACKEND_CONSTANTS.NETWORK.HTTP_STATUS_CODES];
 export type AgentId = (typeof CREWLY_CONSTANTS.AGENT_IDS)[keyof typeof CREWLY_CONSTANTS.AGENT_IDS];
+
+/**
+ * Constants for Crewly Plugins (specs/2026-12-19-crewly-plugin.md).
+ */
+export const CREWLY_PLUGIN_CONSTANTS = {
+	/** Repo-relative folder holding official plugin sources. */
+	SOURCE_REL_DIR: 'config/plugins',
+	/** Repo-relative path of the plugin registry file. */
+	REGISTRY_REL_PATH: 'config/plugins/registry.json',
+	/** Manifest file name inside a plugin folder. */
+	MANIFEST_FILE: 'plugin.json',
+	/** Current plugin.json schema version. */
+	MANIFEST_SCHEMA_VERSION: 1,
+	/** Plugin registry schema version. */
+	REGISTRY_SCHEMA_VERSION: 1,
+	/** Folder under ~/.crewly/marketplace/ where installed plugins live. */
+	INSTALL_DIR_NAME: 'plugins',
+	/** Folder under ~/.crewly/ for per-plugin user data (settings, prompt edits). */
+	DATA_DIR_NAME: 'plugin-data',
+	/** Plugin and skill id pattern. */
+	ID_PATTERN: /^[a-z0-9][a-z0-9-]*$/,
+	/** Platforms a manifest may declare. */
+	PLATFORMS: ['darwin', 'linux', 'win32'],
+	/** Placements a sidecar page may declare. */
+	UI_PLACEMENTS: ['dashboard', 'portal'],
+	/** Settings keys matching this are refused: secrets never live in settings. */
+	SECRET_KEY_PATTERN: /token|secret|password|api[-_]?key/i,
+	/** Prefix of every checksum string. */
+	CHECKSUM_PREFIX: 'sha256:',
+	/**
+	 * Names ignored by treeHash. Fixed in code because an installed folder has
+	 * no repo .gitignore: the same folder must hash the same everywhere.
+	 */
+	TREE_HASH_EXCLUDED_NAMES: ['.DS_Store', 'Thumbs.db', '.git', 'node_modules'],
+	/** treeHash also ignores files ending with one of these suffixes. */
+	TREE_HASH_EXCLUDED_SUFFIXES: ['.swp', '.tmp', '~'],
+	/** Suffix of the staging folder an install is built in before it replaces the real one. */
+	INSTALL_STAGE_SUFFIX: '-install-tmp',
+	/** Suffix of the backup folder kept while a skill is updated, restored on failure. */
+	BACKUP_SUFFIX: '-backup-tmp',
+	/** Folder inside a plugin holding default prompt files. */
+	PROMPTS_DIR: 'prompts',
+	/** Files fetched for a registry skill that lists none in metadata.files. */
+	DEFAULT_SKILL_FILES: ['SKILL.md', 'execute.sh'],
+	/** Sidecar publishing (spec 2.3, 2.4, 4.5). */
+	SIDECAR: {
+		/** File extensions of sidecar files the collection scan reads as text. */
+		SCAN_EXTENSIONS: ['.html', '.htm', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx'],
+		/** A collection name the Apps data API accepts. */
+		COLLECTION_NAME_PATTERN: /^[A-Za-z0-9_-]{1,64}$/,
+		/** Prefix of an Apps owner spec that names a team. */
+		OWNER_SPEC_PREFIX: 'team:',
+		/** Shown (and stored as publishError) while the board waits for a sign-in. */
+		SIGNED_OUT_MESSAGE: 'Sign in to turn on the board',
+		/** State message when no team can receive the sidecar's changes. */
+		NOBODY_HANDLES_MESSAGE: 'Nobody is handling changes here',
+		/** How often a publish is re-run when the plugin was updated while it was publishing. */
+		MAX_PUBLISH_PASSES: 3,
+		/** Content types by extension for published sidecar files. */
+		CONTENT_TYPES: {
+			'.html': 'text/html',
+			'.htm': 'text/html',
+			'.js': 'text/javascript',
+			'.mjs': 'text/javascript',
+			'.css': 'text/css',
+			'.json': 'application/json',
+			'.svg': 'image/svg+xml',
+			'.png': 'image/png',
+			'.jpg': 'image/jpeg',
+			'.jpeg': 'image/jpeg',
+			'.webp': 'image/webp',
+			'.gif': 'image/gif',
+		},
+	},
+} as const;

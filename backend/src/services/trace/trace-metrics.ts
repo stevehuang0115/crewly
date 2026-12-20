@@ -864,7 +864,12 @@ export function computeTraceMetrics(root: TraceRoot, events: ReadonlyArray<Trace
 	const trailing = end - cursor > thresholdMs;
 	if (trailing) gaps.push([cursor, end]);
 
-	const openAtEnd = holdsAt(holds.owner, end).length > 0 || holdsAt(holds.agent, end).length > 0;
+	// A request that is done or cancelled has nothing left to wait for: an owner/agent
+	// hold nothing ever closed (the last message of a finished run) must not keep a stall
+	// running to now (CREW-965: 'done' requests showing 28-45 h ongoing stalls).
+	const stallRequest = root.refs.requestId && holds.requestStatus.has(root.refs.requestId) ? root.refs.requestId : [...holds.requestStatus.keys()][0];
+	const requestEnded = stallRequest !== undefined && ['done', 'cancelled'].includes(holds.requestStatus.get(stallRequest) ?? '');
+	const openAtEnd = !requestEnded && (holdsAt(holds.owner, end).length > 0 || holdsAt(holds.agent, end).length > 0);
 	const stalls: TraceStall[] = gaps.map(([a, b]) => classifyStall(a, b, timed, progress, holds));
 	if (openAtEnd && now - end > 0) {
 		const last = stalls[stalls.length - 1];

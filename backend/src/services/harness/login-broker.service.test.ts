@@ -221,7 +221,47 @@ describe('LoginBrokerService', () => {
 		});
 
 		it('refuses an account for a harness without accounts', () => {
-			expect(() => make().start('codex-cli', 'device', { account: 'b' })).toThrow(LoginBrokerError);
+			expect(() => make().start('gemini-cli', 'oauth', { account: 'b' })).toThrow(LoginBrokerError);
+		});
+	});
+
+	describe("another of the owner's Antigravity / Codex accounts", () => {
+		it('runs agy login with the account HOME, and leaves the default login alone after it', async () => {
+			const runtimeAccountEnv = jest.fn((_h: string, a: string) => ({ HOME: path.join(dir, 'agy', a, 'home') }));
+			const prepareAntigravityOAuth = jest.fn(async () => undefined);
+			const afterAntigravityOAuthLogin = jest.fn(async () => undefined);
+			const broker = make({
+				runtimeAccountEnv,
+				prepareAntigravityOAuth,
+				afterAntigravityOAuthLogin,
+				env: { PATH: '/usr/bin', HOME: dir, GEMINI_API_KEY: 'AIza-default' },
+			});
+			const session = broker.start('antigravity-cli', 'oauth', { account: 'b' });
+			expect(session.account).toBe('b');
+			expect(runtimeAccountEnv).toHaveBeenCalledWith('antigravity-cli', 'b');
+			const env = spawnPty.mock.calls[0][2].env;
+			expect(env.HOME).toBe(path.join(dir, 'agy', 'b', 'home'));
+			expect(env.GEMINI_API_KEY).toBeUndefined();
+			const done = broker.waitForCompletion(session.id);
+			ptys[0].exit(0);
+			await flush();
+			const final = await done;
+			if (final.state === 'succeeded') expect(verify).toHaveBeenCalledWith('antigravity-cli', 'b');
+			expect(prepareAntigravityOAuth).not.toHaveBeenCalled();
+			expect(afterAntigravityOAuthLogin).not.toHaveBeenCalled();
+		});
+
+		it('runs codex login with the account CODEX_HOME and no OpenAI key in the env', () => {
+			const broker = make({
+				runtimeAccountEnv: (_h, a) => ({ CODEX_HOME: path.join(dir, 'codex', a) }),
+				env: { PATH: '/usr/bin', HOME: dir, OPENAI_API_KEY: 'sk-default' },
+			});
+			broker.start('codex-cli', 'device', { account: 'w' });
+			const env = spawnPty.mock.calls[0][2].env;
+			expect(env.CODEX_HOME).toBe(path.join(dir, 'codex', 'w'));
+			expect(env.OPENAI_API_KEY).toBeUndefined();
+			expect(broker.getActiveSession('codex-cli', 'w')).not.toBeNull();
+			expect(broker.getActiveSession('codex-cli')).toBeNull();
 		});
 	});
 
@@ -507,6 +547,44 @@ describe('LoginBrokerService', () => {
 		ptys[0].emit(CLAUDE_SCREEN);
 		expect(broker.get(id).url).toBe(CLAUDE_URL);
 		expect(broker.get(id).screen.length).toBeLessThanOrEqual(2000);
+	});
+
+	it('Antigravity OAuth: strips GEMINI_API_KEY, extracts URL + code prompt, switches settings to OAuth before verify, and clears stored API key on success', async () => {
+		const prepareAntigravityOAuth = jest.fn(async () => undefined);
+		const afterAntigravityOAuthLogin = jest.fn(async () => undefined);
+		const agyUrl =
+			'https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=test&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&state=xyz';
+		const broker = make({
+			env: { PATH: '/usr/bin', GEMINI_API_KEY: 'AIza-old-key' },
+			prepareAntigravityOAuth,
+			afterAntigravityOAuthLogin,
+		});
+		const { id } = broker.start('antigravity-cli', 'oauth');
+		expect(spawnPty.mock.calls[0][1]).toEqual(['--settings', '{"modelProvider":""}', 'login', '--no-browser']);
+		expect(spawnPty.mock.calls[0][2].env.GEMINI_API_KEY).toBeUndefined();
+
+		ptys[0].emit(`Open this URL in a browser to sign in with Google:\r\n\r\n  ${agyUrl}\r\n\r\nPaste the authorization code (or full callback URL) and press Enter:\r\n`);
+		expect(broker.get(id)).toMatchObject({ state: 'awaiting_user', url: agyUrl, needsInput: true });
+
+		broker.input(id, '4/0AQSTgQ-code');
+		expect(ptys[0].written).toEqual(['4/0AQSTgQ-code\r']);
+		ptys[0].exit(0);
+
+		const session = await broker.waitForCompletion(id);
+		expect(session.state).toBe('succeeded');
+		expect(prepareAntigravityOAuth).toHaveBeenCalledTimes(1);
+		expect(verify).toHaveBeenCalledWith('antigravity-cli', undefined);
+		expect(afterAntigravityOAuthLogin).toHaveBeenCalledTimes(1);
+		expect(prepareAntigravityOAuth.mock.invocationCallOrder[0]).toBeLessThan(verify.mock.invocationCallOrder[0]);
+	});
+
+	it('Antigravity OAuth: cancelling does not clear an existing stored API key', async () => {
+		const afterAntigravityOAuthLogin = jest.fn(async () => undefined);
+		const broker = make({ afterAntigravityOAuthLogin });
+		const { id } = broker.start('antigravity-cli', 'oauth');
+		broker.cancel(id);
+		expect((await broker.waitForCompletion(id)).state).toBe('cancelled');
+		expect(afterAntigravityOAuthLogin).not.toHaveBeenCalled();
 	});
 
 	it('rejects unknown harnesses, methods, missing binaries and spawn failures', () => {

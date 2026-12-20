@@ -113,6 +113,10 @@ a day into the vault's `log.md`, runs the sweep, rotates oversized logs into
 Templated transitions are refused at ingest. Details:
 `specs/2026-10-17-wiki-log-memory-hygiene.md`.
 
+## Cleanup keep decisions
+
+What a finished cleanup WorkItem (`done` / `verified`) listed and did not delete was kept. The bridge records it in `<vault>/.wiki-cleanup-keeps.json` (page, content hash as listed, review time, WorkItem id) before it picks the next batch. The cleanup scan leaves such a page out until its content changes or the hold (`WIKI_CLEANUP_KEEP_CONSTANTS.HOLD_DAYS`, 30 days from the review) runs out. Failed, cancelled and rejected items record nothing; a page edited between listing and completion is not held.
+
 ## Judging whether it is alive
 
 `GET /api/wiki/usage?vaultPath=…&days=7` → if `queries` is 0 for a month, the vault is dead: stop feeding it rather than tuning it.

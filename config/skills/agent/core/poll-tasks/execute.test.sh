@@ -140,6 +140,36 @@ if printf '%s' "$OUT" | grep -q "claimed by another agent"; then
   assert_eq "no misleading 'claimed by another agent'" "absent" "present"
 fi
 
+# --- Claim memory: kept, and tagged so it does not stale the standing page ---
+FAKE_PORT=$((20000 + RANDOM % 20000))
+REMEMBER_LOG=$(mktemp)
+python3 - "$FAKE_PORT" "$REMEMBER_LOG" >/dev/null 2>&1 <<'PY' &
+import sys, json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _send(self, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(200); self.send_header('Content-Type','application/json'); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        self._send({"success": True, "count": 1, "data": [{"id": "wi-1", "title": "T", "description": ""}]})
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
+        if self.path.endswith('/memory/remember'):
+            open(sys.argv[2], 'ab').write(body + b'\n')
+        self._send({"success": True, "data": {"workItem": {"id": "wi-1", "title": "T"}, "claim": {"id": "cl-1"}}})
+HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
+PY
+FAKE_PID=$!; disown
+sleep 1
+CREWLY_API_URL="http://127.0.0.1:$FAKE_PORT" CREWLY_SESSION_NAME=dev bash "$SCRIPT_DIR/execute.sh" '{"sessionName":"dev","role":"developer","projectPath":"/tmp/p"}' >/dev/null 2>&1 || true
+kill "$FAKE_PID" 2>/dev/null || true
+SENT=$(jq -s -c '.' "$REMEMBER_LOG" 2>/dev/null || echo '[]')
+rm -f "$REMEMBER_LOG"
+assert_json_field "one claim memory written" "$SENT" 'length' "1"
+assert_json_field "claim memory is tagged" "$SENT" '.[0].metadata.source' "task-claim"
+assert_contains "claim memory keeps its text" "Claimed WorkItem 'T'" "$SENT"
+
 # ---------------------------------------------------------------------------
 # Test 4: Skill matching logic
 # ---------------------------------------------------------------------------

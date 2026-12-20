@@ -7,6 +7,8 @@
  * Code does on screen.
  */
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { detectUsageLimit, detectUsageLimitScreen, getUsageLimitRules, isFreshNonLimitOutput } from './usage-limit-rules.js';
 
 /** 2026-10-01 12:00 UTC. */
@@ -61,6 +63,80 @@ describe('detectUsageLimit — Claude Code usage limits', () => {
 			NOW,
 		);
 		expect(match).toMatchObject({ runtime: 'claude-code', ruleId: 'claude.api_credit_balance', kind: 'billing', resetAt: null });
+	});
+
+	describe("the CLI's bare 'Credit balance too low' notice (CREW-1681)", () => {
+		const URL = 'https://platform.claude.com/spending/billing';
+		const NOTICE = `Credit balance too low · Add funds: ${URL}`;
+
+		it('detects every real capture of the notice as billing (38 examined)', () => {
+			// Windows copied from the session logs of the 8 agents that stalled on 2026-12-18:
+			// a no-break space follows the marker, and spinner text precedes it on the same line.
+			const captures = JSON.parse(
+				readFileSync(join(__dirname, 'credit-balance-captures.fixture.json'), 'utf8'),
+			) as string[];
+			expect(captures).toHaveLength(38);
+			const missed = captures.filter(
+				(text) => detectUsageLimit(text, 'claude-code', NOW)?.kind !== 'billing',
+			);
+			expect(missed).toEqual([]);
+		});
+
+		it.each([
+			['no-break space after the marker', `  ⎿ \u00a0${NOTICE}`],
+			['marker mid-line after spinner text', `(running UserPromptSubmit hook · 0s)·ip  ⎿ \u00a0${NOTICE}`],
+			['marker mid-line, spaceless', '(runningUserPromptSubmithook·0s)·ip⎿\u00a0Creditbalancetoolow·Addfunds:https://platform.claude.com/spending/billing'],
+		])('detects it: %s', (_label, text) => {
+			expect(detectUsageLimit(text, 'claude-code', NOW)).toMatchObject({
+				ruleId: 'claude.cli_credit_balance',
+				kind: 'billing',
+				resetAt: null,
+			});
+		});
+
+		it('ignores prose that quotes the notice mid-line without the marker', () => {
+			expect(
+				detectUsageLimit(`The agent saw: ${NOTICE} and then stopped`, 'claude-code', NOW),
+			).toBeNull();
+		});
+
+		it.each([
+			['bare', NOTICE],
+			['with the ⎿ prefix', `  ⎿  ${NOTICE}`],
+			['spaceless', 'Creditbalancetoolow·Addfunds:https://platform.claude.com/spending/billing'],
+			['spaceless with the prefix', '⎿Creditbalancetoolow·Addfunds:https://platform.claude.com/spending/billing'],
+			['after other output lines', `Working...\r\n  ⎿  ${NOTICE}\r\n`],
+		])('reads the notice (%s) as billing with no reset time', (_label, output) => {
+			expect(detectUsageLimit(output, 'claude-code', NOW)).toMatchObject({
+				runtime: 'claude-code',
+				ruleId: 'claude.cli_credit_balance',
+				kind: 'billing',
+				resetAt: null,
+			});
+		});
+
+		it('reads a TUI line whose words are placed with cursor moves', () => {
+			const raw = tuiLine(['⎿', 'Credit', 'balance', 'too', 'low', '·', 'Add', 'funds:', URL]);
+			expect(detectUsageLimit(raw, 'claude-code', NOW)).toMatchObject({ ruleId: 'claude.cli_credit_balance', kind: 'billing', resetAt: null });
+		});
+
+		it('keeps the raw API Error JSON on its own rule', () => {
+			const raw = 'API Error: 400 {"type":"error","error":{"message":"Your credit balance is too low to access the Anthropic API."}}';
+			expect(detectUsageLimit(raw, 'claude-code', NOW)?.ruleId).toBe('claude.api_credit_balance');
+		});
+
+		it.each([
+			['ordinary talk of a low balance', 'The credit balance is too low on the staging account, so I will skip the paid tests.'],
+			['the words without the Add funds part', 'Credit balance too low'],
+			['a log line quoting the notice', `2026-12-18T01:02:03Z agent stalled: Credit balance too low · Add funds: ${URL}`],
+			['a sentence quoting the notice', `The CLI printed "Credit balance too low · Add funds: ${URL}" and stopped.`],
+			['an inline-code quote', `\`Credit balance too low · Add funds: ${URL}\``],
+			['a JSON string holding the notice', `{"text":"Credit balance too low · Add funds: ${URL}"}`],
+			['another runtime', NOTICE],
+		])('does not match %s', (_label, output) => {
+			const runtime = _label === 'another runtime' ? 'codex-cli' : 'claude-code';
+			expect(detectUsageLimit(output, runtime, NOW)).toBeNull();
+		});
 	});
 
 	it('parses the reset time of a Claude limit', () => {
@@ -141,6 +217,13 @@ describe('detectUsageLimit — Antigravity / Gemini', () => {
 		const output =
 			"[API Error: RESOURCE_EXHAUSTED] Quota exceeded for quota metric 'Generate Content API requests per day' and limit 'GenerateContent request limit per day'";
 		expect(detectUsageLimit(output, 'antigravity-cli', NOW)).toMatchObject({ ruleId: 'antigravity.quota_exceeded', kind: 'usage_limit' });
+	});
+
+	it("reads Antigravity's subscription quota as a usage limit with its reset time", () => {
+		const output = 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 18h18m5s.';
+		const match = detectUsageLimit(output, 'antigravity-cli', NOW);
+		expect(match).toMatchObject({ ruleId: 'antigravity.quota_exceeded', kind: 'usage_limit' });
+		expect(match?.resetAt).toBe(NOW + ((18 * 60 + 18) * 60 + 5) * 1000);
 	});
 
 	it('detects "You exceeded your current quota"', () => {

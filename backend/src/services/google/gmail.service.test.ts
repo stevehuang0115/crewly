@@ -343,3 +343,94 @@ describe('getDraft / getThread (CREW-257)', () => {
     await expect(gmail.getThread('')).rejects.toThrow('thread id is required');
   });
 });
+
+/** Split a multipart message into its parts (headers + decoded bytes). */
+function mimeParts(raw: string): Array<{ headers: string; content: Buffer }> {
+  const boundary = /boundary="([^"]+)"/.exec(raw)![1];
+  const segments = raw.split(`--${boundary}`);
+  expect(segments[segments.length - 1]).toBe('--');
+  return segments.slice(1, -1).map((segment) => {
+    const [headers, body] = segment.slice(2, -2).split('\r\n\r\n');
+    return { headers, content: Buffer.from(body, 'base64') };
+  });
+}
+
+describe('attachments (CREW-1376)', () => {
+  const pdf = Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 255, 13, 10, 128]);
+  const files = [
+    { filename: 'contract.pdf', mimeType: 'application/pdf', content: pdf },
+    { filename: 'rows.csv', mimeType: 'text/csv', content: Buffer.from('a,b\n'.repeat(100)) },
+  ];
+  const mail = { to: 'a@b.c', subject: 'Files', text: 'Both attached.' };
+  const withFiles = { ...mail, attachments: files };
+  /** The mail with one file of the given name. */
+  const named = (filename: string, mimeType: string) => ({ ...mail, attachments: [{ filename, mimeType, content: pdf }] });
+
+  it('builds multipart/mixed: the text, then each file with its name, type and exact bytes', () => {
+    const raw = buildRfc822(withFiles);
+    expect(raw).toMatch(/\r\nMIME-Version: 1\.0\r\nContent-Type: multipart\/mixed; boundary="crewly_[0-9a-f]{32}"\r\n\r\n/);
+    const parts = mimeParts(raw);
+    expect(parts).toHaveLength(3);
+    expect(parts[0].headers).toContain('Content-Type: text/plain; charset="UTF-8"');
+    expect(parts[0].content.toString()).toBe('Both attached.');
+    expect(parts[1].headers).toBe(
+      'Content-Type: application/pdf; name="contract.pdf"\r\nContent-Disposition: attachment; filename="contract.pdf"\r\nContent-Transfer-Encoding: base64',
+    );
+    expect(parts[1].content.equals(pdf)).toBe(true);
+    expect(parts[2].headers).toContain('Content-Type: text/csv; name="rows.csv"');
+    expect(parts[2].content.equals(files[1].content)).toBe(true);
+    for (const line of raw.split('\r\n')) expect(line.length).toBeLessThanOrEqual(998);
+  });
+
+  it('round-trips a non-ASCII file name (RFC 2231 filename*, RFC 2047 name)', () => {
+    const filename = "报价单 (最终版) '2026'.pdf";
+    const [, part] = mimeParts(buildRfc822(named(filename, 'application/pdf')));
+    // eslint-disable-next-line no-control-regex
+    expect(part.headers).toMatch(/^[\x00-\x7f]*$/);
+    const extended = /filename\*=UTF-8''(\S+)/.exec(part.headers)![1];
+    expect(extended).not.toMatch(/['()*]/);
+    expect(decodeURIComponent(extended)).toBe(filename);
+    const word = /name="=\?UTF-8\?B\?([^?]+)\?="/.exec(part.headers)![1];
+    expect(Buffer.from(word, 'base64').toString('utf8')).toBe(filename);
+  });
+
+  it('escapes quotes and backslashes in an ASCII file name', () => {
+    const [, part] = mimeParts(buildRfc822(named('a "b" \\c.txt', 'text/plain')));
+    expect(part.headers).toContain('filename="a \\"b\\" \\\\c.txt"');
+  });
+
+  it('uploads a draft with files as multipart/related to the upload endpoint, keeping the thread', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, { id: 'r1', message: { id: 'm1', threadId: 't1' } }));
+    const threaded = { ...withFiles, threadId: 't1' };
+    await gmail.createDraft(threaded);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts?uploadType=multipart');
+    const contentType = (init.headers as Record<string, string>)['Content-Type'];
+    const boundary = /^multipart\/related; boundary=(crewly_upload_[0-9a-f]{32})$/.exec(contentType)![1];
+    const body = init.body as string;
+    expect(body).toContain(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{"message":{"threadId":"t1"}}\r\n`);
+    expect(body).toContain(`--${boundary}\r\nContent-Type: message/rfc822\r\n\r\nTo: a@b.c\r\n`);
+    expect(body).toContain('filename="contract.pdf"');
+    expect(body.endsWith(`--${boundary}--`)).toBe(true);
+  });
+
+  it('uploads an owner send with files to the messages/send upload endpoint', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, { id: 's1', threadId: 't1' }));
+    await gmail.send(withFiles);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart');
+    expect(init.body as string).toContain('filename="rows.csv"');
+  });
+
+  it('getDraft lists a named part Gmail returned inline, so the card cannot miss a file', async () => {
+    fetchMock.mockResolvedValueOnce(response(200, {
+      id: 'r1',
+      message: { id: 'm1', threadId: 't1', payload: { mimeType: 'multipart/mixed', parts: [
+        { mimeType: 'text/plain', body: { data: b64u('hi') } },
+        { mimeType: 'application/pdf', filename: 'big.pdf', body: { attachmentId: 'a1', size: 42 } },
+        { mimeType: 'text/plain', filename: 'tiny.txt', body: { size: 0 } },
+      ] } },
+    }));
+    expect((await gmail.getDraft('r1')).attachments).toEqual([{ filename: 'big.pdf', size: 42 }, { filename: 'tiny.txt', size: 0 }]);
+  });
+});

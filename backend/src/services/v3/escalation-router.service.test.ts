@@ -5,7 +5,7 @@
  */
 
 // EscalationRouter tests — channel-aware routing, resolve, policy escalation
-import { EscalationRouterService } from './escalation-router.service.js';
+import { EscalationRouterService, WAITING_ON_HUMAN_RENOTIFY_MS } from './escalation-router.service.js';
 import type { AlignmentRequest } from '../../types/v2/work-item.types.js';
 
 // ---------------------------------------------------------------------------
@@ -362,6 +362,28 @@ describe('EscalationRouterService', () => {
       expect(await service.recordAgentWaitingOnHuman(input)).toBe('esc-1');
       expect(fileIo.atomicWriteJson).not.toHaveBeenCalled();
       expect(mockSendNotification).not.toHaveBeenCalled();
+    });
+
+    it('files a record but does not notify again when the same prompt comes back within the cooldown', async () => {
+      const fileIo = jest.requireMock('../../utils/file-io.utils.js') as { atomicWriteJson: jest.Mock };
+      const service = EscalationRouterService.getInstance('/tmp/test');
+      jest.spyOn(service, 'listPending').mockResolvedValue([]);
+      const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+
+      await service.recordAgentWaitingOnHuman(input);
+      now.mockReturnValue(1_000_000 + 7 * 60_000);
+      await service.recordAgentWaitingOnHuman(input);
+      expect(fileIo.atomicWriteJson).toHaveBeenCalledTimes(2);
+      expect(mockSendNotification).toHaveBeenCalledTimes(1);
+
+      await service.recordAgentWaitingOnHuman({ ...input, kind: 'trust' });
+      await service.recordAgentWaitingOnHuman({ ...input, sessionName: 'crewly-dev-2' });
+      expect(mockSendNotification).toHaveBeenCalledTimes(3);
+
+      now.mockReturnValue(1_000_000 + WAITING_ON_HUMAN_RENOTIFY_MS + 1);
+      await service.recordAgentWaitingOnHuman(input);
+      expect(mockSendNotification).toHaveBeenCalledTimes(4);
+      now.mockRestore();
     });
 
     it('closes only that session\'s waiting escalations when the prompt is gone', async () => {

@@ -20,6 +20,7 @@ import { markWaiting, clearWaiting, getWaiting } from './agent-attention-registr
 import { EscalationRouterService } from '../v3/escalation-router.service.js';
 import { effectiveRuntimeType } from '../runtime-fallback/effective-runtime.js';
 import { AntigravityStuckCommandDetector } from '../agent/antigravity-stuck-command.js';
+import { getInProcessRuntime } from '../agent/crewly-agent/in-process-runtime-registry.js';
 
 /**
  * Team Working Status File Structure
@@ -775,10 +776,12 @@ export class ActivityMonitorService {
           'claude-code'
         );
       } else {
-        // Orchestrator not running, set to idle
-        this.observeStatus(CREWLY_CONSTANTS.SESSIONS.ORCHESTRATOR_NAME, 'idle', workingStatusData.orchestrator.workingStatus);
-        if (workingStatusData.orchestrator.workingStatus !== 'idle') {
-          workingStatusData.orchestrator.workingStatus = 'idle';
+        // Orchestrator has no PTY session — check if a non-PTY runtime (crewly-agent or antigravity stream-json) is busy
+        const orcInProcess = getInProcessRuntime(CREWLY_CONSTANTS.SESSIONS.ORCHESTRATOR_NAME);
+        const orcStatus: WorkingStatus = orcInProcess?.isReady() && orcInProcess.isBusy?.() ? 'in_progress' : 'idle';
+        this.observeStatus(CREWLY_CONSTANTS.SESSIONS.ORCHESTRATOR_NAME, orcStatus, workingStatusData.orchestrator.workingStatus);
+        if (workingStatusData.orchestrator.workingStatus !== orcStatus) {
+          workingStatusData.orchestrator.workingStatus = orcStatus;
           workingStatusData.orchestrator.lastActivityCheck = now;
           workingStatusData.orchestrator.updatedAt = now;
           hasChanges = true;
@@ -803,28 +806,32 @@ export class ActivityMonitorService {
               ]).catch(() => false);
 
               if (!sessionExists) {
-                // Session doesn't exist, set to idle
                 const memberKey = member.sessionName;
-                this.observeStatus(memberKey, 'idle', workingStatusData.teamMembers[memberKey]?.workingStatus ?? null);
+                const inProcess = getInProcessRuntime(member.sessionName);
+                const nonPtyStatus: WorkingStatus = inProcess?.isReady() && inProcess.isBusy?.() ? 'in_progress' : 'idle';
+                const prevStatus = workingStatusData.teamMembers[memberKey]?.workingStatus ?? null;
+                this.observeStatus(memberKey, nonPtyStatus, prevStatus);
                 if (!workingStatusData.teamMembers[memberKey]) {
                   workingStatusData.teamMembers[memberKey] = {
                     sessionName: member.sessionName,
                     teamMemberId: member.id,
-                    workingStatus: 'idle',
+                    workingStatus: nonPtyStatus,
                     lastActivityCheck: now,
                     updatedAt: now
                   };
                   hasChanges = true;
-                } else if (workingStatusData.teamMembers[memberKey].workingStatus !== 'idle') {
-                  workingStatusData.teamMembers[memberKey].workingStatus = 'idle';
+                } else if (workingStatusData.teamMembers[memberKey].workingStatus !== nonPtyStatus) {
+                  workingStatusData.teamMembers[memberKey].workingStatus = nonPtyStatus;
                   workingStatusData.teamMembers[memberKey].lastActivityCheck = now;
                   workingStatusData.teamMembers[memberKey].updatedAt = now;
                   hasChanges = true;
                 }
 
                 this.lastTerminalOutputs.delete(memberKey);
-                this.busyTransitionTimestamps.delete(memberKey);
-                this.busyEventEmitted.delete(memberKey);
+                if (nonPtyStatus === 'idle') {
+                  this.busyTransitionTimestamps.delete(memberKey);
+                  this.busyEventEmitted.delete(memberKey);
+                }
                 await this.clearAttention(member.sessionName, {
                   teamId: team.id, teamName: team.name, memberId: member.id, memberName: member.name, sessionName: member.sessionName,
                 }, now);

@@ -28,8 +28,9 @@ describe('harness types', () => {
 	});
 
 	it('isLoginMethodId accepts only known methods', () => {
-		expect(LOGIN_METHOD_IDS).toEqual(['subscription', 'api_key', 'device']);
+		expect(LOGIN_METHOD_IDS).toEqual(['subscription', 'api_key', 'device', 'oauth']);
 		expect(isLoginMethodId('device')).toBe(true);
+		expect(isLoginMethodId('oauth')).toBe(true);
 		expect(isLoginMethodId('password')).toBe(false);
 		expect(isLoginMethodId(undefined)).toBe(false);
 	});

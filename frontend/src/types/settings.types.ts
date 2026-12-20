@@ -38,6 +38,13 @@ export interface GeneralSettings {
    * means on.
    */
   keepAwakeOnPower?: boolean;
+  /**
+   * Weekly (and on a usage jump) remind each team lead to run its usage
+   * audit. Undefined means on.
+   */
+  usageAuditReminders?: boolean;
+  /** Nightly team retro for team leads. Undefined means on. */
+  teamRetro?: boolean;
   /** Per-runtime CLI init commands. Key = runtime type, value = CLI command string */
   runtimeCommands: Record<AIRuntime, string>;
   /** Minutes of inactivity before an agent is automatically suspended (0 = disabled) */
@@ -52,6 +59,10 @@ export interface GeneralSettings {
   enableAuditor: boolean;
   /** Enable token usage tracking for agent sessions */
   tokenTracking?: boolean;
+  /** Base URL of local or LAN Ollama server for `crewly-agent` `ollama/*` models */
+  ollamaBaseUrl?: string;
+  /** Base URL per OpenAI-compatible provider (qwen, kimi, glm, minimax, openrouter). */
+  compatibleBaseUrls?: Record<string, string>;
 }
 
 /**
@@ -103,7 +114,16 @@ export interface SkillsSettings {
  * so users can save a separate API key in Settings. Mirrors the backend
  * `ApiKeyProvider` union (see backend/src/types/settings.types.ts).
  */
-export type ApiKeyProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek';
+export type ApiKeyProvider =
+  | 'gemini'
+  | 'anthropic'
+  | 'openai'
+  | 'deepseek'
+  | 'qwen'
+  | 'kimi'
+  | 'glm'
+  | 'minimax'
+  | 'openrouter';
 
 /**
  * Array of all valid API key providers
@@ -113,6 +133,11 @@ export const API_KEY_PROVIDERS: readonly ApiKeyProvider[] = [
   'anthropic',
   'openai',
   'deepseek',
+  'qwen',
+  'kimi',
+  'glm',
+  'minimax',
+  'openrouter',
 ] as const;
 
 /**
@@ -135,6 +160,11 @@ export interface ApiKeysSettings {
     anthropic?: string;
     openai?: string;
     deepseek?: string;
+    qwen?: string;
+    kimi?: string;
+    glm?: string;
+    minimax?: string;
+    openrouter?: string;
   };
   /** Per-runtime API key overrides */
   runtimeOverrides?: {
@@ -143,6 +173,11 @@ export interface ApiKeysSettings {
       anthropic?: ApiKeyConfig;
       openai?: ApiKeyConfig;
       deepseek?: ApiKeyConfig;
+      qwen?: ApiKeyConfig;
+      kimi?: ApiKeyConfig;
+      glm?: ApiKeyConfig;
+      minimax?: ApiKeyConfig;
+      openrouter?: ApiKeyConfig;
     };
   };
   /** Per-skill API key overrides */
@@ -152,6 +187,11 @@ export interface ApiKeysSettings {
       anthropic?: ApiKeyConfig;
       openai?: ApiKeyConfig;
       deepseek?: ApiKeyConfig;
+      qwen?: ApiKeyConfig;
+      kimi?: ApiKeyConfig;
+      glm?: ApiKeyConfig;
+      minimax?: ApiKeyConfig;
+      openrouter?: ApiKeyConfig;
     };
   };
 }

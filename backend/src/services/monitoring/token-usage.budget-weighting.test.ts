@@ -31,7 +31,7 @@ describe('budgetWeightsFor', () => {
 
   it('derives the other families from the pricing table ratios', () => {
     expect(budgetWeightsFor('gpt-5.1-codex')).toEqual({ input: 1, output: 1, cacheWrite: 1, cacheRead: 0.1 });
-    expect(budgetWeightsFor('deepseek/deepseek-chat')).toMatchObject({ cacheWrite: 1, cacheRead: 0.259 });
+    expect(budgetWeightsFor('deepseek/deepseek-flash')).toMatchObject({ cacheWrite: 1, cacheRead: 0.02 });
     expect(budgetWeightsFor('gemini-2.5-pro').cacheRead).toBeCloseTo(0.248, 3);
   });
 
@@ -54,9 +54,9 @@ describe('eventTokens().budget', () => {
   });
 
   it('takes the cached part out of input for in-process runs (cache is inside input there)', () => {
-    const t = eventTokens({ model: 'deepseek/deepseek-chat', input: 1_000, output: 50, cachedInput: 900 });
+    const t = eventTokens({ model: 'deepseek/deepseek-flash', input: 1_000, output: 50, cachedInput: 900 });
     expect(t.total).toBe(1_050);
-    expect(t.budget).toBeCloseTo(100 + 50 + 900 * 0.259, 6);
+    expect(t.budget).toBeCloseTo(100 + 50 + 900 * 0.02, 6);
   });
 
   it('never exceeds the raw total times the largest weight, and never goes negative on bad data', () => {

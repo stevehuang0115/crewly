@@ -164,6 +164,23 @@ export function isOwnerInstallApproval(message: string, skill: { id: string; nam
 }
 
 /**
+ * Whether one owner message approves installing from a named source (a
+ * GitHub repo). Stricter than {@link isOwnerInstallApproval}: the message
+ * must name the source, because a bare "go ahead" about something else must
+ * not approve code from an arbitrary repository. A question never counts.
+ *
+ * @param message - Owner message text
+ * @param names - Names of the source (e.g. `owner/repo`, the skill folder), any one suffices
+ * @returns True when it approves
+ */
+export function isOwnerSourceApproval(message: string, names: readonly string[]): boolean {
+	if (!message || QUESTION.test(message)) return false;
+	const lower = message.toLowerCase();
+	const named = names.filter((n) => !!n && n.length >= 3).some((n) => lower.includes(n.toLowerCase()));
+	return named && (containsApprovalToken(message) || SHORT_YES.some((re) => re.test(message)));
+}
+
+/**
  * Human duration.
  *
  * @param ms - Milliseconds
@@ -392,8 +409,8 @@ export class SkillInstallJobService {
 				let installed = item;
 				let res = await this.installMarketplaceItem(item);
 				if (!res.success && item.fallback) {
-					// Premium archives can be missing from the CDN; the public copy of the same skill installs.
-					this.append(record, `${res.message}; trying the public registry copy…\n`);
+					// The public archive can be unavailable; the Cloud copy of the same skill (same id, never paid) may still install.
+					this.append(record, `${res.message}; trying the Crewly Cloud copy…\n`);
 					installed = item.fallback;
 					res = await this.installMarketplaceItem(item.fallback);
 				}

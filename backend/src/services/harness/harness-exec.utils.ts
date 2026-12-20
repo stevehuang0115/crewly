@@ -17,7 +17,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { HARNESS_CONSTANTS } from '../../constants.js';
+import { ANTIGRAVITY_CONSTANTS, HARNESS_CONSTANTS } from '../../constants.js';
 import { DEFAULT_WINDOWS_PATHEXT } from '../../utils/find-executable.utils.js';
 import { LoggerService } from '../core/logger.service.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
@@ -43,14 +43,23 @@ export function getUserNpmBinDir(platform: NodeJS.Platform = process.platform): 
 	return platform === 'win32' ? getUserNpmPrefix() : path.join(getUserNpmPrefix(), 'bin');
 }
 
+/** Optional overrides for {@link buildHarnessPath} (primarily for cross-platform tests). */
+export interface BuildHarnessPathOptions {
+	platform?: NodeJS.Platform;
+	/** Windows `%LOCALAPPDATA%` override (defaults to `process.env.LOCALAPPDATA` or `<homeDir>\\AppData\\Local`) */
+	localAppData?: string;
+}
+
 /**
  * Build the PATH value harness processes run with.
  *
- * Prepends the user npm prefix bin dir and appends `~/.local/bin`, each only
- * when not already present. Order of the existing entries is preserved.
+ * Prepends the user npm prefix bin dir and appends `~/.local/bin` (plus
+ * `%LOCALAPPDATA%\\agy\\bin` on Windows, where `install.ps1` places `agy.exe`),
+ * each only when not already present. Order of the existing entries is preserved.
  *
  * @param currentPath - Existing PATH (may be undefined)
  * @param homeDir - Home directory (injectable for tests)
+ * @param options - Optional platform and Windows `LOCALAPPDATA` overrides
  * @returns The PATH string
  *
  * @example
@@ -59,13 +68,30 @@ export function getUserNpmBinDir(platform: NodeJS.Platform = process.platform): 
  * // '/home/me/.crewly/npm-global/bin:/usr/bin:/home/me/.local/bin'
  * ```
  */
-export function buildHarnessPath(currentPath: string | undefined, homeDir: string = os.homedir()): string {
-	const entries = (currentPath ?? '').split(path.delimiter).filter((entry) => entry.length > 0);
-	const npmBin = getUserNpmBinDir();
-	const nativeBin = path.join(homeDir, HARNESS_CONSTANTS.NATIVE_INSTALLER_BIN_DIR);
-	const result = entries.includes(npmBin) ? [...entries] : [npmBin, ...entries];
-	if (!result.includes(nativeBin)) result.push(nativeBin);
-	return result.join(path.delimiter);
+export function buildHarnessPath(
+	currentPath: string | undefined,
+	homeDir: string = os.homedir(),
+	options: BuildHarnessPathOptions = {},
+): string {
+	const platform = options.platform ?? process.platform;
+	const win = platform === 'win32';
+	const p = win ? path.win32 : path.posix;
+	const entries = (currentPath ?? '').split(p.delimiter).filter((entry) => entry.length > 0);
+	const hasEntry = (list: string[], candidate: string): boolean =>
+		win ? list.some((item) => item.toLowerCase() === candidate.toLowerCase()) : list.includes(candidate);
+
+	const npmBin = getUserNpmBinDir(platform);
+	const nativeBin = p.join(homeDir, HARNESS_CONSTANTS.NATIVE_INSTALLER_BIN_DIR);
+	const result = hasEntry(entries, npmBin) ? [...entries] : [npmBin, ...entries];
+	if (!hasEntry(result, nativeBin)) result.push(nativeBin);
+
+	if (win) {
+		const localAppData = options.localAppData ?? process.env.LOCALAPPDATA ?? p.join(homeDir, 'AppData', 'Local');
+		const agyBin = p.join(localAppData, ...ANTIGRAVITY_CONSTANTS.WINDOWS_BIN_SUBDIR_SEGMENTS);
+		if (!hasEntry(result, agyBin)) result.push(agyBin);
+	}
+
+	return result.join(p.delimiter);
 }
 
 /**
@@ -94,7 +120,15 @@ export function buildNpmPath(
  * @returns A new environment object
  */
 export function withHarnessPath(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-	return { ...env, PATH: buildHarnessPath(env.PATH) };
+	const currentPath = env.PATH ?? env.Path;
+	const nextPath = buildHarnessPath(currentPath, os.homedir(), {
+		localAppData: env.LOCALAPPDATA ?? env.LocalAppData,
+	});
+	const out: NodeJS.ProcessEnv = { ...env, PATH: nextPath };
+	if (process.platform === 'win32' && 'Path' in out) {
+		out.Path = nextPath;
+	}
+	return out;
 }
 
 /** What {@link resolveExecutable} reads besides the PATH; injected in tests. */

@@ -387,6 +387,27 @@ describe('Settings Types', () => {
   });
 
   describe('validateSettings', () => {
+    describe('compatibleBaseUrls', () => {
+      const withUrls = (urls: unknown) => {
+        const settings = getDefaultSettings();
+        (settings.general as any).compatibleBaseUrls = urls;
+        return validateSettings(settings);
+      };
+
+      it('accepts http(s) URLs for known providers', () => {
+        expect(withUrls({ qwen: 'https://x.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1' }).valid).toBe(true);
+      });
+      it('rejects an unknown provider', () => {
+        expect(withUrls({ nope: 'https://x.com' }).errors.some(e => e.includes("unknown provider 'nope'"))).toBe(true);
+      });
+      it('rejects non-string, non-http and invalid URLs, and non-objects', () => {
+        expect(withUrls({ kimi: 5 }).valid).toBe(false);
+        expect(withUrls({ kimi: 'ftp://x' }).valid).toBe(false);
+        expect(withUrls({ kimi: 'not a url' }).valid).toBe(false);
+        expect(withUrls('x').valid).toBe(false);
+      });
+    });
+
     it('should validate correct settings', () => {
       const settings = getDefaultSettings();
       const result = validateSettings(settings);
@@ -445,6 +466,24 @@ describe('Settings Types', () => {
       const result = validateSettings(settings);
       expect(result.valid).toBe(false);
       expect(result.errors).toContain('keepAwakeOnPower must be a boolean');
+    });
+
+    it('defaults usageAuditReminders to on and rejects a non-boolean value', () => {
+      const settings = getDefaultSettings();
+      expect(settings.general.usageAuditReminders).toBe(true);
+      delete settings.general.usageAuditReminders;
+      expect(validateSettings(settings).valid).toBe(true);
+      (settings.general as unknown as Record<string, unknown>).usageAuditReminders = 'yes';
+      expect(validateSettings(settings).errors).toContain('usageAuditReminders must be a boolean');
+    });
+
+    it('defaults teamRetro to on and rejects a non-boolean value', () => {
+      const settings = getDefaultSettings();
+      expect(settings.general.teamRetro).toBe(true);
+      delete settings.general.teamRetro;
+      expect(validateSettings(settings).valid).toBe(true);
+      (settings.general as unknown as Record<string, unknown>).teamRetro = 'yes';
+      expect(validateSettings(settings).errors).toContain('teamRetro must be a boolean');
     });
 
     it('should detect negative checkInIntervalMinutes', () => {
@@ -565,6 +604,14 @@ describe('Settings Types', () => {
   });
 
   describe('mergeSettings', () => {
+    it('keySync is off by default, survives a merge, and an update turns it on (CREW-1393)', () => {
+      const d = getDefaultSettings();
+      expect(d.keySync).toEqual({ enabled: false });
+      expect(mergeSettings(d, { general: { keepAwakeOnPower: false } }).keySync).toEqual({ enabled: false });
+      expect(mergeSettings(d, { keySync: { enabled: true } }).keySync).toEqual({ enabled: true });
+      expect(hasSettingsUpdates({ keySync: { enabled: true } })).toBe(true);
+    });
+
     it('should merge partial updates into existing settings', () => {
       const existing = getDefaultSettings();
       const update: UpdateSettingsInput = {
@@ -750,7 +797,10 @@ describe('API Key Management Types', () => {
       expect(API_KEY_PROVIDERS).toContain('anthropic');
       expect(API_KEY_PROVIDERS).toContain('openai');
       expect(API_KEY_PROVIDERS).toContain('deepseek');
-      expect(API_KEY_PROVIDERS).toHaveLength(4);
+      for (const p of ['qwen', 'kimi', 'glm', 'minimax', 'openrouter']) {
+        expect(API_KEY_PROVIDERS).toContain(p);
+      }
+      expect(API_KEY_PROVIDERS).toHaveLength(9);
     });
 
     /**

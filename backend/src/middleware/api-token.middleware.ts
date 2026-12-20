@@ -11,8 +11,10 @@
  * `X-Crewly-Token: <token>`, a `crewly_token` cookie, or (WebSocket /
  * dashboard deep link only) a `?token=` query parameter.
  *
- * `X-Forwarded-For` is honoured ONLY when `CREWLY_TRUST_PROXY=1`, otherwise
- * any LAN caller could spoof a loopback origin.
+ * A request is local only when its socket address is loopback AND it carries
+ * no proxy forwarding header. A request forwarded by a reverse proxy needs the
+ * token. `CREWLY_TRUST_PROXY=1` only changes the client address reported in
+ * logs.
  *
  * The existing `require-auth.middleware.ts` (HS256 JWT for chat-v2) is
  * untouched; this module only re-uses its verifier so that `/ws/chat`
@@ -42,7 +44,7 @@ export interface AddressableRequest {
 }
 
 /**
- * Whether `X-Forwarded-For` should be trusted for loopback classification.
+ * Whether `X-Forwarded-For` should be used as the reported client address.
  *
  * @returns True when `CREWLY_TRUST_PROXY` is `1` or `true`
  */
@@ -79,13 +81,23 @@ export function isLoopbackAddress(address: string): boolean {
 }
 
 /**
- * Whether a request originates from loopback (honouring the proxy rule).
+ * Whether a proxy forwarded the request.
+ *
+ * @param req - Express request or raw upgrade request
+ * @returns True when any forwarding header is present
+ */
+export function isProxiedRequest(req: AddressableRequest): boolean {
+  return API_SECURITY_CONSTANTS.PROXY_HEADERS.some((name) => req.headers[name] !== undefined);
+}
+
+/**
+ * Whether a request is local: a loopback socket that no proxy forwarded.
  *
  * @param req - Express request or raw upgrade request
  * @returns True when the caller is local
  */
 export function isLoopbackRequest(req: AddressableRequest): boolean {
-  return isLoopbackAddress(getClientAddress(req));
+  return !isProxiedRequest(req) && isLoopbackAddress(req.socket?.remoteAddress ?? '');
 }
 
 /**

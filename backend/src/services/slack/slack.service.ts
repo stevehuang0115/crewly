@@ -43,6 +43,7 @@ import { resolveFallbackNotificationChannels } from './slack-notification-fallba
 import { ContentApprovalService } from '../onboarding/content-approval.service.js';
 import { getAgentBehaviorLogService } from '../observability/agent-behavior-log.singleton.js';
 import { stripTraceMarkers } from '../trace/trace-markers.js';
+import { stripNotifyMarkup } from '../../utils/notify-markup.utils.js';
 import { applyOrcMachineTag } from './orc-machine-tag.js';
 
 /**
@@ -1282,9 +1283,13 @@ export class SlackService extends EventEmitter {
       this.handleInboundEvent({ ...event, type: 'app_mention' }, { source: 'socket' });
     });
 
-    // Decision cards: button clicks and reactions (Socket Mode delivers both
-    // when the app has Interactivity on and the reaction_added bot event).
+    // Decision cards & harness machine picker: button/dropdown clicks and reactions
+    // (Socket Mode delivers both when the app has Interactivity on and the reaction_added bot event).
     this.app.action(new RegExp(`^${DECISION_CONSTANTS.ACTION_PREFIX}`), async ({ ack, body }) => {
+      await ack();
+      this.emitInteraction({ payload: body, source: 'socket' });
+    });
+    this.app.action(/^harness_machine_pick:/, async ({ ack, body }) => {
       await ack();
       this.emitInteraction({ payload: body, source: 'socket' });
     });
@@ -1832,9 +1837,19 @@ export class SlackService extends EventEmitter {
     if (!this.client) {
       throw new Error('Slack client not initialized');
     }
-    // Run-trace ids are harness plumbing: never shown in Slack (or its mirror).
-    if (typeof message.text === 'string' && message.text.includes('[TRACE:')) {
-      message = { ...message, text: stripTraceMarkers(message.text) };
+    // Run-trace ids and PTY [NOTIFY] protocol blocks are harness plumbing:
+    // never shown raw in Slack (or its mirror).
+    if (typeof message.text === 'string') {
+      let cleanedText = message.text;
+      if (cleanedText.includes('[TRACE:')) {
+        cleanedText = stripTraceMarkers(cleanedText);
+      }
+      if (cleanedText.toUpperCase().includes('NOTIFY]')) {
+        cleanedText = stripNotifyMarkup(cleanedText).text;
+      }
+      if (cleanedText !== message.text) {
+        message = { ...message, text: cleanedText };
+      }
     }
 
     // Several machines share the workspace bot: say which one's orchestrator

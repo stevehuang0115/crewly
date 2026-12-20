@@ -112,6 +112,16 @@ describe('InProcessTurnFailureService', () => {
 		expect(h.reports).toHaveLength(2);
 	});
 
+	it('a model without tool support: no retry, reported at once with the reason', async () => {
+		const h = harness();
+		const reason = 'Model ollama/llama3 does not support tools, so it cannot run an agent. Choose a model with tool support.';
+		await fail(h, 'team-ann', MSG, new Error(reason));
+		expect(h.redelivered).toEqual([]);
+		expect(h.reports).toHaveLength(1);
+		expect(h.reports[0].text).toContain(`model run failed (${reason})`);
+		expect(h.reports[0].text).not.toContain('twice');
+	});
+
 	it('the same message failing again later is not retried again', async () => {
 		const h = harness();
 		await fail(h, 'ella', 'x');

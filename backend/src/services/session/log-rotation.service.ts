@@ -59,7 +59,7 @@ export interface LogRotationStatus {
  * Service that manages session log file sizes through periodic rotation.
  *
  * Scans ~/.crewly/logs/sessions/ for .log files, truncates oversized files
- * (keeping the tail), optionally archives old content as .gz, and cleans up
+ * in place (keeping the tail), optionally archives old content as .gz, and cleans up
  * stale archives. Orphan logs (no matching active session) are truncated
  * more aggressively.
  *
@@ -276,6 +276,11 @@ export class LogRotationService {
 		const logFiles: LogFileInfo[] = [];
 
 		for (const entry of entries) {
+			if (entry.endsWith('.log.tmp')) {
+				// Left behind by the old rename-based rotation when the rename failed.
+				await fs.unlink(path.join(this.sessionsDir, entry)).catch(() => undefined);
+				continue;
+			}
 			if (!entry.endsWith('.log')) continue;
 
 			const filePath = path.join(this.sessionsDir, entry);
@@ -313,10 +318,8 @@ export class LogRotationService {
 	}
 
 	/**
-	 * Rotates a single log file: optionally archives, then truncates to keep
-	 * only the tail portion up to maxSize.
-	 *
-	 * Uses atomic write (temp file + rename) to prevent data corruption.
+	 * Rotates a single log file: optionally archives the part about to be
+	 * dropped, then truncates the file in place to its last `maxSize` bytes.
 	 *
 	 * @param file - Log file information
 	 * @param maxSize - Maximum allowed size in bytes
@@ -324,12 +327,10 @@ export class LogRotationService {
 	 * @returns Number of bytes freed
 	 */
 	private async rotateFile(file: LogFileInfo, maxSize: number, result: RotationRunResult): Promise<number> {
-		const originalSize = file.sizeBytes;
-
 		// Archive before truncating (if enabled)
 		if (LOG_ROTATION_CONSTANTS.LOG_ROTATION_ARCHIVE_ENABLED) {
 			try {
-				await this.archiveFile(file);
+				await this.archiveFile(file, file.sizeBytes - maxSize);
 				result.archivesCreated++;
 			} catch (error) {
 				this.logger.warn(`Archive failed for ${file.name}, proceeding with truncation`, {
@@ -338,65 +339,78 @@ export class LogRotationService {
 			}
 		}
 
-		// Truncate: keep only the last maxSize bytes
-		await this.truncateFile(file.path, maxSize);
-
-		return originalSize - maxSize;
+		return this.truncateFile(file.path, maxSize);
 	}
 
 	/**
-	 * Compresses a log file to the archive directory as a gzipped file.
+	 * Compresses the head of a log file (the part truncation is about to drop)
+	 * to the archive directory. The tail stays in the live log, so archiving it
+	 * too would store the same lines again on every later rotation.
 	 *
 	 * @param file - Log file to archive
+	 * @param headBytes - Number of bytes from the start of the file to archive
 	 */
-	private async archiveFile(file: LogFileInfo): Promise<void> {
+	private async archiveFile(file: LogFileInfo, headBytes: number): Promise<void> {
 		const dateStr = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 		const sessionName = file.name.replace(/\.log$/, '');
 		const archiveName = `${sessionName}-${dateStr}.gz`;
 		const archivePath = path.join(this.archiveDir, archiveName);
 
-		const source = createReadStream(file.path);
+		const source = createReadStream(file.path, { start: 0, end: headBytes - 1 });
 		const gzip = createGzip({ level: 6 });
 		const dest = createWriteStream(archivePath);
 
 		await pipeline(source, gzip, dest);
 
 		this.logger.info(`Archived ${file.name} → ${archiveName}`, {
-			originalSizeMB: Math.round(file.sizeBytes / (1024 * 1024) * 100) / 100,
+			archivedSizeMB: Math.round(headBytes / (1024 * 1024) * 100) / 100,
 		});
 	}
 
 	/**
-	 * Truncates a file to keep only the last `keepBytes` bytes.
-	 * Uses atomic write: reads tail → writes to temp → renames over original.
+	 * Truncates a file in place to its last `keepBytes` bytes: the tail is
+	 * copied to the start of the same file, then the file is cut to length.
+	 *
+	 * The file is never replaced by another one. A running session holds this
+	 * log open for appending, and swapping a new file in under it fails on
+	 * Windows (EPERM, so the log never shrank) and on macOS/Linux leaves the
+	 * session writing into the removed file (so the log stopped at the first
+	 * rotation). Appends always land at the current end of the file, so the
+	 * session keeps logging after the cut.
+	 *
+	 * Output appended while the tail is being copied is copied too; only what
+	 * lands between that last read and the cut (a few milliseconds) is lost.
 	 *
 	 * @param filePath - Path to the file to truncate
 	 * @param keepBytes - Number of bytes to keep from the end
+	 * @returns Number of bytes removed from the file
 	 */
-	private async truncateFile(filePath: string, keepBytes: number): Promise<void> {
-		const stat = await fs.stat(filePath);
-		if (stat.size <= keepBytes) return;
-
-		const skipBytes = stat.size - keepBytes;
-		const tempPath = filePath + '.tmp';
-
-		// Read the tail portion
-		const fd = await fs.open(filePath, 'r');
+	private async truncateFile(filePath: string, keepBytes: number): Promise<number> {
+		const fd = await fs.open(filePath, 'r+');
 		try {
+			const originalSize = (await fd.stat()).size;
+			if (originalSize <= keepBytes) return 0;
+
 			const buffer = Buffer.alloc(keepBytes);
-			await fd.read(buffer, 0, keepBytes, skipBytes);
-			await fs.writeFile(tempPath, buffer);
+			let readPos = originalSize - keepBytes;
+			let writePos = 0;
+			for (;;) {
+				const { bytesRead } = await fd.read(buffer, 0, keepBytes, readPos);
+				if (bytesRead === 0) break;
+				await fd.write(buffer, 0, bytesRead, writePos);
+				readPos += bytesRead;
+				writePos += bytesRead;
+			}
+			await fd.truncate(writePos);
+
+			this.logger.info(`Truncated ${path.basename(filePath)}`, {
+				originalSizeMB: Math.round(originalSize / (1024 * 1024) * 100) / 100,
+				newSizeMB: Math.round(writePos / (1024 * 1024) * 100) / 100,
+			});
+			return readPos - writePos;
 		} finally {
 			await fd.close();
 		}
-
-		// Atomic rename
-		await fs.rename(tempPath, filePath);
-
-		this.logger.info(`Truncated ${path.basename(filePath)}`, {
-			originalSizeMB: Math.round(stat.size / (1024 * 1024) * 100) / 100,
-			newSizeMB: Math.round(keepBytes / (1024 * 1024) * 100) / 100,
-		});
 	}
 
 	/**

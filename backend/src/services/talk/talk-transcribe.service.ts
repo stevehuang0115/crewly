@@ -604,7 +604,8 @@ export class TalkTranscribeService {
 		language: string,
 		deadline: number,
 	): Promise<{ text: string; language: string; durationSec: number }> {
-		const inFile = path.join(workDir, `clip.${ext}`);
+		// Not `clip.<ext>`: for a WAV upload that is the output path, and ffmpeg refuses to overwrite its input.
+		const inFile = path.join(workDir, `source.${ext}`);
 		const wav = path.join(workDir, 'clip.wav');
 		fs.writeFileSync(inFile, bytes, { mode: 0o600 });
 		const env = { ...this.env, PATH: this.searchPath() };

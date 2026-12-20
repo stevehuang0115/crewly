@@ -1393,6 +1393,33 @@ describe('CloudSyncService', () => {
       }
     });
 
+    it('delivers what the signature check decides: unchanged, the signed content, or nothing', async () => {
+      service.start(testConfig);
+      await flushPromises();
+      (service as unknown as { queueId: string }).queueId = 'q-abc';
+      const check = jest
+        .fn()
+        .mockReturnValueOnce({ action: 'pass' })
+        .mockReturnValueOnce({ action: 'use', data: { signed: true }, replyTo: 'portal-q' })
+        .mockReturnValueOnce({ action: 'drop', reason: 'unsigned' });
+      (service as unknown as { signatureGate: { check: jest.Mock } }).signatureGate = { check };
+      const got: Array<Record<string, unknown>> = [];
+      service.on('message', (m) => got.push(m as Record<string, unknown>));
+      const payload = JSON.stringify({ type: 'api_request', data: { outer: true }, encrypted: false, fromDeviceName: 'q-outer', signed: { kid: 'k' } });
+      mockFetch.mockClear();
+      mockFetch.mockResolvedValue(
+        mockResponse({ success: true, messages: [1, 2, 3].map((i) => ({ id: `sig-${i}`, fromDeviceId: 'dev', payload, createdAt: '2026-12-04T00:00:00Z' })) }),
+      );
+      await service.pollMessages();
+
+      expect(check).toHaveBeenCalledWith('api_request', { kid: 'k' });
+      expect(got).toHaveLength(2);
+      expect(got[0]).toMatchObject({ from: 'dev', fromDeviceName: 'q-outer', payload: { outer: true } });
+      expect(got[1]).toMatchObject({ from: '', fromDeviceName: 'portal-q', payload: { signed: true } });
+      const ack = mockFetch.mock.calls.find(([url]) => String(url).includes('/ack'));
+      expect(JSON.parse((ack![1] as { body: string }).body).messageIds).toEqual(['sig-1', 'sig-2', 'sig-3']);
+    });
+
     describe('a message the relay marked as sent by another account', () => {
       /** Poll once with the given relay payloads and return the emitted messages. */
       async function pollWith(payloads: unknown[]): Promise<Array<Record<string, unknown>>> {

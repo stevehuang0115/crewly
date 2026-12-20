@@ -11,7 +11,7 @@
  */
 
 /** Sensitive asks are never auto-applied at the deadline. */
-export type DecisionSensitiveKind = 'email' | 'publish' | 'deploy' | 'spend' | 'browser_action' | 'runtime_terms' | 'app_access';
+export type DecisionSensitiveKind = 'email' | 'publish' | 'deploy' | 'spend' | 'browser_action' | 'runtime_terms' | 'app_access' | 'autorun_command';
 
 /**
  * Decisions Crewly asks itself (not through ask-owner). The kind's handler
@@ -19,6 +19,9 @@ export type DecisionSensitiveKind = 'email' | 'publish' | 'deploy' | 'spend' | '
  * the note the asking agent gets (none for harness-owned decisions).
  *
  * - `browser_action`: a held browser action, asked on an agent's behalf
+ * - `browser_script`: a fixed page script submitted for scheduled runs —
+ *   approve this exact version, or not now; no agent is told
+ *   (specs/2026-12-14-browser-scripts.md)
  * - `runtime_terms`: a runtime's Terms of Service, asked by the harness
  *   (specs/2026-10-01-runtime-terms-consent.md)
  * - `reply_question`: a question an agent asked the owner in a reply, turned
@@ -38,10 +41,13 @@ export type DecisionSensitiveKind = 'email' | 'publish' | 'deploy' | 'spend' | '
  *   specs/2026-11-10-shared-channel-send.md)
  * - `team_lead`: a team of two or more members has no lead — who should lead
  *   it, or not now (specs/2026-10-04-tl-delegation.md §6)
+ * - `autorun_command`: a project's config runs a command on its own that has
+ *   not been approved; agent starts in that project are held until the owner
+ *   allows it (specs/2026-12-16-autorun-precheck.md)
  * - `team_seat`: a team lead asks for a permanent member of a role — approve,
  *   or not now (specs/2026-11-26-temp-members-seat-requests.md)
  */
-export type DecisionKind = 'browser_action' | 'runtime_terms' | 'reply_question' | 'spend_cap' | 'owner_receipt_format' | 'retro_harness_gaps' | 'app_collaborator' | 'app_template' | 'model_tier_change' | 'gmail_send' | 'private_share' | 'shared_send' | 'team_lead' | 'team_seat';
+export type DecisionKind = 'browser_action' | 'browser_script' | 'runtime_terms' | 'reply_question' | 'spend_cap' | 'owner_receipt_format' | 'retro_harness_gaps' | 'app_collaborator' | 'app_template' | 'model_tier_change' | 'gmail_send' | 'private_share' | 'shared_send' | 'team_lead' | 'team_seat' | 'autorun_command';
 
 /** How a decision came to be: asked live, or carded by the open-items backfill. */
 export type DecisionSource = 'live' | 'backfill';
@@ -404,6 +410,13 @@ export interface OwnerDecision {
   card?: DecisionCardRef;
   /** Why the card could not be posted (shown in the dashboard; retried on the next tick) */
   postError?: string;
+  /** Failed post attempts since the last success (drives the retry backoff) */
+  postAttempts?: number;
+  /**
+   * Slack refused the card for good (the conversation is gone) and Crewly gave up.
+   * The decision stays open and can be answered on the dashboard; `postError` says why.
+   */
+  postFailed?: boolean;
   /**
    * The Slack card still shows an older state (chat.update failed — e.g. live
    * buttons on a closed decision). Retried on the tick until Slack takes it.
@@ -426,6 +439,8 @@ export interface OwnerDecision {
   waitReminderAt?: string;
   /** Last time the owner posted in the card's thread after the card went up */
   ownerRepliedAt?: string;
+  /** When the one "no Slack owner is set up" line was posted in the card's thread */
+  ownerHintAt?: string;
   /** Why the card was withdrawn (status `cancelled`): shown on the card */
   closedReason?: string;
   /** Files the owner answered with in the thread (`answeredVia: 'thread'`) */

@@ -63,6 +63,7 @@ import {
 	TEAM_LEAD_CONSTANTS,
 } from './constants.js';
 import { getSettingsService } from './services/settings/index.js';
+import { startKeysyncIfEnabled } from './services/keysync/keysync.runtime.js';
 import { MemoryService } from './services/memory/memory.service.js';
 import { getImprovementStartupService } from './services/orchestrator/improvement-startup.service.js';
 import { dedicatedDecisionFor } from './services/people/dedicated-agent.js';
@@ -126,13 +127,13 @@ import { getOwnerMessageWatchdog } from './services/messaging/owner-message-watc
 import { getOwnerThreadSentinel, reportOwnerThreadBlocking } from './services/messaging/owner-thread-sentinel.service.js';
 import { parseInboundOrigin } from './services/orc/orc-reply-route.service.js';
 import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
-import { LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
+import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
 import { canvasCapabilities } from './services/board/canvas/canvas-inbound.service.js';
 import { isBoardPushDisabled } from './services/board/board-push.service.js';
 import { teamMoveCapabilities } from './services/team-move/team-move-driver.service.js';
-import { SUB_AGENT_QUEUE_CONSTANTS, CHAT_CONTEXT_CONSTANTS, SAFE_RESTART, AUTO_UPDATE_CONSTANTS, PROCESS_EXIT_CODES, CLAUDE_STARTUP_CONSTANTS, WEB_CONSTANTS, TICKET_CONSTANTS, UNASSIGNED_ROUTE_CONSTANTS, CLOUD_TALK_CONSTANTS, STANDING_ANSWERS_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS, TICKET_HYGIENE_CONSTANTS, EXPERIMENT_CONSTANTS, WORK_ITEM_DESTINATION_CONSTANTS, CODEX_USAGE_SYNC_CONSTANTS, ANTIGRAVITY_USAGE_SYNC_CONSTANTS, OWNER_AUTH_CONSTANTS, CREWLY_APPS_CONSTANTS, SLACK_AGENT_DM_CONSTANTS, BRIEFING_CONSTANTS, DRIVE_CONSTANTS, MEETING_CONSTANTS, ORC_CONVERSATION_CONSTANTS, POOL_PRUNE_CONSTANTS, STALL_WATCHER_CONSTANTS, VERIFIED_SPOT_CHECK_CONSTANTS, OWNER_RECEIPT_CONSTANTS } from './constants.js';
+import { SUB_AGENT_QUEUE_CONSTANTS, CHAT_CONTEXT_CONSTANTS, SAFE_RESTART, AUTO_UPDATE_CONSTANTS, PROCESS_EXIT_CODES, CLAUDE_STARTUP_CONSTANTS, WEB_CONSTANTS, TICKET_CONSTANTS, UNASSIGNED_ROUTE_CONSTANTS, CLOUD_TALK_CONSTANTS, STANDING_ANSWERS_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS, TICKET_HYGIENE_CONSTANTS, EXPERIMENT_CONSTANTS, WORK_ITEM_DESTINATION_CONSTANTS, CODEX_USAGE_SYNC_CONSTANTS, ANTIGRAVITY_USAGE_SYNC_CONSTANTS, OWNER_AUTH_CONSTANTS, CREWLY_APPS_CONSTANTS, SLACK_AGENT_DM_CONSTANTS, BRIEFING_CONSTANTS, DRIVE_CONSTANTS, MEETING_CONSTANTS, ORC_CONVERSATION_CONSTANTS, POOL_PRUNE_CONSTANTS, AGENT_DEFINITION_FILE_CONSTANTS, STALL_WATCHER_CONSTANTS, VERIFIED_SPOT_CHECK_CONSTANTS, OWNER_RECEIPT_CONSTANTS } from './constants.js';
 import { randomUUID } from 'crypto';
 import { PtyActivityTrackerService } from './services/agent/pty-activity-tracker.service.js';
 import { InFlightTurnTracker } from './services/restart/in-flight-turn-tracker.service.js';
@@ -150,6 +151,7 @@ import { createWorkItem, TERMINAL_WORK_ITEM_STATUSES } from './types/v2/work-ite
 import type { ChatMessageDTO } from './services/chat-v2/types.js';
 import { runPoolArchiveMigration } from './services/task-pool/pool-archive-migration.js';
 import { runPoolPrune } from './services/task-pool/pool-prune.js';
+import { sweepStaleAgentFiles } from './services/agent/agent-definition-files.js';
 import { createPtyTurnProbe } from './services/restart/turn-probe.js';
 import {
 	RestartDrainService,
@@ -191,7 +193,8 @@ import { agentHeartbeatMiddleware } from './middleware/agent-heartbeat.middlewar
 import { recordTerminalWrites } from './services/board/board-interaction-hooks.js';
 import { resolveMemberSessionName } from './utils/member-session-name.utils.js';
 import { agentOriginMiddleware, liveSessionPids } from './middleware/agent-origin.middleware.js';
-import { createCallerIdentityMiddleware } from './middleware/caller-identity.middleware.js';
+import { callerAgentSession, createCallerIdentityMiddleware } from './middleware/caller-identity.middleware.js';
+import { initSkillUsageService } from './services/skill/skill-usage.service.js';
 import { bodyParserExcept } from './middleware/body-parser-except.js';
 import { PeerProcessService } from './services/core/peer-process.service.js';
 import { createOwnerSessionPageMiddleware, createOwnerSessionRouter } from './controllers/auth/owner-session.controller.js';
@@ -205,7 +208,7 @@ import {
 import { getApiTokenFilePath, mirrorEnvTokenToFile, resolveApiToken } from './services/core/api-token.service.js';
 import { CredentialGuardAlertService } from './services/monitoring/credential-guard-alerts.js';
 import { isCredentialGuardEnabled, prepareCredentialGuard, syncAntigravityCredentialHook } from './services/agent/credential-guard.service.js';
-import { isHeadlessEnvironment, describeNetworkExposure } from './utils/network-exposure.utils.js';
+import { isHeadlessEnvironment, describeNetworkExposure, resolveBindHost } from './utils/network-exposure.utils.js';
 import { RedisCacheService } from './services/cache/redis-cache.service.js';
 import { OrchestratorRestartService } from './services/orchestrator/orchestrator-restart.service.js';
 import { setOrchestratorSetupDependencies } from './services/orchestrator/orchestrator-setup.service.js';
@@ -223,7 +226,8 @@ import { getHarnessReloginService, harnessCommandWord } from './services/harness
 import { getRuntimeConsentService } from './services/harness/runtime-consent.service.js';
 import { getClaudeTokenMigrationService } from './services/harness/claude-token-migration.service.js';
 import { getHarnessService } from './services/harness/harness.service.js';
-import { SlackReloginDmService, createConsentReplyInterceptor, createReloginReplyInterceptor } from './services/slack/slack-relogin-dm.service.js';
+import { SlackReloginDmService, createConsentReplyInterceptor, createOwnerMessageRoutingInterceptor, createReloginReplyInterceptor } from './services/slack/slack-relogin-dm.service.js';
+import { OwnerMessageRouter } from './services/harness/owner-message-router.service.js';
 import { startBackendRuntimeFallback } from './services/runtime-fallback/runtime-fallback.wiring.js';
 import { getRuntimeFallbackService } from './services/runtime-fallback/runtime-fallback.service.js';
 import { getSlackAgentIdentityService } from './services/slack/slack-agent-identity.service.js';
@@ -407,6 +411,8 @@ export class CrewlyServer {
 	private io: SocketIOServer;
 	/** Entry script of the dashboard build this backend serves (null: none built) */
 	private dashboardEntry: string | null = null;
+	/** Asks which machine an ordinary owner DM is for (several machines on one account) */
+	private ownerMessageRouter: OwnerMessageRouter | null = null;
 	private config: StartupConfig;
 	private logger = LoggerService.getInstance().createComponentLogger('CrewlyServer');
 	/** Offline-replay summary from this boot, surfaced in the boot announcement. */
@@ -527,9 +533,7 @@ export class CrewlyServer {
 				config?.autoCommitInterval || parseIntWithFallback(process.env.AUTO_COMMIT_INTERVAL, 30, 'AUTO_COMMIT_INTERVAL'),
 			headless: config?.headless ?? process.env.CREWLY_HEADLESS === 'true',
 			bindHost:
-				config?.bindHost ||
-				process.env[API_SECURITY_CONSTANTS.ENV.BIND_HOST] ||
-				API_SECURITY_CONSTANTS.DEFAULT_BIND_HOST,
+				resolveBindHost(config?.bindHost),
 		};
 		// Single source of truth for "where is this instance's API": agents get
 		// it as CREWLY_API_URL and internal self-calls use it (#777). An IP
@@ -1033,6 +1037,36 @@ export class CrewlyServer {
 			.then(pruneOnce);
 		const poolPruneTimer = setInterval(() => void pruneOnce(), POOL_PRUNE_CONSTANTS.INTERVAL_MS);
 		poolPruneTimer.unref?.();
+
+		// Agent files of members that no longer exist: every Claude session in a
+		// project lists every agent file there (2026-12-18: 11 of 21 stale).
+		// First run after teams are loaded, then daily.
+		const agentFileLogger = LoggerService.getInstance().createComponentLogger('AgentFileSweep');
+		const sweepAgentFiles = async (): Promise<void> => {
+			try {
+				const teams = await this.storageService.getTeams();
+				// Only teams make sessions live; without any loaded the sweep must not run.
+				if (teams.length === 0) return;
+				const live = new Set<string>([ORCHESTRATOR_SESSION_NAME]);
+				for (const team of teams) {
+					for (const m of team.members ?? []) {
+						if (m.sessionName) live.add(m.sessionName);
+						if (m.agentId) live.add(m.agentId);
+					}
+				}
+				for (const s of await this.tmuxService.listSessions().catch(() => [])) if (s.sessionName) live.add(s.sessionName);
+				const projectPaths = (await this.storageService.getProjects()).map((p) => p.path).filter((p): p is string => !!p);
+				await sweepStaleAgentFiles({ projectPaths, liveSessionNames: live, crewlyHome: getCrewlyHomePath(), logger: agentFileLogger });
+			} catch (sweepErr) {
+				agentFileLogger.warn('Agent file sweep failed', { error: sweepErr instanceof Error ? sweepErr.message : String(sweepErr) });
+			}
+		};
+		const agentFileBoot = setTimeout(() => {
+			void sweepAgentFiles();
+			const agentFileTimer = setInterval(() => void sweepAgentFiles(), AGENT_DEFINITION_FILE_CONSTANTS.SWEEP_INTERVAL_MS);
+			agentFileTimer.unref?.();
+		}, AGENT_DEFINITION_FILE_CONSTANTS.SWEEP_BOOT_DELAY_MS);
+		agentFileBoot.unref?.();
 
 		// Atlas 2026-05-23 fix: wire the agent-liveness gate so claimFromPool /
 		// claimSpecificItem refuse to put a WI into `running` when the requesting
@@ -1698,7 +1732,9 @@ void (async () => {
 					// the user's direct reply, not for orc's progress pings.
 					const slack = getSlackService();
 					if (!slack.isConnected()) return;
-					await slack.sendMessage({ channelId, text, threadTs });
+					// A progress line is not the answer: the owner-message
+					// watchdog keeps waiting for the real one.
+					await slack.sendMessage({ channelId, text, threadTs, notAnAnswer: true });
 				},
 				heartbeatMinutes: 30,
 			});
@@ -2157,6 +2193,16 @@ void (async () => {
 
 		// Agent heartbeat middleware - any API call with X-Agent-Session header updates heartbeat
 		this.app.use('/api', agentHeartbeatMiddleware);
+		// Skill usage: a skill script names itself on every API call; count
+		// its runs so team leads can see which skills are used (never blocks).
+		{
+			const skillUsage = initSkillUsageService(this.config.crewlyHome);
+			this.app.use('/api', (req, _res, next) => {
+				const skill = req.headers[SKILL_USAGE_CONSTANTS.HEADER];
+				if (typeof skill === 'string' && skill) void skillUsage.record(skill, callerAgentSession(req)).catch(() => undefined);
+				next();
+			});
+		}
 
 		// Canvas: an agent writing to another agent's terminal is a message (sender and receiver only)
 		this.app.use('/api', recordTerminalWrites());
@@ -2477,7 +2523,7 @@ void (async () => {
 							env: sessionInfo.env,
 						}, sessionInfo.runtimeType, sessionInfo.role, sessionInfo.teamId, sessionInfo.memberId);
 						if (sessionInfo.claudeSessionId) {
-							persistence.updateSessionId(sessionInfo.name, sessionInfo.claudeSessionId);
+							persistence.updateSessionId(sessionInfo.name, sessionInfo.claudeSessionId, sessionInfo.claudeSessionAccount ?? '');
 						}
 					}
 					this.logger.info('Loaded persisted session metadata for resume support', {
@@ -2810,20 +2856,7 @@ void (async () => {
 					(agentSession) => getSlackAgentIdentityService()?.getInstalled(agentSession)?.botToken ?? null,
 				);
 				relogin.setNotifier(reloginDm);
-				const agentResumer = new ReloginAgentResumerService({
-					getBackend: () => getSessionBackendSync(),
-					getPersistence: () => getSessionStatePersistence(),
-					getAgentRegistration: () => this.apiController.agentRegistrationService,
-					restartOrchestrator: () => OrchestratorRestartService.getInstance().attemptRestart(),
-					stopExitMonitoring: (sessionName) => RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName),
-					clearActivity: (sessionName) => PtyActivityTrackerService.getInstance().clearSession(sessionName),
-					// The owner signed in / gave the consent: a start-up block and
-					// a stopped auto-restart must not keep the agent down.
-					ownerApproved: true,
-					beforeOwnerApprovedRestart: (sessionName) => {
-						if (sessionName === ORCHESTRATOR_SESSION_NAME) OrchestratorRestartService.getInstance().clearGiveUp();
-					},
-				});
+				const agentResumer = this.createOwnerApprovedResumer();
 				relogin.setResumer(agentResumer);
 				OAuthReloginMonitorService.getInstance().setHarnessExpiryHandler((report) => relogin.reportExpiry(report));
 				// Agent-free re-login: every configured agent (running or not)
@@ -2857,6 +2890,17 @@ void (async () => {
 				getSlackOrchestratorBridge().setInboundInterceptor(
 					(message) => consentInterceptor(message) || reloginInterceptor(message),
 				);
+				// An ordinary owner DM on an account with several machines: ask which
+				// machine it is for (same picker as `login` / `install`), last in line.
+				const { getReloginSiblingRelay } = await import('./services/harness/relogin-reply.relay.js');
+				this.ownerMessageRouter = new OwnerMessageRouter({
+					siblings: () => getReloginSiblingRelay(),
+					notifier: reloginDm,
+					deliverLocal: (message) => getSlackOrchestratorBridge().deliverRoutedOwnerMessage(message),
+					storeFile: path.join(getCrewlyHomePath(), OWNER_MESSAGE_ROUTING_CONSTANTS.STORE_FILE),
+					logger: this.logger,
+				});
+				getSlackOrchestratorBridge().setFinalInterceptor(createOwnerMessageRoutingInterceptor(reloginDm, this.ownerMessageRouter));
 				relogin.start();
 				this.logger.info('Harness re-login over Slack wired');
 			} catch (error) {
@@ -2977,7 +3021,7 @@ void (async () => {
 				// The capturer is injected rather than imported by the session
 				// service so transport selection (direct WS vs relay) stays in
 				// one place — here and in the browser controller.
-				const { getBrowserSessions, createBoundTabCapturer } = await import('./services/browser/browser-session.service.js');
+				const { getBrowserSessions, createBoundTabCapturer, createBoundTabStreamer } = await import('./services/browser/browser-session.service.js');
 				const browserSessions = getBrowserSessions();
 				browserSessions.setCapturer(createBoundTabCapturer({
 					getBoundTabId: (agentSession) => browserBridge.getBinding(agentSession)?.tabId,
@@ -2989,6 +3033,29 @@ void (async () => {
 						return null;
 					},
 				}));
+				// While someone watches, the extension streams the tab instead of
+				// being asked for a screenshot every second, and the owner's portal
+				// gets frames pushed over the relay socket
+				// (specs/2026-12-14-live-browser-stream.md).
+				const sendBrowserCommand = async (tool: string, params: Record<string, unknown>): Promise<unknown> => {
+					const { BrowserProxyService } = await import('./services/browser/browser-proxy.service.js');
+					const proxy = BrowserProxyService.getInstance();
+					if (browserBridge.hasDirectClient()) return browserBridge.sendCommand(tool, params);
+					if (proxy.isAvailable()) return proxy.sendCommand(tool, params);
+					return null;
+				};
+				browserSessions.setStreamer(createBoundTabStreamer({
+					getBoundTabId: (agentSession) => browserBridge.getBinding(agentSession)?.tabId,
+					sendCommand: sendBrowserCommand,
+				}));
+				const { getBrowserLive } = await import('./services/browser/browser-live.service.js');
+				const { driveOwnerInput, applyOwnerControl } = await import('./controllers/browser/browser.controller.js');
+				const { BrowserProxyService: LiveProxy } = await import('./services/browser/browser-proxy.service.js');
+				getBrowserLive().start({
+					send: (viewerId, payload) => LiveProxy.getInstance().sendToSession(viewerId, payload),
+					input: (sessionId, input) => driveOwnerInput(sessionId, input, { waitForFrame: false }),
+					control: applyOwnerControl,
+				});
 				browserSessions.start();
 
 				// Automatic tab cleanup never closes a tab the owner is using: they
@@ -3045,6 +3112,86 @@ void (async () => {
 					approvals.start();
 				} catch (error) {
 					this.logger.warn('Browser approval cards not started', {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+
+				// Irreversible desktop actions (computer-use skill): the same card,
+				// answered the same way; the skill lets the action through once.
+				try {
+					const { DesktopApprovalService } = await import('./services/desktop/desktop-approval.service.js');
+					const { DecisionService } = await import('./services/decisions/decision.service.js');
+					DesktopApprovalService.setInstance(
+						new DesktopApprovalService({
+							store: DesktopApprovalService.storeInHome(this.config.crewlyHome),
+							decisions: () => DecisionService.getInstance(),
+							agentNameOf: async (sessionName) => {
+								const teams = await this.storageService.getTeams().catch(() => []);
+								return teams.flatMap((t) => t.members ?? []).find((m) => m.sessionName === sessionName)?.name;
+							},
+						}),
+					);
+				} catch (error) {
+					this.logger.warn('Desktop approval cards not started', {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+
+				// Settings › Computer control: the two macOS switches, the test, and
+				// agents refused for a missing switch.
+				try {
+					const { DesktopPermissionsService } = await import('./services/desktop/desktop-permissions.service.js');
+					const { runDesktopAction } = await import('./controllers/desktop/desktop.controller.js');
+					DesktopPermissionsService.setInstance(
+						new DesktopPermissionsService({
+							runSkill: (input) => runDesktopAction(input),
+							crewlyHome: this.config.crewlyHome,
+							notifyOwner: slackOwnerAlertNotifier,
+							tellAgent: (sessionName, message) =>
+								this.apiController.agentRegistrationService.sendMessageToAgent(sessionName, message),
+							agentNameOf: async (sessionName) => {
+								const teams = await this.storageService.getTeams().catch(() => []);
+								return teams.flatMap((t) => t.members ?? []).find((m) => m.sessionName === sessionName)?.name;
+							},
+							setupUrl: () => `http://localhost:${this.config.webPort}/settings?tab=${DESKTOP_PERMISSION_CONSTANTS.SETTINGS_TAB}`,
+						}),
+					);
+				} catch (error) {
+					this.logger.warn('Computer control setup not started', {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+
+				// Browser scripts: fixed page scripts the owner approved, run on a
+				// schedule in a tab of their own with no agent involved
+				// (specs/2026-12-14-browser-scripts.md).
+				try {
+					const { BrowserScriptService } = await import('./services/browser-scripts/browser-script.service.js');
+					const { BrowserScriptStore } = await import('./services/browser-scripts/browser-script-store.js');
+					const { BrowserProxyService } = await import('./services/browser/browser-proxy.service.js');
+					const { DecisionService } = await import('./services/decisions/decision.service.js');
+					const scripts = new BrowserScriptService({
+						store: BrowserScriptStore.inHome(this.config.crewlyHome),
+						send: async (tool, params, opts) => {
+							const proxy = BrowserProxyService.getInstance();
+							if (browserBridge.hasDirectClient()) {
+								return browserBridge.sendCommand(tool, params, opts.timeoutMs, undefined, undefined, opts.instance ? { instance: opts.instance } : {});
+							}
+							if (proxy.isAvailable()) return proxy.sendCommand(tool, params, opts.instance, opts.timeoutMs);
+							throw new Error('No Chrome is connected (Crewly in Chrome)');
+						},
+						browserReady: () => browserBridge.hasDirectClient() || BrowserProxyService.getInstance().getInstances().length > 0,
+						notifyOwner: slackOwnerAlertNotifier,
+						tellAgent: (sessionName, message) =>
+							this.apiController.agentRegistrationService.sendMessageToAgent(sessionName, message),
+						decisions: () => DecisionService.getInstance(),
+						logger: LoggerService.getInstance().createComponentLogger('BrowserScripts'),
+					});
+					BrowserScriptService.setInstance(scripts);
+					DecisionService.registerKindHandler('browser_script', scripts);
+					scripts.start();
+				} catch (error) {
+					this.logger.warn('Browser scripts not started', {
 						error: error instanceof Error ? error.message : String(error),
 					});
 				}
@@ -3392,13 +3539,14 @@ void (async () => {
 							roster: async () => buildAgentRoster(await this.storageService.getTeams()),
 							// Items the owner already answered in their conversation are left out.
 							ownerTurns: async () => chatService.getOwnerTurnMarks(),
-							postOwnerMessage: async (target, text) => {
+							postOwnerMessage: async (target, text, ownerWords) => {
 								const channelId = target.channelId ?? chatService.ensureDmChannel({ agentSession: target.agentSession, principal: owner }).channel.id;
 								const { message } = chatService.recordTurn({
 									channelId,
 									senderType: 'user',
 									senderId: owner.userId,
 									content: text,
+									ownerVerified: ownerWords === true,
 									...(target.threadId ? { threadId: target.threadId } : {}),
 									clientMessageId: `voice-${randomUUID()}`,
 									// Talk's source keeps the reply on the owner's Talk surface; `inputMode` says it was spoken.
@@ -3698,6 +3846,7 @@ void (async () => {
 										senderType: 'user',
 										senderId: owner.userId,
 										content: ownerText,
+										ownerVerified: true,
 										...(threadId ? { threadId } : {}),
 										clientMessageId: `drive-${randomUUID()}`,
 										metadata: { source: 'cloud-talk', inputMode: 'voice', via: DRIVE_CONSTANTS.VIA },
@@ -4735,9 +4884,28 @@ void (async () => {
 			try {
 				const { startRuntimeConsentRelay } = await import('./services/harness/runtime-consent.relay.js');
 				await startRuntimeConsentRelay(getRuntimeConsentService());
-				// Same for `login`: it is passed to the machine that is signed out.
-				const { startReloginReplyRelay } = await import('./services/harness/relogin-reply.relay.js');
-				await startReloginReplyRelay(getHarnessReloginService());
+				// Same for `login` / `install`: route to the target machine, and wire
+				// Slack interactive buttons/dropdowns for the multi-machine picker.
+				const { startReloginReplyRelay, setOwnerMessageDelivery } = await import('./services/harness/relogin-reply.relay.js');
+				const reloginService = getHarnessReloginService();
+				// A message the owner chose this machine for, heard by another one.
+				setOwnerMessageDelivery((m) => {
+					getSlackOrchestratorBridge().deliverRoutedOwnerMessage({
+						id: `routed-${m.channelId}-${m.ts}`,
+						type: 'message',
+						text: m.text,
+						userId: m.userId,
+						channelId: m.channelId,
+						ts: m.ts,
+						...(m.threadTs ? { threadTs: m.threadTs } : {}),
+						teamId: '',
+						eventTs: m.ts,
+						source: 'cloud',
+					});
+				});
+				await startReloginReplyRelay(reloginService);
+				const { attachMachinePickerSlackListener } = await import('./services/slack/slack-relogin-dm.service.js');
+				attachMachinePickerSlackListener(getSlackService(), reloginService, this.ownerMessageRouter);
 			} catch (consentErr) {
 				this.logger.warn('Runtime consent relay not wired (non-critical)', {
 					error: consentErr instanceof Error ? consentErr.message : String(consentErr),
@@ -4983,6 +5151,16 @@ void (async () => {
 				});
 			});
 
+			// Plugin sidecars waiting for sign-in are published on start and after every sign-in
+			try {
+				const { startSidecarSync } = await import('./services/crewly-plugin/plugin-sidecar.wiring.js');
+				startSidecarSync(this.logger);
+			} catch (err) {
+				this.logger.warn('Plugin sidecar sync hook failed (non-fatal)', {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+
 			// Start NOTIFY reconciliation service (retries failed Slack deliveries)
 			this.notifyReconciliationService = new NotifyReconciliationService();
 			this.notifyReconciliationService.start();
@@ -5018,6 +5196,7 @@ void (async () => {
 			// specs/unified-conversations-cloud-store.md §B). On by default for a
 			// signed-in machine; CREWLY_CONVERSATION_SYNC=0 turns it off.
 			void this.startConversationCloudSync();
+			void startKeysyncIfEnabled();
 
 			// "Waiting on you" (§F): tickets in 待验收 go to Crewly Cloud as text
 			// snapshots, so the portal lists them for every machine.
@@ -5191,6 +5370,7 @@ void (async () => {
 			// Starts the staggered restore queue; it drains in the background.
 			await this.autoRestoreAgentSessionsIfEnabled();
 			this.wakeQueuedAgentsAfterBoot();
+			this.apiController.agentRegistrationService.rearmAutorunHolds();
 			const queuedWakeSweep = setInterval(() => this.wakeQueuedAgents(), SUB_AGENT_QUEUE_CONSTANTS.QUEUED_WAKE_SWEEP_MS);
 			queuedWakeSweep.unref?.();
 
@@ -7619,7 +7799,7 @@ void (async () => {
 
 	private async startDecisionCards(): Promise<void> {
 		try {
-			const { createDecisionService, attachDecisionSlackListeners, attachSkipAllCommand } = await import('./services/decisions/decision.wiring.js');
+			const { createDecisionService, attachDecisionSlackListeners, attachRemoteDecisionReplies, attachSkipAllCommand } = await import('./services/decisions/decision.wiring.js');
 			const { DecisionService } = await import('./services/decisions/decision.service.js');
 			const RUNNING: ReadonlySet<string> = new Set(['running', 'accepted', 'proposed']);
 			const sendToAgent = async (session: string, text: string): Promise<boolean> => {
@@ -7668,6 +7848,10 @@ void (async () => {
 			DecisionService.getInstance()?.stop();
 			DecisionService.setInstance(decisions);
 			attachDecisionSlackListeners(decisions);
+			// A typed card reply that reaches another machine of the account.
+			await attachRemoteDecisionReplies(decisions).catch((err) =>
+				this.logger.warn('Cross-machine card replies not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }),
+			);
 			// "skip all old cards" / 「清掉旧卡片」 in the owner's orc DM.
 			await attachSkipAllCommand(decisions).catch((err) =>
 				this.logger.warn('Skip-all command not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }),
@@ -7695,6 +7879,29 @@ void (async () => {
 					}),
 				)
 				.catch((err) => this.logger.warn('Model tier reviews not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
+			// Usage-audit reminders: a weekly [USAGE AUDIT] for every team lead
+			// whose team used tokens, and one when the team's daily tokens jump.
+			// A stopped lead gets it queued for its next start (never started).
+			await import('./services/usage-audit/usage-audit-reminder.wiring.js')
+				.then((m) =>
+					m.startUsageAuditReminders({
+						crewlyHome: this.config.crewlyHome,
+						registration: () => this.apiController.agentRegistrationService,
+						packageRoot: findPackageRoot(__dirname),
+					}),
+				)
+				.catch((err) => this.logger.warn('Usage audit reminders not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
+			// Nightly team retro: the lead of every team that worked that day
+			// reviews wiki upkeep, lessons, member tiers and SOPs from a digest.
+			await import('./services/team-retro/team-retro.wiring.js')
+				.then((m) =>
+					m.startTeamRetro({
+						crewlyHome: this.config.crewlyHome,
+						registration: () => this.apiController.agentRegistrationService,
+						packageRoot: findPackageRoot(__dirname),
+					}),
+				)
+				.catch((err) => this.logger.warn('Team retro not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
 			// Temporary members + permanent seat requests: a lead adds a temporary
 			// member within the team's headcount, or asks the owner for a seat
 			// (specs/2026-11-26-temp-members-seat-requests.md).
@@ -7709,6 +7916,17 @@ void (async () => {
 					}),
 				)
 				.catch((err) => this.logger.warn('Temporary members not wired (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
+			// Pre-start check (specs/2026-12-16-autorun-precheck.md): an agent is
+			// held while its project has auto-run commands the owner has not
+			// allowed; allowing them on the card starts the held agents. Wired
+			// first, so a failure in another card feature cannot leave it out.
+			try {
+				const { startAutorunGate } = await import('./services/autorun/autorun.wiring.js');
+				const autorunResumer = this.createOwnerApprovedResumer();
+				startAutorunGate({ crewlyHome: this.config.crewlyHome, decisions, resume: async (sessions) => { await autorunResumer.resume(sessions); } });
+			} catch (err) {
+				this.logger.error('Auto-run approval cards not wired; agents with unapproved commands stay held', { error: err instanceof Error ? err.message : String(err) });
+			}
 			decisions.start();
 			this.logger.info('Decision cards started');
 			// Google reconnect cards: a Gmail/Drive call that fails for a missing
@@ -7837,6 +8055,29 @@ void (async () => {
 		} catch (error) {
 			this.logger.warn('Held browser actions not restored', { error: error instanceof Error ? error.message : String(error) });
 		}
+	}
+
+	/**
+	 * Restarts agents after the owner removed what kept them down (signed in,
+	 * gave a consent, allowed a project's auto-run commands).
+	 *
+	 * @returns A resumer that goes through start-up blocks and stopped auto-restarts
+	 */
+	private createOwnerApprovedResumer(): ReloginAgentResumerService {
+		return new ReloginAgentResumerService({
+			getBackend: () => getSessionBackendSync(),
+			getPersistence: () => getSessionStatePersistence(),
+			getAgentRegistration: () => this.apiController.agentRegistrationService,
+			restartOrchestrator: () => OrchestratorRestartService.getInstance().attemptRestart(),
+			stopExitMonitoring: (sessionName) => RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName),
+			clearActivity: (sessionName) => PtyActivityTrackerService.getInstance().clearSession(sessionName),
+			// The owner signed in / gave the consent: a start-up block and
+			// a stopped auto-restart must not keep the agent down.
+			ownerApproved: true,
+			beforeOwnerApprovedRestart: (sessionName) => {
+				if (sessionName === ORCHESTRATOR_SESSION_NAME) OrchestratorRestartService.getInstance().clearGiveUp();
+			},
+		});
 	}
 
 	/**
@@ -8042,8 +8283,15 @@ void (async () => {
 				}
 			};
 			await refreshNames();
+			const { getAutorunGate, autorunWaitingCard } = await import('./services/autorun/autorun.wiring.js');
+			const { describeWaitingCard } = await import('./services/autorun/autorun-gate.service.js');
 			const watchdog = wiring.createOwnerMessageWatchdog({
 				crewlyHome: this.config.crewlyHome,
+				autorunWaiting: (session) => getAutorunGate().isWaiting(session),
+				autorunWaitDetail: (session) => {
+					const card = autorunWaitingCard(session);
+					return card ? describeWaitingCard(card) : null;
+				},
 				sendToAgent: (session, text) => this.apiController.agentRegistrationService.sendMessageToAgent(session, text),
 				sessionExists: (session) => {
 					try {
@@ -8595,6 +8843,8 @@ void (async () => {
 						: 'the queue was full';
 				tell(sessionName, `${dropped.length} message(s) to ${sessionName} were dropped undelivered: ${why}.`, dropped[0]?.data);
 			});
+			// Colleague FYIs held across the restart still get their max-hold delivery.
+			this.apiController.agentRegistrationService.scheduleHeldFyiReleases();
 		} catch (error) {
 			this.logger.warn('Input-blocked retry not wired', { error: error instanceof Error ? error.message : String(error) });
 		}
@@ -9023,6 +9273,14 @@ void (async () => {
 				BrowserBridgeService.getInstance().stop();
 			} catch {
 				// May not have been initialized
+			}
+
+			// Stop the browser-script schedule; a run in progress closes its tab.
+			try {
+				const { BrowserScriptService } = await import('./services/browser-scripts/browser-script.service.js');
+				BrowserScriptService.getInstance()?.stop();
+			} catch {
+				// Never block shutdown on the scheduler.
 			}
 
 			// Stop the live browser view capture loop

@@ -172,3 +172,69 @@ describe('readFullscreenRendererMenu', () => {
 		expect(readFullscreenRendererMenu('')).toBe('absent');
 	});
 });
+
+describe('readCopySessionConfirmMenu', () => {
+	const { readCopySessionConfirmMenu } = jest.requireActual('./runtime-startup-screen.js') as typeof import('./runtime-startup-screen.js');
+	// As Claude Code 2.1.353 drew it on 2026-12-19, below the resumed transcript.
+	const screen = (selected: number): string =>
+		[
+			"  ⎿  You've hit your weekly limit · resets Dec 18 at 11pm (America/New_York)",
+			'',
+			'❯ /rate-limit-options',
+			'',
+			'────────────────────────────────────────',
+			'  Copy this session to owner@example.com?',
+			'',
+			'  Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.',
+			'',
+			...['Continue', 'Go Back'].map((o, i) => `  ${i === selected ? '❯' : ' '} ${o}`),
+			'',
+			'',
+			'  enter to confirm · esc to cancel',
+			'─────────────────────────────── ce-owen-ad0320ab ─',
+			'',
+			'',
+		].join('\n');
+
+	it('sees the confirmation and whether "Continue" is highlighted', () => {
+		expect(readCopySessionConfirmMenu(screen(1))).toBe('other_selected');
+		expect(readCopySessionConfirmMenu(screen(0))).toBe('decline_selected');
+	});
+
+	it('ignores a transcript that only mentions it, and the account-mismatch menu', () => {
+		expect(readCopySessionConfirmMenu('⏺ It asked "Copy this session to owner@example.com?" and I chose Continue.\n❯ \n ⏵⏵ bypass permissions on')).toBe('absent');
+		expect(readCopySessionConfirmMenu(`${screen(1)}\n\n Claude Code v2\n ❯ \n ⏵⏵ bypass permissions on`)).toBe('absent');
+		expect(
+			readCopySessionConfirmMenu('  This session belongs to another account\n  ❯ Exit Claude Code\n    Copy to owner@example.com and continue\n  enter to confirm · esc to exit'),
+		).toBe('absent');
+		expect(readCopySessionConfirmMenu('')).toBe('absent');
+	});
+});
+
+describe('readAccountMismatchMenu', () => {
+	const { readAccountMismatchMenu } = jest.requireActual('./runtime-startup-screen.js') as typeof import('./runtime-startup-screen.js');
+	const screen = (selected: number): string =>
+		[
+			'▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔',
+			'  This session belongs to another account',
+			'',
+			'  Started as    another account',
+			'  Logged in as  owner@example.com',
+			'',
+			...['Exit Claude Code', 'Change login', 'Copy to owner@example.com and continue'].map((o, i) => `  ${i === selected ? '❯' : ' '} ${o}`),
+			'',
+			'  enter to confirm · esc to exit',
+		].join('\n');
+
+	it('sees the menu and whether "Copy to … and continue" is highlighted', () => {
+		expect(readAccountMismatchMenu(screen(0))).toBe('other_selected');
+		expect(readAccountMismatchMenu(screen(2))).toBe('decline_selected');
+	});
+
+	it('ignores a transcript that only mentions the menu', () => {
+		expect(
+			readAccountMismatchMenu('⏺ It said "This session belongs to another account"; pick Copy to owner@example.com and continue.\n❯ \n ⏵⏵ bypass permissions on'),
+		).toBe('absent');
+		expect(readAccountMismatchMenu(`${screen(0)}\n\n Claude Code v2\n ❯ \n ⏵⏵ bypass permissions on`)).toBe('absent');
+	});
+});

@@ -262,14 +262,15 @@ export const NOT_OUTBOUND: Readonly<Record<string, string>> = {
   'send-file': 'a file to another agent of the same account, through a temporary relay',
   'share-file': 'a private download link for the owner',
   'create-task': 'a Crewly work item',
+  'create-skill': 'a skill folder on this machine (~/.crewly/skills); sharing it is marketplace-publish',
   'create-mission': 'a Crewly mission',
   'create-request': 'a Crewly request',
   'update-sop': 'the team\'s own SOP pages',
   'update-team-norm': 'the team\'s own norms',
+  'team-changes': 'the team\'s own record of changes to its SOPs and norms',
   'standing-update': 'the agent\'s standing-answer wiki page',
   'install-skill': 'installs onto this machine; a third-party skill asks the owner in chat first',
   'canva-export': 'downloads a finished design; nothing is written to Canva',
-  'marketplace/social-media-post': 'writes post drafts to a file; the owner publishes them',
   'marketplace/send-pdf-to-slack': 'team chat: uploads a PDF to a channel in the team\'s own Slack workspace',
 };
 

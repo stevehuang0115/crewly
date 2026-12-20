@@ -197,10 +197,58 @@ describe('HarnessInstallService', () => {
 			expect(b.log).toContain('Security Halt');
 		});
 
-		it('only allows the exact https URL the registry names', () => {
+		it('downloads install.ps1 and runs it with PowerShell on Windows', async () => {
+			const PS_SCRIPT = '$ErrorActionPreference = "Stop"\nWrite-Host "installing agy.exe"\n';
+			let scriptPath = '';
+			let scriptBody = '';
+			const run = jest.fn(async (cmd: string, args: readonly string[], options?: RunCommandOptions) => {
+				scriptPath = args[args.length - 1];
+				scriptBody = fs.readFileSync(scriptPath, 'utf8');
+				expect(options?.env?.PATH).toContain('C:\\Users\\me\\AppData\\Local\\agy\\bin');
+				options?.onOutput?.('Installed agy.exe\n');
+				return { code: 0, stdout: '', stderr: '' };
+			});
+			const fetchScript = jest.fn(async () => PS_SCRIPT);
+			const { service } = make(run, {
+				platform: 'win32',
+				env: { PATH: 'C:\\Windows\\System32', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' },
+				fetchScript,
+				resolveCommand: () => null,
+			});
+			const done = await service.waitForJob(service.startInstall('antigravity-cli').jobId);
+			expect(fetchScript).toHaveBeenCalledWith('https://antigravity.google/cli/install.ps1');
+			expect(run).toHaveBeenCalledWith(
+				'powershell.exe',
+				['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+				expect.anything(),
+			);
+			expect(scriptPath.endsWith('install.ps1')).toBe(true);
+			expect(scriptBody).toBe(PS_SCRIPT);
+			expect(fs.existsSync(scriptPath)).toBe(false);
+			expect(done.state).toBe('succeeded');
+			expect(done.log).toContain('$ irm https://antigravity.google/cli/install.ps1 | iex');
+			expect(done.log).toContain('Installed agy.exe');
+		});
+
+		it('refuses HTML error pages on Windows before invoking PowerShell', async () => {
+			const run = queuedRun([]);
+			const { service } = make(run, {
+				platform: 'win32',
+				fetchScript: async () => '<!DOCTYPE html><html>502 Bad Gateway</html>',
+				resolveCommand: () => null,
+			});
+			const done = await service.waitForJob(service.startInstall('antigravity-cli').jobId);
+			expect(done.state).toBe('failed');
+			expect(done.log).toContain('not a PowerShell script');
+			expect(run).not.toHaveBeenCalled();
+		});
+
+		it('only allows the exact https URLs the registry names', () => {
 			const spec = getHarnessDefinition('antigravity-cli')!.install as ScriptInstallSpec;
 			expect(isAllowedInstallerUrl('https://antigravity.google/cli/install.sh', spec)).toBe(true);
+			expect(isAllowedInstallerUrl('https://antigravity.google/cli/install.ps1', spec)).toBe(true);
 			expect(isAllowedInstallerUrl('http://antigravity.google/cli/install.sh', spec)).toBe(false);
+			expect(isAllowedInstallerUrl('http://antigravity.google/cli/install.ps1', spec)).toBe(false);
 			expect(isAllowedInstallerUrl('https://evil.example/cli/install.sh', spec)).toBe(false);
 			expect(isAllowedInstallerUrl('https://antigravity.google.evil.example/cli/install.sh', spec)).toBe(false);
 			expect(isAllowedInstallerUrl('not a url', spec)).toBe(false);

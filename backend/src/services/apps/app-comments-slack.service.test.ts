@@ -159,6 +159,7 @@ describe('AppCommentsSlackService', () => {
       expect(svc.interceptInbound(msg({ threadTs: undefined }))).toBe(false); // top-level
       expect(svc.interceptInbound(msg({ userId: 'USOMEONE' }))).toBe(false); // not the owner
       expect(svc.interceptInbound(msg({ authorAgentSession: 'kai' }))).toBe(false); // a bot
+      expect(svc.interceptInbound(msg({ handoffTo: 'ella' }))).toBe(false); // a copy passed on by another machine
       expect(svc.interceptInbound(msg({ text: '  ' }))).toBe(false);
       await flush();
       expect(relayed).toHaveLength(0);

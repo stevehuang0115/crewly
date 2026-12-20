@@ -8,6 +8,7 @@ import { openChatDatabase, type ChatDatabase } from './chat-db.js';
 import { ChannelStore } from './channel.store.js';
 import { MessageStore } from './message.store.js';
 import { ReadStateStore } from './read-state.store.js';
+import { slackOutboundClientMessageId } from '../legacy-dto.utils.js';
 
 describe('ReadStateStore', () => {
   let db: ChatDatabase;
@@ -81,6 +82,19 @@ describe('ReadStateStore', () => {
     store.markRead(channelId);
     expect(store.markUnread(channelId, 2)).toEqual({ channelId, lastReadSeq: 1, unreadCount: 2 });
     expect(store.markUnread(channelId, 1).lastReadSeq).toBe(0);
+  });
+
+  it('does not count the copy of a reply that was already posted into a Slack thread', () => {
+    const thread = channels.create({ id: 'slack-D1-1700000000.000100', agentSession: 'orc', ownerUserId: 'system', name: 'slack-D1-1700000000.000100' }).id;
+    const copy = slackOutboundClientMessageId('D1', '1700000000.000100', 'Done.');
+    messages.insert({ channelId: thread, senderType: 'agent', senderId: 'orc', content: 'Done.', clientMessageId: copy, metadata: { source: 'slack' } });
+    expect(store.get(thread).unreadCount).toBe(0);
+    expect(store.listUnread([thread])).toEqual([]);
+    // A message written in Crewly into the same channel still counts.
+    messages.insert({ channelId: thread, senderType: 'agent', senderId: 'orc', content: 'One more thing.', clientMessageId: 'web-1' });
+    messages.insert({ channelId: thread, senderType: 'agent', senderId: 'orc', content: 'And this.' });
+    expect(store.get(thread).unreadCount).toBe(2);
+    expect(store.listUnread([thread])).toEqual([{ channelId: thread, lastReadSeq: 0, unreadCount: 2 }]);
   });
 
   it('listUnread returns only channels with unread', () => {

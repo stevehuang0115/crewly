@@ -122,10 +122,14 @@ export const RUNTIME_MODEL_PRESETS: Record<string, readonly { id: string; label:
     { id: 'anthropic/claude-sonnet-4-20250514', label: 'anthropic/claude-sonnet-4-20250514' },
     { id: 'openai/gpt-4o', label: 'openai/gpt-4o' },
   ],
-  // Slugs from `agy models` (agy 1.2.11)
+  // Slugs from `agy models`
   'antigravity-cli': [
-    { id: 'gemini-3.8-flash-high', label: 'gemini-3.8-flash-high' },
+    { id: 'gemini-3.8-flash-high', label: 'gemini-3.8-flash-high (fast, default worker)' },
     { id: 'gemini-3.8-flash-medium', label: 'gemini-3.8-flash-medium' },
+    { id: 'gemini-3.8-flash-low', label: 'gemini-3.8-flash-low' },
+    { id: 'gemini-4-neon-low', label: 'gemini-4-neon-low' },
+    { id: 'gemini-4-neon-medium', label: 'gemini-4-neon-medium' },
+    { id: 'gemini-4-neon-high', label: 'gemini-4-neon-high' },
     { id: 'gemini-3.1-pro-high', label: 'gemini-3.1-pro-high' },
     { id: 'gemini-3.1-pro-low', label: 'gemini-3.1-pro-low' },
   ],
@@ -159,7 +163,14 @@ export const SUPPORTED_MODELS = [
   { id: 'anthropic/claude-haiku-4-20250514', label: 'Claude Haiku 4' },
   { id: 'openai/gpt-4o', label: 'GPT-4o' },
   { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini' },
-  { id: 'ollama/llama3', label: 'Llama 3 (Ollama)' },
+  { id: 'qwen/qwen4-max', label: 'Qwen 4 Max' },
+  { id: 'qwen/qwen3.7-plus', label: 'Qwen 3.7 Plus' },
+  { id: 'qwen/qwen-plus', label: 'Qwen Plus' },
+  { id: 'qwen/qwen-flash', label: 'Qwen Flash' },
+  { id: 'kimi/kimi-k3.1-pro', label: 'Kimi K3.1 Pro' },
+  { id: 'glm/glm-5.4', label: 'GLM 5.4' },
+  { id: 'glm/glm-4.7', label: 'GLM 4.7' },
+  { id: 'minimax/MiniMax-M4', label: 'MiniMax M4' },
 ] as const;
 
 export interface Team {

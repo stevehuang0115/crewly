@@ -102,7 +102,7 @@ describe('RuntimeSmokeTestService', () => {
 		]);
 		expect(api.calls).toEqual([
 			'createProject zz-runtime-smoke-crewly-agent',
-			'createTeam zz-runtime-smoke-crewly-agent crewly-agent deepseek/deepseek-chat',
+			'createTeam zz-runtime-smoke-crewly-agent crewly-agent deepseek/deepseek-flash',
 			'startMember',
 			'deliver',
 			'stopTeam t1',

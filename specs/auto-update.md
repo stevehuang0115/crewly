@@ -78,6 +78,7 @@ starts with the server, before the orchestrator auto-start.
 - If the restart comes back on a version other than the one in the marker, it
   also counts as a failure.
 - A successful upgrade resets the failure count and the backoff.
+- The same failure (same kind and reason) for the same target version twice in a row (`FAILURE_STOP_THRESHOLD`) stops the retries for that version: the owner is told once, `crewly update-status` shows "Stopped retrying", and a newer registry version starts afresh. (npm EBUSY on a Windows machine was retried 49 times before this. A copy older than 1.46.1 has no deferred install and needs one manual `npm install -g crewly@latest` with Crewly closed.)
 - There is **no automatic rollback**. If a release installs fine but crashes at
   boot, the machine stays down until someone runs `crewly upgrade` or pins a
   version.

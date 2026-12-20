@@ -90,6 +90,38 @@ describe('MarketplaceDetail Page', () => {
     mockFetchItem.mockResolvedValue(createMockItem());
   });
 
+  describe('Provenance', () => {
+    it('marks an official item and says it comes from the Crewly library', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ official: true, author: 'Crewly Team' }));
+      render(<TestWrapper />);
+      await waitFor(() => expect(screen.getByTestId('item-official')).toHaveTextContent('Crewly official'));
+      expect(screen.getByTestId('item-provenance')).toHaveTextContent('official Crewly library');
+    });
+
+    it('names the author of a public third-party item and shows no official mark', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ official: false, author: 'Acme Labs', registrySource: 'public' }));
+      render(<TestWrapper />);
+      await waitFor(() => expect(screen.getByTestId('item-provenance')).toHaveTextContent('Third-party skill by Acme Labs'));
+      expect(screen.queryByTestId('item-official')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('item-local')).not.toBeInTheDocument();
+    });
+
+    it('uses the item type in the third-party sentence', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ official: false, author: 'Acme Labs', registrySource: 'public', type: 'model' }));
+      render(<TestWrapper />);
+      await waitFor(() => expect(screen.getByTestId('item-provenance')).toHaveTextContent('Third-party 3D model by Acme Labs'));
+    });
+
+    it('says "Made on this machine" for a local entry, also when it claims Crewly Team', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ official: false, author: 'Crewly Team', registrySource: 'local' }));
+      render(<TestWrapper />);
+      await waitFor(() => expect(screen.getByTestId('item-provenance')).toHaveTextContent('Made on this machine'));
+      expect(screen.getByTestId('item-provenance')).not.toHaveTextContent('Third-party');
+      expect(screen.getByTestId('item-local')).toHaveTextContent('Made on this machine');
+      expect(screen.queryByTestId('item-official')).not.toBeInTheDocument();
+    });
+  });
+
   describe('Rendering', () => {
     it('should render item name and description', async () => {
       render(<TestWrapper />);

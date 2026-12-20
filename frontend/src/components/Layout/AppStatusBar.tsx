@@ -9,6 +9,10 @@
  * - a runtime is out of usage      (`useRuntimeUsageItem`, below)
  * - a Crewly update is available   (`useUpdateStatusItem`)
  *
+ * When the orchestrator is down because its runtime is signed out, the two
+ * lines become one that says so and links to the sign-in, instead of a red
+ * "check the application logs".
+ *
  * @module components/Layout/AppStatusBar
  */
 import React, { useEffect, useMemo, useState } from 'react';
@@ -55,6 +59,17 @@ export function runtimeUsageLines(state: Pick<RuntimeFallbackState, 'exhausted' 
  * @returns Item for `SystemStatusBar`
  */
 export function useRuntimeUsageItem(pollMs: number = RUNTIME_USAGE_POLL_MS): SystemStatusItem | null {
+	return useRuntimeUsage(pollMs).item;
+}
+
+/**
+ * The runtime-usage item plus the runtimes that are signed out (kept when
+ * the item is dismissed: the orchestrator line still needs to know).
+ *
+ * @param pollMs - Refresh interval
+ * @returns The item and the labels of signed-out runtimes
+ */
+function useRuntimeUsage(pollMs: number = RUNTIME_USAGE_POLL_MS): { item: SystemStatusItem | null; signedOut: string[] } {
 	const [state, setState] = useState<RuntimeFallbackState | null>(null);
 	const [dismissedKey, setDismissedKey] = useState<string | null>(null);
 
@@ -78,11 +93,13 @@ export function useRuntimeUsageItem(pollMs: number = RUNTIME_USAGE_POLL_MS): Sys
 
 	const exhausted = state?.exhausted ?? [];
 	const key = useMemo(() => exhausted.map((e) => `${e.runtime}|${e.since}`).sort().join(';'), [exhausted]);
-	if (!state || exhausted.length === 0 || dismissedKey === key) return null;
+	if (!state || exhausted.length === 0) return { item: null, signedOut: [] };
+	const labelOf = (runtime: string): string => state.runtimes.find((r) => r.runtime === runtime)?.label ?? runtime;
+	const signedOut = exhausted.filter((e) => e.kind === 'login').map((e) => labelOf(e.runtime));
+	if (dismissedKey === key) return { item: null, signedOut };
 
 	const lines = runtimeUsageLines(state);
-	const labelOf = (runtime: string): string => state.runtimes.find((r) => r.runtime === runtime)?.label ?? runtime;
-	return {
+	const item: SystemStatusItem = {
 		id: 'runtime-usage',
 		tone: 'attention',
 		icon: Gauge,
@@ -97,6 +114,29 @@ export function useRuntimeUsageItem(pollMs: number = RUNTIME_USAGE_POLL_MS): Sys
 		onDismiss: () => setDismissedKey(key),
 		dismissLabel: 'Dismiss runtime usage notice',
 	};
+	return { item, signedOut };
+}
+
+/**
+ * The orchestrator line for "down because nobody is signed in": says what
+ * to do and where, in place of the generic "not running" line.
+ *
+ * @param orchestrator - The orchestrator's own item
+ * @param signedOut - Labels of the signed-out runtimes
+ * @returns The item to show
+ */
+export function signInToStartItem(orchestrator: SystemStatusItem, signedOut: string[]): SystemStatusItem {
+	return {
+		...orchestrator,
+		tone: 'attention',
+		title: `Sign in to ${signedOut.join(' / ')} to start the orchestrator`,
+		message: 'The orchestrator starts once you are signed in.',
+		actions: (
+			<Link to={LINKS.settingsTab('runtimes')} className="px-2 text-[13px] font-semibold text-primary-text hover:underline" data-testid="orchestrator-sign-in-link">
+				Sign in
+			</Link>
+		),
+	};
 }
 
 /**
@@ -105,10 +145,14 @@ export function useRuntimeUsageItem(pollMs: number = RUNTIME_USAGE_POLL_MS): Sys
  * @returns The bar, or nothing when all is well
  */
 export const AppStatusBar: React.FC = () => {
-	const orchestrator = useOrchestratorStatusItem();
+	const orchestratorItem = useOrchestratorStatusItem();
 	const logins = usePendingLoginsItem();
-	const usage = useRuntimeUsageItem();
+	const { item: usageItem, signedOut } = useRuntimeUsage();
 	const update = useUpdateStatusItem();
+	// Down (not just starting) with a signed-out runtime: one line that names the cause.
+	const blockedBySignIn = orchestratorItem?.tone === 'danger' && signedOut.length > 0;
+	const orchestrator = orchestratorItem && blockedBySignIn ? signInToStartItem(orchestratorItem, signedOut) : orchestratorItem;
+	const usage = blockedBySignIn ? null : usageItem;
 	const items = [orchestrator, logins, usage, update].filter((i): i is SystemStatusItem => i !== null);
 	return <SystemStatusBar items={items} />;
 };

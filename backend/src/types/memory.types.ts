@@ -66,6 +66,11 @@ export interface RoleKnowledgeEntry {
   content: string;
   /** Task/Ticket ID where this was learned (optional) */
   learnedFrom?: string;
+  /**
+   * Set when a machine wrote the entry (see `MEMORY_CONSTANTS.ENTRY_SOURCE`).
+   * Absent for recorded knowledge. Entries only merge within the same source.
+   */
+  source?: string;
   /** Confidence score 0-1, increases with reinforcement */
   confidence: number;
   /** ISO timestamp when this entry was created */

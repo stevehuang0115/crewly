@@ -18,6 +18,8 @@ import {
   isValidApiKeyProvider,
   ApiKeyProvider,
   API_KEY_PROVIDERS,
+  COMPATIBLE_BASE_URL_ENV_VARS,
+  COMPATIBLE_DEFAULT_BASE_URLS,
 } from '../../types/settings.types.js';
 import {
   getCallerIdentity,
@@ -137,6 +139,33 @@ function logSettingsChange(req: Request, action: string, scope: string, before: 
 
 /** Timeout in milliseconds for API key validation requests */
 const API_KEY_TEST_TIMEOUT_MS = 10_000;
+
+/** Timeout in milliseconds for local/LAN Ollama model discovery */
+const OLLAMA_DISCOVERY_TIMEOUT_MS = 3_000;
+
+/** Default Ollama host when neither Settings nor OLLAMA_BASE_URL is configured */
+const DEFAULT_OLLAMA_ORIGIN = 'http://localhost:11434';
+
+/**
+ * Strip trailing `/`, `/v1`, or `/api` from an Ollama base URL to get its root origin.
+ *
+ * @param rawUrl - User-configured or env Ollama URL
+ * @returns Normalized root URL (e.g. `http://10.0.0.167:11434`)
+ */
+function normalizeOllamaOrigin(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (trimmed.endsWith('/v1')) return trimmed.slice(0, -3);
+  if (trimmed.endsWith('/api')) return trimmed.slice(0, -4);
+  return trimmed;
+}
+
+/** Discovered model entry from an Ollama or OpenAI-compatible local server. */
+interface DiscoveredOllamaModel {
+  id: string;
+  name: string;
+  size?: number;
+  capabilities?: string[];
+}
 
 /** DeepSeek's OpenAI-compatible model-list endpoint, used to validate a key. */
 const DEEPSEEK_MODELS_URL = 'https://api.deepseek.com/v1/models';
@@ -401,7 +430,7 @@ router.get('/api-key/:provider', async (req: Request, res: Response, next: NextF
  */
 router.post('/test-api-key', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { provider, key } = req.body as { provider?: string; key?: string };
+    const { provider, key, baseUrl } = req.body as { provider?: string; key?: string; baseUrl?: string };
 
     if (!provider || !isValidApiKeyProvider(provider)) {
       return res.status(400).json({
@@ -417,7 +446,15 @@ router.post('/test-api-key', async (req: Request, res: Response, next: NextFunct
       });
     }
 
-    const result = await testApiKey(provider as ApiKeyProvider, key.trim());
+    // A hosted open-model provider is tested against the URL typed in Settings
+    // (before saving) or, failing that, the saved one.
+    let compatibleBaseUrl: string | undefined;
+    if (provider in COMPATIBLE_BASE_URL_ENV_VARS) {
+      const saved = (await getSettingsService().getSettings()).general?.compatibleBaseUrls?.[provider];
+      compatibleBaseUrl = (typeof baseUrl === 'string' && baseUrl.trim()) || saved?.trim() || undefined;
+    }
+
+    const result = await testApiKey(provider as ApiKeyProvider, key.trim(), compatibleBaseUrl);
 
     res.json({
       success: true,
@@ -429,15 +466,172 @@ router.post('/test-api-key', async (req: Request, res: Response, next: NextFunct
 });
 
 /**
+ * GET /api/settings/ollama-models
+ * Discover available local/LAN Ollama models (with `/v1/models` fallback for
+ * other OpenAI-compatible local servers). Accepts an optional `?baseUrl=...`
+ * query override so Settings can test a URL before saving.
+ */
+router.get('/ollama-models', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const queryBaseUrl = typeof req.query.baseUrl === 'string' ? req.query.baseUrl.trim() : '';
+    const settings = await getSettingsService().getSettings();
+    const rawUrl =
+      queryBaseUrl ||
+      settings.general?.ollamaBaseUrl?.trim() ||
+      process.env.OLLAMA_BASE_URL?.trim() ||
+      DEFAULT_OLLAMA_ORIGIN;
+
+    let origin: string;
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return res.status(400).json({
+          success: false,
+          error: 'Ollama baseUrl must use http:// or https://',
+        });
+      }
+      origin = normalizeOllamaOrigin(rawUrl);
+    } catch {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid Ollama baseUrl',
+      });
+    }
+
+    const result = await discoverOllamaModels(origin);
+    res.json({
+      success: true,
+      data: {
+        baseUrl: origin,
+        ...result,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * Probe an Ollama (or OpenAI-compatible) server for installed models.
+ * Tries `/api/tags` first (rich metadata: size, capabilities), then falls back
+ * to `/v1/models` for generic OpenAI-compatible local engines.
+ *
+ * @param origin - Normalized server root URL without trailing `/api` or `/v1`
+ * @returns Reachability flag, discovered `ollama/<name>` models, and optional error
+ */
+async function discoverOllamaModels(
+  origin: string,
+): Promise<{ reachable: boolean; models: DiscoveredOllamaModel[]; error?: string }> {
+  try {
+    const tagsResponse = await fetch(`${origin}/api/tags`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(OLLAMA_DISCOVERY_TIMEOUT_MS),
+    });
+    if (tagsResponse.ok) {
+      const body = (await tagsResponse.json().catch(() => ({}))) as {
+        models?: Array<{ name?: string; model?: string; size?: number; capabilities?: string[] }>;
+      };
+      const models: DiscoveredOllamaModel[] = (body.models ?? [])
+        .map((m) => {
+          const name = (m.name || m.model || '').trim();
+          if (!name) return null;
+          return {
+            id: `ollama/${name}`,
+            name,
+            ...(typeof m.size === 'number' ? { size: m.size } : {}),
+            ...(Array.isArray(m.capabilities) ? { capabilities: m.capabilities } : {}),
+          };
+        })
+        .filter((m): m is DiscoveredOllamaModel => m !== null);
+      return { reachable: true, models };
+    }
+
+    // Fallback for non-Ollama OpenAI-compatible servers (LM Studio, vLLM, llama.cpp, MLX).
+    const v1Response = await fetch(`${origin}/v1/models`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(OLLAMA_DISCOVERY_TIMEOUT_MS),
+    });
+    if (v1Response.ok) {
+      const body = (await v1Response.json().catch(() => ({}))) as {
+        data?: Array<{ id?: string }>;
+      };
+      const models: DiscoveredOllamaModel[] = (body.data ?? [])
+        .map((m) => {
+          const name = (m.id || '').trim();
+          if (!name) return null;
+          return { id: `ollama/${name}`, name };
+        })
+        .filter((m): m is DiscoveredOllamaModel => m !== null);
+      return { reachable: true, models };
+    }
+
+    return { reachable: false, models: [], error: `HTTP ${tagsResponse.status}` };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Connection failed';
+    return { reachable: false, models: [], error: message };
+  }
+}
+
+/**
+ * Test a key for a hosted open-model provider with one authenticated GET.
+ *
+ * OpenRouter lists its models without a key, so it is tested with its key
+ * endpoint (`/key`); the others use the OpenAI-style `/models` list. A 401 or
+ * 403 means a bad key; a 404 means the base URL does not point at an
+ * OpenAI-compatible API; a network error is reported with the URL tried.
+ *
+ * @param provider - The hosted open-model provider
+ * @param key - The API key to test
+ * @param baseUrl - Base URL typed in Settings; the preset default when omitted
+ * @returns Test result with valid flag and optional error
+ */
+export async function testCompatibleKey(
+  provider: ApiKeyProvider,
+  key: string,
+  baseUrl?: string
+): Promise<{ valid: boolean; error?: string }> {
+  const base = (baseUrl?.trim() || COMPATIBLE_DEFAULT_BASE_URLS[provider] || '').replace(/\/+$/, '');
+  if (!base) {
+    return { valid: false, error: `Enter the ${provider} base URL first (it has no default).` };
+  }
+  try {
+    const parsed = new URL(base);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { valid: false, error: 'Base URL must use http:// or https://' };
+    }
+  } catch {
+    return { valid: false, error: 'Base URL is not a valid URL' };
+  }
+  const url = `${base}${provider === 'openrouter' ? '/key' : '/models'}`;
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(API_KEY_TEST_TIMEOUT_MS),
+    });
+    if (response.ok) return { valid: true };
+    if (response.status === 401 || response.status === 403) return { valid: false, error: 'Invalid API key' };
+    if (response.status === 404) {
+      return { valid: false, error: `Nothing answered at ${url}. Check the base URL.` };
+    }
+    return { valid: false, error: `HTTP ${response.status} from ${url}` };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error';
+    return { valid: false, error: `Could not reach ${url}: ${message}` };
+  }
+}
+
+/**
  * Test an API key by making a minimal request to the provider
  *
  * @param provider - The API key provider
  * @param key - The API key to test
  * @returns Test result with valid flag and optional error
  */
-async function testApiKey(
+export async function testApiKey(
   provider: ApiKeyProvider,
-  key: string
+  key: string,
+  baseUrl?: string
 ): Promise<{ valid: boolean; error?: string }> {
   try {
     switch (provider) {
@@ -496,6 +690,12 @@ async function testApiKey(
         if (response.status === 401) return { valid: false, error: 'Invalid API key' };
         return { valid: false, error: `HTTP ${response.status}` };
       }
+      case 'qwen':
+      case 'kimi':
+      case 'glm':
+      case 'minimax':
+      case 'openrouter':
+        return testCompatibleKey(provider, key, baseUrl);
       default:
         return { valid: false, error: `Unknown provider: ${provider}` };
     }

@@ -111,6 +111,8 @@ export interface ChatToOrchestratorInput {
   forwardToOrchestrator?: boolean;
   /** Set when an agent session wrote the message (`X-Agent-Session`) */
   agentSession?: string | null;
+  /** True only for a request authenticated as the owner. */
+  ownerVerified?: boolean;
 }
 
 /** Result of {@link sendChatMessageToOrchestrator}. */
@@ -142,13 +144,14 @@ export interface ChatToOrchestratorResult {
  * ```
  */
 export async function sendChatMessageToOrchestrator(input: ChatToOrchestratorInput): Promise<ChatToOrchestratorResult> {
-  const { content, conversationId, metadata, forwardToOrchestrator: shouldForward = true, agentSession } = input;
+  const { content, conversationId, metadata, forwardToOrchestrator: shouldForward = true, agentSession, ownerVerified } = input;
 
   // This records a `user` turn. When an agent session calls it, keep the
   // message but mark who wrote it: the commitment-approval gate treats `user`
   // rows as the owner's words and must never be satisfied by text an agent
   // posted (#730 / 2026-06-02 incident).
   const sendInput: SendMessageInput = {
+    ownerVerified: ownerVerified === true && !agentSession,
     content,
     conversationId,
     metadata: agentSession
@@ -310,6 +313,7 @@ export async function sendMessage(
       return;
     }
     const { result, orchestrator } = await sendChatMessageToOrchestrator({
+      ownerVerified: owner,
       content,
       conversationId,
       // An agent's metadata is merged into; the owner's is passed through as sent.
@@ -1061,12 +1065,23 @@ export async function agentResponse(
       ? agentHeader === ORCHESTRATOR_SESSION_NAME
       : senderType === 'orchestrator' || isOrcName(String(senderName));
     // An answer to an owner decision goes in the card's thread (D-890, 2026-10-19).
+    let decisionRefusal: string | undefined;
     const decisionPlace = isOrchestratorPost && !isAgentStatusMarker(String(content))
       ? await placeOrcPostInDecisionThread(
           { session: ORCHESTRATOR_SESSION_NAME, crossPost: req.body?.crossPost === true, ...(typeof req.body?.decisionId === 'string' && req.body.decisionId ? { decisionId: req.body.decisionId } : {}) },
           orcDecisionPlacementDeps(),
-        ).catch(() => null)
+        ).catch(async (err: unknown) => {
+          // A NAMED decision whose card cannot take the post is refused, never placed elsewhere.
+          const { DecisionPlacementError } = await import('../../services/orc/orc-post-placement.js');
+          if (err instanceof DecisionPlacementError) decisionRefusal = err.message;
+          return null;
+        })
       : null;
+    if (decisionRefusal) {
+      logger.warn('Orchestrator post naming a decision refused', { preview: String(content).substring(0, 80), reason: decisionRefusal });
+      res.status(409).json({ success: false, error: decisionRefusal });
+      return;
+    }
     if (decisionPlace) {
       if (decisionPlace.conversationId !== conversationId) {
         logger.info('Orchestrator answer to a decision placed in the card thread', { decisionId: decisionPlace.decisionId, requestedConversationId: conversationId, conversationId: decisionPlace.conversationId });

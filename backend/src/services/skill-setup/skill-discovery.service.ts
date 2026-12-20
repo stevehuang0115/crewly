@@ -26,6 +26,7 @@
  */
 
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { SKILL_SETUP_CONSTANTS } from '../../constants.js';
 import type { MarketplaceItem, MarketplaceRegistry, InstalledItemsManifest } from '../../types/marketplace.types.js';
@@ -123,6 +124,8 @@ export interface SkillDiscoveryDeps {
 	bundledRoot?: string;
 	/** Directory of marketplace-installed skills */
 	installedRoot?: string;
+	/** Root of skills created on this machine (default: `~/.crewly/skills`; null = none) */
+	userRoot?: string | null;
 	fetchRegistry?: () => Promise<MarketplaceRegistry>;
 	loadManifest?: () => Promise<InstalledItemsManifest>;
 	runner?: SkillSetupRunner;
@@ -151,6 +154,10 @@ interface LocalSkill {
 	version?: string;
 	setupRaw?: unknown;
 	source: 'bundled' | 'installed';
+	/** Created on this machine (`~/.crewly/skills/<id>`), not installed from a registry */
+	userCreated?: boolean;
+	/** Switched off (`isEnabled: false` in its SKILL.md) */
+	disabled?: boolean;
 }
 
 /**
@@ -278,6 +285,7 @@ function strings(v: unknown): string[] {
 export class SkillDiscoveryService {
 	private readonly bundledRoot: string | null;
 	private readonly installedRoot: string;
+	private readonly userRoot: string | null;
 	private readonly fetchRegistryFn: () => Promise<MarketplaceRegistry>;
 	private readonly loadManifestFn: () => Promise<InstalledItemsManifest>;
 	private readonly runner: SkillSetupRunner;
@@ -288,6 +296,8 @@ export class SkillDiscoveryService {
 	constructor(deps: SkillDiscoveryDeps = {}) {
 		this.bundledRoot = deps.bundledRoot ?? SkillDiscoveryService.defaultBundledRoot();
 		this.installedRoot = deps.installedRoot ?? path.dirname(getInstallPath('skill', 'x'));
+		// With an injected installed root (tests) the real home is not read.
+		this.userRoot = deps.userRoot !== undefined ? deps.userRoot : deps.installedRoot ? null : path.join(os.homedir(), '.crewly', 'skills');
 		this.fetchRegistryFn = deps.fetchRegistry ?? (() => fetchRegistry());
 		this.loadManifestFn = deps.loadManifest ?? loadManifest;
 		this.runner = deps.runner ?? getSkillSetupRunner();
@@ -494,7 +504,10 @@ export class SkillDiscoveryService {
 		const locals = [
 			...(this.bundledRoot ? this.scanRoot(this.bundledRoot, 'bundled') : []),
 			...this.scanRoot(this.installedRoot, 'installed'),
-		];
+			// Skills written on this machine: findable like any other, so a team
+			// reuses its own skill instead of installing or writing another.
+			...(this.userRoot ? this.scanRoot(this.userRoot, 'installed').map((l) => ({ ...l, userCreated: true })) : []),
+		].filter((l) => !l.disabled); // a skill the owner switched off is not offered
 		let registryItems: MarketplaceItem[] = [];
 		let registryAvailable = options.registry !== false;
 		if (registryAvailable) {
@@ -547,7 +560,9 @@ export class SkillDiscoveryService {
 			({ official, reason: officialReason } = registryOfficial(item));
 		} else {
 			official = false;
-			officialReason = 'third-party: installed from a source that is no longer in an official registry';
+			officialReason = local.userCreated
+				? 'created on this machine, not from a registry'
+				: 'third-party: installed from a source that is no longer in an official registry';
 		}
 		const setupRaw = local.setupRaw ?? (item?.metadata?.setup as unknown);
 		const candidate: ResolvedSkill = {
@@ -699,6 +714,7 @@ export class SkillDiscoveryService {
 			version: typeof merged.version === 'string' ? merged.version : undefined,
 			setupRaw: json.setup,
 			source,
+			disabled: merged.isEnabled === false,
 		};
 	}
 }

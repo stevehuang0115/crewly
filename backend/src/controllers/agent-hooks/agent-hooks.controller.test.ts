@@ -135,6 +135,39 @@ describe('receiveAgentHook', () => {
 		}
 	});
 
+	describe('tool timing', () => {
+		const SECRET = 'sk-PLACEHOLDER-secret-value';
+		let spy: jest.SpyInstance;
+		beforeEach(() => { spy = jest.spyOn(recorder, 'traceToolCall').mockReturnValue(true); });
+		afterEach(() => spy.mockRestore());
+
+		it('pairs PreToolUse with PostToolUse by tool-use id and records name, skill name and duration only', () => {
+			const command = `bash /x/config/skills/agent/core/send-message/execute.sh '{"token":"${SECRET}"}'`;
+			expect(call(SESSION, { event: 'PreToolUse', toolUseId: 'tu1', toolName: 'Bash', toolInput: { command } }).status).toBe(202);
+			call(SESSION, { event: 'PostToolUse', toolUseId: 'tu1', toolName: 'Bash' }); // answers later (note lookup)
+			expect(spy).toHaveBeenCalledTimes(1);
+			const arg = spy.mock.calls[0][0] as Record<string, unknown>;
+			expect(arg).toMatchObject({ session: 'crewly-dev-1', tool: 'Bash', skill: 'send-message', failed: false, retry: false });
+			expect(typeof arg.durationMs).toBe('number');
+			expect(JSON.stringify(arg)).not.toContain(SECRET);
+			expect(JSON.stringify(arg)).not.toContain('token');
+		});
+
+		it('PostToolUseFailure records a failed call and changes nothing else (no state, no note)', () => {
+			call(SESSION, { event: 'PreToolUse', toolUseId: 'tu2', toolName: 'Read' });
+			const r = call(SESSION, { event: 'PostToolUseFailure', toolUseId: 'tu2', toolName: 'Read' });
+			expect(r).toEqual({ status: 202, json: { success: true, recorded: false } });
+			expect(spy).toHaveBeenCalledWith(expect.objectContaining({ tool: 'Read', failed: true }));
+			expect(getHookSignal('crewly-dev-1')).toBeUndefined();
+		});
+
+		it('a PostToolUse with no earlier start, or no tool-use id, records nothing', () => {
+			call(SESSION, { event: 'PostToolUse', toolUseId: 'never-started', toolName: 'Read' });
+			call(SESSION, { event: 'PostToolUse', toolName: 'Read' });
+			expect(spy).not.toHaveBeenCalled();
+		});
+	});
+
 	it('a PreToolUse tells the runtime fallback the session is working (only that event)', () => {
 		const reportWorking = jest.fn();
 		setRuntimeFallbackHooks({ reportWorking } as unknown as RuntimeFallbackHooks);

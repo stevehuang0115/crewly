@@ -151,7 +151,59 @@ export interface BrowserFrame {
 	 * Absent: an unclipped capture, which is in device pixels.
 	 */
 	scale?: number;
+	/**
+	 * The page's viewport in CSS pixels, when the frame came from a
+	 * screencast (Chrome reports it with every frame).
+	 */
+	viewport?: { width: number; height: number };
+	/** True when the frame came from the screencast, not from a screenshot */
+	streamed?: boolean;
 }
+
+/**
+ * How a screencast of an agent's tab is started and stopped
+ * (specs/2026-12-14-live-browser-stream.md). Injected like the
+ * {@link FrameCapturer}, for the same reason.
+ */
+export interface FrameStreamer {
+	/**
+	 * Ask the extension to stream the agent's bound tab.
+	 *
+	 * @param agentSession - The agent whose tab to stream
+	 * @returns The tab now streaming, `unsupported` for an extension that has
+	 *          no screencast, or null when there is nothing to stream
+	 */
+	start(agentSession: string): Promise<{ tabId: number } | 'unsupported' | null>;
+	/**
+	 * Stop streaming a tab. Never throws.
+	 *
+	 * @param tabId - The tab {@link start} returned
+	 */
+	stop(tabId: number): Promise<void>;
+}
+
+/** A screencast of one session's tab. */
+interface BrowserStream {
+	/** Set once the extension confirmed the start */
+	tabId?: number;
+	/** When the last screencast frame arrived (epoch ms) */
+	lastFrameAt?: number;
+	/** The page changed and no screencast frame said so: screenshots carry the picture */
+	stale?: boolean;
+	/** Since when the screencast has been carrying the picture (epoch ms) */
+	carryingSince?: number;
+}
+
+/** One screencast frame as the extension sent it. */
+export interface StreamFrameEvent {
+	tabId: number;
+	/** Base64 JPEG */
+	data: string;
+	metadata?: { deviceWidth?: number; deviceHeight?: number };
+}
+
+/** Called with every new frame of a session, whatever its source. */
+export type BrowserFrameListener = (id: string, frame: BrowserFrame) => void;
 
 /** One agent's live browser activity. */
 export interface BrowserSession {
@@ -257,6 +309,53 @@ export function createBoundTabCapturer(deps: BoundTabCapturerDeps): FrameCapture
 			| { base64?: string; format?: string; devicePixelRatio?: number }
 			| undefined;
 		return result ?? null;
+	};
+}
+
+/** What a {@link createBoundTabStreamer} needs from the transport layer. */
+export interface BoundTabStreamerDeps {
+	/** The tab bound to an agent, if it holds one. */
+	getBoundTabId: (agentSession: string) => number | undefined;
+	/**
+	 * Send one command over whichever transport is up. Resolves to the
+	 * extension's response, or null when no transport is available.
+	 */
+	sendCommand: (tool: string, params: Record<string, unknown>) => Promise<unknown>;
+}
+
+/**
+ * Build a streamer that screencasts the agent's own bound tab, with the
+ * encoding from {@link BROWSER_SESSION_CONSTANTS}.
+ *
+ * @param deps - Binding lookup and transport
+ * @returns A {@link FrameStreamer}
+ */
+export function createBoundTabStreamer(deps: BoundTabStreamerDeps): FrameStreamer {
+	return {
+		async start(agentSession) {
+			const tabId = deps.getBoundTabId(agentSession);
+			if (typeof tabId !== 'number') return null;
+			const response = (await deps.sendCommand('screencastStart', {
+				tabId,
+				quality: BROWSER_SESSION_CONSTANTS.STREAM_QUALITY,
+				maxWidth: BROWSER_SESSION_CONSTANTS.STREAM_MAX_WIDTH,
+				maxHeight: BROWSER_SESSION_CONSTANTS.STREAM_MAX_HEIGHT,
+				maxFps: BROWSER_SESSION_CONSTANTS.STREAM_MAX_FPS,
+			})) as { success?: boolean; error?: unknown } | null;
+			if (!response) return null;
+			if (response.success === false) {
+				// Extensions before 0.4.30 have no screencast.
+				return typeof response.error === 'string' && response.error.includes('Unknown tool: screencastStart') ? 'unsupported' : null;
+			}
+			return { tabId };
+		},
+		async stop(tabId) {
+			try {
+				await deps.sendCommand('screencastStop', { tabId });
+			} catch {
+				// The tab or the connection is gone; so is the screencast.
+			}
+		},
 	};
 }
 
@@ -419,8 +518,19 @@ export class BrowserSessionService {
 	private readonly lastViewedAt: Map<string, number> = new Map();
 	/** Sessions that acted since their last capture. */
 	private readonly dirty: Set<string> = new Set();
-	/** Sessions with a capture in flight, so ticks cannot pile up on a slow page. */
-	private readonly capturing: Set<string> = new Set();
+	/** Captures in flight, so ticks cannot pile up on a slow page and a caller can wait for one. */
+	private readonly capturing: Map<string, Promise<boolean>> = new Map();
+	/** Running (or starting) screencasts by session id. */
+	private readonly streams: Map<string, BrowserStream> = new Map();
+	/** Per session: no screencast start before this time (epoch ms). */
+	private readonly streamRetryAt: Map<string, number> = new Map();
+	/**
+	 * Per session: the last screenshot taken while its screencast carried the
+	 * picture. Never shown; two of them that differ with no screencast frame
+	 * in between mean Chrome has stopped sending (see {@link captureNow}).
+	 */
+	private readonly probes: Map<string, { base64: string; at: number }> = new Map();
+	private readonly frameListeners: Set<BrowserFrameListener> = new Set();
 	/**
 	 * Sessions holding a one-shot approval from the owner.
 	 *
@@ -440,6 +550,7 @@ export class BrowserSessionService {
 	private confirmBeforeIrreversible = true;
 
 	private capturer: FrameCapturer | null = null;
+	private streamer: FrameStreamer | null = null;
 	private holdListener: BrowserHoldListener | null = null;
 	/** Makes hold ids unique within the process */
 	private holdSeq = 0;
@@ -480,6 +591,27 @@ export class BrowserSessionService {
 	 */
 	setCapturer(capturer: FrameCapturer | null): void {
 		this.capturer = capturer;
+	}
+
+	/**
+	 * Provide the screencast transport. Without one, watched sessions are
+	 * pictured by screenshots only.
+	 *
+	 * @param streamer - How to start and stop a screencast, or null to disable
+	 */
+	setStreamer(streamer: FrameStreamer | null): void {
+		this.streamer = streamer;
+	}
+
+	/**
+	 * Be told about every new frame.
+	 *
+	 * @param listener - Called with the session id and the frame
+	 * @returns Unsubscribe
+	 */
+	onFrame(listener: BrowserFrameListener): () => void {
+		this.frameListeners.add(listener);
+		return () => this.frameListeners.delete(listener);
 	}
 
 	/**
@@ -956,6 +1088,26 @@ export class BrowserSessionService {
 	}
 
 	/**
+	 * Read the current frame without counting as a viewer.
+	 *
+	 * @param id - Session id
+	 * @returns The frame, or undefined when none has been captured
+	 */
+	peekFrame(id: string): BrowserFrame | undefined {
+		return this.frames.get(id);
+	}
+
+	/**
+	 * Count a session as watched without reading its frame: a live viewer
+	 * is pushed frames and never fetches one.
+	 *
+	 * @param id - Session id
+	 */
+	markWatched(id: string): void {
+		this.lastViewedAt.set(id, Date.now());
+	}
+
+	/**
 	 * Whether anyone has looked at this session recently.
 	 *
 	 * @param id - Session id
@@ -987,6 +1139,14 @@ export class BrowserSessionService {
 
 		const age = now - (session.frameAt ?? 0);
 		if (this.isWatched(id, now)) {
+			// A screencast carries the picture by itself and only speaks when
+			// the page changes, so all that is left to do is check now and then
+			// that it has not gone quiet on a changing page. Otherwise (no
+			// screencast, or a tab Chrome is not drawing) screenshots carry it.
+			if (this.streamCarries(id)) {
+				const lastLook = Math.max(this.probes.get(id)?.at ?? 0, this.streams.get(id)?.carryingSince ?? 0);
+				return now - lastLook >= BROWSER_SESSION_CONSTANTS.STREAM_STILL_CHECK_MS;
+			}
 			return age >= BROWSER_SESSION_CONSTANTS.WATCHED_FRAME_INTERVAL_MS;
 		}
 		return this.dirty.has(id) && age >= BROWSER_SESSION_CONSTANTS.IDLE_FRAME_INTERVAL_MS;
@@ -998,14 +1158,191 @@ export class BrowserSessionService {
 	 * @returns How many sessions were captured
 	 */
 	async tick(): Promise<number> {
+		const now = Date.now();
+		this.syncStreams(now);
 		if (!this.capturer) return 0;
 
-		const now = Date.now();
 		const due = Array.from(this.sessions.keys()).filter((id) => this.shouldCapture(id, now));
 		if (due.length === 0) return 0;
 
 		await Promise.all(due.map((id) => this.captureFrame(id)));
 		return due.length;
+	}
+
+	/**
+	 * Start a screencast for every live session someone is watching, and stop
+	 * the ones nobody watches any more.
+	 *
+	 * @param now - Current time (epoch ms)
+	 */
+	private syncStreams(now: number): void {
+		if (!this.streamer) return;
+		for (const [id, session] of this.sessions) {
+			const live = session.status !== 'done' && session.status !== 'stopped';
+			const wanted = live && this.isWatched(id, now);
+			const stream = this.streams.get(id);
+			if (wanted && !stream && now >= (this.streamRetryAt.get(id) ?? 0)) {
+				void this.startStream(id);
+			} else if (!wanted && stream?.tabId !== undefined) {
+				this.streams.delete(id);
+				void this.streamer.stop(stream.tabId);
+			}
+		}
+	}
+
+	/**
+	 * Ask the extension to stream a session's tab.
+	 *
+	 * @param id - Session id
+	 */
+	private async startStream(id: string): Promise<void> {
+		const streamer = this.streamer;
+		if (!streamer) return;
+		const entry: BrowserStream = {};
+		this.streams.set(id, entry);
+		let started: Awaited<ReturnType<FrameStreamer['start']>> = null;
+		try {
+			started = await streamer.start(id);
+		} catch (err) {
+			this.logger.debug('Screencast did not start', { id, error: err instanceof Error ? err.message : String(err) });
+		}
+		// Ended, or replaced by a newer start, while the extension was answering.
+		if (this.streams.get(id) !== entry) return;
+		if (started && started !== 'unsupported') {
+			entry.tabId = started.tabId;
+			return;
+		}
+		this.streams.delete(id);
+		this.streamRetryAt.set(
+			id,
+			Date.now() + (started === 'unsupported' ? BROWSER_SESSION_CONSTANTS.STREAM_UNSUPPORTED_RETRY_MS : BROWSER_SESSION_CONSTANTS.STREAM_RETRY_MS),
+		);
+	}
+
+	/**
+	 * Take a screencast frame from the extension.
+	 *
+	 * @param event - The frame and the tab it shows
+	 * @returns True when the frame was stored
+	 */
+	ingestStreamFrame(event: StreamFrameEvent): boolean {
+		if (!event.data) return false;
+		for (const [id, stream] of this.streams) {
+			if (stream.tabId !== event.tabId) continue;
+			const session = this.sessions.get(id);
+			if (!session || session.status === 'done' || session.status === 'stopped') return false;
+			const now = Date.now();
+			const { deviceWidth, deviceHeight } = event.metadata ?? {};
+			if (stream.lastFrameAt === undefined || stream.stale) stream.carryingSince = now;
+			stream.lastFrameAt = now;
+			delete stream.stale;
+			this.storeFrame(id, session, {
+				base64: event.data,
+				mimeType: 'image/jpeg',
+				capturedAt: now,
+				streamed: true,
+				...(typeof deviceWidth === 'number' && typeof deviceHeight === 'number' && deviceWidth > 0 && deviceHeight > 0
+					? { viewport: { width: deviceWidth, height: deviceHeight } }
+					: {}),
+			});
+			return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Whether a session's screencast is delivering its picture: it is running,
+	 * has sent at least one frame, and has not been caught silent on a page
+	 * that changed.
+	 *
+	 * @param id - Session id
+	 * @returns True when screenshots are only needed as a check
+	 */
+	streamCarries(id: string): boolean {
+		const stream = this.streams.get(id);
+		return stream?.tabId !== undefined && stream.lastFrameAt !== undefined && !stream.stale;
+	}
+
+	/**
+	 * The extension stopped streaming a tab (its debugger moved to another
+	 * tab, the tab closed, DevTools opened). Screenshots take over; the next
+	 * tick starts the screencast again if the session is still watched.
+	 *
+	 * @param tabId - The tab that stopped streaming
+	 * @param reason - Why, as the extension reported it
+	 */
+	noteStreamEnded(tabId: number, reason?: string): void {
+		// The extension has one debugger session. When another agent's command
+		// took it to a different tab, taking it straight back would have the
+		// two tabs trade it every couple of seconds.
+		const retryMs = reason === 'tab_switched'
+			? BROWSER_SESSION_CONSTANTS.STREAM_RETRY_AFTER_SWITCH_MS
+			: BROWSER_SESSION_CONSTANTS.STREAM_RETRY_MS;
+		for (const [id, stream] of this.streams) {
+			if (stream.tabId !== tabId) continue;
+			this.streams.delete(id);
+			this.probes.delete(id);
+			this.streamRetryAt.set(id, Date.now() + retryMs);
+		}
+	}
+
+	/**
+	 * Forget every screencast: the browser connection dropped, so none of them
+	 * is running any more.
+	 */
+	resetStreams(): void {
+		this.streams.clear();
+		this.streamRetryAt.clear();
+		this.probes.clear();
+	}
+
+	/**
+	 * Hold a new frame for a session and tell the listeners.
+	 *
+	 * @param id - Session id
+	 * @param session - Its record
+	 * @param frame - The frame
+	 */
+	private storeFrame(id: string, session: BrowserSession, frame: BrowserFrame): void {
+		this.frames.set(id, frame);
+		session.frameAt = frame.capturedAt;
+		delete session.frameError;
+		for (const listener of this.frameListeners) {
+			try {
+				listener(id, frame);
+			} catch (err) {
+				this.logger.warn('Frame listener threw', { error: err instanceof Error ? err.message : String(err) });
+			}
+		}
+	}
+
+	/**
+	 * Get a picture taken after `since`: the screencast's if one arrives
+	 * within `waitMs`, else a screenshot. Used after an owner input, so the
+	 * owner sees what their tap did.
+	 *
+	 * @param id - Session id
+	 * @param since - Only a frame captured after this counts (epoch ms)
+	 * @param waitMs - How long the page gets to react before a screenshot is taken
+	 * @returns True when a newer frame is held
+	 */
+	async frameAfter(id: string, since: number, waitMs: number): Promise<boolean> {
+		const streamedSince = (): boolean => {
+			const frame = this.frames.get(id);
+			return Boolean(frame?.streamed && frame.capturedAt > since);
+		};
+		const deadline = Date.now() + waitMs;
+		while (Date.now() < deadline) {
+			if (streamedSince()) return true;
+			// Without a screencast there is nothing to wait for but the page.
+			const step = this.streams.get(id)?.tabId !== undefined ? 25 : deadline - Date.now();
+			await new Promise((resolve) => setTimeout(resolve, Math.max(1, step)));
+		}
+		if (streamedSince()) return true;
+		// A capture already in flight may have started before the input landed.
+		await this.capturing.get(id);
+		await this.captureFrame(id);
+		return (this.frames.get(id)?.capturedAt ?? 0) > since;
 	}
 
 	/**
@@ -1019,13 +1356,29 @@ export class BrowserSessionService {
 	 * @returns True when a new frame was stored
 	 */
 	async captureFrame(id: string): Promise<boolean> {
+		const inFlight = this.capturing.get(id);
+		if (inFlight) return inFlight;
 		const session = this.sessions.get(id);
-		if (!session || !this.capturer || this.capturing.has(id)) return false;
+		if (!session || !this.capturer) return false;
 
-		this.capturing.add(id);
+		const run = this.captureNow(id, session, this.capturer).finally(() => this.capturing.delete(id));
+		this.capturing.set(id, run);
+		return run;
+	}
+
+	/**
+	 * Take one screenshot of a session's tab and hold it.
+	 *
+	 * @param id - Session id
+	 * @param session - Its record
+	 * @param capturer - How to capture
+	 * @returns True when a new frame was stored
+	 */
+	private async captureNow(id: string, session: BrowserSession, capturer: FrameCapturer): Promise<boolean> {
 		try {
 			const scale = this.legacyExtension.has(id) ? undefined : BROWSER_SESSION_CONSTANTS.FRAME_SCALE;
-			const shot = await this.capturer(session.agentSession, {
+			const startedAt = Date.now();
+			const shot = await capturer(session.agentSession, {
 				format: BROWSER_SESSION_CONSTANTS.FRAME_FORMAT,
 				quality: BROWSER_SESSION_CONSTANTS.FRAME_QUALITY,
 				...(scale !== undefined ? { scale } : {}),
@@ -1035,17 +1388,31 @@ export class BrowserSessionService {
 				session.frameError = 'No image returned';
 				return false;
 			}
+			this.dirty.delete(id);
 
-			this.frames.set(id, {
+			const stream = this.streams.get(id);
+			if (stream && this.streamCarries(id) && this.frames.has(id)) {
+				// The screencast is carrying the picture; this screenshot only
+				// checks on it. Two checks that differ with no screencast frame
+				// in between mean the page changed and Chrome did not say so (a
+				// tab it is not drawing): from here screenshots carry it, until
+				// a screencast frame arrives again.
+				const previous = this.probes.get(id);
+				this.probes.set(id, { base64: shot.base64, at: startedAt });
+				const silent = (stream.lastFrameAt ?? 0) <= (previous?.at ?? 0);
+				if (!previous || previous.base64 === shot.base64 || !silent) {
+					delete session.frameError;
+					return false;
+				}
+				stream.stale = true;
+			}
+			this.storeFrame(id, session, {
 				base64: shot.base64,
 				mimeType: shot.format === 'jpeg' ? 'image/jpeg' : 'image/png',
 				capturedAt: Date.now(),
 				...(shot.devicePixelRatio !== undefined ? { devicePixelRatio: shot.devicePixelRatio } : {}),
 				...(scale !== undefined ? { scale } : {}),
 			});
-			session.frameAt = Date.now();
-			delete session.frameError;
-			this.dirty.delete(id);
 			return true;
 		} catch (err) {
 			session.frameError = err instanceof Error ? err.message : String(err);
@@ -1053,8 +1420,6 @@ export class BrowserSessionService {
 			// from being hammered once per tick.
 			this.dirty.delete(id);
 			return false;
-		} finally {
-			this.capturing.delete(id);
 		}
 	}
 
@@ -1104,6 +1469,9 @@ export class BrowserSessionService {
 				this.lastViewedAt.delete(id);
 				this.dirty.delete(id);
 				this.legacyExtension.delete(id);
+				this.streams.delete(id);
+				this.streamRetryAt.delete(id);
+				this.probes.delete(id);
 				dropped += 1;
 			}
 		}
@@ -1119,6 +1487,9 @@ export class BrowserSessionService {
 		this.dirty.clear();
 		this.capturing.clear();
 		this.legacyExtension.clear();
+		this.streams.clear();
+		this.streamRetryAt.clear();
+		this.probes.clear();
 	}
 }
 

@@ -1,0 +1,85 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Crewly</title>
+<style>
+  :root { color-scheme: light dark; --bg:#ffffff; --fg:#16181d; --muted:#6b7280; --line:#e5e7eb; --accent:#111827; --accent-fg:#ffffff; --err:#b42318; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111317; --fg:#f3f4f6; --muted:#9ca3af; --line:#2a2e36; --accent:#f3f4f6; --accent-fg:#111317; --err:#f97066; } }
+  html, body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--fg); font:15px/1.5 "Segoe UI", system-ui, sans-serif; display:flex; align-items:center; justify-content:center; }
+  main { width:min(560px, 86vw); text-align:center; }
+  h1 { font-size:26px; font-weight:600; margin:0 0 28px; letter-spacing:.2px; }
+  #step { min-height:24px; }
+  #note { color:var(--muted); font-size:13px; margin-top:10px; min-height:20px; }
+  .bar { height:4px; border-radius:2px; background:var(--line); overflow:hidden; margin:18px auto 0; width:260px; }
+  .bar i { display:block; height:100%; width:40%; background:var(--accent); border-radius:2px; animation:slide 1.4s ease-in-out infinite; }
+  .bar.known i { animation:none; transform:none; transition:width .4s ease; }
+  #percent { color:var(--muted); font-size:13px; margin-top:8px; min-height:20px; font-variant-numeric:tabular-nums; }
+  @keyframes slide { 0% { transform:translateX(-110%);} 100% { transform:translateX(280%);} }
+  #failed { display:none; text-align:left; }
+  #failed h2 { color:var(--err); font-size:18px; margin:0 0 6px; }
+  #failed p { color:var(--muted); margin:0 0 14px; }
+  pre { background:transparent; border:1px solid var(--line); border-radius:8px; padding:12px; max-height:220px; overflow:auto; font:12px/1.45 Consolas, monospace; white-space:pre-wrap; word-break:break-word; user-select:text; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+  button { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--line); background:transparent; color:var(--fg); cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--accent-fg); border-color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Crewly</h1>
+  <section id="progress">
+    <div id="step"></div>
+    <div class="bar" id="bar"><i id="fill"></i></div>
+    <div id="percent"></div>
+    <div id="note"></div>
+  </section>
+  <section id="failed">
+    <h2 id="failedTitle"></h2>
+    <p id="failedHint"></p>
+    <pre id="details"></pre>
+    <div class="row">
+      <button class="primary" id="retry"></button>
+      <button id="logs"></button>
+      <button id="copy"></button>
+    </div>
+  </section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let texts = null;
+  function render(state) {
+    if (!texts || !state) return;
+    const failed = Boolean(state.error);
+    $('progress').style.display = failed ? 'none' : 'block';
+    $('failed').style.display = failed ? 'block' : 'none';
+    if (failed) {
+      $('details').textContent = state.error;
+    } else {
+      $('step').textContent = texts.steps[state.step] || '';
+      const known = typeof state.progress === 'number';
+      const percent = known ? Math.max(0, Math.min(100, Math.floor(state.progress * 100))) : 0;
+      $('bar').className = known ? 'bar known' : 'bar';
+      $('fill').style.width = known ? percent + '%' : '';
+      $('percent').textContent = known ? percent + '%' : '';
+      $('note').textContent = state.firstRun ? texts.firstRunNote : '';
+    }
+  }
+  window.crewlyDesktop.init().then((init) => {
+    texts = init.texts;
+    $('failedTitle').textContent = texts.failedTitle;
+    $('failedHint').textContent = texts.failedHint;
+    $('retry').textContent = texts.retry;
+    $('logs').textContent = texts.openLogs;
+    $('copy').textContent = texts.copyDetails;
+    render(init.state);
+  });
+  window.crewlyDesktop.onState(render);
+  $('retry').onclick = () => window.crewlyDesktop.retry();
+  $('logs').onclick = () => window.crewlyDesktop.openLogs();
+  $('copy').onclick = () => { window.crewlyDesktop.copyDetails(); $('copy').textContent = texts.copied; setTimeout(() => { $('copy').textContent = texts.copyDetails; }, 1500); };
+</script>
+</body>
+</html>

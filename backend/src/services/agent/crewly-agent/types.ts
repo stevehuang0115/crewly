@@ -28,7 +28,17 @@ export type McpSensitivityOverrides = Record<string, 'safe' | 'sensitive' | 'des
  * read from the environment, not from the settings service — see
  * model-manager.ts for details.
  */
-export type ModelProvider = 'anthropic' | 'openai' | 'google' | 'ollama' | 'deepseek';
+export type ModelProvider =
+  | 'anthropic'
+  | 'openai'
+  | 'google'
+  | 'ollama'
+  | 'deepseek'
+  | 'qwen'
+  | 'kimi'
+  | 'glm'
+  | 'minimax'
+  | 'openrouter';
 
 /**
  * All valid model providers
@@ -39,6 +49,11 @@ export const MODEL_PROVIDERS: readonly ModelProvider[] = [
   'google',
   'ollama',
   'deepseek',
+  'qwen',
+  'kimi',
+  'glm',
+  'minimax',
+  'openrouter',
 ] as const;
 
 /**
@@ -389,12 +404,13 @@ export const MODEL_CONTEXT_WINDOWS: Record<string, number> = {
   'gpt-4o': 128_000,
   'gpt-4o-mini': 128_000,
   'gpt-4-turbo': 128_000,
-  // DeepSeek — V3 chat and R1 reasoner both ship with a 64k context window.
-  // Without these entries the manager falls back to `default: 128_000`, which
-  // would let Crewly's compaction trigger (0.8 × budget) skip past the real
-  // 64k cap and let DeepSeek 4xx with context_length_exceeded.
-  'deepseek-chat': 64_000,
-  'deepseek-reasoner': 64_000,
+  // DeepSeek — current ids (deepseek-flash, deepseek-v4-pro) have a 1M context
+  // window per api-docs.deepseek.com (2026-12). The legacy names resolve to
+  // deepseek-flash, so they get the same window.
+  'deepseek-flash': 1_000_000,
+  'deepseek-v4-pro': 1_000_000,
+  'deepseek-chat': 1_000_000,
+  'deepseek-reasoner': 1_000_000,
   // Fallback
   default: 128_000,
 } as const;
@@ -415,6 +431,10 @@ export const MODEL_CONTEXT_WINDOWS: Record<string, number> = {
  * `.crewly/specs/2026-05-03-crewly-agent-deepseek-gap-list.md` (finding N5).
  */
 export const MODEL_OUTPUT_TOKEN_FLOORS: Record<string, number> = {
+  // Thinking mode shares max_tokens between reasoning and answer, so every
+  // DeepSeek id that can think needs the floor (legacy reasoner name included).
+  'deepseek-flash': 1024,
+  'deepseek-v4-pro': 1024,
   'deepseek-reasoner': 1024,
 } as const;
 
@@ -589,9 +609,13 @@ export const CREWLY_AGENT_DEFAULTS = {
    * file (treat as a config table, not runtime state).
    */
   MODEL_TIMEOUT_MS: Object.freeze({
-    /** DeepSeek-R1: 2× default — reasoning chain-of-thought is slower per token. */
+    /** DeepSeek thinking models: 2× default — reasoning chain-of-thought is slower per token. */
+    'deepseek-flash': 600_000,
+    'deepseek-v4-pro': 600_000,
     'deepseek-reasoner': 600_000,
   }) as Readonly<Record<string, number>>,
+  /** Default timeout for local Ollama models (cold loads + thinking models need extra headroom). */
+  OLLAMA_TIMEOUT_MS: Number(process.env.CREWLY_AGENT_OLLAMA_TIMEOUT_MS) || 600_000,
   /** Soft warning threshold in milliseconds — logs a warning but does not kill the request.
    *  Override via CREWLY_AGENT_MESSAGE_SOFT_WARNING_MS env var. */
   MESSAGE_SOFT_WARNING_MS: Number(process.env.CREWLY_AGENT_MESSAGE_SOFT_WARNING_MS) || 240_000,
@@ -610,8 +634,8 @@ export const CREWLY_AGENT_DEFAULTS = {
   MAX_RETRIES: 3,
   /** Base delay in milliseconds for exponential backoff between retries */
   RETRY_BASE_DELAY_MS: 1_000,
-  /** Default Ollama API base URL for local LLM provider */
-  OLLAMA_BASE_URL: 'http://localhost:11434/api',
+  /** Default Ollama OpenAI-compatible API base URL for local LLM provider */
+  OLLAMA_BASE_URL: 'http://localhost:11434/v1',
   /** Default security policy */
   SECURITY_POLICY: {
     auditEnabled: true,
@@ -650,17 +674,28 @@ export const SUPPORTED_MODELS: Array<{ id: string; label: string; provider: Mode
   { id: 'anthropic/claude-haiku-4-20250514', label: 'Claude Haiku 4', provider: 'anthropic' },
   { id: 'openai/gpt-4o', label: 'GPT-4o', provider: 'openai' },
   { id: 'openai/gpt-4o-mini', label: 'GPT-4o Mini', provider: 'openai' },
-  { id: 'deepseek/deepseek-chat', label: 'DeepSeek V3', provider: 'deepseek' },
-  { id: 'deepseek/deepseek-reasoner', label: 'DeepSeek R1', provider: 'deepseek' },
-  { id: 'ollama/llama3', label: 'Llama 3 (Ollama)', provider: 'ollama' },
+  { id: 'deepseek/deepseek-flash', label: 'DeepSeek V4.1 Flash', provider: 'deepseek' },
+  { id: 'deepseek/deepseek-v4-pro', label: 'DeepSeek V4 Pro', provider: 'deepseek' },
+  // Hosted open models over OpenAI-compatible endpoints. Only models whose
+  // vendor docs confirm tool calling are listed (see the runtime preset table).
+  { id: 'qwen/qwen4-max', label: 'Qwen4 Max', provider: 'qwen' },
+  { id: 'qwen/qwen3.7-plus', label: 'Qwen3.7 Plus', provider: 'qwen' },
+  { id: 'qwen/qwen-plus', label: 'Qwen Plus', provider: 'qwen' },
+  { id: 'qwen/qwen-flash', label: 'Qwen Flash', provider: 'qwen' },
+  { id: 'kimi/kimi-k3.1-pro', label: 'Kimi K3.1 Pro', provider: 'kimi' },
+  { id: 'glm/glm-5.4', label: 'GLM-5.4', provider: 'glm' },
+  { id: 'glm/glm-4.7', label: 'GLM-4.7', provider: 'glm' },
+  { id: 'minimax/MiniMax-M4', label: 'MiniMax M4', provider: 'minimax' },
 ];
 
 /**
  * Parse a modelId string (provider/modelId) into a ModelConfig.
- * Falls back to DEFAULT_MODEL if the input is invalid.
+ * Falls back to DEFAULT_MODEL when the input is empty or malformed, but throws
+ * for an unknown provider so a typo is never silently run on another model.
  *
  * @param modelId - Format: "provider/modelId" (e.g. "google/gemini-3-flash-preview")
  * @returns Parsed ModelConfig
+ * @throws Error when the provider is not a supported provider
  */
 export function parseModelId(modelId: string | undefined): ModelConfig {
   if (!modelId || !modelId.includes('/')) {
@@ -671,8 +706,14 @@ export function parseModelId(modelId: string | undefined): ModelConfig {
   const provider = modelId.substring(0, slashIdx);
   const model = modelId.substring(slashIdx + 1);
 
-  if (!isModelProvider(provider) || !model) {
+  if (!provider || !model) {
     return CREWLY_AGENT_DEFAULTS.DEFAULT_MODEL;
+  }
+  if (!isModelProvider(provider)) {
+    throw new Error(
+      `Unknown model provider '${provider}' in model id '${modelId}'. ` +
+      `Supported providers: ${MODEL_PROVIDERS.join(', ')}.`,
+    );
   }
 
   return {

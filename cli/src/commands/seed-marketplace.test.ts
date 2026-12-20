@@ -79,8 +79,8 @@ const skillsDir = path.join(TEMP_ROOT, 'skills');
 beforeAll(() => {
   mkdirSync(skillsDir, { recursive: true });
   // Create some skills that match PUBLISHABLE_SKILLS list
-  createSkillDir(skillsDir, 'dep-updater');
-  createSkillDir(skillsDir, 'test-runner');
+  createSkillDir(skillsDir, 'code-review');
+  createSkillDir(skillsDir, 'seo-blog-writer');
 });
 
 afterAll(() => {
@@ -112,8 +112,8 @@ describe('seedMarketplaceCommand', () => {
     expect(registry.items.length).toBeGreaterThan(0);
 
     const ids = registry.items.map((i: { id: string }) => i.id);
-    expect(ids).toContain('dep-updater');
-    expect(ids).toContain('test-runner');
+    expect(ids).toContain('code-review');
+    expect(ids).toContain('seo-blog-writer');
   });
 
   it('creates archives in assets directory', async () => {
@@ -124,8 +124,8 @@ describe('seedMarketplaceCommand', () => {
     consoleSpy.mockRestore();
 
     const assetsDir = path.join(MARKETPLACE_DIR, 'assets', 'skills');
-    expect(existsSync(path.join(assetsDir, 'dep-updater'))).toBe(true);
-    expect(existsSync(path.join(assetsDir, 'test-runner'))).toBe(true);
+    expect(existsSync(path.join(assetsDir, 'code-review'))).toBe(true);
+    expect(existsSync(path.join(assetsDir, 'seo-blog-writer'))).toBe(true);
   });
 
   it('skips already published skills with same version', async () => {

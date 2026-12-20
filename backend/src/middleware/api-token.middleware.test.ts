@@ -25,6 +25,7 @@ import {
   socketIoAllowRequest,
   installWebSocketGate,
 } from './api-token.middleware.js';
+import { API_SECURITY_CONSTANTS } from '../constants.js';
 import { resetApiTokenCache } from '../services/core/api-token.service.js';
 
 jest.mock('../services/core/logger.service.js', () => ({
@@ -128,7 +129,7 @@ describe('api-token.middleware', () => {
 
       process.env.CREWLY_TRUST_PROXY = '1';
       expect(getClientAddress(spoofed)).toBe('127.0.0.1');
-      expect(isLoopbackRequest(spoofed)).toBe(true);
+      expect(isLoopbackRequest(spoofed)).toBe(false);
     });
 
     it('uses the first hop of a multi-entry X-Forwarded-For when trusted', () => {
@@ -136,6 +137,68 @@ describe('api-token.middleware', () => {
       const req = makeReq({ remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' } });
       expect(getClientAddress(req)).toBe('203.0.113.9');
       expect(isLoopbackRequest(req)).toBe(false);
+    });
+  });
+
+  describe('tighter local-request detection', () => {
+    const forwarded = API_SECURITY_CONSTANTS.PROXY_HEADERS;
+    /** Which of the four gates treat the request as local (no token presented). */
+    const gates = (remoteAddress: string, headers: Record<string, string>) => {
+      const apiNext = jest.fn();
+      apiTokenMiddleware(makeReq({ remoteAddress, headers }), makeRes(), apiNext);
+      const healthNext = jest.fn();
+      healthGateMiddleware(makeReq({ remoteAddress, headers, url: '/health' }), makeRes(), healthNext);
+      const upgrade = makeUpgradeReq({ remoteAddress, headers });
+      let socketIo: boolean | undefined;
+      socketIoAllowRequest(upgrade, (_err, success) => {
+        socketIo = success;
+      });
+      return {
+        api: apiNext.mock.calls.length === 1,
+        health: healthNext.mock.calls.length === 1,
+        upgrade: isUpgradeAllowed(upgrade),
+        socketIo,
+      };
+    };
+    const allOpen = { api: true, health: true, upgrade: true, socketIo: true };
+    const allClosed = { api: false, health: false, upgrade: false, socketIo: false };
+
+    beforeEach(() => {
+      delete process.env.CREWLY_PUBLIC_HEALTH;
+    });
+
+    it('checks every listed forwarding header', () => {
+      expect(forwarded.length).toBe(5);
+    });
+
+    describe.each([['unset', undefined], ['on', '1']])('CREWLY_TRUST_PROXY %s', (_label, value) => {
+      beforeEach(() => {
+        if (value) process.env.CREWLY_TRUST_PROXY = value;
+      });
+
+      it.each(['127.0.0.1', '::1', '::ffff:127.0.0.1'])('a direct request from %s stays local', (addr) => {
+        expect(gates(addr, {})).toEqual(allOpen);
+      });
+
+      it.each([...forwarded])('a loopback socket with %s needs the token', (name) => {
+        expect(gates('127.0.0.1', { [name]: '203.0.113.9' })).toEqual(allClosed);
+      });
+
+      it.each(['10.0.0.5', '203.0.113.9'])('a socket from %s is not local, with or without headers', (addr) => {
+        expect(gates(addr, {})).toEqual(allClosed);
+        expect(gates(addr, { 'x-forwarded-for': '127.0.0.1' })).toEqual(allClosed);
+        expect(gates(addr, { 'x-real-ip': '127.0.0.1' })).toEqual(allClosed);
+      });
+
+      it('a proxied request needs the token', () => {
+        expect(gates('127.0.0.1', { 'x-forwarded-for': '127.0.0.1' })).toEqual(allClosed);
+      });
+
+      it('a forwarded request with the token passes', () => {
+        const next = jest.fn();
+        apiTokenMiddleware(makeReq({ remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': '203.0.113.9', 'x-crewly-token': TOKEN } }), makeRes(), next);
+        expect(next).toHaveBeenCalledTimes(1);
+      });
     });
   });
 

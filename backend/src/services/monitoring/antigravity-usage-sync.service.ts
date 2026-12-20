@@ -35,6 +35,7 @@ import { promises as fs } from 'fs';
 import * as path from 'path';
 import { atomicWriteFile, readJsonStore } from '../../utils/file-io.utils.js';
 import { ANTIGRAVITY_CONSTANTS, ANTIGRAVITY_USAGE_SYNC_CONSTANTS as C, RUNTIME_TYPES } from '../../constants.js';
+import { isInProcessRuntimeActive } from '../agent/crewly-agent/in-process-runtime-registry.js';
 
 /** One protobuf field. */
 export interface ProtoField {
@@ -235,10 +236,13 @@ export class AntigravityUsageSyncService {
       for (const [session, info] of this.deps.sessions()) {
         const id = info.claudeSessionId;
         if (info.runtimeType !== RUNTIME_TYPES.ANTIGRAVITY_CLI || !id || this.cursors.has(id)) continue;
+        // Stream-json sessions record exact per-turn token usage (with cachedInput and model) directly.
+        if (isInProcessRuntimeActive(session)) continue;
         this.cursors.set(id, { session, counted: [], mtimeMs: 0 });
         changed = true;
       }
       for (const [id, cursor] of this.cursors) {
+        if (isInProcessRuntimeActive(cursor.session)) continue;
         const dbPath = path.join(this.deps.configDir, ANTIGRAVITY_CONSTANTS.CONVERSATIONS_DIR, `${id}${ANTIGRAVITY_CONSTANTS.CONVERSATION_FILE_EXT}`);
         let mtimeMs: number;
         try {

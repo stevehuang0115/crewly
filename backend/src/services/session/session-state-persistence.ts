@@ -13,8 +13,10 @@ import type { ISessionBackend, SessionOptions } from './session-backend.interfac
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import { RuntimeType, RUNTIME_TYPES, ORC_CONVERSATION_CONSTANTS } from '../../constants.js';
 import { rememberLastConversation } from '../agent/runtime-session-recovery.js';
+import { isAntigravityStreamTransportEnabled } from '../agent/antigravity-stream-runtime.service.js';
 import { atomicWriteJson, safeReadJson } from '../../utils/file-io.utils.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
+import { effectiveClaudeAccount } from '../runtime-fallback/effective-runtime.js';
 
 /** Current version of the state file schema */
 const STATE_VERSION = 1;
@@ -57,6 +59,8 @@ export interface PersistedSessionInfo {
 	env?: Record<string, string>;
 	/** Claude session ID for resuming conversations on restart */
 	claudeSessionId?: string;
+	/** Claude account that owns `claudeSessionId`; absent = the default login. */
+	claudeSessionAccount?: string;
 }
 
 /**
@@ -97,6 +101,8 @@ export class SessionStatePersistence {
 
 	/** Map of session name to metadata for persistence */
 	private sessionMetadata: Map<string, PersistedSessionInfo> = new Map();
+	/** Conversation id → the Claude account it was created under ('' = default). */
+	private readonly idAccounts = new Map<string, string>();
 
 	/** Set of session names that were restored from the state file on startup */
 	private restoredSessionNames = new Set<string>();
@@ -147,7 +153,10 @@ export class SessionStatePersistence {
 			memberId,
 			env: options.env,
 			...(previous?.claudeSessionId && previous.runtimeType === runtimeType
-				? { claudeSessionId: previous.claudeSessionId }
+				? {
+						claudeSessionId: previous.claudeSessionId,
+						...(previous.claudeSessionAccount ? { claudeSessionAccount: previous.claudeSessionAccount } : {}),
+					}
 				: {}),
 		});
 
@@ -169,7 +178,12 @@ export class SessionStatePersistence {
 		// start can hand the old conversation over instead of starting blind.
 		const last = this.sessionMetadata.get(name);
 		if (last?.claudeSessionId && last.cwd) {
-			rememberLastConversation(this.lastConversationsFile(), name, { sessionId: last.claudeSessionId, cwd: last.cwd, at: Date.now() });
+			rememberLastConversation(this.lastConversationsFile(), name, {
+				sessionId: last.claudeSessionId,
+				cwd: last.cwd,
+				at: Date.now(),
+				...(last.claudeSessionAccount ? { account: last.claudeSessionAccount } : {}),
+			});
 		}
 		const deleted = this.sessionMetadata.delete(name);
 		if (deleted) {
@@ -217,11 +231,20 @@ export class SessionStatePersistence {
 	 *
 	 * @param name - Session name
 	 * @param claudeSessionId - The Claude conversation/session ID
+	 * @param account - Claude account that owns it ('' = the default login).
+	 *   Omitted: the account this id was first stored under, else the account
+	 *   the session runs on now.
 	 */
-	updateSessionId(name: string, claudeSessionId: string): void {
+	updateSessionId(name: string, claudeSessionId: string, account?: string): void {
 		const metadata = this.sessionMetadata.get(name);
 		if (metadata) {
 			metadata.claudeSessionId = claudeSessionId;
+			// A conversation never moves between accounts, so an id keeps the one
+			// it was first stored under, however late it is stored again.
+			const owner = account ?? this.idAccounts.get(claudeSessionId) ?? effectiveClaudeAccount(name) ?? '';
+			this.idAccounts.set(claudeSessionId, owner);
+			if (owner) metadata.claudeSessionAccount = owner;
+			else delete metadata.claudeSessionAccount;
 			this.logger.info('Updated Claude session ID for persistence', { name, claudeSessionId });
 			this.autoSave().catch((err) => {
 				this.logger.warn('Auto-save after session ID update failed', {
@@ -245,6 +268,7 @@ export class SessionStatePersistence {
 		const metadata = this.sessionMetadata.get(name);
 		if (!metadata || metadata.claudeSessionId === undefined) return;
 		delete metadata.claudeSessionId;
+		delete metadata.claudeSessionAccount;
 		this.logger.info('Cleared Claude session ID for persistence', { name });
 		this.autoSave().catch((err) => {
 			this.logger.warn('Auto-save after session ID clear failed', {
@@ -261,6 +285,17 @@ export class SessionStatePersistence {
 	 */
 	getSessionId(name: string): string | undefined {
 		return this.sessionMetadata.get(name)?.claudeSessionId;
+	}
+
+	/**
+	 * The Claude account that owns the stored conversation id.
+	 *
+	 * @param name - Session name
+	 * @returns Account name, or '' for the default login (also for ids stored
+	 *   before accounts were recorded)
+	 */
+	getSessionAccount(name: string): string {
+		return this.sessionMetadata.get(name)?.claudeSessionAccount ?? '';
 	}
 
 	/**
@@ -383,6 +418,26 @@ export class SessionStatePersistence {
 
 			for (const sessionInfo of state.sessions) {
 				try {
+					// Antigravity stream-json sessions run as non-PTY subprocesses;
+					// restore their metadata + conversation ID without spawning a PTY
+					// so boot auto-restore relaunches them cleanly via stream-json.
+					const isStreamAgy =
+						sessionInfo.runtimeType === 'antigravity-cli' &&
+						(sessionInfo.args?.includes('stream-json') || isAntigravityStreamTransportEnabled());
+					// Claude Code on an API-key account runs the same way (`claude -p`, stream-json).
+					const isStreamClaude = sessionInfo.runtimeType === 'claude-code' && sessionInfo.args?.includes('stream-json') === true;
+					if (isStreamAgy || isStreamClaude) {
+						this.sessionMetadata.set(sessionInfo.name, sessionInfo);
+						this.restoredSessionNames.add(sessionInfo.name);
+						restored++;
+						this.logger.info('Restored stream-json session metadata (non-PTY)', {
+							runtimeType: sessionInfo.runtimeType,
+							name: sessionInfo.name,
+							hasConversationId: !!sessionInfo.claudeSessionId,
+						});
+						continue;
+					}
+
 					// For Claude, always use --resume to restore conversation
 					const args = this.getRestoreArgs(sessionInfo);
 

@@ -64,4 +64,24 @@ Never answer "X is not installed" and stop.
   The backend checks the owner's recent chat for that yes; claiming it without one fails
   (`owner_approval_not_found`).
 
+## From any GitHub repo
+
+A skill someone published on GitHub (a folder with a `SKILL.md`, often with `scripts/` next
+to it) installs with `--repo`:
+
+```bash
+bash {{AGENT_SKILLS_PATH}}/core/install-skill/execute.sh --repo anthropics/skills/skills/pdf@main --approved-by-owner
+bash {{AGENT_SKILLS_PATH}}/core/install-skill/execute.sh --repo https://github.com/owner/repo/tree/main/skills/x --approved-by-owner
+```
+
+- It is **always third-party**. First run `find-skill`: if an existing skill covers the need,
+  use or extend that one instead. Otherwise ask the owner in chat, **naming the repo**
+  (`owner/repo`), what the skill does and why nothing you have covers it. A yes that does
+  not name the repo or the skill does not count.
+- The whole folder is installed at one commit (recorded with a checksum in
+  `.crewly-source.json`). It never updates by itself; a newer version is a new install.
+- It returns at once with the install path. Read the `SKILL.md` and any script it ships
+  before the first run. A skill with no `execute.sh` is instructions: read its `SKILL.md`
+  and follow it.
+
 Progress: `GET /api/skill-setup/jobs/<jobId>`. Setup log: `~/.crewly/logs/skill-setup/<id>.log`.

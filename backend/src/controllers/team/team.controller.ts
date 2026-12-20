@@ -36,6 +36,10 @@ import { updateAgentHeartbeat } from '../../services/agent/agent-heartbeat.servi
 import { getSessionBackendSync, getSessionStatePersistence } from '../../services/session/index.js';
 import { removeCrewlyAgentFile } from '../../services/session/session-binding.js';
 import { getSettingsService } from '../../services/settings/settings.service.js';
+import { AppsRegistryService } from '../../services/apps/apps-registry.service.js';
+import { appsPublishedBy, composeTeamAppsNotice, type TeamPublishedApp } from '../../services/apps/team-published-apps.js';
+import { getCrewlyHomePath } from '../../services/core/crewly-home.utils.js';
+import { cleanUpAgentFiles } from '../../services/agent/agent-definition-files.js';
 import { getTerminalGateway } from '../../websocket/terminal.gateway.js';
 import { ActivityMonitorService } from '../../services/monitoring/activity-monitor.service.js';
 import { MemoryService } from '../../services/memory/memory.service.js';
@@ -1893,12 +1897,21 @@ export async function deleteTeam(this: ApiContext, req: Request, res: Response):
     const team = teams.find(t => t.id === id);
     if (!team) { res.status(404).json({ success: false, error: 'Team not found' } as ApiResponse); return; }
 
+    // Apps the team published lose their publisher with the team (CREW-735): say which.
+    let publishedApps: TeamPublishedApp[] = [];
+    try {
+      const memberSessions = new Set((team.members ?? []).flatMap((m) => [m.sessionName, m.agentId].filter((x): x is string => !!x)));
+      publishedApps = appsPublishedBy(await new AppsRegistryService(getCrewlyHomePath()).list(), memberSessions);
+    } catch (appsError) {
+      logger.warn('Could not list the apps the deleted team published', { error: appsError instanceof Error ? appsError.message : String(appsError) });
+    }
+
     try {
       const orchestratorSession = CREWLY_CONSTANTS.SESSIONS.ORCHESTRATOR_NAME;
       const sessionExists = await this.tmuxService.sessionExists(orchestratorSession);
       if (sessionExists) {
         const sessionNames = team.members?.map(m => m.sessionName).filter(Boolean) || [];
-        const orchestratorPrompt = `## Team Deletion Notification\n\nTeam **"${team.name}"** (ID: ${id}) is being deleted.\n\n### Sessions to be terminated:\n${sessionNames.length > 0 ? sessionNames.map(name => `- ${name}`).join('\n') : '- No active sessions'}\n\n### Team Details:\n- **Team Name**: ${team.name}\n- **Members**: ${team.members?.length || 0}\n- **Current Projects**: ${team.projectIds?.length ? team.projectIds.join(', ') : 'None'}\n\nThe orchestrator should be aware that these team members are no longer available for task delegation.\n\n---\n*Team deletion initiated by user request.*`;
+        const orchestratorPrompt = `## Team Deletion Notification\n\nTeam **"${team.name}"** (ID: ${id}) is being deleted.\n\n### Sessions to be terminated:\n${sessionNames.length > 0 ? sessionNames.map(name => `- ${name}`).join('\n') : '- No active sessions'}\n\n### Team Details:\n- **Team Name**: ${team.name}\n- **Members**: ${team.members?.length || 0}\n- **Current Projects**: ${team.projectIds?.length ? team.projectIds.join(', ') : 'None'}\n\nThe orchestrator should be aware that these team members are no longer available for task delegation.\n${composeTeamAppsNotice(publishedApps)}\n---\n*Team deletion initiated by user request.*`;
         await this.tmuxService.sendMessage(orchestratorSession, orchestratorPrompt);
       }
     } catch (notificationError) {
@@ -1926,11 +1939,12 @@ export async function deleteTeam(this: ApiContext, req: Request, res: Response):
     }
 
     await this.storageService.deleteTeam(id);
+    await cleanUpAgentFiles((team.members ?? []).map((m) => m.sessionName), this.storageService, getCrewlyHomePath(), logger);
     recordActivity({
       actor: actorFromRequest(req),
       action: 'team.deleted',
       target: { type: 'team', id, name: team.name },
-      before: { members: (team.members ?? []).map((m) => m.name), projectIds: team.projectIds ?? [] },
+      before: { members: (team.members ?? []).map((m) => m.name), projectIds: team.projectIds ?? [], ...(publishedApps.length ? { apps: publishedApps.map((a) => a.appId) } : {}) },
     });
     res.json({ success: true, message: 'Team terminated successfully' } as ApiResponse);
   } catch (error) {
@@ -2034,6 +2048,8 @@ export async function removeMemberFromTeam(context: Pick<ApiContext, 'storageSer
   }
   mutable.updatedAt = new Date().toISOString();
   await context.storageService.saveTeam(team);
+  // Its agent file is listed by every Claude session in the project until removed.
+  await cleanUpAgentFiles([member.sessionName], context.storageService, getCrewlyHomePath(), logger);
   return member;
 }
 
@@ -2089,6 +2105,7 @@ export async function updateTeamMember(this: ApiContext, req: Request, res: Resp
     const updatedMember: MutableTeamMember = { ...team.members[memberIndex], ...updates, ...modelUpdates, updatedAt: new Date().toISOString() } as MutableTeamMember;
     if (updates.modelId === '') delete updatedMember.modelId;
     if (updates.reasoningEffort === '') delete updatedMember.reasoningEffort;
+    if (updates.expertId === '') delete updatedMember.expertId;
     if ('dedicatedTo' in updates && !updates.dedicatedTo) delete updatedMember.dedicatedTo;
     if ('tier' in updates && !updates.tier) delete updatedMember.tier;
     if ('temporary' in updates && !(updates as { temporary?: unknown }).temporary) delete updatedMember.temporary;

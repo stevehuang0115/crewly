@@ -234,6 +234,73 @@ func targetApp(named: String?) -> (AXUIElement, String, pid_t) {
     return (AXUIElementCreateApplication(pid), appProcess.localizedName ?? "unknown", pid)
 }
 
+// MARK: - What an action is about to touch
+//
+// The rails ask the owner before something irreversible ("Send", "Delete",
+// "Pay"). A ref has a name; a bare coordinate and a Return key do not, so
+// these two look up what is under the point, and what Return would trigger.
+
+/// The name an element shows: title, else description, else (text only) value.
+func labelOf(_ element: AXUIElement, role: String) -> String {
+    if let title = stringAttr(element, kAXTitleAttribute as String) { return title }
+    if let desc = stringAttr(element, kAXDescriptionAttribute as String) { return desc }
+    if role == "AXStaticText", let value = stringAttr(element, kAXValueAttribute as String) { return value }
+    return ""
+}
+
+func appName(of element: AXUIElement) -> String {
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(element, &pid) == .success else { return "" }
+    return NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""
+}
+
+/// Roles that only hold other things; a name on them says nothing about a click inside.
+let containerRoles: Set<String> = [
+    "AXWindow", "AXApplication", "AXSheet", "AXScrollArea", "AXWebArea", "AXTable", "AXOutline",
+    "AXList", "AXToolbar", "AXSplitGroup", "AXTabGroup", "AXBrowser", "AXLayoutArea", "AXDrawer",
+]
+
+/// The element under a screen point and its nearest named ancestors, innermost first.
+func elementAt(x: Double, y: Double) -> [String: Any] {
+    let system = AXUIElementCreateSystemWide()
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(system, Float(x), Float(y), &hit) == .success, let first = hit else {
+        return ["success": false, "reason": "nothing_there", "message": "No element at that point."]
+    }
+    var chain: [[String: Any]] = []
+    var current: AXUIElement? = first
+    while let element = current, chain.count < 5 {
+        let role = stringAttr(element, kAXRoleAttribute as String) ?? ""
+        if containerRoles.contains(role) { break }
+        chain.append(["role": role, "name": labelOf(element, role: role)])
+        guard let parent = attr(element, kAXParentAttribute as String) else { break }
+        // swiftlint:disable:next force_cast
+        current = (parent as! AXUIElement)
+    }
+    return ["success": true, "app": appName(of: first), "elements": chain]
+}
+
+/// Where a key press would land: the app in front, the focused element's role,
+/// and the focused window's default button (what Return presses in a dialog).
+func keyContext() -> [String: Any] {
+    guard let front = NSWorkspace.shared.frontmostApplication else {
+        return ["success": false, "reason": "app_not_found", "message": "Could not determine the frontmost application."]
+    }
+    let app = AXUIElementCreateApplication(front.processIdentifier)
+    var out: [String: Any] = ["success": true, "app": front.localizedName ?? ""]
+    if let focused = attr(app, kAXFocusedUIElementAttribute as String) {
+        // swiftlint:disable:next force_cast
+        out["focusedRole"] = stringAttr(focused as! AXUIElement, kAXRoleAttribute as String) ?? ""
+    }
+    if let window = attr(app, kAXFocusedWindowAttribute as String),
+       // swiftlint:disable:next force_cast
+       let button = attr(window as! AXUIElement, kAXDefaultButtonAttribute as String) {
+        // swiftlint:disable:next force_cast
+        out["defaultButton"] = labelOf(button as! AXUIElement, role: "AXButton")
+    }
+    return out
+}
+
 // MARK: - Ref cache
 //
 // A ref is only meaningful next to the snapshot that minted it, so the cache
@@ -513,6 +580,15 @@ case "set-value":
     }
     emit(setValue(ref: ref, text: text))
 
+case "at":
+    guard let x = Double(option("--x") ?? ""), let y = Double(option("--y") ?? "") else {
+        fail("usage", "at needs --x N --y N")
+    }
+    emit(elementAt(x: x, y: y))
+
+case "key-context":
+    emit(keyContext())
+
 case "ocr":
     var region: CGRect?
     if let spec = option("--region") {
@@ -526,5 +602,5 @@ case "displays":
     emit(displays())
 
 default:
-    fail("usage", "Unknown subcommand \(command). Use snapshot, resolve, press, set-value, ocr or displays.")
+    fail("usage", "Unknown subcommand \(command). Use snapshot, resolve, press, set-value, at, key-context, ocr or displays.")
 }

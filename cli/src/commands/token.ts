@@ -9,6 +9,9 @@
  *   crewly token --url           # print http://<host>:<port>/?token=<token>
  *   crewly token --url --host x  # override the host in the link
  *
+ * The server binds loopback unless CREWLY_BIND_HOST is set, so a LAN link
+ * prints a note on stderr telling the user to set it first.
+ *
  * The token resolves exactly like the running server does
  * (`CREWLY_API_TOKEN` → `<CREWLY_HOME>/api-token` → generate + persist),
  * so running this before the first boot is fine: the server will pick up
@@ -21,6 +24,8 @@ import chalk from 'chalk';
 import * as os from 'os';
 import { resolveApiToken } from '../../../backend/src/services/core/api-token.service.js';
 import { DEFAULT_WEB_PORT } from '../constants.js';
+import { resolveBindHost, isLoopbackBindHost } from '../../../backend/src/utils/network-exposure.utils.js';
+import { API_SECURITY_CONSTANTS } from '../../../config/constants.js';
 
 /** Options accepted by `crewly token`. */
 export interface TokenOptions {
@@ -75,6 +80,14 @@ export async function tokenCommand(options: TokenOptions = {}): Promise<void> {
     const port = Number.parseInt(options.port ?? process.env.WEB_PORT ?? String(DEFAULT_WEB_PORT), 10) || DEFAULT_WEB_PORT;
     const host = options.host || pickAdvertisedHost();
     console.log(buildDashboardUrl(resolved.token, host, port));
+    if (isLoopbackBindHost(resolveBindHost(undefined, process.env))) {
+      console.error(
+        chalk.yellow(
+          `Note: the server binds to loopback by default, so this link only works from this machine. ` +
+            `To use it from another machine, set ${API_SECURITY_CONSTANTS.ENV.BIND_HOST}=0.0.0.0 and restart Crewly.`
+        )
+      );
+    }
     return;
   }
 

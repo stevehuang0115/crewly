@@ -5,7 +5,7 @@
  */
 
 import type { Request, Response, NextFunction } from 'express';
-import { connectToCloud, disconnectFromCloud, getCloudStatus, getCloudTemplates, validateCloudToken, refreshCloudToken, getDeviceId, verifyLicense, cloudSearch, mobilePair, recordChromeStoreClick } from './cloud.controller.js';
+import { connectToCloud, disconnectFromCloud, getCloudStatus, getCloudTemplates, validateCloudToken, refreshCloudToken, getDeviceId, verifyLicense, cloudSearch, mobilePair, recordChromeStoreClick, sendCloudMessage } from './cloud.controller.js';
 import { markOwner } from '../../middleware/caller-identity.testing.js';
 import { setCallerIdentity } from '../../middleware/caller-identity.middleware.js';
 
@@ -79,12 +79,16 @@ const mockSyncGetHealth = jest.fn(() => ({
   relayQueue: relayQueueHealth,
 }));
 
+const mockSyncSend = jest.fn().mockResolvedValue(undefined);
+
 jest.mock('../../services/cloud/cloud-sync.service.js', () => ({
   CloudSyncService: {
     getInstance: () => ({
       start: mockSyncStart,
       stop: mockSyncStop,
       getHealth: mockSyncGetHealth,
+      isStarted: () => true,
+      sendMessage: (...args: unknown[]) => mockSyncSend(...args),
     }),
   },
 }));
@@ -242,6 +246,7 @@ describe('Cloud Controller', () => {
       await connectToCloud(req, res, mockNext);
 
       expect(res.status).toHaveBeenCalledWith(401);
+      expect(mockSyncSend).not.toHaveBeenCalled();
     });
 
     it('should call next on unexpected error', async () => {
@@ -482,6 +487,7 @@ describe('Cloud Controller', () => {
       await validateCloudToken(req, res, mockNext);
 
       expect(res.status).toHaveBeenCalledWith(401);
+      expect(mockSyncSend).not.toHaveBeenCalled();
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({ success: false, error: expect.stringContaining('Authorization') }),
       );
@@ -522,6 +528,7 @@ describe('Cloud Controller', () => {
       await validateCloudToken(req, res, mockNext);
 
       expect(res.status).toHaveBeenCalledWith(401);
+      expect(mockSyncSend).not.toHaveBeenCalled();
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({ success: false, error: expect.stringContaining('Invalid or expired') }),
       );
@@ -578,6 +585,7 @@ describe('Cloud Controller', () => {
       await refreshCloudToken(req, res, mockNext);
 
       expect(res.status).toHaveBeenCalledWith(401);
+      expect(mockSyncSend).not.toHaveBeenCalled();
     });
 
     it('should return 401 when token type is not refresh', async () => {
@@ -589,6 +597,7 @@ describe('Cloud Controller', () => {
       await refreshCloudToken(req, res, mockNext);
 
       expect(res.status).toHaveBeenCalledWith(401);
+      expect(mockSyncSend).not.toHaveBeenCalled();
     });
 
     it('should issue new access token on valid refresh token', async () => {
@@ -813,6 +822,7 @@ describe('Cloud Controller', () => {
       const res = mockRes();
       await recordChromeStoreClick(mockReq({ headers: {}, params: { source: 'onboarding' } } as Partial<Request>), res);
       expect(res.status).toHaveBeenCalledWith(401);
+      expect(mockSyncSend).not.toHaveBeenCalled();
       expect(mockRecordChromeStoreClick).not.toHaveBeenCalled();
     });
   });
@@ -831,5 +841,40 @@ describe('Cloud Controller', () => {
       expect(anon.status).toHaveBeenCalledWith(401);
     });
   });
-});
 
+  // ----- sendCloudMessage -------------------------------------------------
+
+  describe('sendCloudMessage()', () => {
+    const body = { toDeviceId: 'dev-2', type: 'cross-machine', payload: { message: 'hi' } };
+
+    /** Call the route as the given caller and return the response mock. */
+    async function call(identity: Parameters<typeof setCallerIdentity>[1] | 'owner'): Promise<Response> {
+      const req = mockReq({ body, headers: {} });
+      if (identity === 'owner') markOwner(req);
+      else setCallerIdentity(req, identity);
+      const res = mockRes();
+      await sendCloudMessage(req, res, mockNext);
+      return res;
+    }
+
+    it('lets the owner past the caller check', async () => {
+      const res = await call('owner');
+      expect(res.status).not.toHaveBeenCalledWith(401);
+      expect(res.status).not.toHaveBeenCalledWith(403);
+      expect(mockSyncSend).toHaveBeenCalledWith('dev-2', 'cross-machine', body.payload);
+    });
+
+    it('refuses an agent, without sending', async () => {
+      const res = await call({ kind: 'agent', via: 'badge', session: 'team-sam' } as unknown as Parameters<typeof setCallerIdentity>[1]);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ error: 'owner_only' }));
+      expect(mockSyncSend).not.toHaveBeenCalled();
+    });
+
+    it('refuses a caller with no credential', async () => {
+      const res = await call({ kind: 'anonymous', via: 'none' } as unknown as Parameters<typeof setCallerIdentity>[1]);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(mockSyncSend).not.toHaveBeenCalled();
+    });
+  });
+});

@@ -6,6 +6,9 @@
  * @module controllers/google/google.controller.test
  */
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import request from 'supertest';
 import express, { type Application } from 'express';
 import { createGoogleRouter } from './google.routes.js';
@@ -233,6 +236,71 @@ describe('GET /gmail/messages/:id/attachments/:attachmentId', () => {
   it('answers 413 when the attachment is over the cap', async () => {
     gmail.getAttachment.mockRejectedValueOnce(new GoogleWorkspaceError(413, 'validation', 'too big'));
     expect((await request(app).get('/api/google/gmail/messages/m1/attachments/A1')).status).toBe(413);
+  });
+});
+
+describe('POST /gmail/send with attachments (CREW-1376)', () => {
+  let dir: string;
+  let home: string;
+  const savedHome = process.env.CREWLY_HOME;
+  const mail = { to: 'a@b.c', subject: 'Hi', text: 'x' };
+  const asAgent = (body: object) => request(app).post('/api/google/gmail/send').set('X-Agent-Session', 'ella').send(body);
+  const put = (name: string, content = 'bytes'): string => {
+    const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+    return file;
+  };
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gmail-ctl-'));
+    home = path.join(dir, 'home');
+    process.env.CREWLY_HOME = home;
+  });
+
+  afterEach(() => {
+    if (savedHome === undefined) delete process.env.CREWLY_HOME;
+    else process.env.CREWLY_HOME = savedHome;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('drafts with both files and says which ones the draft carries; nothing is sent', async () => {
+    gmail.createDraft.mockResolvedValueOnce({ draftId: 'r-9', threadId: 't1' });
+    const res = await asAgent({ ...mail, attachmentPaths: [put('a.pdf', 'AAA'), put('b.csv', 'BB')] });
+    expect(res.status).toBe(202);
+    expect(res.body.data.attachments).toEqual([{ filename: 'a.pdf', size: 3 }, { filename: 'b.csv', size: 2 }]);
+    expect(gmail.createDraft.mock.calls[0][0].attachments.map((a: { filename: string; mimeType: string }) => [a.filename, a.mimeType]))
+      .toEqual([['a.pdf', 'application/pdf'], ['b.csv', 'text/csv']]);
+    expect(gmail.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a guarded path', () => put('home/secrets/key.txt'), /credential location/],
+    ['config.env', () => put('home/config.env'), /credential location/],
+    ['a missing file', () => path.join(dir, 'missing.pdf'), /Attachment not found/],
+    ['a directory', () => dir, /not a regular file/],
+    ['more than 25 MB', () => { const f = put('big.bin', ''); fs.truncateSync(f, 25 * 1024 * 1024 + 1); return f; }, /25 MB total limit/],
+  ])('refuses %s before any draft is made', async (_label, make, message) => {
+    const res = await asAgent({ ...mail, attachmentPaths: [put('fine.pdf'), make()] });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toMatch(message);
+    expect(gmail.createDraft).not.toHaveBeenCalled();
+    expect(gmail.send).not.toHaveBeenCalled();
+    const { listHeldSends } = await import('../../services/google/gmail-send-gate.js');
+    expect(listHeldSends()).toHaveLength(0);
+  });
+
+  it.each([['a string', '/etc/hosts'], ['a list with a non-string', [1]], ['an empty path', ['']]])(
+    'refuses attachmentPaths given as %s', async (_label, attachmentPaths) => {
+      const res = await asAgent({ ...mail, attachmentPaths });
+      expect(res.status).toBe(400);
+      expect(gmail.createDraft).not.toHaveBeenCalled();
+    });
+
+  it('a dry run lists the files and never returns their contents', async () => {
+    const res = await asAgent({ ...mail, dryRun: true, attachmentPaths: [put('a.pdf', 'AAA')] });
+    expect(res.body.data).toEqual({ dryRun: true, attachments: [{ filename: 'a.pdf', size: 3 }] });
+    expect(gmail.createDraft).not.toHaveBeenCalled();
   });
 });
 

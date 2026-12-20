@@ -7,6 +7,7 @@
 
 import type { DirectoryEntry } from '../slack/slack-directory.service.js';
 import { COLLEAGUE_MESSAGE_CONSTANTS } from '../../constants.js';
+import { remoteLabel } from '../messaging/remote-message-framing.js';
 
 /** A Crewly agent of the account, addressable by session. */
 export type ColleagueEntry = DirectoryEntry & { agentSession: string };
@@ -74,7 +75,8 @@ export function resolveColleague(
   const team = opts.team?.trim().toLowerCase();
   const matches = agents.filter(
     (e) =>
-      (e.agentSession === q || e.name.toLowerCase() === lower) &&
+      // A received message names its sender cleaned (brackets, colons dropped).
+      (e.agentSession === q || e.name.toLowerCase() === lower || remoteLabel(e.name, '').toLowerCase() === lower) &&
       (!team || (e.team ?? '').toLowerCase() === team),
   );
   const others = matches.filter((e) => e.agentSession !== opts.fromSession);

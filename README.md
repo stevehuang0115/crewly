@@ -43,7 +43,7 @@ crewly init
 crewly start
 ```
 
-**On Windows?** In PowerShell, run `irm https://crewlyai.com/install.ps1 | iex`. It installs what is missing (Node.js 22 or later, [Git for Windows](https://gitforwindows.org/) (Git Bash) and `jq`) with winget, then Crewly, and tells you to open a new terminal and run `crewly start`. Windows may ask for administrator permission while it installs Node.js or Git. To do it by hand, install those three and run `npm install -g crewly` (version 1.39.1 or later), then `crewly init` and `crewly start`. The `curl` installer is for macOS and Linux. Step by step: [Install Crewly on Windows](https://crewlyai.com/en/blog/install-crewly-on-windows).
+**On Windows?** Download the installer: [Crewly-Setup.exe](https://github.com/stevehuang0115/crewly/releases/latest/download/Crewly-Setup.exe). It carries Node.js, Git Bash, jq and Crewly, so there is nothing else to install; it opens the setup, where you pick an AI tool and sign in. The installer is not code-signed yet: on the Windows notice, choose **More info**, then **Run anyway**. Prefer a terminal? In PowerShell, run `irm https://crewlyai.com/install.ps1 | iex`. It installs what is missing (Node.js 22 or later, [Git for Windows](https://gitforwindows.org/) (Git Bash) and `jq`) with winget, then Crewly, and tells you to open a new terminal and run `crewly start`. Windows may ask for administrator permission while it installs Node.js or Git. To do it by hand, install those three and run `npm install -g crewly` (version 1.39.1 or later), then `crewly init` and `crewly start`. The `curl` installer is for macOS and Linux. Step by step: [Install Crewly on Windows](https://crewlyai.com/en/blog/install-crewly-on-windows).
 
 **`EACCES: permission denied` from `npm install -g` on Linux?** A system Node (from apt, NodeSource or the official Docker images) keeps its global packages under `/usr/local`, which a normal user cannot write. Do not use `sudo`. Install into your home folder instead, which is what the installer script does, and `crewly upgrade` keeps using that folder:
 
@@ -167,7 +167,7 @@ CREWLY_SLACK_PRIMARY=1             # Optional: this instance handles DMs / unmap
 
 LOG_LEVEL=info                     # debug, info, warn, error
 WEB_PORT=8787                      # Dashboard port (default: 8787)
-CREWLY_BIND_HOST=0.0.0.0           # Interface to listen on (127.0.0.1 = this machine only)
+CREWLY_BIND_HOST=127.0.0.1         # Interface to listen on (default 127.0.0.1 = this machine only; 0.0.0.0 = every interface, e.g. for a LAN link)
 CREWLY_API_TOKEN=...               # Pin the API token (otherwise generated at ~/.crewly/api-token)
 ```
 
@@ -213,20 +213,24 @@ Switch explicitly with `PUT /api/slack/source {"source":"env"|"cloud"}`.
 Crewly agents run as real shells on the host, and `POST /api/terminal/:session/write`
 types into them — so the API must not be open to the network. The rules:
 
-- **Loopback needs no token.** Requests from `127.0.0.1` / `::1` (local skills via
-  `api_call`, the dashboard at `http://localhost:8787`) work with zero setup, as before.
+- **Direct local requests need no token.** Requests from `127.0.0.1` / `::1` (local skills via
+  `api_call`, the dashboard at `http://localhost:8787`) work with zero setup. A request that
+  carries a proxy forwarding header is not local and needs the token; a reverse proxy in front
+  of Crewly should send `X-Forwarded-For`.
 - **Every other address must send the API token** on `/api/*`, Socket.IO and WebSocket
   connections: `Authorization: Bearer <token>`, `X-Crewly-Token: <token>`, a
   `crewly_token` cookie, or `?token=` for WebSocket handshakes. Missing/invalid → `401
-  {"error":"unauthorized"}`. `X-Forwarded-For` is only honoured with `CREWLY_TRUST_PROXY=1`.
+  {"error":"unauthorized"}`. `CREWLY_TRUST_PROXY=1` only changes the client address shown in logs.
 - **The token** is `CREWLY_API_TOKEN` if set, otherwise generated on first boot and stored
   (mode 0600) at `~/.crewly/api-token`. Print it with `crewly token`; `crewly token --url`
   prints a ready-to-open `http://<lan-ip>:8787/?token=…` link — the dashboard stores the
   token once and strips it from the address bar. Otherwise the dashboard asks for it the
   first time a request is refused.
-- **Bind loopback only** with `CREWLY_BIND_HOST=127.0.0.1` and reach the box over SSH
-  (`ssh -L 8787:localhost:8787 user@host`) or a VPN. Headless installs that bind every
-  interface with neither variable set log a WARN at startup.
+- **The API listens on this machine only (`127.0.0.1`) by default.** Reach a server install
+  over SSH (`ssh -L 8787:localhost:8787 user@host`) or a VPN. To open it to the network
+  (a `crewly token --url` link, a phone on your LAN, a reverse proxy on another host), set
+  `CREWLY_BIND_HOST=0.0.0.0` (or one interface's address); headless installs that do so
+  with an auto-generated token log a WARN at startup. The Docker image sets it already.
 - **OKR approvals are owner-only.** `POST /api/missions/:id/approve|reject` require the
   token even from loopback and refuse agent sessions (`403 owner_approval_required`);
   agent PTYs never inherit `CREWLY_API_TOKEN`.

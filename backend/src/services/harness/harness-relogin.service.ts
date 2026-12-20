@@ -57,6 +57,15 @@
  */
 
 import type { ReloginSiblingRelay } from './relogin-reply.relay.js';
+import type { SlackBlock } from '../../types/slack.types.js';
+import {
+	buildMachinePickerBlocks,
+	extractExplicitMachineTarget,
+	extractMachineFromThreadText,
+	matchMachineChoice,
+	type MachineChoice,
+	type ParsedMachinePickerInteraction,
+} from './machine-routing.utils.js';
 import * as os from 'os';
 import { HARNESS_CONSTANTS, RELOGIN_RELAY_CONSTANTS } from '../../constants.js';
 import { listClaudeAccounts } from './claude-accounts.js';
@@ -64,6 +73,7 @@ import { effectiveClaudeAccount } from '../runtime-fallback/effective-runtime.js
 import { LoggerService } from '../core/logger.service.js';
 import type { HarnessApiKeyService } from './harness-api-key.service.js';
 import { getHarnessCredentialsStore, type HarnessCredentialsStore } from './harness-credentials.store.js';
+import type { HarnessInstallService } from './harness-install.service.js';
 import { createHarnessLoginProbe } from './harness-login-probe.js';
 import { getBrokerLoginMethod, getHarnessDefinition } from './harness-registry.js';
 import { getHarnessService } from './harness.service.js';
@@ -77,10 +87,17 @@ import {
 	type LoginState,
 	type ReloginPending,
 } from './harness.types.js';
-import { LOGIN_BROKER_EVENTS, type LoginBrokerService } from './login-broker.service.js';
+import { LOGIN_BROKER_EVENTS, LoginBrokerError, type LoginBrokerService } from './login-broker.service.js';
 import { redactSecrets } from './login-rules.js';
-import { parseOwnerLoginRequest, type OwnerLoginRequest } from './owner-login-request.js';
+import {
+	parseOwnerInstallRequest,
+	parseOwnerLoginRequest,
+	type OwnerInstallRequest,
+	type OwnerLoginRequest,
+} from './owner-login-request.js';
 import { MemoryReloginStateStore, createDefaultReloginStateStore, type ReloginStateStore } from './relogin-state.store.js';
+
+export { parseOwnerInstallRequest, type OwnerInstallRequest };
 
 /** Where an expiry report came from. */
 export type ExpirySource = 'output' | 'screen' | 'status';
@@ -106,6 +123,8 @@ export interface ReloginReplyTarget {
 	channelId: string;
 	threadTs?: string;
 	agentSession?: string;
+	/** The owner's message this target came from (what another machine reads) */
+	messageTs?: string;
 }
 
 /**
@@ -139,6 +158,12 @@ export interface ReloginOwnerNotifier {
 	 * @returns True when {@link sendToOwner} can deliver
 	 */
 	isAvailable?(): boolean;
+	/** Post a Slack Block Kit message (e.g. machine picker buttons/dropdown). Optional. */
+	sendBlocksToOwner?(text: string, blocks: SlackBlock[], target?: ReloginReplyTarget | null): Promise<{ channelId: string; messageTs: string } | null>;
+	/** Replace a previously posted Block Kit message with plain status text. Optional. */
+	updateOwnerMessage?(channelId: string, messageTs: string, text: string): Promise<void>;
+	/** Read the root message text of a Slack thread to identify its originating machine. Optional. */
+	readThreadRootText?(channelId: string, threadTs: string): Promise<string | null>;
 }
 
 /** What started a flow. */
@@ -157,6 +182,43 @@ export interface OwnerLoginOptions {
 	requestedBy: 'owner_dm' | 'orchestrator' | 'dashboard';
 	/** One of the owner's other Claude Code accounts to sign in (issue #942); absent = the default login */
 	account?: string;
+	/**
+	 * Started from the dashboard, where the owner is looking: the link and code
+	 * are shown there ({@link HarnessReloginService.ownerLoginStatus}), so
+	 * nothing about this sign-in is sent to Slack.
+	 */
+	quiet?: boolean;
+}
+
+/** What the dashboard shows of a sign-in it started (the link, the code, how it is going). */
+export interface OwnerLoginView {
+	/** `none`: no sign-in for this login is running or has just ended */
+	state: LoginSession['state'] | 'none';
+	/** The page to open, once the sign-in shows it */
+	url: string | null;
+	/** The code to enter on that page (device sign-in), or null */
+	userCode: string | null;
+	/** The sign-in waits for a code pasted back (Claude-style) */
+	needsInput: boolean;
+	/** What the sign-in said last (a rejected code, why it failed) */
+	message: string | null;
+	/** The sign-in's screen (secrets redacted) while it shows no link yet; null otherwise */
+	screen: string | null;
+}
+
+/** Why a code could not be typed into a dashboard sign-in. */
+export class OwnerLoginInputError extends Error {
+	/**
+	 * @param code - `no_login`: nothing to type into; `not_active`: it already finished
+	 * @param message - Human-readable reason
+	 */
+	constructor(
+		readonly code: 'no_login' | 'not_active',
+		message: string,
+	) {
+		super(message);
+		this.name = 'OwnerLoginInputError';
+	}
 }
 
 /** An owner-requested login that was started. */
@@ -212,9 +274,14 @@ export interface ConfiguredAgent {
 /** The slice of the login broker the coordinator uses. */
 export type ReloginBroker = Pick<LoginBrokerService, 'start' | 'get' | 'input' | 'cancel' | 'on'>;
 
+/** The slice of the harness installer the coordinator uses. */
+export type ReloginInstaller = Pick<HarnessInstallService, 'startInstall' | 'waitForJob'>;
+
 /** Injectable dependencies. */
 export interface HarnessReloginDeps {
 	broker: ReloginBroker;
+	/** Safe harness installer for Slack DM `install <harness>` commands */
+	installer?: ReloginInstaller | null;
 	credentials: Pick<HarnessCredentialsStore, 'read' | 'getClaudeCredentialKind'>;
 	apiKeys: Pick<HarnessApiKeyService, 'submit'>;
 	/** The harness's login state from its own status command (cheap; a stored Claude credential reads as logged in) */
@@ -235,8 +302,8 @@ export interface HarnessReloginDeps {
 	 * waited for them (owner-message watchdog). Returns how many messages.
 	 */
 	onLoginRestored?: (harnessId: HarnessId, resumed: readonly string[]) => Promise<number> | number;
-	/** After one of the owner's other Claude Code accounts was signed in (the runtime fallback) */
-	onAccountLogin?: (account: string) => Promise<void> | void;
+	/** After one of the owner's other accounts (Claude Code, Antigravity, Codex) was signed in (the runtime fallback) */
+	onAccountLogin?: (account: string, harnessId: HarnessId) => Promise<void> | void;
 	/** After a harness's default login was signed in again (the runtime fallback re-checks its usage mark) */
 	onHarnessLogin?: (harnessId: HarnessId) => Promise<void> | void;
 	/**
@@ -295,6 +362,8 @@ interface ReloginFlow {
 	remind: boolean;
 	/** On success restart every live session of the harness (false: only the stuck ones) */
 	restartAll: boolean;
+	/** Started from the dashboard: nothing is sent to Slack; the page shows it */
+	quiet: boolean;
 }
 
 /** Options a flow is started with. */
@@ -304,6 +373,10 @@ interface FlowOptions {
 	replyTarget: ReloginReplyTarget | null;
 	/** One of the owner's other Claude Code accounts; absent/null = the default login */
 	account?: string | null;
+	/** Started from the dashboard: nothing is sent to Slack */
+	quiet?: boolean;
+	/** On success restart every live session of the harness (default true; false: only the stuck ones) */
+	restartAll?: boolean;
 }
 
 /**
@@ -598,7 +671,7 @@ export function formatScreenDm(session: LoginSession, _waiting: readonly string[
  */
 export function formatRejectedDm(session: LoginSession): string {
 	const reason = safeForDm(session.message ?? '', HARNESS_CONSTANTS.RELOGIN.DM_MESSAGE_MAX_CHARS);
-	const what = session.method === 'subscription' ? 'code' : 'input';
+	const what = session.method === 'subscription' || session.method === 'oauth' ? 'code' : 'input';
 	return `That ${what} didn't work${reason ? ` (${reason})` : ''}. Reply with it again, or reply \`login\` for a fresh link.`;
 }
 
@@ -656,9 +729,9 @@ export function formatOwnerSuccessDm(harnessId: HarnessId, result: { resumed: st
  * @param machine - This machine's name
  * @returns Slack mrkdwn text
  */
-export function formatAccountSuccessDm(account: string, machine: string): string {
+export function formatAccountSuccessDm(account: string, machine: string, harnessId: HarnessId = HARNESS_CONSTANTS.IDS.CLAUDE_CODE as HarnessId): string {
 	return (
-		`Done: Claude Code account \`${account}\` is signed in on ${machine}. ` +
+		`Done: ${displayName(harnessId)} account \`${account}\` is signed in on ${machine}. ` +
 		`It is in the fallback order now, and agents waiting on an exhausted runtime are moving to it now.`
 	);
 }
@@ -670,12 +743,16 @@ export function formatAccountSuccessDm(account: string, machine: string): string
  * @param machine - This machine's name
  * @returns Slack mrkdwn text
  */
-export function formatAccountLinkExpiredDm(account: string, machine: string): string {
-	return `The sign-in link for Claude Code account \`${account}\` on ${machine} expired before it was used. Reply \`login claude ${account}\` for a fresh one.`;
+export function formatAccountLinkExpiredDm(account: string, machine: string, harnessId: HarnessId = HARNESS_CONSTANTS.IDS.CLAUDE_CODE as HarnessId): string {
+	const again = harnessId === HARNESS_CONSTANTS.IDS.CLAUDE_CODE ? `Reply \`login claude ${account}\` for a fresh one.` : 'Sign it in again from Settings → Runtimes → More accounts.';
+	return `The sign-in link for ${displayName(harnessId)} account \`${account}\` on ${machine} expired before it was used. ${again}`;
 }
 
+/** Harnesses that can have more than one account (Claude Code: claude-accounts.ts; the others: runtime-accounts.ts). */
+const ACCOUNT_HARNESSES: readonly string[] = [HARNESS_CONSTANTS.IDS.CLAUDE_CODE, HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI, HARNESS_CONSTANTS.IDS.CODEX_CLI];
+
 /** Harness names the owner can type, for the "which one?" reply. */
-const WHICH_HARNESS_HINT = 'Reply `relogin claude` or `relogin codex` (to switch accounts: `switch claude account`).';
+const WHICH_HARNESS_HINT = 'Reply `relogin claude`, `relogin codex`, or `relogin antigravity` (to switch accounts: `switch claude account`).';
 
 /**
  * Reply to a login request that named no harness Crewly can log in.
@@ -695,17 +772,13 @@ export function formatWhichHarnessDm(name: string | null): string {
  */
 export function formatNoBrokerLoginDm(harnessId: HarnessId): string {
 	const name = displayName(harnessId);
-	if (harnessId === HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI) {
-		return `${name} uses a Gemini API key, not a sign-in link. Run \`crewly login antigravity\` on the machine, or enter the key in Crewly Setup → Sign in.`;
-	}
 	if (harnessId === HARNESS_CONSTANTS.IDS.GEMINI_CLI) {
 		return `${name} is enterprise-only; Crewly can't sign it in. ${WHICH_HARNESS_HINT}`;
 	}
 	return `${name} has no sign-in link Crewly can use. ${WHICH_HARNESS_HINT}`;
 }
 
-/**
- * DM after the login failed (sent once per failure).
+/** DM after the login failed (sent once per failure).
  *
  * @param harnessId - Harness
  * @param reason - Broker message (redacted here)
@@ -715,6 +788,84 @@ export function formatFailureDm(harnessId: HarnessId, reason: string | null): st
 	const detail = safeForDm(reason ?? '', HARNESS_CONSTANTS.RELOGIN.DM_MESSAGE_MAX_CHARS);
 	const clause = detail ? `: ${detail.replace(/[.!?。！？]+$/u, '')}.` : '.';
 	return `Signing in to ${displayName(harnessId)} didn't finish${clause} ${RETRY_HINT}`;
+}
+
+/**
+ * DM when `relogin <harness>` fails because the harness CLI is not installed.
+ *
+ * @param harnessId - Harness
+ * @param machine - This machine's name
+ * @returns Slack mrkdwn text
+ */
+export function formatNotInstalledDm(harnessId: HarnessId, machine?: string): string {
+	const name = displayName(harnessId);
+	const word = harnessCommandWord(harnessId);
+	const where = machine ? ` on ${machine}` : '';
+	return `${name} is not installed${where}. Reply \`install ${word}\` here and I'll install it and continue signing you in.`;
+}
+
+/**
+ * DM when a Slack-triggered harness install starts (or is already running).
+ *
+ * @param harnessId - Harness
+ * @param machine - This machine's name
+ * @param alreadyRunning - True when an install job for this harness is already in progress
+ * @returns Slack mrkdwn text
+ */
+export function formatInstallStartedDm(harnessId: HarnessId, machine?: string, alreadyRunning: boolean = false): string {
+	const name = displayName(harnessId);
+	const where = machine ? ` on ${machine}` : '';
+	return alreadyRunning
+		? `${name} is already installing${where}… I'll reply here when it finishes.`
+		: `Installing ${name}${where}… I'll reply here when it finishes.`;
+}
+
+/**
+ * DM when a Slack-triggered harness install succeeds.
+ *
+ * @param harnessId - Harness
+ * @param options - Machine name and whether login is continuing automatically
+ * @returns Slack mrkdwn text
+ */
+export function formatInstallSucceededDm(
+	harnessId: HarnessId,
+	options: { machine?: string; continuingLogin?: boolean } = {},
+): string {
+	const name = displayName(harnessId);
+	const word = harnessCommandWord(harnessId);
+	const where = options.machine ? ` on ${options.machine}` : '';
+	if (options.continuingLogin) {
+		return `Done: ${name} is installed${where}. Starting sign-in now…`;
+	}
+	return hasBrokerLogin(harnessId)
+		? `Done: ${name} is installed${where}. Reply \`relogin ${word}\` to sign in.`
+		: `Done: ${name} is installed${where}.`;
+}
+
+/**
+ * DM when a Slack-triggered harness install fails.
+ *
+ * @param harnessId - Harness
+ * @param reason - Error or log tail (redacted here)
+ * @param machine - This machine's name
+ * @returns Slack mrkdwn text
+ */
+export function formatInstallFailedDm(harnessId: HarnessId, reason: string | null, machine?: string): string {
+	const name = displayName(harnessId);
+	const word = harnessCommandWord(harnessId);
+	const where = machine ? ` on ${machine}` : '';
+	const detail = safeForDm(reason ?? '', HARNESS_CONSTANTS.RELOGIN.DM_MESSAGE_MAX_CHARS);
+	const clause = detail ? `: ${detail.replace(/[.!?。！？]+$/u, '')}.` : '.';
+	return `Installing ${name}${where} failed${clause} Reply \`install ${word}\` to try again.`;
+}
+
+/** A login waiting for the owner to install the missing harness CLI. */
+interface PendingInstallLogin {
+	harnessId: HarnessId;
+	account: string | null;
+	switchAccount: boolean;
+	replyTarget: ReloginReplyTarget | null;
+	recordedAt: number;
 }
 
 /**
@@ -729,9 +880,32 @@ export function formatReminderDm(harnessId: HarnessId, waiting: readonly string[
 	return formatSignedOutDm(harnessId, machine, waiting, 'link_expired');
 }
 
+/** Pending interactive machine picker awaiting the owner's button/dropdown click or text reply. */
+interface PendingMachinePicker {
+	id: string;
+	kind: 'install' | 'login';
+	harnessId?: HarnessId;
+	loginRequest?: OwnerLoginRequest;
+	commandLabel: string;
+	target: ReloginReplyTarget | null;
+	machines: MachineChoice[];
+	pickerMessage?: { channelId: string; messageTs: string };
+	expiresAt: number;
+}
+
+/** How long a machine picker stays valid before expiring (10 minutes). */
+const MACHINE_PICKER_TTL_MS = 10 * 60 * 1000;
+
+/** Tracked thread routed to a sibling machine, for passing OAuth codes along. */
+interface SiblingThreadRoute {
+	until: number;
+	targetInstanceId?: string;
+}
+
 /** Coordinates re-login flows, one per harness. */
 export class HarnessReloginService {
 	private readonly broker: ReloginBroker;
+	private readonly installer: ReloginInstaller | null;
 	private readonly credentials: HarnessReloginDeps['credentials'];
 	private readonly apiKeys: HarnessReloginDeps['apiKeys'];
 	private readonly checkLoginState: HarnessReloginDeps['checkLoginState'];
@@ -749,17 +923,32 @@ export class HarnessReloginService {
 	private notifier: ReloginOwnerNotifier | null;
 	/** The account's other machines, for a `login` this machine has no use for. */
 	private siblings: ReloginSiblingRelay | null = null;
-	/** Threads another machine took a login request from → when passing codes on stops (ms). */
-	private readonly siblingThreads = new Map<string, number>();
+	/** Threads another machine took a login/install request from → expiry + optional target instance id. */
+	private readonly siblingThreads = new Map<string, SiblingThreadRoute>();
+	/** Open interactive machine pickers keyed by picker request id. */
+	private readonly pendingMachinePickers = new Map<string, PendingMachinePicker>();
+	private pickerSeq = 0;
 	private resumer: ReloginAgentResumer | null;
 	private readonly now: () => number;
 	private readonly logger: HarnessLogger;
 	/** Flows by {@link flowKey} (harness, or harness@account) */
 	private readonly flows = new Map<string, ReloginFlow>();
+	/** How each login's last sign-in ended, for the dashboard (by flow key) */
+	private readonly outcomes = new Map<string, { state: LoginSession['state']; message: string | null }>();
+	/** Harnesses currently being installed via Slack DM `install <harness>` */
+	private readonly activeInstalls = new Set<HarnessId>();
+	/** Pending login requests blocked on `not_installed`, keyed by harnessId */
+	private readonly pendingInstallLogins = new Map<HarnessId, PendingInstallLogin>();
 	/** Harnesses whose expiry is being confirmed → sessions reported meanwhile */
 	private readonly confirming = new Map<HarnessId, Set<string>>();
 	/** Harnesses whose re-reminder is being prepared */
 	private readonly reminding = new Set<HarnessId>();
+	/**
+	 * Notices that did not reach the owner: when the last try was and how many
+	 * failed in a row. Without it a machine with no Slack would probe the
+	 * harness and try the same DM on every pass, forever.
+	 */
+	private readonly undelivered = new Map<HarnessId, { at: number; count: number }>();
 	/** Expiry reports are ignored until then (resumed transcripts repeat old errors) */
 	private readonly quietUntil = new Map<HarnessId, number>();
 	/** Last silent API-key recovery per harness */
@@ -781,6 +970,7 @@ export class HarnessReloginService {
 	 */
 	constructor(deps: HarnessReloginDeps) {
 		this.broker = deps.broker;
+		this.installer = deps.installer ?? null;
 		this.credentials = deps.credentials;
 		this.apiKeys = deps.apiKeys;
 		this.checkLoginState = deps.checkLoginState;
@@ -810,6 +1000,8 @@ export class HarnessReloginService {
 	 */
 	setNotifier(notifier: ReloginOwnerNotifier | null): void {
 		this.notifier = notifier;
+		// A new path to the owner: try the notices that did not get through now.
+		this.undelivered.clear();
 	}
 
 	/**
@@ -931,6 +1123,9 @@ export class HarnessReloginService {
 	 */
 	handleOwnerReply(text: string, target: ReloginReplyTarget | null = null, scope: OwnerReplyScope = 'orc'): boolean {
 		if (typeof text !== 'string') return false;
+		if (scope === 'orc' && target && this.tryConsumePendingMachinePickerText(text, target)) {
+			return true;
+		}
 		if (this.flows.size > 0 && this.consumeFlowReply(text, target)) {
 			// Another machine may be signed out too, and it never hears this DM.
 			if (scope === 'orc' && target?.channelId && !target.agentSession && isLoginKeyword(text)) void this.askSiblings(null, target);
@@ -938,8 +1133,12 @@ export class HarnessReloginService {
 		}
 		// A login code in a thread another machine is signing in from: that
 		// machine never hears this DM, so the code is passed to it.
-		if (scope === 'orc' && target && this.siblingTookThread(target) && looksLikeAuthCode(unwrapReply(text))) {
-			void this.siblings?.passCode(text, target).catch((error: unknown) => {
+		const siblingRoute = scope === 'orc' && target ? this.getSiblingThreadRoute(target) : null;
+		if (siblingRoute && target && looksLikeAuthCode(unwrapReply(text))) {
+			const sendCode = siblingRoute.targetInstanceId
+				? this.siblings?.passCode(text, target, siblingRoute.targetInstanceId)
+				: this.siblings?.passCode(text, target);
+			void sendCode?.catch((error: unknown) => {
 				this.logger.warn('Could not pass the login code to the other machine', { error: error instanceof Error ? error.message : String(error) });
 			});
 			return true;
@@ -961,10 +1160,18 @@ export class HarnessReloginService {
 			}
 		}
 
-		const request = parseOwnerLoginRequest(text, { knownClaudeAccounts: this.knownClaudeAccounts() });
+		const { machine: explicitMachine, cleanedText } = extractExplicitMachineTarget(text);
+
+		const installRequest = parseOwnerInstallRequest(cleanedText);
+		if (installRequest) {
+			void this.routeOwnerInstallRequest(installRequest.harnessId, target, scope, explicitMachine);
+			return true;
+		}
+
+		const request = parseOwnerLoginRequest(cleanedText, { knownClaudeAccounts: this.knownClaudeAccounts() });
 		if (!request) return false;
 		if (scope === 'agent' && request.kind !== 'harness') return false;
-		void this.routeOwnerLoginRequest(request, target, scope);
+		void this.routeOwnerLoginRequest(request, target, scope, explicitMachine);
 		return true;
 	}
 
@@ -978,36 +1185,333 @@ export class HarnessReloginService {
 	}
 
 	/**
+	 * Determine which machine a Slack DM command is meant for:
+	 * 1. Explicit `on <machine>` / `在 <machine>` in the owner's text.
+	 * 2. Machine named in the Slack thread's root message (`Machine: DESKTOP-RIG1SOO`).
+	 * 3. Ambiguous multi-machine command → return `'pick'` with the online machine list.
+	 */
+	private async resolveTargetMachine(
+		explicitMachine: string | null,
+		target: ReloginReplyTarget | null,
+		scope: OwnerReplyScope,
+		allowPicker: boolean,
+	): Promise<
+		| { kind: 'local' }
+		| { kind: 'remote'; machine: MachineChoice }
+		| { kind: 'not_found'; query: string; machines: MachineChoice[] }
+		| { kind: 'pick'; machines: MachineChoice[] }
+	> {
+		const canRoute = scope === 'orc' && Boolean(target?.channelId) && !target?.agentSession && Boolean(this.siblings?.hasSiblings());
+		if (!canRoute) return { kind: 'local' };
+
+		let hint = explicitMachine;
+		if (!hint && target?.channelId && target.threadTs && target.threadTs !== target.messageTs) {
+			try {
+				const rootText = await this.notifier?.readThreadRootText?.(target.channelId, target.threadTs);
+				hint = extractMachineFromThreadText(rootText);
+			} catch {
+				// Non-fatal — fall through without a thread hint
+			}
+		}
+
+		let machines: MachineChoice[] = [];
+		try {
+			machines = (await this.siblings?.listMachines?.()) ?? [];
+		} catch {
+			machines = [];
+		}
+
+		if (hint) {
+			const matched = matchMachineChoice(hint, machines);
+			if (matched) {
+				return matched.isLocal ? { kind: 'local' } : { kind: 'remote', machine: matched };
+			}
+			// Fallback check against local hostname when listMachines was unavailable
+			if (matchMachineChoice(hint, [{ instanceId: 'local', name: this.machineName(), isLocal: true, online: true }])) {
+				return { kind: 'local' };
+			}
+			return { kind: 'not_found', query: hint, machines };
+		}
+
+		if (allowPicker && machines.length >= 2 && typeof this.notifier?.sendBlocksToOwner === 'function') {
+			return { kind: 'pick', machines };
+		}
+
+		return { kind: 'local' };
+	}
+
+	/**
+	 * Route an `install <harness>` DM command to the right machine (thread root
+	 * machine, explicit machine, interactive picker, or local).
+	 */
+	private async routeOwnerInstallRequest(
+		harnessId: HarnessId,
+		target: ReloginReplyTarget | null,
+		scope: OwnerReplyScope,
+		explicitMachine: string | null,
+	): Promise<void> {
+		const canRoute = scope === 'orc' && Boolean(target?.channelId) && !target?.agentSession && Boolean(this.siblings?.hasSiblings());
+		if (canRoute) {
+			const commandLabel = `install ${harnessCommandWord(harnessId)}`;
+			const resolved = await this.resolveTargetMachine(explicitMachine, target, scope, true);
+			if (resolved.kind === 'remote') {
+				await this.dispatchInstallToRemote(resolved.machine, harnessId, target);
+				return;
+			}
+			if (resolved.kind === 'not_found') {
+				await this.notifyMachineNotFound(resolved.query, resolved.machines, target, harnessId);
+				return;
+			}
+			if (resolved.kind === 'pick') {
+				await this.postMachinePicker({
+					kind: 'install',
+					harnessId,
+					commandLabel,
+					target,
+					machines: resolved.machines,
+				});
+				return;
+			}
+		}
+		await this.handleOwnerInstallRequest(harnessId, target);
+	}
+
+	/**
 	 * Act on a login request, on the machine it is meant for.
 	 *
-	 * The owner's DM with the Crewly bot reaches the primary machine only. A
-	 * request this machine has no use for (a bare `login` with nothing signed
-	 * out here, or a harness that is signed in here) is offered to the
-	 * account's other machines first; if one of them is signed out it starts
-	 * its sign-in and answers in the same thread. Otherwise this machine
-	 * handles the request as before.
-	 *
-	 * @param request - Parsed request
-	 * @param target - Conversation to answer in
-	 * @param scope - Where the owner wrote
+	 * Resolution order when multiple machines share this account:
+	 * 1. Explicit machine (`relogin antigravity on DESKTOP-RIG1SOO`) or thread
+	 *    root machine (`Machine: DESKTOP-RIG1SOO`) → routed directly there.
+	 * 2. Top-level DM naming a harness when multiple machines are online and no
+	 *    local flow is active → interactive Slack machine picker (buttons/dropdown).
+	 * 3. Legacy broadcast fallback for bare `login` when nothing is signed out here.
 	 */
-	private async routeOwnerLoginRequest(request: OwnerLoginRequest, target: ReloginReplyTarget | null, scope: OwnerReplyScope): Promise<void> {
+	private async routeOwnerLoginRequest(
+		request: OwnerLoginRequest,
+		target: ReloginReplyTarget | null,
+		scope: OwnerReplyScope,
+		explicitMachine: string | null = null,
+	): Promise<void> {
 		const mine = scope === 'orc' && Boolean(target?.channelId) && !target?.agentSession;
+		const hasLocalFlow =
+			request.kind === 'harness' &&
+			[...this.flows.values()].some((flow) => flow.harnessId === request.harnessId);
+		const allowPicker =
+			request.kind === 'harness' &&
+			!request.switchAccount &&
+			!request.account &&
+			!hasLocalFlow;
+
+		if (mine && this.siblings?.hasSiblings()) {
+			const resolved = await this.resolveTargetMachine(explicitMachine, target, scope, allowPicker);
+			if (resolved.kind === 'remote') {
+				const harnessId = request.kind === 'harness' ? request.harnessId : null;
+				await this.dispatchLoginToRemote(resolved.machine, harnessId, target);
+				return;
+			}
+			if (resolved.kind === 'not_found') {
+				await this.notifyMachineNotFound(resolved.query, resolved.machines, target, request.kind === 'harness' ? request.harnessId : undefined);
+				return;
+			}
+			if (resolved.kind === 'pick') {
+				const commandLabel = request.kind === 'harness' ? `relogin ${harnessCommandWord(request.harnessId)}` : 'login';
+				await this.postMachinePicker({
+					kind: 'login',
+					harnessId: request.kind === 'harness' ? request.harnessId : undefined,
+					loginRequest: request,
+					commandLabel,
+					target,
+					machines: resolved.machines,
+				});
+				return;
+			}
+		}
+
 		const bare = request.kind === 'unknown' && !request.name && !request.switchAccount;
 		const namedButFineHere =
 			request.kind === 'harness' &&
 			!request.switchAccount &&
 			!request.account &&
 			!this.isSignedOut(request.harnessId) &&
-			![...this.flows.values()].some((flow) => flow.harnessId === request.harnessId);
-		if (mine && (bare || namedButFineHere)) {
+			!hasLocalFlow;
+		if (mine && !explicitMachine && (bare || namedButFineHere)) {
 			const took = await this.askSiblings(request.kind === 'harness' ? request.harnessId : null, target);
 			if (took) {
-				if (target?.threadTs) this.siblingThreads.set(threadKey(target), this.now() + RELOGIN_RELAY_CONSTANTS.CODE_FORWARD_WINDOW_MS);
+				this.rememberSiblingThread(target);
 				return;
 			}
 		}
 		await this.handleOwnerLoginRequest(request, target);
+	}
+
+	private rememberSiblingThread(target: ReloginReplyTarget | null, targetInstanceId?: string): void {
+		if (!target?.threadTs) return;
+		this.siblingThreads.set(threadKey(target), {
+			until: this.now() + RELOGIN_RELAY_CONSTANTS.CODE_FORWARD_WINDOW_MS,
+			...(targetInstanceId ? { targetInstanceId } : {}),
+		});
+	}
+
+	private async dispatchInstallToRemote(
+		machine: MachineChoice,
+		harnessId: HarnessId,
+		target: ReloginReplyTarget | null,
+	): Promise<void> {
+		const took = (await this.siblings?.installOn?.(machine.instanceId, harnessId, target)) ?? false;
+		if (took) {
+			this.rememberSiblingThread(target, machine.instanceId);
+			return;
+		}
+		await this.notify(
+			`Couldn't reach ${machine.name} to install ${displayName(harnessId)} (it may be offline or not connected to Cloud).`,
+			target,
+			harnessId,
+		);
+	}
+
+	private async dispatchLoginToRemote(
+		machine: MachineChoice,
+		harnessId: HarnessId | null,
+		target: ReloginReplyTarget | null,
+	): Promise<void> {
+		const took = (await this.siblings?.askOn?.(machine.instanceId, harnessId, target)) ?? false;
+		if (took) {
+			this.rememberSiblingThread(target, machine.instanceId);
+			return;
+		}
+		const label = harnessId ? displayName(harnessId) : 'harness';
+		await this.notify(
+			`Couldn't reach ${machine.name} to sign in to ${label} (it may be offline or not connected to Cloud).`,
+			target,
+			harnessId ?? undefined,
+		);
+	}
+
+	private async notifyMachineNotFound(
+		query: string,
+		machines: readonly MachineChoice[],
+		target: ReloginReplyTarget | null,
+		harnessId?: HarnessId,
+	): Promise<void> {
+		const list = machines.length > 0 ? ` Online machines: ${machines.map((m) => `\`${m.name}\``).join(', ')}.` : '';
+		await this.notify(`Couldn't find an online machine named \`${query}\`.${list}`, target, harnessId);
+	}
+
+	private async postMachinePicker(input: {
+		kind: 'install' | 'login';
+		harnessId?: HarnessId;
+		loginRequest?: OwnerLoginRequest;
+		commandLabel: string;
+		target: ReloginReplyTarget | null;
+		machines: MachineChoice[];
+	}): Promise<void> {
+		this.pruneExpiredPickers();
+		const id = `mp-${++this.pickerSeq}-${this.now().toString(36)}`;
+		const blocks = buildMachinePickerBlocks({
+			requestId: id,
+			commandLabel: input.commandLabel,
+			machines: input.machines,
+		});
+		const fallbackText = `Which machine should run \`${input.commandLabel}\`? Reply with one of: ${input.machines.map((m) => m.name).join(', ')}`;
+		const posted = await this.notifier?.sendBlocksToOwner?.(fallbackText, blocks, input.target);
+		const pending: PendingMachinePicker = {
+			id,
+			kind: input.kind,
+			...(input.harnessId ? { harnessId: input.harnessId } : {}),
+			...(input.loginRequest ? { loginRequest: input.loginRequest } : {}),
+			commandLabel: input.commandLabel,
+			target: input.target,
+			machines: input.machines,
+			...(posted ? { pickerMessage: posted } : {}),
+			expiresAt: this.now() + MACHINE_PICKER_TTL_MS,
+		};
+		this.pendingMachinePickers.set(id, pending);
+	}
+
+	/**
+	 * Handle a Slack Block Kit button click or dropdown selection from the
+	 * machine picker.
+	 *
+	 * @param interaction - Parsed machine picker interaction
+	 */
+	async handleMachinePickerChoice(interaction: ParsedMachinePickerInteraction): Promise<boolean> {
+		this.pruneExpiredPickers();
+		const pending = this.pendingMachinePickers.get(interaction.requestId);
+		if (!pending) return false;
+		this.pendingMachinePickers.delete(interaction.requestId);
+
+		if (interaction.cancelled) {
+			await this.notifier?.updateOwnerMessage?.(interaction.channelId, interaction.messageTs, `Cancelled \`${pending.commandLabel}\`.`);
+			return true;
+		}
+
+		const chosen = pending.machines.find((m) => m.instanceId === interaction.instanceId);
+		if (!chosen) return false;
+
+		await this.notifier?.updateOwnerMessage?.(
+			interaction.channelId,
+			interaction.messageTs,
+			`Routing \`${pending.commandLabel}\` → ${chosen.name}…`,
+		);
+		await this.executeMachinePickerSelection(pending, chosen);
+		return true;
+	}
+
+	/** Text-reply fallback for an open machine picker in the same thread. */
+	private tryConsumePendingMachinePickerText(text: string, target: ReloginReplyTarget): boolean {
+		this.pruneExpiredPickers();
+		const key = threadKey(target);
+		for (const [id, pending] of this.pendingMachinePickers) {
+			if (!pending.target || threadKey(pending.target) !== key) continue;
+			const trimmed = text.trim().toLowerCase();
+			if (trimmed === 'cancel' || trimmed === '取消') {
+				this.pendingMachinePickers.delete(id);
+				if (pending.pickerMessage) {
+					void this.notifier?.updateOwnerMessage?.(
+						pending.pickerMessage.channelId,
+						pending.pickerMessage.messageTs,
+						`Cancelled \`${pending.commandLabel}\`.`,
+					);
+				}
+				return true;
+			}
+			const chosen = matchMachineChoice(text, pending.machines);
+			if (!chosen) continue;
+			this.pendingMachinePickers.delete(id);
+			if (pending.pickerMessage) {
+				void this.notifier?.updateOwnerMessage?.(
+					pending.pickerMessage.channelId,
+					pending.pickerMessage.messageTs,
+					`Routing \`${pending.commandLabel}\` → ${chosen.name}…`,
+				);
+			}
+			void this.executeMachinePickerSelection(pending, chosen);
+			return true;
+		}
+		return false;
+	}
+
+	private async executeMachinePickerSelection(pending: PendingMachinePicker, chosen: MachineChoice): Promise<void> {
+		if (chosen.isLocal) {
+			if (pending.kind === 'install' && pending.harnessId) {
+				await this.handleOwnerInstallRequest(pending.harnessId, pending.target);
+			} else if (pending.loginRequest) {
+				await this.handleOwnerLoginRequest(pending.loginRequest, pending.target);
+			}
+			return;
+		}
+		if (pending.kind === 'install' && pending.harnessId) {
+			await this.dispatchInstallToRemote(chosen, pending.harnessId, pending.target);
+		} else {
+			await this.dispatchLoginToRemote(chosen, pending.harnessId ?? null, pending.target);
+		}
+	}
+
+	private pruneExpiredPickers(): void {
+		const now = this.now();
+		for (const [id, pending] of this.pendingMachinePickers) {
+			if (pending.expiresAt <= now) this.pendingMachinePickers.delete(id);
+		}
 	}
 
 	/**
@@ -1030,18 +1534,16 @@ export class HarnessReloginService {
 	}
 
 	/**
-	 * Whether another machine recently took a login request from this thread.
-	 *
-	 * @param target - Conversation the owner wrote in
-	 * @returns True while a code written there should be passed on
+	 * Active sibling route for a thread, or null when expired/absent.
 	 */
-	private siblingTookThread(target: ReloginReplyTarget): boolean {
-		if (!target.threadTs || target.agentSession) return false;
-		const until = this.siblingThreads.get(threadKey(target));
-		if (until === undefined) return false;
-		if (until > this.now()) return true;
-		this.siblingThreads.delete(threadKey(target));
-		return false;
+	private getSiblingThreadRoute(target: ReloginReplyTarget): SiblingThreadRoute | null {
+		if (!target.threadTs || target.agentSession) return null;
+		const key = threadKey(target);
+		const entry = this.siblingThreads.get(key);
+		if (!entry) return null;
+		if (entry.until > this.now()) return entry;
+		this.siblingThreads.delete(key);
+		return null;
 	}
 
 	/**
@@ -1059,15 +1561,36 @@ export class HarnessReloginService {
 	}
 
 	/**
-	 * A `login` the owner wrote reached another machine of this account and
-	 * was passed here. Start a sign-in for what is signed out on this
-	 * machine (or signing in), answered in the conversation the owner wrote in.
+	 * Whether a sign-in is open here (so a reply from another machine matters).
 	 *
-	 * @param harnessId - Harness the owner named, or null for whatever is signed out
-	 * @param target - Conversation the owner wrote in (this machine's own DM when null)
-	 * @returns True when a sign-in was started here; false when nothing here needs one
+	 * @returns True while any sign-in flow exists
 	 */
-	handleSiblingLogin(harnessId: HarnessId | null, target: ReloginReplyTarget | null): boolean {
+	hasOpenSignIn(): boolean {
+		return this.flows.size > 0;
+	}
+
+	/** Tell the owner a reply passed from another machine could not be checked. */
+	noteUncheckedReply(): void {
+		void this.notifier?.sendToOwner('I could not check your sign-in reply on another computer, so nothing changed there. Reply again in a moment.', null);
+	}
+
+	/**
+	 * The owner asked for a login where another machine heard it: start the
+	 * matching sign-in here over.
+	 *
+	 * @param text - The owner's words, as read from Slack
+	 * @param target - Where the owner wrote them
+	 * @returns True when a sign-in was started
+	 */
+	handleSiblingLogin(text: string, target: ReloginReplyTarget): boolean {
+		// Same rule the hearing machine used to decide to pass it on.
+		const request = isLoginKeyword(text) ? null : parseOwnerLoginRequest(text, { knownClaudeAccounts: this.knownClaudeAccounts() });
+		if (!isLoginKeyword(text)) {
+			const bare = request?.kind === 'unknown' && !request.name && !request.switchAccount;
+			const named = request?.kind === 'harness' && !request.switchAccount && !request.account;
+			if (!bare && !named) return false;
+		}
+		const harnessId = request?.kind === 'harness' ? request.harnessId : null;
 		const started = new Set<HarnessId>();
 		for (const flow of [...this.flows.values()]) {
 			if (harnessId && flow.harnessId !== harnessId) continue;
@@ -1087,6 +1610,56 @@ export class HarnessReloginService {
 		}
 		if (started.size > 0) this.logger.info('Sign-in started on a login reply passed on by another machine', { harnessIds: [...started] });
 		return started.size > 0;
+	}
+
+	/**
+	 * Handle a directed harness install forwarded from the primary machine over
+	 * the Cloud relay (after Slack pointer ownership verification).
+	 *
+	 * @param harnessId - Harness to install on this machine
+	 * @param target - Slack conversation/thread to report progress in
+	 * @returns True when the install was accepted
+	 */
+	handleSiblingInstall(harnessId: HarnessId, target: ReloginReplyTarget): boolean {
+		void this.handleOwnerInstallRequest(harnessId, target);
+		return true;
+	}
+
+	/**
+	 * Handle a directed login request explicitly targeting this machine from
+	 * the primary machine (via thread attribution, `on <machine>`, or the
+	 * interactive Slack machine picker). Runs even when this machine has no
+	 * prior sign-out notice open.
+	 *
+	 * @param text - Owner's message read from Slack
+	 * @param target - Slack conversation/thread to answer in
+	 * @param explicitHarnessId - Optional harness id carried on the wire
+	 * @returns True when a login request was accepted
+	 */
+	handleDirectedSiblingLogin(text: string, target: ReloginReplyTarget, explicitHarnessId?: HarnessId): boolean {
+		const { cleanedText } = extractExplicitMachineTarget(text);
+		const parsed = parseOwnerLoginRequest(cleanedText, { knownClaudeAccounts: this.knownClaudeAccounts() });
+		if (explicitHarnessId) {
+			void this.handleOwnerLoginRequest(
+				{
+					kind: 'harness',
+					harnessId: explicitHarnessId,
+					switchAccount: parsed?.switchAccount ?? false,
+					...(parsed?.kind === 'harness' && parsed.account ? { account: parsed.account } : {}),
+				},
+				target,
+			);
+			return true;
+		}
+		if (parsed && parsed.kind === 'harness') {
+			void this.handleOwnerLoginRequest(parsed, target);
+			return true;
+		}
+		if (this.handleSiblingLogin(cleanedText, target)) {
+			return true;
+		}
+		void this.handleOwnerLoginRequest(parsed ?? { kind: 'unknown', name: null, switchAccount: false }, target);
+		return true;
 	}
 
 	/**
@@ -1131,8 +1704,8 @@ export class HarnessReloginService {
 			return { status: 'no_broker_login', harnessId, message: formatNoBrokerLoginDm(harnessId) };
 		}
 		const account = options.account ?? null;
-		if (account && harnessId !== HARNESS_CONSTANTS.IDS.CLAUDE_CODE) {
-			return { status: 'no_broker_login', harnessId, message: `Only Claude Code can have more than one account in Crewly. ${WHICH_HARNESS_HINT}` };
+		if (account && !ACCOUNT_HARNESSES.includes(harnessId)) {
+			return { status: 'no_broker_login', harnessId, message: `Only Claude Code, Codex and Antigravity can have more than one account in Crewly. ${WHICH_HARNESS_HINT}` };
 		}
 		const existing = this.flows.get(flowKey(harnessId, account));
 		const restarted = Boolean(existing && existing.phase === 'running');
@@ -1144,14 +1717,94 @@ export class HarnessReloginService {
 			restarted,
 			answersInThread: Boolean(options.replyTarget),
 		});
+		// The main sign-in, started on the dashboard while the harness still
+		// works (the owner is switching accounts, or checking): agents in the
+		// middle of a turn are not restarted on success, only stuck ones. When
+		// the harness is signed out, every agent on it is waiting, so all restart.
+		const dashboardMain = options.requestedBy === 'dashboard' && !account;
 		this.replaceAndStart(harnessId, existing ?? null, {
 			trigger: 'owner',
 			switchAccount: options.switchAccount === true,
 			replyTarget: options.replyTarget ?? existing?.replyTarget ?? null,
 			account,
+			quiet: options.quiet === true,
+			...(dashboardMain ? { restartAll: this.isSignedOut(harnessId) } : {}),
 		});
 		const dmAvailable = this.notifier ? (this.notifier.isAvailable?.() ?? true) : false;
 		return { status: restarted ? 'restarted' : 'started', harnessId, ...(account ? { account } : {}), dmAvailable };
+	}
+
+	/**
+	 * What the dashboard shows of a sign-in: the live session's link and code,
+	 * or how the last one ended.
+	 *
+	 * @param harnessId - Harness
+	 * @param account - Account, or absent for the default login
+	 * @returns The view (`state: 'none'` when there is nothing to show)
+	 */
+	ownerLoginStatus(harnessId: HarnessId, account?: string | null): OwnerLoginView {
+		const key = flowKey(harnessId, account ?? null);
+		const flow = this.flows.get(key);
+		if (flow && flow.phase === 'running' && flow.sessionId) {
+			const session = this.readSession(flow.sessionId);
+			if (session) {
+				return {
+					state: session.state,
+					url: session.url,
+					userCode: session.userCode,
+					needsInput: session.needsInput,
+					message: session.message,
+					screen: session.url ? null : session.screen || null,
+				};
+			}
+		}
+		const ended = this.outcomes.get(key);
+		if (ended) return { state: ended.state, url: null, userCode: null, needsInput: false, message: ended.message, screen: null };
+		return { state: 'none', url: null, userCode: null, needsInput: false, message: null, screen: null };
+	}
+
+	/**
+	 * Type the code the owner pasted on the dashboard into the sign-in.
+	 *
+	 * @param harnessId - Harness
+	 * @param account - Account, or absent for the default login
+	 * @param code - What the owner pasted
+	 * @returns The view after typing it
+	 * @throws {OwnerLoginInputError} When no sign-in is running for that login
+	 */
+	submitOwnerLoginCode(harnessId: HarnessId, account: string | null | undefined, code: string): OwnerLoginView {
+		const flow = this.flows.get(flowKey(harnessId, account ?? null));
+		if (!flow || flow.phase !== 'running' || !flow.sessionId) {
+			throw new OwnerLoginInputError('no_login', 'No sign-in is running for this login. Start it again.');
+		}
+		try {
+			this.broker.input(flow.sessionId, unwrapReply(code));
+		} catch {
+			throw new OwnerLoginInputError('not_active', 'This sign-in has already finished. Start it again.');
+		}
+		flow.replied = true;
+		flow.lastRejection = null;
+		this.logger.info('Dashboard code typed into the login', { harnessId, sessionId: flow.sessionId });
+		return this.ownerLoginStatus(harnessId, account);
+	}
+
+	/**
+	 * Stop a sign-in the owner started (the dashboard's Cancel).
+	 *
+	 * @param harnessId - Harness
+	 * @param account - Account, or absent for the default login
+	 * @returns The view afterwards
+	 */
+	cancelOwnerLogin(harnessId: HarnessId, account?: string | null): OwnerLoginView {
+		const key = flowKey(harnessId, account ?? null);
+		const flow = this.flows.get(key);
+		if (flow) {
+			this.clearScreenTimer(flow);
+			this.cancelOwnSession(flow);
+			this.flows.delete(key);
+			this.outcomes.set(key, { state: 'cancelled', message: null });
+		}
+		return this.ownerLoginStatus(harnessId, account);
 	}
 
 	/**
@@ -1174,6 +1827,97 @@ export class HarnessReloginService {
 	signedOutHarnessOf(sessionName: string): HarnessId | null {
 		const harnessId = this.harnessOfSession(sessionName);
 		return harnessId && this.isSignedOut(harnessId) ? harnessId : null;
+	}
+
+	/**
+	 * Run a harness install requested by the owner in Slack DM (`install agy`,
+	 * `install claude`, `install codex`…). Uses {@link HarnessInstallService}
+	 * safely (concurrent requests for the same harness coalesce) and, if a
+	 * `relogin <harness>` failed with `not_installed` in the same thread,
+	 * automatically continues into the login flow on success.
+	 *
+	 * @param harnessId - Harness to install
+	 * @param target - Conversation to report progress and outcome in
+	 */
+	private async handleOwnerInstallRequest(harnessId: HarnessId, target: ReloginReplyTarget | null): Promise<void> {
+		if (!this.installer) {
+			await this.notify(`Installing ${displayName(harnessId)} is not available from Slack right now.`, target, harnessId);
+			return;
+		}
+		if (this.activeInstalls.has(harnessId)) {
+			await this.notify(formatInstallStartedDm(harnessId, this.machineName(), true), target, harnessId);
+			return;
+		}
+		this.activeInstalls.add(harnessId);
+		this.logger.info('Owner-requested harness install started', { harnessId, answersInThread: Boolean(target) });
+		try {
+			const job = this.installer.startInstall(harnessId);
+			await this.notify(formatInstallStartedDm(harnessId, this.machineName(), false), target, harnessId);
+			const finished = await this.installer.waitForJob(job.jobId);
+			if (finished.state === 'succeeded') {
+				const pending = this.consumePendingInstallLogin(harnessId, target);
+				const continuingLogin = Boolean(pending && hasBrokerLogin(harnessId));
+				await this.notify(
+					formatInstallSucceededDm(harnessId, { machine: this.machineName(), continuingLogin }),
+					target,
+					harnessId,
+				);
+				if (continuingLogin && pending) {
+					this.startOwnerLogin(harnessId, {
+						switchAccount: pending.switchAccount,
+						replyTarget: target ?? pending.replyTarget,
+						requestedBy: 'owner_dm',
+						...(pending.account ? { account: pending.account } : {}),
+					});
+				}
+				return;
+			}
+			const tail = this.extractInstallFailureTail(finished.log);
+			this.logger.warn('Owner-requested harness install failed', { harnessId, jobId: job.jobId });
+			await this.notify(formatInstallFailedDm(harnessId, tail, this.machineName()), target, harnessId);
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			this.logger.warn('Owner-requested harness install errored', { harnessId, error: reason });
+			await this.notify(formatInstallFailedDm(harnessId, reason, this.machineName()), target, harnessId);
+		} finally {
+			this.activeInstalls.delete(harnessId);
+		}
+	}
+
+	/**
+	 * Consume a pending login that was blocked on `not_installed` when the
+	 * owner replies `install <harness>` in the same thread (or DM).
+	 *
+	 * @param harnessId - Harness just installed
+	 * @param target - Conversation where `install` was sent
+	 * @returns The pending login to continue, or null
+	 */
+	private consumePendingInstallLogin(harnessId: HarnessId, target: ReloginReplyTarget | null): PendingInstallLogin | null {
+		const pending = this.pendingInstallLogins.get(harnessId);
+		if (!pending) return null;
+		const sameConversation =
+			!pending.replyTarget ||
+			!target ||
+			(pending.replyTarget.channelId === target.channelId &&
+				(pending.replyTarget.threadTs ?? '') === (target.threadTs ?? ''));
+		if (!sameConversation) return null;
+		this.pendingInstallLogins.delete(harnessId);
+		return pending;
+	}
+
+	/**
+	 * Last meaningful non-empty line(s) from an install job log for failure DMs.
+	 *
+	 * @param log - Raw install log
+	 * @returns Concise error detail, or null
+	 */
+	private extractInstallFailureTail(log: string): string | null {
+		const lines = log
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.filter((line) => line.length > 0 && line.toLowerCase() !== 'install failed.');
+		if (lines.length === 0) return null;
+		return lines.slice(-2).join(' — ');
 	}
 
 	/**
@@ -1228,7 +1972,11 @@ export class HarnessReloginService {
 			if (!session || isTerminalLoginState(session.state)) continue;
 
 			const takesCode =
-				flow.dm === 'link' && session.method === 'subscription' && session.state === 'awaiting_user' && session.needsInput && looksLikeAuthCode(reply);
+				flow.dm === 'link' &&
+				(session.method === 'subscription' || session.method === 'oauth') &&
+				session.state === 'awaiting_user' &&
+				session.needsInput &&
+				looksLikeAuthCode(reply);
 			const screenText = flow.dm === 'screen' ? stripScreenReplyPrefix(reply) : null;
 			const takesScreenReply =
 				screenText !== null &&
@@ -1489,6 +2237,12 @@ export class HarnessReloginService {
 	 * @returns True when no notice was sent yet, or the backoff elapsed
 	 */
 	private noticeDue(harnessId: HarnessId): boolean {
+		const failed = this.undelivered.get(harnessId);
+		if (failed) {
+			const { UNDELIVERED_RETRY_BASE_MS, UNDELIVERED_RETRY_MAX_MS } = HARNESS_CONSTANTS.RELOGIN;
+			const wait = Math.min(UNDELIVERED_RETRY_BASE_MS * 2 ** (failed.count - 1), UNDELIVERED_RETRY_MAX_MS);
+			if (this.now() - failed.at < wait) return false;
+		}
 		const record = this.state.get(harnessId);
 		if (record.lastNoticeAt === undefined) return true;
 		const count = Math.max(1, record.noticeCount ?? 1);
@@ -1511,9 +2265,16 @@ export class HarnessReloginService {
 		}
 		const record = this.state.get(harnessId);
 		// A restart forgets the flow but not the notice: the next one is a reminder.
-		const text = formatSignedOutDm(harnessId, this.machineName(), this.agentNamesOn(flow), kind === 'notice' && record.lastNoticeAt ? 'reminder' : kind);
+		// The first notice that actually reaches the owner is not a "reminder",
+		// however many undelivered tries came before it.
+		const wording = kind === 'notice' && record.lastNoticeAt ? 'reminder' : kind === 'reminder' && !record.lastNoticeAt ? 'notice' : kind;
+		const text = formatSignedOutDm(harnessId, this.machineName(), this.agentNamesOn(flow), wording);
 		const delivered = await this.dm(flow, text);
-		if (!delivered) return;
+		if (!delivered) {
+			this.undelivered.set(harnessId, { at: this.now(), count: (this.undelivered.get(harnessId)?.count ?? 0) + 1 });
+			return;
+		}
+		this.undelivered.delete(harnessId);
 		this.state.update(harnessId, { lastNoticeAt: this.now(), noticeCount: (record.noticeCount ?? 0) + 1 });
 	}
 
@@ -1535,6 +2296,7 @@ export class HarnessReloginService {
 		if (!options.account) this.quietUntil.delete(harnessId);
 		const flow = this.newFlow(harnessId, new Set(previous?.stuck ?? []), options, 'running');
 		flow.remind = previous?.remind ?? false;
+		this.outcomes.delete(key);
 		this.flows.set(key, flow);
 		this.startBrokerSession(flow);
 	}
@@ -1568,7 +2330,8 @@ export class HarnessReloginService {
 			linkChannelId: null,
 			lastOutcome: null,
 			remind: false,
-			restartAll: true,
+			restartAll: options.restartAll ?? true,
+			quiet: options.quiet === true,
 		};
 	}
 
@@ -1585,6 +2348,22 @@ export class HarnessReloginService {
 			session = flow.account ? this.broker.start(flow.harnessId, method.id, { account: flow.account }) : this.broker.start(flow.harnessId, method.id);
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
+			const isNotInstalled =
+				(error instanceof LoginBrokerError && error.code === 'not_installed') ||
+				(typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'not_installed');
+			if (isNotInstalled) {
+				this.logger.warn('Re-login: harness is not installed', { harnessId: flow.harnessId, error: reason });
+				flow.phase = 'signed_out';
+				this.pendingInstallLogins.set(flow.harnessId, {
+					harnessId: flow.harnessId,
+					account: flow.account,
+					switchAccount: flow.switchAccount,
+					replyTarget: flow.replyTarget,
+					recordedAt: this.now(),
+				});
+				void this.dm(flow, formatNotInstalledDm(flow.harnessId, this.machineName()));
+				return;
+			}
 			this.logger.warn('Re-login: could not start the login', { harnessId: flow.harnessId, error: reason });
 			flow.phase = 'signed_out';
 			void this.dm(flow, formatFailureDm(flow.harnessId, `Crewly could not start the sign-in (${reason})`));
@@ -1671,8 +2450,8 @@ export class HarnessReloginService {
 	private handleFinished(session: LoginSession): void {
 		const flow = this.flows.get(flowKey(session.harnessId, session.account));
 		if (!flow && session.account) {
-			// One of the owner's other Claude Code accounts signed in from the dashboard.
-			if (session.state === 'succeeded') void this.tellAccountLogin(session.account);
+			// One of the owner's other accounts signed in from the dashboard.
+			if (session.state === 'succeeded') void this.tellAccountLogin(session.account, session.harnessId);
 			return;
 		}
 		if (!flow) {
@@ -1693,6 +2472,7 @@ export class HarnessReloginService {
 		if (flow.phase !== 'running' || flow.cancelledByUs) return;
 		this.clearScreenTimer(flow);
 		flow.lastOutcome = session.state;
+		if (session.state !== 'succeeded') this.outcomes.set(this.keyOf(flow), { state: session.state, message: session.message });
 
 		if (session.state === 'succeeded') {
 			void this.confirmAndSucceed(flow);
@@ -1712,7 +2492,7 @@ export class HarnessReloginService {
 		const text =
 			session.state === 'timed_out'
 				? flow.account
-					? formatAccountLinkExpiredDm(flow.account, this.machineName())
+					? formatAccountLinkExpiredDm(flow.account, this.machineName(), flow.harnessId)
 					: formatSignedOutDm(flow.harnessId, this.machineName(), this.agentNamesOn(flow), 'link_expired')
 				: formatFailureDm(flow.harnessId, session.message);
 		void this.dm(flow, text);
@@ -1785,8 +2565,10 @@ export class HarnessReloginService {
 			return;
 		}
 		if (this.flows.get(this.keyOf(flow)) === flow) this.flows.delete(this.keyOf(flow));
+		this.outcomes.set(this.keyOf(flow), { state: 'succeeded', message: null });
 		this.quietUntil.set(harnessId, this.now() + HARNESS_CONSTANTS.RELOGIN.POST_SUCCESS_QUIET_MS);
 		this.probeCache.set(harnessId, { at: this.now(), state: 'logged_in' });
+		this.undelivered.delete(harnessId);
 		this.state.update(harnessId, { signedOutSince: undefined, lastNoticeAt: undefined, noticeCount: undefined, seenLoggedInAt: this.now() });
 
 		const sessions = this.sessionsToRestart(flow);
@@ -1836,9 +2618,10 @@ export class HarnessReloginService {
 	 */
 	private async succeedAccount(flow: ReloginFlow, account: string): Promise<void> {
 		if (this.flows.get(this.keyOf(flow)) === flow) this.flows.delete(this.keyOf(flow));
-		this.logger.info('Claude Code account signed in', { account });
-		await this.tellAccountLogin(account);
-		await this.dm(flow, formatAccountSuccessDm(account, this.machineName()));
+		this.outcomes.set(this.keyOf(flow), { state: 'succeeded', message: null });
+		this.logger.info('Account signed in', { harnessId: flow.harnessId, account });
+		await this.tellAccountLogin(account, flow.harnessId);
+		await this.dm(flow, formatAccountSuccessDm(account, this.machineName(), flow.harnessId));
 	}
 
 	/**
@@ -1846,10 +2629,10 @@ export class HarnessReloginService {
 	 *
 	 * @param account - Account name
 	 */
-	private async tellAccountLogin(account: string): Promise<void> {
+	private async tellAccountLogin(account: string, harnessId: HarnessId = HARNESS_CONSTANTS.IDS.CLAUDE_CODE as HarnessId): Promise<void> {
 		if (!this.onAccountLogin) return;
 		try {
-			await this.onAccountLogin(account);
+			await this.onAccountLogin(account, harnessId);
 		} catch (error) {
 			this.logger.warn('Account sign-in handler failed', { account, error: error instanceof Error ? error.message : String(error) });
 		}
@@ -1998,6 +2781,8 @@ export class HarnessReloginService {
 	 */
 	private async dm(flow: ReloginFlow, text: string): Promise<ReloginDelivery> {
 		flow.lastDmAt = this.now();
+		// Started from the dashboard: the owner is on that page, which shows it.
+		if (flow.quiet) return false;
 		const delivered = await this.notify(text, flow.replyTarget, flow.harnessId);
 		if (typeof delivered === 'object' && delivered && !flow.replyTarget) flow.replyTarget = delivered;
 		return delivered;
@@ -2070,6 +2855,7 @@ export function getHarnessReloginService(): HarnessReloginService {
 		const harness = getHarnessService();
 		const service = new HarnessReloginService({
 			broker: harness.broker,
+			installer: harness.install,
 			credentials: getHarnessCredentialsStore(),
 			apiKeys: harness.apiKeys,
 			checkLoginState: async (harnessId) => {

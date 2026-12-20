@@ -527,6 +527,99 @@ describe('ClaudeRuntimeService', () => {
 		});
 	});
 
+	describe('"This session belongs to another account" is answered with "Copy to … and continue"', () => {
+		const READY = 'Welcome to Claude Code!';
+		const OPTIONS = ['Exit Claude Code', 'Change login', 'Copy to owner@example.com and continue'];
+		const menu = (selected: number): string =>
+			[
+				'  This session belongs to another account',
+				'',
+				'  Started as    another account',
+				'  Logged in as  owner@example.com',
+				'',
+				...OPTIONS.map((o, i) => `  ${i === selected ? '❯' : ' '} ${o}`),
+				'',
+				'  enter to confirm · esc to exit',
+			].join('\n');
+
+		it('moves down to the copy option and confirms it there', async () => {
+			let selected = 0;
+			let open = true;
+			const keys: string[] = [];
+			mockSessionHelper.capturePane.mockImplementation(() => (open ? menu(selected) : READY));
+			mockSessionHelper.sendKey.mockImplementation(async (_s: string, key: string) => {
+				keys.push(key);
+				if (key === 'Down') selected = Math.min(selected + 1, OPTIONS.length - 1);
+			});
+			mockSessionHelper.sendEnter.mockImplementation(async () => {
+				keys.push(`Enter@${OPTIONS[selected]}`);
+				open = false;
+			});
+			mockSessionHelper.sendEscape.mockImplementation(async () => {
+				keys.push('Escape');
+				open = false;
+			});
+			await expect(service.waitForRuntimeReady('s1', 20000, 10)).resolves.toBe(true);
+			expect(keys).toEqual(['Down', 'Down', 'Enter@Copy to owner@example.com and continue']);
+		});
+	});
+
+	describe('"Copy this session to …?" is answered with "Continue"', () => {
+		const READY = 'Welcome to Claude Code!';
+		const OPTIONS = ['Continue', 'Go Back'];
+		const menu = (selected: number): string =>
+			[
+				'  Copy this session to owner@example.com?',
+				'',
+				'  Continuing this conversation in a new account shares its history, including the files that Claude read, with that account.',
+				'',
+				...OPTIONS.map((o, i) => `  ${i === selected ? '❯' : ' '} ${o}`),
+				'',
+				'  enter to confirm · esc to cancel',
+			].join('\n');
+
+		it('moves up from "Go Back" to "Continue" and confirms it there', async () => {
+			let selected = 1;
+			let open = true;
+			const keys: string[] = [];
+			mockSessionHelper.capturePane.mockImplementation(() => (open ? menu(selected) : READY));
+			mockSessionHelper.sendKey.mockImplementation(async (_s: string, key: string) => {
+				keys.push(key);
+				if (key === 'Up') selected = Math.max(selected - 1, 0);
+				if (key === 'Down') selected = Math.min(selected + 1, OPTIONS.length - 1);
+			});
+			mockSessionHelper.sendEnter.mockImplementation(async () => {
+				keys.push(`Enter@${OPTIONS[selected]}`);
+				open = false;
+			});
+			mockSessionHelper.sendEscape.mockImplementation(async () => {
+				keys.push('Escape');
+				open = false;
+			});
+			await expect(service.waitForRuntimeReady('s1', 20000, 10)).resolves.toBe(true);
+			expect(keys).toEqual(['Up', 'Enter@Continue']);
+		});
+
+		it('never confirms "Go Back": cancels when the highlight will not move', async () => {
+			let open = true;
+			const keys: string[] = [];
+			mockSessionHelper.capturePane.mockImplementation(() => (open ? menu(1) : READY));
+			mockSessionHelper.sendKey.mockImplementation(async (_s: string, key: string) => {
+				keys.push(key);
+			});
+			mockSessionHelper.sendEnter.mockImplementation(async () => {
+				keys.push('Enter');
+				open = false;
+			});
+			mockSessionHelper.sendEscape.mockImplementation(async () => {
+				keys.push('Escape');
+				open = false;
+			});
+			await expect(service.waitForRuntimeReady('s1', 20000, 10)).resolves.toBe(true);
+			expect(keys).toEqual(['Up', 'Up', 'Up', 'Escape']);
+		});
+	});
+
 	describe('fresh install: fail fast instead of a 5-minute hang', () => {
 		const SANDBOX = CLAUDE_STARTUP_CONSTANTS.SANDBOX_ENV;
 		let savedSandbox: string | undefined;

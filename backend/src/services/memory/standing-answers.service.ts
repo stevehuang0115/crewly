@@ -585,7 +585,7 @@ function excerpt(text: string, max: number): string {
 interface RawDecision { id?: string; title?: string; decision?: string; decidedAt?: string; status?: string; outcomeRecordedAt?: string; supersededBy?: string; ttl?: string }
 interface RawGotcha { id?: string; title?: string; problem?: string; solution?: string; createdAt?: string; resolved?: boolean; resolvedAt?: string }
 interface RawPattern { id?: string; title?: string; description?: string; category?: string; createdAt?: string }
-interface RawKnowledge { id?: string; content?: string; createdAt?: string; superseded?: boolean; supersededBy?: string; ttl?: string }
+interface RawKnowledge { id?: string; content?: string; source?: string; createdAt?: string; superseded?: boolean; supersededBy?: string; ttl?: string }
 
 /**
  * Reads, checks and writes standing-answer pages.
@@ -706,7 +706,12 @@ export class StandingAnswersService {
 			const file = path.join(this.crewlyHome, MEMORY_CONSTANTS.PATHS.AGENTS_DIR, loc.sessionName, MEMORY_CONSTANTS.AGENT_FILES.MEMORY);
 			const memory = await readJsonObject<{ roleKnowledge?: RawKnowledge[] }>(file);
 			entries = (memory?.roleKnowledge ?? [])
-				.filter((k) => k.id && !(k.content ?? '').startsWith(STANDING_ANSWERS_CONSTANTS.COMPLETED_LEARNING_PREFIX))
+				.filter(
+					(k) =>
+						k.id &&
+						!(k.content ?? '').startsWith(STANDING_ANSWERS_CONSTANTS.COMPLETED_LEARNING_PREFIX) &&
+						k.source !== MEMORY_CONSTANTS.ENTRY_SOURCE.TASK_CLAIM,
+				)
 				.map((k) => ({
 					cite: `mem:${k.id}`,
 					title: excerpt(k.content ?? '', 80),
@@ -846,7 +851,8 @@ export class StandingAnswersService {
 		}
 
 		const heading = input.heading.trim();
-		if (!heading || heading.length > STANDING_ANSWERS_CONSTANTS.HEADING_MAX_CHARS || /[\r\n]/.test(heading)) {
+		// The length cap is for headings being added; checked below, once the page is read.
+		if (!heading || /[\r\n]/.test(heading)) {
 			throw new StandingAnswersError('invalid_input', `heading must be one line of 1-${STANDING_ANSWERS_CONSTANTS.HEADING_MAX_CHARS} characters`);
 		}
 		const body = input.body.replace(/\r\n/g, '\n').trim();
@@ -877,6 +883,12 @@ export class StandingAnswersService {
 		const maskedHeading = redactSensitive(heading);
 		const raw = await readText(filePath);
 		const existing: StandingPage = raw === null ? { sections: [] } : parseStandingPage(raw);
+		// A section already on the page (hand edited, or from before the cap) can
+		// be replaced or removed whatever its heading length.
+		const onPage = existing.sections.some((s) => s.heading.trim().toLowerCase() === maskedHeading.toLowerCase());
+		if (!onPage && heading.length > STANDING_ANSWERS_CONSTANTS.HEADING_MAX_CHARS) {
+			throw new StandingAnswersError('invalid_input', `heading must be one line of 1-${STANDING_ANSWERS_CONSTANTS.HEADING_MAX_CHARS} characters (longer is accepted only for a heading already on the page, given in full)`);
+		}
 		const section: StandingSection = { heading: maskedHeading, body: maskedBody, cites: body ? cites : [] };
 		const op = sectionWriteOp(existing, section);
 		const { page, removed } = upsertSection(existing, section);

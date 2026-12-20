@@ -2,7 +2,7 @@
  * Tests for the seo-ops metric fetcher (issue #986).
  */
 import path from 'path';
-import { createSeoOpsMetricFetcher, execProgram, jsonErrors, metricArgs, parseMetricOutput } from './seo-ops-metric.fetcher.js';
+import { createSeoOpsMetricFetcher, execProgram, resolveSeoOpsScript, jsonErrors, metricArgs, parseMetricOutput } from './seo-ops-metric.fetcher.js';
 import type { ExperimentMetric } from '../../types/experiment.types.js';
 
 const GSC: ExperimentMetric = { source: 'gsc', measure: 'clicks', config: '/cfg/ce.json', page: 'https://visa.example.com/', query: 'h1b' };
@@ -48,10 +48,50 @@ describe('parseMetricOutput', () => {
   });
 });
 
+const BUNDLED = path.join('/pkg', 'config/skills/agent/marketplace/seo-ops/seo_ops.py');
+const INSTALLED = path.join('/home/u', '.crewly/marketplace/skills/seo-ops/seo_ops.py');
+const OK = JSON.stringify({ start: 'a', end: 'b', total: 1, volume: 1, days: [] });
+
+describe('resolveSeoOpsScript', () => {
+  it('uses the Marketplace copy when the bundled one is absent', () => {
+    expect(resolveSeoOpsScript('/pkg', '/home/u', (p) => p === INSTALLED)).toBe(INSTALLED);
+  });
+  it('uses the bundled copy when nothing is installed', () => {
+    expect(resolveSeoOpsScript('/pkg', '/home/u', (p) => p === BUNDLED)).toBe(BUNDLED);
+  });
+  it('prefers the installed copy when both exist', () => {
+    expect(resolveSeoOpsScript('/pkg', '/home/u', () => true)).toBe(INSTALLED);
+  });
+  it('names both paths and how to install when neither exists', () => {
+    expect(() => resolveSeoOpsScript('/pkg', '/home/u', () => false)).toThrow(INSTALLED);
+    expect(() => resolveSeoOpsScript('/pkg', '/home/u', () => false)).toThrow(BUNDLED);
+    expect(() => resolveSeoOpsScript('/pkg', '/home/u', () => false)).toThrow(/Marketplace/);
+  });
+});
+
 describe('createSeoOpsMetricFetcher', () => {
+  it('runs the installed Marketplace script when the bundled copy is absent', async () => {
+    const run = jest.fn().mockResolvedValue(OK);
+    const fetch = createSeoOpsMetricFetcher({ packageRoot: '/pkg', homeDir: '/home/u', exists: (p) => p === INSTALLED, run });
+    await fetch(GSC, { start: 'a', end: 'b' });
+    expect(run.mock.calls[0][1][0]).toBe(INSTALLED);
+  });
+  it('prefers the installed copy when both exist', async () => {
+    const run = jest.fn().mockResolvedValue(OK);
+    const fetch = createSeoOpsMetricFetcher({ packageRoot: '/pkg', homeDir: '/home/u', exists: () => true, run });
+    await fetch(GSC, { start: 'a', end: 'b' });
+    expect(run.mock.calls[0][1][0]).toBe(INSTALLED);
+  });
+  it('rejects with both paths and the install hint when neither exists, without running python', async () => {
+    const run = jest.fn();
+    const fetch = createSeoOpsMetricFetcher({ packageRoot: '/pkg', homeDir: '/home/u', exists: () => false, run });
+    await expect(fetch(GSC, { start: 'a', end: 'b' })).rejects.toThrow(/seo_ops\.py not found.*Marketplace/);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it('runs the bundled script with python and parses the result', async () => {
     const run = jest.fn().mockResolvedValue(JSON.stringify({ start: 'a', end: 'b', total: 3, volume: 3, days: [] }));
-    const fetch = createSeoOpsMetricFetcher({ packageRoot: '/pkg', run, now: () => new Date('2026-10-03T00:00:00Z') });
+    const fetch = createSeoOpsMetricFetcher({ packageRoot: '/pkg', homeDir: '/home/u', exists: (p) => p === BUNDLED, run, now: () => new Date('2026-10-03T00:00:00Z') });
     const m = await fetch(GSC, { start: 'a', end: 'b' });
     expect(m.total).toBe(3);
     expect(m.fetchedAt).toBe('2026-10-03T00:00:00.000Z');

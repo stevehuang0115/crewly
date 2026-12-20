@@ -79,7 +79,7 @@ export function createDefaultOnboardingDeps(): OnboardingChecklistDeps {
 		saveTeam: (team) => StorageService.getInstance().saveTeam(team),
 		templates: () => TemplateService.getInstance(),
 		getOrcHarness: () => getHarnessService().orc.get(),
-		hasOwnerMessage: () => getChatV2Service().getRecentOwnerMessageContents(0, 1).length > 0,
+		hasOwnerMessage: () => getChatV2Service().getRecentOwnerMessageContents(0, 1, { includeUnverified: true }).length > 0,
 		getCloudState: () => {
 			const cloud = CloudClientService.getInstance();
 			const connected = cloud.isConnected();

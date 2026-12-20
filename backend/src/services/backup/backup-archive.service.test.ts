@@ -44,6 +44,8 @@ beforeEach(async () => {
   await fs.mkdir(path.join(home, 'cloud'), { recursive: true });
   await fs.writeFile(path.join(home, 'cloud', 'config.json'), '{"token":"secret"}', 'utf8');
   await fs.writeFile(path.join(home, 'telegram-credentials.json'), '{"token":"x"}', 'utf8');
+  await fs.mkdir(path.join(home, 'keysync', 'acct-1'), { recursive: true });
+  await fs.writeFile(path.join(home, 'keysync', 'acct-1', 'machine-keys.json'), '{"signPriv":"PLACEHOLDER"}', 'utf8');
   await fs.mkdir(path.join(home, 'logs'), { recursive: true });
   await fs.writeFile(path.join(home, 'logs', 'app.log'), 'noise', 'utf8');
   await fs.mkdir(path.join(home, 'teams-backup-history'), { recursive: true });
@@ -103,6 +105,9 @@ describe('BackupArchiveService.createArchive', () => {
     expect(globalPaths).not.toContain('home/device.json');
     expect(globalPaths.some((p) => p.startsWith('home/cloud/'))).toBe(false);
     expect(globalPaths).not.toContain('home/telegram-credentials.json');
+    // key-sync machine keys never travel in a backup (CREW-1393); the guard below proves the fixture file exists
+    expect(globalPaths.some((p) => p.startsWith('home/keysync/'))).toBe(false);
+    expect(await fs.stat(path.join(home, 'keysync', 'acct-1', 'machine-keys.json'))).toBeDefined();
     expect(globalPaths.some((p) => p.startsWith('home/logs/'))).toBe(false);
     expect(globalPaths.some((p) => p.startsWith('home/teams-backup-history/'))).toBe(false);
     expect(globalPaths.some((p) => p.endsWith('.jsonl'))).toBe(false);

@@ -37,6 +37,11 @@ function makeSync() {
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe('isAllowedMobileApiCall', () => {
+  it('allows the portal to open a message file, and nothing else under /chat/messages', () => {
+    expect(isAllowedMobileApiCall('POST', '/chat/messages/m-1/files/open')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/chat/messages/m-1/delete')).toBe(false);
+  });
+
   it('allows the owner Upgrade / Restart controls but not other system mutations', () => {
     expect(isAllowedMobileApiCall('GET', '/system/update-status')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/system/upgrade')).toBe(true);
@@ -347,6 +352,32 @@ describe('allowlist additions — Cloud Portal Marketplace', () => {
     expect(isAllowedMobileApiCall('GET', '/skill-setup/jobs/job-1')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/skill-setup/install')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/skill-setup/uninstall')).toBe(true);
+  });
+
+  it('lets the portal list, install and remove plugins and watch the job, and nothing else', () => {
+    expect(isAllowedMobileApiCall('GET', '/crewly-plugins')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/crewly-plugins/clip-board')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/crewly-plugins/jobs/6f1c-22')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/crewly-plugins/clip-board/install')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/crewly-plugins/clip-board/uninstall')).toBe(true);
+  });
+
+  it('keeps plugin settings, prompts and owner off the relay', () => {
+    for (const m of ['GET', 'POST'] as const) {
+      expect(isAllowedMobileApiCall(m, '/crewly-plugins/clip-board/settings')).toBe(false);
+      expect(isAllowedMobileApiCall(m, '/crewly-plugins/clip-board/prompts')).toBe(false);
+      expect(isAllowedMobileApiCall(m, '/crewly-plugins/clip-board/prompts/main')).toBe(false);
+      expect(isAllowedMobileApiCall(m, '/crewly-plugins/clip-board/owner')).toBe(false);
+    }
+    expect(isAllowedMobileApiCall('POST', '/crewly-plugins/clip-board')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/crewly-plugins')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/crewly-plugins/clip-board/install')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/crewly-plugins/jobs/x')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/crewly-plugins//install')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/crewly-plugins/x/y/install')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/crewly-plugins/x/install?force=1')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/crewly-plugins/../settings/install')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/crewly-plugins/x/settings?a=/install')).toBe(false);
   });
 
   it('lets the portal use a Marketplace app template on this machine, and nothing else of the template surface', () => {

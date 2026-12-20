@@ -40,6 +40,39 @@ describe('trace.controller', () => {
 
 	const start = (kind: 'request' | 'goal', summary: string) => getTraceContext().startTrace({ kind, summary, actor: { kind: 'owner' } })!;
 
+	describe('GET /tools', () => {
+		const toolEvent = (traceId: string, session: string, tool: string, ms: number, ts: string, extra: Record<string, unknown> = {}) =>
+			getTraceContext().record({ traceId, type: 'tool.call', actor: { kind: 'agent', session }, refs: { session }, summary: `${tool} ${ms} ms`, outcome: 'info', data: { tool, ms, failed: false, retry: false, ...extra }, ts } as never);
+
+		it('ranks tool time over the traces in the window, filters by session, and says what is not covered', async () => {
+			const id = start('goal', 'work');
+			const now = new Date().toISOString();
+			toolEvent(id, 'quinn', 'Bash', 5000, now, { skill: 'recall' });
+			toolEvent(id, 'quinn', 'Read', 100, now);
+			toolEvent(id, 'sam', 'WebSearch', 9000, now);
+			await store.idle();
+			const all = await request(app).get('/api/traces/tools').expect(200);
+			expect(all.body.data.rows.map((r: { tool: string; skill?: string }) => [r.tool, r.skill ?? ''])).toEqual([['WebSearch', ''], ['Bash', 'recall'], ['Read', '']]);
+			expect(all.body.data.totalMs).toBe(14_100);
+			expect(all.body.data.notCovered).toEqual(expect.arrayContaining(['codex', 'gemini-cli']));
+			expect(all.body.data.traces).toBe(1);
+			const one = await request(app).get('/api/traces/tools?session=quinn&limit=1').expect(200);
+			expect(one.body.data.rows).toHaveLength(1);
+			expect(one.body.data.totalMs).toBe(5100);
+		});
+
+		it('rejects a bad date window or session name', async () => {
+			await request(app).get('/api/traces/tools?since=yesterday').expect(400);
+			await request(app).get('/api/traces/tools?since=2026-12-02T00:00:00Z&until=2026-12-01T00:00:00Z').expect(400);
+			await request(app).get('/api/traces/tools?session=a/b').expect(400);
+		});
+
+		it('an empty window is an empty ranking', async () => {
+			const r = await request(app).get('/api/traces/tools?since=2999-01-01T00:00:00Z&until=2999-02-01T00:00:00Z').expect(200);
+			expect(r.body.data).toMatchObject({ rows: [], totalCalls: 0, traces: 0 });
+		});
+	});
+
 	it('lists traces with since and type filters', async () => {
 		const a = start('request', 'TKT-001');
 		const b = start('goal', 'Grow traffic');

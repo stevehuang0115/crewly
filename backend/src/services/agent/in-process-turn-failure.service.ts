@@ -89,6 +89,17 @@ export function isCreditFailure(error: TurnError): boolean {
 }
 
 /**
+ * Whether a turn error is permanent for this configuration: the model rejects
+ * tools, so delivering the same message again fails the same way.
+ *
+ * @param error - What the turn rejected with
+ * @returns True for a "does not support tools" rejection
+ */
+export function isUnusableModelFailure(error: TurnError): boolean {
+	return /does not support tools/i.test(error instanceof Error ? error.message : String(error ?? ''));
+}
+
+/**
  * The reason of a failed turn in plain words, for the owner and the orchestrator.
  *
  * @param error - What the turn rejected with (`usageLimitKind` is set by the
@@ -156,12 +167,13 @@ export class InProcessTurnFailureService {
 			}
 			const detail = describeTurnError(error);
 			const needsCredit = isCreditFailure(error);
+			const canRetry = !needsCredit && !isUnusableModelFailure(error);
 			this.prune();
 			const key = `${sessionName}\0${createHash('sha1').update(message).digest('hex')}`;
 			const seen = this.attempts.get(key);
 			const count = seen?.count ?? 0;
-			// Out of credit / quota: a retry in a minute fails the same way.
-			if (!needsCredit && count < C.MAX_RETRIES) {
+			// Out of credit / quota, or a model without tools: a retry fails the same way.
+			if (canRetry && count < C.MAX_RETRIES) {
 				const failedAt = this.now();
 				this.attempts.set(key, { count: count + 1, at: seen?.at ?? failedAt });
 				this.logger.warn('In-process turn failed — delivering the message once more', {
@@ -179,7 +191,7 @@ export class InProcessTurnFailureService {
 			// The key is kept (until ATTEMPT_TTL_MS): a later failure of this
 			// same message goes straight here, without another retry.
 			if (!seen) this.attempts.set(key, { count, at: this.now() });
-			this.giveUp(sessionName, message, detail, needsCredit, 'failed');
+			this.giveUp(sessionName, message, detail, needsCredit, 'failed', count > 0);
 		} catch (err) {
 			this.logger.warn('Handling a failed in-process turn failed', { sessionName, error: err instanceof Error ? err.message : String(err) });
 		}
@@ -250,7 +262,7 @@ export class InProcessTurnFailureService {
 		this.giveUp(sessionName, message, `${detail}; delivering it again failed: ${result.error ?? 'unknown error'}`, false, 'undeliverable');
 	}
 
-	private giveUp(sessionName: string, message: string, detail: string, needsCredit: boolean, how: 'failed' | 'undeliverable'): void {
+	private giveUp(sessionName: string, message: string, detail: string, needsCredit: boolean, how: 'failed' | 'undeliverable', retried = false): void {
 		this.logger.error('In-process turn failed again', { sessionName, detail, needsCredit, messagePreview: preview(message, 80) });
 		void (this.deps.noteOwnerMessages?.(sessionName, detail, { needsCredit }) ?? Promise.resolve(0)).catch((err: unknown) =>
 			this.logger.warn('Could not tell the owner about a failed turn', { sessionName, error: err instanceof Error ? err.message : String(err) }),
@@ -265,9 +277,9 @@ export class InProcessTurnFailureService {
 		const name = this.deps.displayName?.(sessionName) || sessionName;
 		const what =
 			how === 'failed'
-				? needsCredit
-					? `${name}'s model run failed (${detail}).`
-					: `${name}'s model run failed twice on the same message (${detail}).`
+				? retried && !needsCredit
+					? `${name}'s model run failed twice on the same message (${detail}).`
+					: `${name}'s model run failed (${detail}).`
 				: `${name}'s model run failed and the message could not be delivered to it again (${detail}).`;
 		const consequence =
 			sessionName === ORCHESTRATOR_SESSION_NAME

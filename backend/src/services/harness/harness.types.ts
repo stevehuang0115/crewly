@@ -18,10 +18,10 @@ export type HarnessId = (typeof HARNESS_CONSTANTS.IDS)[keyof typeof HARNESS_CONS
 export const HARNESS_IDS: readonly HarnessId[] = Object.values(HARNESS_CONSTANTS.IDS);
 
 /** How the owner can log in to a harness. */
-export type LoginMethodId = 'subscription' | 'api_key' | 'device';
+export type LoginMethodId = 'subscription' | 'api_key' | 'device' | 'oauth';
 
 /** Every login method id. */
-export const LOGIN_METHOD_IDS: readonly LoginMethodId[] = ['subscription', 'api_key', 'device'];
+export const LOGIN_METHOD_IDS: readonly LoginMethodId[] = ['subscription', 'api_key', 'device', 'oauth'];
 
 /**
  * How a front end drives a login method.
@@ -149,7 +149,7 @@ export function isHarnessId(value: unknown): value is HarnessId {
  * Whether a value is a known login method id.
  *
  * @param value - Candidate
- * @returns True for `subscription`, `api_key` or `device`
+ * @returns True for `subscription`, `api_key`, `device` or `oauth`
  */
 export function isLoginMethodId(value: unknown): value is LoginMethodId {
 	return typeof value === 'string' && (LOGIN_METHOD_IDS as readonly string[]).includes(value);

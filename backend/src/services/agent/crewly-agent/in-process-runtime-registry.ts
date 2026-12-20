@@ -22,7 +22,28 @@
  * @module services/agent/crewly-agent/in-process-runtime-registry
  */
 
-import type { CrewlyAgentExternalRuntimeService } from './crewly-agent-external-runtime.service.js';
+import type { RuntimeType } from '../../../constants.js';
+import type { AgentRunResult } from './types.js';
+
+/**
+ * Common lifecycle & message-handling surface shared by non-PTY runtimes
+ * registered in the in-process runtime registry (Crewly Agent external worker
+ * and Antigravity CLI stream-json subprocess).
+ */
+export interface InProcessRuntimeHandle {
+  /** Runtime type owned by this handle (defaults to `crewly-agent` when omitted). */
+  readonly runtimeType?: RuntimeType;
+  /** Child OS process PID, when backed by a subprocess (#1024 caller identity). */
+  readonly childPid?: number;
+  /** Whether the runtime is initialized and able to accept messages. */
+  isReady(): boolean;
+  /** Whether the runtime currently has at least one in-flight turn. */
+  isBusy?(): boolean;
+  /** Send a user message / turn and resolve with the structured result. */
+  handleMessage(message: string, metadata?: Record<string, string>): Promise<AgentRunResult>;
+  /** Terminate the runtime and release its resources. */
+  shutdown(): void;
+}
 
 /**
  * Module-level registry of active in-process runtimes keyed by session name.
@@ -31,27 +52,27 @@ import type { CrewlyAgentExternalRuntimeService } from './crewly-agent-external-
  * in sync — `AgentRegistrationService` writes to this registry whenever it
  * registers/unregisters a runtime.
  */
-const registry: Map<string, CrewlyAgentExternalRuntimeService> = new Map();
+const registry: Map<string, InProcessRuntimeHandle> = new Map();
 
 /**
- * Register an in-process Crewly Agent runtime.
+ * Register an in-process / non-PTY agent runtime.
  *
- * Called by `AgentRegistrationService` after `initializeInProcess()`
- * succeeds. If a runtime is already registered for the same session, it is
- * replaced — the old reference is discarded but not shut down (the caller
- * is responsible for the lifecycle).
+ * Called by `AgentRegistrationService` after runtime initialization succeeds.
+ * If a runtime is already registered for the same session, it is replaced —
+ * the old reference is discarded but not shut down (the caller is responsible
+ * for the lifecycle).
  *
  * @param sessionName - Session name owning the runtime (e.g. 'crewly-orc')
- * @param runtime - The initialized CrewlyAgentExternalRuntimeService instance
+ * @param runtime - The initialized InProcessRuntimeHandle instance
  *
  * @example
  * ```typescript
- * registerInProcessRuntime('crewly-orc', crewlyRuntime);
+ * registerInProcessRuntime('crewly-orc', runtime);
  * ```
  */
 export function registerInProcessRuntime(
   sessionName: string,
-  runtime: CrewlyAgentExternalRuntimeService,
+  runtime: InProcessRuntimeHandle,
 ): void {
   registry.set(sessionName, runtime);
 }
@@ -73,11 +94,11 @@ export function unregisterInProcessRuntime(sessionName: string): boolean {
  * Look up an in-process runtime by session name.
  *
  * @param sessionName - Session name to look up
- * @returns The CrewlyAgentExternalRuntimeService if registered, undefined otherwise
+ * @returns The InProcessRuntimeHandle if registered, undefined otherwise
  */
 export function getInProcessRuntime(
   sessionName: string,
-): CrewlyAgentExternalRuntimeService | undefined {
+): InProcessRuntimeHandle | undefined {
   return registry.get(sessionName);
 }
 

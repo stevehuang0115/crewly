@@ -4,6 +4,7 @@
 
 import { InputBlockedRetryService, type InputBlockedRetryDeps } from './input-blocked-retry.service.js';
 import { traceHarness } from '../trace/trace-recorder.js';
+import { INPUT_BLOCKED_RETRY_CONSTANTS } from '../../constants.js';
 
 jest.mock('../trace/trace-recorder.js', () => ({ traceHarness: jest.fn(() => true) }));
 
@@ -100,6 +101,21 @@ describe('InputBlockedRetryService', () => {
 	it('reports stuck input in an idle agent\'s box (content length only)', () => {
 		service.noteStuckInput('ella', 17, 11 * 60_000);
 		expect(deps.notify).toHaveBeenCalledWith(expect.objectContaining({ sessionName: 'ella', state: 'stuck', inputLength: 17, blockedForMs: 11 * 60_000 }));
+	});
+
+	it('the same stuck box is reported once, not again every cooldown; a different box or a delivery reports anew', async () => {
+		service.noteStuckInput('ella', 946, 10 * 60_000);
+		await advance(INPUT_BLOCKED_RETRY_CONSTANTS.NOTIFY_COOLDOWN_MS + 60_000);
+		service.noteStuckInput('ella', 946, 10 * 60_000);
+		await advance(INPUT_BLOCKED_RETRY_CONSTANTS.NOTIFY_COOLDOWN_MS + 60_000);
+		service.noteStuckInput('ella', 946, 10 * 60_000);
+		expect(deps.notify).toHaveBeenCalledTimes(1);
+		service.noteStuckInput('ella', 40, 10 * 60_000);
+		expect(deps.notify).toHaveBeenCalledTimes(2);
+		service.noteDelivered('ella');
+		await advance(INPUT_BLOCKED_RETRY_CONSTANTS.NOTIFY_COOLDOWN_MS + 60_000);
+		service.noteStuckInput('ella', 40, 10 * 60_000);
+		expect(deps.notify).toHaveBeenCalledTimes(3);
 	});
 
 	it('retries on a timer with backoff while the agent is idle and messages are queued', async () => {

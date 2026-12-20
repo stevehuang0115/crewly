@@ -9,7 +9,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseSseBlock, teeAndParse } from './deepseek-sse-transform.js';
+import { parseSseBlock, teeAndParse, collectTurnFromBlock } from './deepseek-sse-transform.js';
 
 /**
  * Helper to build a ReadableStream<Uint8Array> from a list of string chunks.
@@ -51,6 +51,11 @@ describe('parseSseBlock', () => {
 	it('extracts reasoning_content from a single delta chunk', () => {
 		const block = 'data: {"choices":[{"delta":{"reasoning_content":"Let me think..."}}]}';
 		expect(parseSseBlock(block)).toBe('Let me think...');
+	});
+
+	it('extracts Ollama reasoning field from a single delta chunk', () => {
+		const block = 'data: {"choices":[{"delta":{"reasoning":"Analyzing request..."}}]}';
+		expect(parseSseBlock(block)).toBe('Analyzing request...');
 	});
 
 	it('returns empty string when delta has only content (no reasoning)', () => {
@@ -161,5 +166,28 @@ describe('teeAndParse', () => {
 		await drain(parsed.passthroughBody);
 		await new Promise((r) => setImmediate(r));
 		expect(parsed.getReasoning()).toBe('');
+	});
+});
+
+describe('turn capture', () => {
+	it('collectTurnFromBlock gathers text and unique tool-call ids', () => {
+		const turn = { reasoning: '', content: '', toolCallIds: [] as string[] };
+		collectTurnFromBlock('data: {"choices":[{"delta":{"content":"a","tool_calls":[{"id":"c1"}]}}]}', turn);
+		collectTurnFromBlock('data: {"choices":[{"delta":{"content":"b","tool_calls":[{"id":"c1"},{"id":"c2"}]}}]}\ndata: [DONE]', turn);
+		collectTurnFromBlock('data: not-json', turn);
+		expect(turn.content).toBe('ab');
+		expect(turn.toolCallIds).toEqual(['c1', 'c2']);
+	});
+
+	it('getTurn returns reasoning, text and ids after whenDrained', async () => {
+		const parsed = teeAndParse(
+			streamOf([
+				'data: {"choices":[{"delta":{"reasoning_content":"think"}}]}\n\n',
+				'data: {"choices":[{"delta":{"tool_calls":[{"id":"call_9"}]}}]}\n\ndata: [DONE]\n\n',
+			]),
+		);
+		await drain(parsed.passthroughBody);
+		await parsed.whenDrained();
+		expect(parsed.getTurn()).toEqual({ reasoning: 'think', content: '', toolCallIds: ['call_9'] });
 	});
 });

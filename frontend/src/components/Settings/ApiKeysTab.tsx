@@ -10,7 +10,8 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Save, Check, AlertCircle, Eye, EyeOff, ChevronDown, ChevronRight, Zap, Key } from 'lucide-react';
 import { useSettings } from '../../hooks/useSettings';
-import { settingsService } from '../../services/settings.service';
+import { lacksToolSupport, NO_TOOL_SUPPORT_HINT } from '../../utils/ollama-models';
+import { settingsService, type OllamaModelInfo } from '../../services/settings.service';
 import {
   ApiKeysSettings,
   ApiKeyProvider,
@@ -25,6 +26,7 @@ import { LoadingSpinner } from '@crewly/ui/LoadingSpinner';
 import { CollapsibleSection } from '@crewly/ui';
 import { Toggle } from '@crewly/ui/Toggle';
 import { FormInput } from '@crewly/ui/Form';
+import { KeySyncCard } from './KeySyncCard';
 
 /**
  * Display name for each provider
@@ -34,6 +36,11 @@ const PROVIDER_DISPLAY_NAMES: Record<ApiKeyProvider, string> = {
   anthropic: 'Anthropic',
   openai: 'OpenAI',
   deepseek: 'DeepSeek',
+  qwen: 'Qwen (Alibaba Cloud)',
+  kimi: 'Kimi (Moonshot)',
+  glm: 'GLM (Z.ai)',
+  minimax: 'MiniMax',
+  openrouter: 'OpenRouter',
 };
 
 /**
@@ -44,6 +51,24 @@ const PROVIDER_ENV_HINTS: Record<ApiKeyProvider, string> = {
   anthropic: 'ANTHROPIC_API_KEY',
   openai: 'OPENAI_API_KEY',
   deepseek: 'DEEPSEEK_API_KEY',
+  qwen: 'QWEN_API_KEY',
+  kimi: 'KIMI_API_KEY',
+  glm: 'GLM_API_KEY',
+  minimax: 'MINIMAX_API_KEY',
+  openrouter: 'OPENROUTER_API_KEY',
+};
+
+/**
+ * Providers served through an OpenAI-compatible endpoint, with the default base
+ * URL shown as the placeholder. Qwen has no default: its URL contains the
+ * user's workspace id (Alibaba Cloud Model Studio docs).
+ */
+const COMPATIBLE_BASE_URL_PLACEHOLDERS: Partial<Record<ApiKeyProvider, string>> = {
+  qwen: 'https://<WorkspaceId>.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
+  kimi: 'https://api.moonshot.ai/v1',
+  glm: 'https://api.z.ai/api/paas/v4',
+  minimax: 'https://api.minimax.io/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
 };
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
@@ -99,12 +124,25 @@ export const ApiKeysTab: React.FC = () => {
   const [testStatus, setTestStatus] = useState<TestStatus>({});
   const [testErrors, setTestErrors] = useState<Record<string, string>>({});
   const [expandedRuntimes, setExpandedRuntimes] = useState<Record<string, boolean>>({});
+  const [compatBaseUrls, setCompatBaseUrls] = useState<Record<string, string>>({});
+  const [compatUrlsChanged, setCompatUrlsChanged] = useState(false);
+  const [ollamaBaseUrl, setOllamaBaseUrl] = useState<string>('');
+  const [ollamaUrlChanged, setOllamaUrlChanged] = useState(false);
+  const [ollamaStatus, setOllamaStatus] = useState<'idle' | 'testing' | 'reachable' | 'unreachable'>('idle');
+  const [ollamaModels, setOllamaModels] = useState<OllamaModelInfo[]>([]);
+  const [ollamaError, setOllamaError] = useState<string | null>(null);
 
   // Sync local state with fetched settings
   useEffect(() => {
     if (settings?.apiKeys) {
       setLocalApiKeys(settings.apiKeys);
       setHasChanges(false);
+    }
+    if (settings?.general) {
+      setOllamaBaseUrl(settings.general.ollamaBaseUrl ?? '');
+      setCompatBaseUrls(settings.general.compatibleBaseUrls ?? {});
+      setCompatUrlsChanged(false);
+      setOllamaUrlChanged(false);
     }
   }, [settings]);
 
@@ -156,13 +194,49 @@ export const ApiKeysTab: React.FC = () => {
     setSaveStatus('saving');
     setSaveError(null);
     try {
-      await updateSettings({ apiKeys: localApiKeys });
+      const payload: Parameters<typeof updateSettings>[0] = { apiKeys: localApiKeys };
+      if (ollamaUrlChanged || compatUrlsChanged) {
+        payload.general = {};
+        if (ollamaUrlChanged) payload.general.ollamaBaseUrl = ollamaBaseUrl.trim();
+        if (compatUrlsChanged) {
+          const cleaned: Record<string, string> = {};
+          for (const [name, url] of Object.entries(compatBaseUrls)) {
+            if (url.trim()) cleaned[name] = url.trim();
+          }
+          payload.general.compatibleBaseUrls = cleaned;
+        }
+      }
+      await updateSettings(payload);
       setSaveStatus('saved');
       setHasChanges(false);
+      setOllamaUrlChanged(false);
+      setCompatUrlsChanged(false);
       setTimeout(() => setSaveStatus('idle'), SAVE_STATUS_RESET_DELAY_MS);
     } catch (err) {
       setSaveStatus('error');
       setSaveError(err instanceof Error ? err.message : 'Failed to save');
+    }
+  };
+
+  /**
+   * Probe the configured Ollama server and list discovered models.
+   */
+  const handleTestOllama = async () => {
+    setOllamaStatus('testing');
+    setOllamaError(null);
+    try {
+      const res = await settingsService.getOllamaModels(ollamaBaseUrl.trim() || undefined);
+      setOllamaModels(res.models);
+      if (res.reachable) {
+        setOllamaStatus('reachable');
+      } else {
+        setOllamaStatus('unreachable');
+        setOllamaError(res.error || 'Server unreachable');
+      }
+    } catch (err) {
+      setOllamaStatus('unreachable');
+      setOllamaModels([]);
+      setOllamaError(err instanceof Error ? err.message : 'Failed to connect');
     }
   };
 
@@ -176,7 +250,7 @@ export const ApiKeysTab: React.FC = () => {
     setTestErrors(prev => ({ ...prev, [statusKey]: '' }));
 
     try {
-      const result = await settingsService.testApiKey(provider, key);
+      const result = await settingsService.testApiKey(provider, key, compatBaseUrls[provider]?.trim() || undefined);
       setTestStatus(prev => ({ ...prev, [statusKey]: result.valid ? 'valid' : 'invalid' }));
       if (!result.valid && result.error) {
         setTestErrors(prev => ({ ...prev, [statusKey]: result.error! }));
@@ -266,6 +340,8 @@ export const ApiKeysTab: React.FC = () => {
         </Button>
       </div>
 
+      <KeySyncCard providersWithKeys={API_KEY_PROVIDERS.filter((p) => !!localApiKeys.global?.[p])} />
+
       {saveStatus === 'error' && saveError && (
         <Alert variant="error">{saveError}</Alert>
       )}
@@ -293,6 +369,27 @@ export const ApiKeysTab: React.FC = () => {
                   </div>
                   {getKeyStatus(globalKey, statusKey)}
                 </div>
+                {COMPATIBLE_BASE_URL_PLACEHOLDERS[provider] !== undefined && (
+                  <div>
+                    <label htmlFor={`base-url-${provider}`} className="block text-xs font-medium text-text-secondary-dark mb-1">
+                      Base URL
+                    </label>
+                    <FormInput
+                      id={`base-url-${provider}`}
+                      type="text"
+                      value={compatBaseUrls[provider] ?? ''}
+                      onChange={(e) => {
+                        setCompatBaseUrls(prev => ({ ...prev, [provider]: e.target.value }));
+                        setCompatUrlsChanged(true);
+                        setHasChanges(true);
+                        setSaveStatus('idle');
+                        setTestStatus(prev => ({ ...prev, [statusKey]: 'idle' }));
+                      }}
+                      placeholder={COMPATIBLE_BASE_URL_PLACEHOLDERS[provider]}
+                      className="font-mono text-sm"
+                    />
+                  </div>
+                )}
                 <div className="flex gap-2">
                   <div className="relative flex-1">
                     <FormInput
@@ -431,6 +528,91 @@ export const ApiKeysTab: React.FC = () => {
               </div>
             );
           })}
+        </div>
+      </CollapsibleSection>
+
+      {/* Local Models (Ollama / OpenAI-compatible) */}
+      <CollapsibleSection
+        title="Local Models (Ollama)"
+        defaultOpen={false}
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-text-secondary-dark">
+            Connect Crewly Agent to a local or LAN Ollama server (no API key required). Use{' '}
+            <code>ollama/&lt;model&gt;</code> in any team member&apos;s AI Model field.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="flex-1">
+              <label htmlFor="ollama-base-url" className="block text-xs font-medium text-text-secondary-dark mb-1">
+                Ollama Base URL
+              </label>
+              <FormInput
+                id="ollama-base-url"
+                type="url"
+                value={ollamaBaseUrl}
+                placeholder="http://localhost:11434"
+                onChange={(e) => {
+                  setOllamaBaseUrl(e.target.value);
+                  setOllamaUrlChanged(true);
+                  setHasChanges(true);
+                  setSaveStatus('idle');
+                  setOllamaStatus('idle');
+                }}
+              />
+            </div>
+            <div className="flex items-end">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleTestOllama}
+                disabled={ollamaStatus === 'testing'}
+              >
+                <Zap className="h-3.5 w-3.5 mr-1.5" />
+                {ollamaStatus === 'testing' ? 'Checking...' : 'Test & Discover'}
+              </Button>
+            </div>
+          </div>
+
+          {ollamaStatus === 'reachable' && (
+            <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs">
+              <div className="flex items-center gap-1.5 text-emerald-400 font-medium mb-1.5">
+                <Check className="h-3.5 w-3.5" />
+                Connected — {ollamaModels.length} model{ollamaModels.length === 1 ? '' : 's'} available
+              </div>
+              {ollamaModels.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {ollamaModels.map((m) => {
+                    const unusable = lacksToolSupport(m);
+                    return (
+                      <code
+                        key={m.id}
+                        title={unusable ? NO_TOOL_SUPPORT_HINT : undefined}
+                        className={`px-2 py-0.5 rounded bg-surface-dark border ${
+                          unusable ? 'border-amber-500/50 text-amber-400' : 'border-border-dark text-text-primary-dark'
+                        }`}
+                      >
+                        {m.id}
+                        {unusable && ' (no tool support)'}
+                      </code>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-text-secondary-dark">No models pulled yet. Run `ollama pull ...` on the host.</p>
+              )}
+              {ollamaModels.some(lacksToolSupport) && (
+                <p className="mt-1.5 text-amber-400">Models marked "no tool support" cannot run an agent.</p>
+              )}
+            </div>
+          )}
+
+          {ollamaStatus === 'unreachable' && (
+            <div className="flex items-center gap-1.5 text-xs text-red-400">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              <span>Could not reach Ollama: {ollamaError || 'Connection failed'}</span>
+            </div>
+          )}
         </div>
       </CollapsibleSection>
     </div>

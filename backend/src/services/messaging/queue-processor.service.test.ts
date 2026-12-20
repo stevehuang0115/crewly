@@ -82,8 +82,7 @@ jest.mock('../../constants.js', () => ({
   SPEND_CAP_CONSTANTS: { QUEUE_RECHECK_MS: 60_000 },
   CHAT_ROUTING_CONSTANTS: {
     MESSAGE_PREFIX: 'CHAT',
-    GOOGLE_CHAT_PREFIX: 'GCHAT',
-  },
+    GOOGLE_CHAT_PREFIX: 'GCHAT', REMOTE_PREFIX: 'REMOTE-IN' },
   EVENT_DELIVERY_CONSTANTS: {
     AGENT_READY_TIMEOUT: 5000,
     AGENT_READY_POLL_INTERVAL: 500,
@@ -271,6 +270,24 @@ describe('QueueProcessorService', () => {
       expect(mockAgentRegistrationService.sendMessageToAgent).toHaveBeenCalledWith(
         'crewly-orc',
         expect.stringMatching(/^\[CHAT:conv-1:[a-f0-9]{8}\] Hello$/),
+        'claude-code'
+      );
+    });
+
+    it('never gives a message from another computer the owner\'s CHAT header', async () => {
+      processor.start();
+      queueService.enqueue({
+        content: '[REMOTE from Studio] hi',
+        conversationId: 'remote-dev1',
+        source: 'remote',
+        sourceMetadata: { fromDeviceId: 'dev1', fromDeviceName: 'Studio' },
+      });
+      jest.advanceTimersByTime(0);
+      await flushPromises();
+
+      expect(mockAgentRegistrationService.sendMessageToAgent).toHaveBeenCalledWith(
+        'crewly-orc',
+        expect.stringMatching(/^\[REMOTE-IN:remote-dev1:[a-f0-9]{8}\] \[REMOTE from Studio\] hi \[REMOTE:dev1:Studio\]$/),
         'claude-code'
       );
     });

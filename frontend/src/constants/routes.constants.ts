@@ -61,12 +61,17 @@ export function projectTabFromHash(hash: string): ProjectTab | null {
 	return (PROJECT_TABS as readonly string[]).includes(h) ? (h as ProjectTab) : null;
 }
 
-/** Marketplace: browse the registry, what is installed (former Settings › Skills), and skills submitted for review. */
-export const MARKETPLACE_TABS = ['browse', 'installed', 'submissions'] as const;
+/** Marketplace: two libraries (Crewly official, Team & community), what is installed (former Settings › Skills), and skills submitted for review. */
+export const MARKETPLACE_TABS = ['official', 'community', 'installed', 'submissions'] as const;
 export type MarketplaceTab = (typeof MARKETPLACE_TABS)[number];
 
+/** Old `?tab=` values a Marketplace URL may still carry, mapped to the current id (the former single Browse tab is the official library). */
+export const MARKETPLACE_TAB_ALIASES: Readonly<Record<string, MarketplaceTab>> = {
+	browse: 'official',
+};
+
 /** Settings sections, in tab order. */
-export const SETTINGS_TABS = ['general', 'runtimes', 'roles', 'people', 'api-keys', 'credentials', 'cloud', 'security', 'system', 'activity'] as const;
+export const SETTINGS_TABS = ['general', 'runtimes', 'computer', 'roles', 'people', 'api-keys', 'credentials', 'cloud', 'security', 'system', 'activity'] as const;
 export type SettingsTabId = (typeof SETTINGS_TABS)[number];
 
 /** Old `?tab=` values a Settings URL may still carry, mapped to the current id. */

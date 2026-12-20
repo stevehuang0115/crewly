@@ -206,11 +206,12 @@ WORK_ITEM_TITLE=$(printf '%s' "$WORK_ITEM" | jq -r '.title // "untitled"')
 WORK_ITEM_ID=$(printf '%s' "$WORK_ITEM" | jq -r '.id // "unknown"')
 CLAIM_ID=$(printf '%s' "$CLAIM_OBJ" | jq -r '.id // "unknown"')
 
-# Persist the claim as a learning so the agent recovers context on restart
+# Persist the claim as a learning so the agent recovers context on restart.
+# Tagged "task-claim" so it does not make the agent's standing page stale.
 if [ -n "$PROJECT_PATH" ]; then
   auto_remember "$SESSION_NAME" \
     "Claimed WorkItem '${WORK_ITEM_TITLE}' (id: ${WORK_ITEM_ID}, claim: ${CLAIM_ID}) from Task Pool" \
-    "fact" "agent" "$PROJECT_PATH"
+    "fact" "agent" "$PROJECT_PATH" "task-claim"
 fi
 
 # Return structured result

@@ -1,0 +1,178 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { PORTAL_FILE_OPEN_CONSTANTS } from '../../constants.js';
+import { contentTypeFor, listMessageFiles, MessageFileOpener, OpenFileError, type MessageFileSources } from './message-file-open.js';
+
+describe('listMessageFiles', () => {
+  it('reads Slack markers, shared files and uploads by the name the portal shows', () => {
+    const files = listMessageFiles({
+      content:
+        '[Slack File: /h/.crewly/tmp/slack-files/F1-Audio_Clip.m4a (Audio Clip (2026-12-18 17:01:39).m4a, audio/mp4, 237KB)]\n[Hint: use transcribe]\nShared report.pdf',
+      metadata: { files: [{ name: 'report.pdf', path: '/p/report.pdf' }, { path: '/p/x.png' }, 'junk'] },
+      attachments: [{ name: 'photo.jpg', mimeType: 'image/jpeg', path: '/a/1.jpg' }],
+    });
+    expect(files).toEqual([
+      { name: 'photo.jpg', path: '/a/1.jpg', mimeType: 'image/jpeg', origin: 'upload' },
+      { name: 'Audio Clip (2026-12-18 17:01:39).m4a', path: '/h/.crewly/tmp/slack-files/F1-Audio_Clip.m4a', mimeType: 'audio/mp4', origin: 'slack' },
+      { name: 'report.pdf', path: '/p/report.pdf', mimeType: '', origin: 'shared' },
+      { name: 'x.png', path: '/p/x.png', mimeType: '', origin: 'shared' },
+    ]);
+  });
+
+  it('guesses a content type from the extension when none was recorded', () => {
+    expect(contentTypeFor('', 'a.PNG')).toBe('image/png');
+    expect(contentTypeFor('application/octet-stream', 'v.m4a')).toBe('audio/mp4');
+    expect(contentTypeFor('audio/mp4', 'x')).toBe('audio/mp4');
+    expect(contentTypeFor('nonsense', 'x.bin')).toBe('application/octet-stream');
+  });
+});
+
+describe('MessageFileOpener', () => {
+  let root: string;
+  let home: string;
+  let slackDir: string;
+  let uploadDir: string;
+  let project: string;
+  let temp: string;
+  let sources: Map<string, MessageFileSources>;
+  let uploads: Array<{ file: string; size: number; opts: Record<string, unknown> }>;
+  let clock: number;
+  let opener: MessageFileOpener;
+
+  const write = (file: string, bytes = 10): string => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, Buffer.alloc(bytes, 1));
+    return file;
+  };
+  const slackMarker = (file: string, name: string): string => `[Slack File: ${file} (${name}, audio/mp4, 1KB)]`;
+  const msg = (id: string, src: Partial<MessageFileSources>): void => {
+    sources.set(id, { content: '', metadata: null, attachments: [], ...src });
+  };
+  const code = async (p: Promise<unknown>): Promise<string> => {
+    try {
+      await p;
+      return 'ok';
+    } catch (err) {
+      return err instanceof OpenFileError ? err.code : `other: ${String(err)}`;
+    }
+  };
+
+  beforeEach(() => {
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'mfo-')));
+    home = path.join(root, 'home', '.crewly');
+    slackDir = path.join(home, 'tmp', 'slack-files');
+    uploadDir = path.join(home, 'chat-attachments');
+    project = path.join(root, 'project');
+    temp = path.join(root, 'temp');
+    for (const d of [slackDir, uploadDir, project, temp]) fs.mkdirSync(d, { recursive: true });
+    sources = new Map();
+    uploads = [];
+    clock = Date.parse('2026-12-18T10:00:00Z');
+    opener = new MessageFileOpener({
+      getSources: (id) => sources.get(id) ?? null,
+      upload: async (file, size, opts) => {
+        uploads.push({ file, size, opts });
+        return { handoffId: `hf_${uploads.length}` };
+      },
+      slackFilesDir: () => slackDir,
+      attachmentsDir: () => uploadDir,
+      crewlyHomes: () => [home],
+      projectDirs: async () => [project],
+      tempDirs: () => [temp],
+      now: () => clock,
+    });
+  });
+
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it('uploads a Slack voice note as a 15-minute handoff with its name and type', async () => {
+    const file = write(path.join(slackDir, 'F1-Audio.m4a'), 1234);
+    msg('m1', { content: slackMarker(file, 'Audio Clip (1).m4a') });
+    const opened = await opener.open('m1', 'Audio Clip (1).m4a');
+    expect(opened).toEqual({
+      handoffId: 'hf_1',
+      fileName: 'Audio Clip (1).m4a',
+      mimeType: 'audio/mp4',
+      sizeBytes: 1234,
+      expiresAt: '2026-12-18T10:15:00.000Z',
+    });
+    expect(uploads[0]).toMatchObject({ file, size: 1234, opts: { fileName: 'Audio Clip (1).m4a', contentType: 'audio/mp4', ttlMinutes: PORTAL_FILE_OPEN_CONSTANTS.TTL_MINUTES } });
+  });
+
+  it('reuses an upload while it has a few minutes left, then uploads again', async () => {
+    const file = write(path.join(slackDir, 'F1.m4a'));
+    msg('m1', { content: slackMarker(file, 'a.m4a') });
+    await opener.open('m1', 'a.m4a');
+    clock += 10 * 60_000;
+    expect((await opener.open('m1', 'a.m4a')).handoffId).toBe('hf_1');
+    clock += 3 * 60_000;
+    expect((await opener.open('m1', 'a.m4a')).handoffId).toBe('hf_2');
+  });
+
+  it('refuses a Slack marker that points outside the Slack files folder (text anyone can type)', async () => {
+    const secret = write(path.join(project, 'notes.txt'));
+    msg('m1', { content: slackMarker(secret, 'notes.txt') });
+    expect(await code(opener.open('m1', 'notes.txt'))).toBe('refused');
+    expect(uploads).toHaveLength(0);
+  });
+
+  it('refuses a link inside the Slack folder that leads outside it', async () => {
+    const outside = write(path.join(root, 'outside.m4a'));
+    const link = path.join(slackDir, 'F2.m4a');
+    fs.symlinkSync(outside, link);
+    msg('m1', { content: slackMarker(link, 'b.m4a') });
+    expect(await code(opener.open('m1', 'b.m4a'))).toBe('refused');
+  });
+
+  it('opens an agent\'s shared file in a project or temp folder, but not Crewly\'s own files or secrets', async () => {
+    const report = write(path.join(project, 'out', 'report.pdf'));
+    const shot = write(path.join(temp, 'scratch', 'nearby2.png'));
+    const config = write(path.join(home, 'teams', 'team.json'));
+    const key = write(path.join(project, '.env'));
+    msg('m1', { content: 'Shared report.pdf', metadata: { files: [{ name: 'report.pdf', path: report }] } });
+    msg('m2', { content: 'Shared nearby2.png', metadata: { files: [{ name: 'nearby2.png', path: shot }] } });
+    msg('m3', { metadata: { files: [{ name: 'team.json', path: config }] } });
+    msg('m4', { metadata: { files: [{ name: '.env', path: key }] } });
+    expect((await opener.open('m1', 'report.pdf')).mimeType).toBe('application/pdf');
+    expect((await opener.open('m2', 'nearby2.png')).mimeType).toBe('image/png');
+    expect(await code(opener.open('m3', 'team.json'))).toBe('refused');
+    expect(await code(opener.open('m4', '.env'))).toBe('refused');
+  });
+
+  it('opens an uploaded chat attachment only inside the attachments folder', async () => {
+    const ok = write(path.join(uploadDir, 'a1.jpg'));
+    const bad = write(path.join(project, 'b.jpg'));
+    msg('m1', { attachments: [{ name: 'photo.jpg', mimeType: 'image/jpeg', path: ok }] });
+    msg('m2', { attachments: [{ name: 'other.jpg', mimeType: 'image/jpeg', path: bad }] });
+    expect((await opener.open('m1', 'photo.jpg')).fileName).toBe('photo.jpg');
+    expect(await code(opener.open('m2', 'other.jpg'))).toBe('refused');
+  });
+
+  it('says why: no message, no such file, file gone, too large, upload failed', async () => {
+    expect(await code(opener.open('nope', 'a'))).toBe('message_not_found');
+    msg('m1', { content: slackMarker(path.join(slackDir, 'gone.m4a'), 'gone.m4a') });
+    expect(await code(opener.open('m1', 'other.m4a'))).toBe('file_not_found');
+    expect(await code(opener.open('m1', 'gone.m4a'))).toBe('file_missing');
+
+    const big = path.join(slackDir, 'big.mp4');
+    fs.writeFileSync(big, '');
+    fs.truncateSync(big, PORTAL_FILE_OPEN_CONSTANTS.MAX_FILE_BYTES + 1);
+    msg('m2', { content: slackMarker(big, 'big.mp4') });
+    expect(await code(opener.open('m2', 'big.mp4'))).toBe('too_large');
+
+    const file = write(path.join(slackDir, 'ok.m4a'));
+    msg('m3', { content: slackMarker(file, 'ok.m4a') });
+    const failing = new MessageFileOpener({
+      getSources: (id) => sources.get(id) ?? null,
+      upload: async () => {
+        throw new Error('Cloud down');
+      },
+      slackFilesDir: () => slackDir,
+      attachmentsDir: () => uploadDir,
+      crewlyHomes: () => [home],
+      projectDirs: async () => [],
+    });
+    expect(await code(failing.open('m3', 'ok.m4a'))).toBe('upload_failed');
+  });
+});

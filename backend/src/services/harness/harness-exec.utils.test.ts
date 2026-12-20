@@ -49,6 +49,21 @@ describe('harness PATH helpers', () => {
 		expect(env.FOO).toBe('bar');
 		expect(env.PATH?.startsWith('/tmp/crewly-home-test/npm-global/bin:/usr/bin')).toBe(true);
 	});
+
+	it('appends %LOCALAPPDATA%\\agy\\bin on Windows without duplicating case-insensitively', () => {
+		const winPath = buildHarnessPath('C:\\Windows\\System32', 'C:\\Users\\me', {
+			platform: 'win32',
+			localAppData: 'C:\\Users\\me\\AppData\\Local',
+		});
+		expect(winPath.split(';')).toContain('C:\\Users\\me\\AppData\\Local\\agy\\bin');
+		expect(winPath.split(';')).toContain('C:\\Users\\me\\.local\\bin');
+
+		const deduped = buildHarnessPath('C:\\Windows\\System32;c:\\users\\me\\appdata\\local\\agy\\bin', 'C:\\Users\\me', {
+			platform: 'win32',
+			localAppData: 'C:\\Users\\me\\AppData\\Local',
+		});
+		expect(deduped.split(';').filter((entry) => entry.toLowerCase().endsWith('\\agy\\bin'))).toHaveLength(1);
+	});
 });
 
 describe('resolveExecutable', () => {

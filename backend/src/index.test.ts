@@ -386,18 +386,15 @@ describe('CrewlyServer headless mode', () => {
 // ---------------------------------------------------------------------------
 
 import { API_SECURITY_CONSTANTS } from './constants.js';
+import { resolveBindHost as realResolveBindHost } from './utils/network-exposure.utils.js';
 import { apiTokenMiddleware, healthGateMiddleware } from './middleware/api-token.middleware.js';
 import { readFileSync } from 'fs';
 import { join as joinPath } from 'path';
 import { resetApiTokenCache } from './services/core/api-token.service.js';
 
-/** Replicates the bindHost resolution in CrewlyServer's constructor. */
+/** The bindHost resolution used by CrewlyServer's constructor. */
 function resolveBindHost(config?: { bindHost?: string }): string {
-	return (
-		config?.bindHost ||
-		process.env[API_SECURITY_CONSTANTS.ENV.BIND_HOST] ||
-		API_SECURITY_CONSTANTS.DEFAULT_BIND_HOST
-	);
+	return realResolveBindHost(config?.bindHost);
 }
 
 describe('CrewlyServer bindHost + API token gate', () => {
@@ -408,9 +405,9 @@ describe('CrewlyServer bindHost + API token gate', () => {
 		resetApiTokenCache();
 	});
 
-	it('defaults bindHost to 0.0.0.0 for backward compatibility', () => {
+	it('defaults bindHost to loopback only', () => {
 		delete process.env.CREWLY_BIND_HOST;
-		expect(resolveBindHost()).toBe('0.0.0.0');
+		expect(resolveBindHost()).toBe('127.0.0.1');
 	});
 
 	it('honours CREWLY_BIND_HOST and lets config override it', () => {
@@ -428,8 +425,7 @@ describe('CrewlyServer bindHost + API token gate', () => {
 		// supertest connects over loopback → no token needed.
 		expect((await request(app).get('/api/teams')).status).toBe(200);
 
-		// Simulate a LAN caller by trusting a forwarded address.
-		process.env.CREWLY_TRUST_PROXY = '1';
+		// A forwarded request is not local → token required.
 		const denied = await request(app).get('/api/teams').set('X-Forwarded-For', '192.168.1.20');
 		expect(denied.status).toBe(401);
 		expect(denied.body).toMatchObject({ success: false, error: 'unauthorized' });
@@ -474,9 +470,11 @@ describe('CrewlyServer bindHost + API token gate', () => {
 			expect(after.headers['www-authenticate']).toBeUndefined();
 		});
 
-		it('trust-proxy OFF: a forged X-Forwarded-For is ignored, the (loopback) socket decides → 200', async () => {
-			const res = await request(healthApp(true)).get('/health').set('X-Forwarded-For', '192.168.1.20');
-			expect(res.status).toBe(200);
+		it('trust-proxy OFF: a forwarded request needs the token → 401 without it, 200 with it', async () => {
+			const app = healthApp(true);
+			const forwarded = () => request(app).get('/health').set('X-Forwarded-For', '192.168.1.20');
+			expect((await forwarded()).status).toBe(401);
+			expect((await forwarded().set('X-Crewly-Token', 'idx-test-token')).status).toBe(200);
 		});
 
 		it('trust-proxy ON: a LAN caller without the token → 401 with the token challenge and no install details', async () => {

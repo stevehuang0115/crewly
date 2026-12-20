@@ -403,6 +403,18 @@ api_call() {
   else
     args+=(-H "Content-Type: application/json")
   fi
+  # Which skill is calling: the folder of the script that was run. The
+  # backend counts skill use from it (SkillUsageService), so a team lead can
+  # see which skills are used and which never are.
+  local _skill_src="${BASH_SOURCE[${#BASH_SOURCE[@]}-1]:-}"
+  if [ -n "$_skill_src" ]; then
+    local _skill_name
+    _skill_name="$(basename "$(dirname "$_skill_src")" 2>/dev/null || true)"
+    case "$_skill_name" in
+      ''|.|/|_common|*[!A-Za-z0-9._-]*) ;;
+      *) args+=(-H "X-Crewly-Skill: $_skill_name") ;;
+    esac
+  fi
   # Include agent session identity header for heartbeat tracking
   # Use ${VAR:-} pattern to avoid 'unbound variable' error under set -u (nounset)
   # The agent badge (#999): the credential that makes the backend treat this
@@ -619,7 +631,7 @@ resolve_team_id() {
 }
 
 # -----------------------------------------------------------------------------
-# auto_remember agentId content [category] [scope] [projectPath]
+# auto_remember agentId content [category] [scope] [projectPath] [source]
 #
 # Fire-and-forget persistence of a learning to project memory.
 # Non-blocking, non-fatal — errors are logged but do not block execution.
@@ -627,11 +639,15 @@ resolve_team_id() {
 # Valid categories:
 #   agent scope: fact, pattern, preference
 #   project scope: pattern, decision, gotcha, relationship, user_preference
+#
+# source marks a machine-written note (e.g. "task-claim"); leave it empty for
+# knowledge worth keeping on the agent's standing page.
 # -----------------------------------------------------------------------------
 auto_remember() {
   local agent_id="$1" content="$2"
   local category="${3:-pattern}" scope="${4:-project}"
   local project_path="${5:-}"
+  local source_tag="${6:-}"
 
   # #187: If scope is "project" but projectPath is empty, fall back to "agent" scope
   # to avoid 400 errors from the memory API.
@@ -655,6 +671,9 @@ auto_remember() {
       --arg category "$category" \
       --arg scope "$scope" \
       '{agentId: $agentId, content: $content, category: $category, scope: $scope}')
+  fi
+  if [ -n "$source_tag" ]; then
+    body=$(printf '%s' "$body" | jq --arg source "$source_tag" '. + {metadata: {source: $source}}')
   fi
   local result
   if ! result=$(api_call POST "/memory/remember" "$body" 2>&1); then

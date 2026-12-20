@@ -12,7 +12,7 @@ import { ApiResponse } from '../../types/index.js';
 import { getSessionBackendSync, getSessionBackend, createSessionCommandHelper } from '../../services/session/index.js';
 import { TuiInputGuardError, TuiPasteHoldError } from '../../services/session/tui-input-guard.js';
 import { LoggerService, ComponentLogger } from '../../services/core/logger.service.js';
-import { TERMINAL_CONTROLLER_CONSTANTS, ORCHESTRATOR_SESSION_NAME, CREWLY_CONSTANTS, EVENT_DELIVERY_CONSTANTS, AGENT_MESSAGE_DELIVERY_CONSTANTS, RuntimeType, RUNTIME_TYPES, SPEND_CAP_CONSTANTS, TEAM_PAUSE_CONSTANTS } from '../../constants.js';
+import { TERMINAL_CONTROLLER_CONSTANTS, ORCHESTRATOR_SESSION_NAME, CREWLY_CONSTANTS, EVENT_DELIVERY_CONSTANTS, AGENT_MESSAGE_DELIVERY_CONSTANTS, AGENT_FYI_CONSTANTS, RuntimeType, RUNTIME_TYPES, SPEND_CAP_CONSTANTS, AUTORUN_CONSTANTS, TEAM_PAUSE_CONSTANTS } from '../../constants.js';
 import {
 	validateTerminalInput,
 	sanitizeTerminalInput,
@@ -56,6 +56,7 @@ import { pausedRefusalMessage, pausedTeamOfSession } from '../../services/team/t
 import { noteTurnDelivery, withWorkItemTraceMarker } from '../../services/trace/trace-recorder.js';
 import { noteOutsideInput } from '../../services/session/input-ledger.js';
 import { describeAgentSender, wrapAgentMessage, type AgentMessageSender } from '../../services/messaging/agent-message-envelope.js';
+import { detectFyi, withFyiBlock } from '../../services/messaging/fyi-message.js';
 
 /** Logger instance for terminal controller */
 const logger: ComponentLogger = LoggerService.getInstance().createComponentLogger('TerminalController');
@@ -286,6 +287,8 @@ interface WorkItemHandOver {
 	 * queued for it (HTTP 202: agent busy, capped, restart drain).
 	 */
 	delivered: (reached: boolean) => void;
+	/** The task waits for the owner before it may be written; do not write it */
+	held?: boolean;
 	/** Call after a failed write: the dispatcher may then deliver it */
 	failed: () => void;
 	/**
@@ -349,6 +352,12 @@ export async function prepareWorkItemHandOver(
 		const tookKey = dispatcher.claimDirectDelivery(id, sessionName);
 
 		const result = await FreshTaskConversationService.getInstance().prepareForTask(sessionName, wi);
+		if (result.held) {
+			// The clear waits for the owner: the dispatcher delivers this text later.
+			if (tookKey) dispatcher.releaseDirectDelivery(id, sessionName);
+			dispatcher.holdForClear({ ...wi, target: sessionName }, withWorkItemTraceMarker(message, wi));
+			return { ...noop, held: true };
+		}
 		if (result.cleared && result.handoverPath) pendingFreshNotes.set(key, freshConversationNote(result.handoverPath));
 
 		const note = pendingFreshNotes.get(key);
@@ -365,7 +374,8 @@ export async function prepareWorkItemHandOver(
 				if (reached) dispatcher.confirmDirectDelivery(id, sessionName);
 			},
 			failed: () => {
-				if (tookKey) dispatcher.releaseDirectDelivery(id, sessionName);
+				// A brief still on the queue keeps the key: it is delivered later.
+				if (tookKey && !dispatcher.isHeldForQueuedBrief(id, sessionName)) dispatcher.releaseDirectDelivery(id, sessionName);
 			},
 		};
 	} catch (err) {
@@ -376,6 +386,19 @@ export async function prepareWorkItemHandOver(
 		});
 		return noop;
 	}
+}
+
+/**
+ * Answer to a hand-over that waits for the owner's auto-run approval.
+ *
+ * @returns The 202 body, carrying the queued marker
+ */
+function autorunHeldResponse(): ApiResponse & { queued: boolean; message: string } {
+	return {
+		success: true,
+		queued: true,
+		message: `${AUTORUN_CONSTANTS.QUEUED_MARKER} Held until the owner allows the auto-run config; delivered after the conversation is cleared.`,
+	};
 }
 
 /**
@@ -503,20 +526,27 @@ async function withSenderRoute(sender: AgentMessageSender): Promise<AgentMessage
  * @param req - The request (for the caller header)
  * @param sessionName - Target session (no live session)
  * @param data - Message text
+ * @param workItemId - WorkItem the text is the brief of; kept on the queue entry so its delivery marks the item
  * @returns The queue outcome, or null when this path does not apply
  */
 async function queueMessageForOfflineMember(
 	req: Request,
 	sessionName: string,
 	data: string,
+	workItemId?: string,
 ): Promise<OfflineAgentMessageResult | null> {
+	const enqueue = (name: string, text: string): void => {
+		const queue = SubAgentMessageQueue.getInstance();
+		if (workItemId) queue.enqueue(name, text, { workItemId });
+		else queue.enqueue(name, text);
+	};
 	// A scheduled command's note (the crewly-web release line, CREW-362) to a
 	// member who is down: queued, never waking the agent. It is delivered when the
 	// agent next starts. A system notice is not a reason to start one.
 	if (getCallerIdentity(req).kind === 'scheduler') {
 		return queueForOfflineAgent(sessionName, data, {
 			findMember: (name) => StorageService.getInstance().findMemberBySessionName(name),
-			enqueue: (name, text) => SubAgentMessageQueue.getInstance().enqueue(name, text),
+			enqueue,
 			wake: null,
 		});
 	}
@@ -528,7 +558,7 @@ async function queueMessageForOfflineMember(
 	}
 	return queueForOfflineAgent(sessionName, data, {
 		findMember: (name) => StorageService.getInstance().findMemberBySessionName(name),
-		enqueue: (name, text) => SubAgentMessageQueue.getInstance().enqueue(name, text),
+		enqueue,
 		wake: getOfflineAgentWaker(),
 		// An agent in the same channel may wake the target even when its team is down.
 		sharesChannelWithSender: async (target) => {
@@ -679,6 +709,15 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 			return;
 		}
 
+		// Another agent's FYI starts no turn: it rides along with the next one.
+		if (agentSender) {
+			const heldFyi = holdColleagueFyi(sessionName, req, agentSender, rawDataStr, (this as Partial<ApiContext> | undefined)?.agentRegistrationService);
+			if (heldFyi) {
+				res.status(HTTP_STATUS_QUEUED).json(heldFyi);
+				return;
+			}
+		}
+
 		// Safe restart: a message (not raw keystrokes) written during the
 		// shutdown drain would start a turn the drain does not know about. It
 		// waits on the persistent queue instead (crewly#1015 §6). Checked
@@ -694,6 +733,10 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 		// A write that hands over a WorkItem (`workItemId` in the body) gets the
 		// fresh-conversation prepare and the dispatcher dedup; others do not.
 		handOver = await prepareWorkItemHandOver(sessionName, req.body?.workItemId, rawDataStr);
+		if (handOver.held) {
+			res.status(HTTP_STATUS_QUEUED).json(autorunHeldResponse());
+			return;
+		}
 		const dataStr = handOver.message;
 		endDelivery = await coordinateWithFreshConversation(sessionName);
 
@@ -866,9 +909,19 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 			// pressed. No blind backup Enter: once our text is submitted the box
 			// is empty, and Enter there could submit a prompt suggestion as the
 			// owner (2026-10-03 phantom owner input).
+			// Colleague FYIs held for this agent ride along with this turn; they
+			// go back to wait for the next one when this write does not happen.
+			const queue = SubAgentMessageQueue.getInstance();
+			const fyis = queue.takeHeldFyi(sessionName);
+			let typed = false;
 			try {
-				await createSessionCommandHelper(backend).sendMessage(sessionName, dataStr);
+				await createSessionCommandHelper(backend).sendMessage(sessionName, withFyiBlock(dataStr, fyis.map((f) => f.data)));
+				typed = true;
 			} catch (guardErr) {
+				if (guardErr instanceof TuiInputGuardError && isPasteStillRendering(guardErr)) {
+					queuePasteHeldMessage(res, sessionName, dataStr, registration, 'pending-paste');
+					return;
+				}
 				if (guardErr instanceof TuiInputGuardError) {
 					res.status(409).json({
 						success: false,
@@ -882,6 +935,8 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 					return;
 				}
 				throw guardErr;
+			} finally {
+				if (!typed) queue.restoreHeldFyi(sessionName, fyis);
 			}
 			noteTurnDelivery(sessionName, dataStr, 'pty');
 		} else {
@@ -918,6 +973,48 @@ export async function writeToSession(this: unknown, req: Request, res: Response)
 			else handOver.failed();
 		}
 	}
+}
+
+/**
+ * Hold another agent's FYI for the recipient's next turn instead of starting
+ * one (AGENT_FYI_CONSTANTS, 2026-11-28 usage audit). An FYI is a message
+ * sent with `fyi: true`, or detected: an explicit no-reply marker or a short
+ * pure ack (fyi-message.ts). Repeats never get here: the agent-message
+ * dedupe middleware answers them first.
+ *
+ * Only for messages from an agent (`agentSender`): never the owner, the
+ * orchestrator, a scheduler or a WorkItem hand-over. An `urgent` message,
+ * the orchestrator as recipient (its own queue) and an in-process runtime
+ * (no PTY turn to ride along with) are never held.
+ *
+ * @param sessionName - Recipient
+ * @param req - The request
+ * @param sender - The sending agent
+ * @param text - The text as it would be delivered (sender header included)
+ * @param registration - Agent registration service (holds FYIs), if wired
+ * @returns The 202 body when it was held, or null to deliver as usual
+ */
+function holdColleagueFyi(
+	sessionName: string,
+	req: Request,
+	sender: AgentMessageSender,
+	text: string,
+	registration: ApiContext['agentRegistrationService'] | undefined,
+): ApiResponse | null {
+	if (!registration || req.body?.urgent === true || sessionName === ORCHESTRATOR_SESSION_NAME || getInProcessRuntime(sessionName)) return null;
+	const reason = req.body?.fyi === true ? 'explicit' : detectFyi(String(req.body?.data ?? ''), sender.name);
+	if (!reason) return null;
+	const { held } = registration.holdFyi(sessionName, text);
+	const hours = Math.round(AGENT_FYI_CONSTANTS.MAX_HOLD_MS / 3600000);
+	logger.info('Colleague FYI held instead of starting a turn', { sessionName, from: sender.session, reason, held });
+	return {
+		success: true,
+		queued: true,
+		fyi: true,
+		fyiReason: reason,
+		heldFyi: held,
+		message: `[FYI_HELD] Held as FYI for ${sessionName}: it starts no turn and is delivered with ${sessionName}'s next turn (within ${hours} h at the latest).`,
+	} as ApiResponse;
 }
 
 /**
@@ -1274,6 +1371,23 @@ function mapKeyToSequence(key: string): string {
  * Response: { success: true, verified: true }
  */
 /**
+ * Whether a guard refusal only means "our paste has not shown up yet".
+ *
+ * The refusal that names an EMPTY box at the submit step is not foreign text:
+ * the harness pasted into a box it had proved empty, and the paste did not
+ * render within the wait (a busy or slow runtime). The paste is on record, so
+ * the next delivery or the watcher submits it when it appears. A hard 409
+ * there made the sender resend by hand (CREW-1152, CREW-842). Text we cannot
+ * attribute (`foreign`, `unknown`) still refuses with 409.
+ *
+ * @param err - The guard refusal
+ * @returns True when the message should be queued, not refused
+ */
+function isPasteStillRendering(err: TuiInputGuardError): boolean {
+	return err.stage === 'before-submit' && err.reading.state === 'empty';
+}
+
+/**
  * Queue a message whose guarded write was held because an earlier paste of
  * ours is still settling in the recipient's input box (`TuiPasteHoldError`).
  *
@@ -1433,12 +1547,15 @@ export async function deliverMessage(this: ApiContext, req: Request, res: Respon
 			if (handedItem) {
 				try {
 					const { WorkItemDispatchSubscriber } = await import('../../services/v3/workitem-dispatch.subscriber.js');
-					tookKey = WorkItemDispatchSubscriber.getInstance().claimDirectDelivery(handedItem, sessionName);
+					const dispatcher = WorkItemDispatchSubscriber.getInstance();
+				tookKey = dispatcher.claimDirectDelivery(handedItem, sessionName);
+				// Before queueing: the queue may drain as soon as the agent is up.
+				if (tookKey) dispatcher.holdForQueuedBrief(handedItem, sessionName);
 				} catch {
 					/* best effort: a duplicate push is better than a lost task */
 				}
 			}
-			const queued = await queueMessageForOfflineMember(req, sessionName, message);
+			const queued = await queueMessageForOfflineMember(req, sessionName, message, handedItem);
 			if (queued) {
 				res.status(202).json(offlineQueuedResponse(queued));
 				return;
@@ -1475,6 +1592,10 @@ export async function deliverMessage(this: ApiContext, req: Request, res: Respon
 		// key so the `workitem:queued` push does not deliver it again. Without
 		// a `workItemId` nothing is cleared.
 		handOver = await prepareWorkItemHandOver(sessionName, workItemId, message);
+		if (handOver.held) {
+			res.status(HTTP_STATUS_QUEUED).json(autorunHeldResponse());
+			return;
+		}
 		message = handOver.message;
 		endDelivery = await coordinateWithFreshConversation(sessionName);
 
@@ -1531,6 +1652,10 @@ export async function deliverMessage(this: ApiContext, req: Request, res: Respon
 			try {
 				await createSessionCommandHelper(backend).sendMessage(sessionName, message);
 			} catch (guardErr) {
+				if (guardErr instanceof TuiInputGuardError && isPasteStillRendering(guardErr)) {
+					queuePasteHeldMessage(res, sessionName, message, this?.agentRegistrationService, 'pending-paste');
+					return;
+				}
 				if (guardErr instanceof TuiInputGuardError) {
 					res.status(409).json({
 						success: false,

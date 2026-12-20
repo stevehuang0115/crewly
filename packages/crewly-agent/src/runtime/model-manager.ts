@@ -31,7 +31,7 @@ import { type ModelConfig, type ModelProvider, CREWLY_AGENT_DEFAULTS } from './t
  * subprocess, which gives users the same "configure key in UI" experience
  * without coupling the runtime to OSS internals.
  */
-type ApiKeyProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek';
+type ApiKeyProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek' | ProviderId;
 
 interface SettingsServiceLike {
   getApiKey(provider: ApiKeyProvider, context: { runtime: string }): Promise<string | null>;
@@ -50,12 +50,22 @@ function getSettingsService(): SettingsServiceLike {
         case 'deepseek':
           return process.env.DEEPSEEK_API_KEY ?? null;
         default:
-          return null;
+          return isOpenAiCompatibleProvider(provider)
+            ? process.env[OPENAI_COMPATIBLE_PRESETS[provider].apiKeyEnvVar] ?? null
+            : null;
       }
     },
   };
 }
+import {
+  OPENAI_COMPATIBLE_PRESETS,
+  isOpenAiCompatibleProvider,
+  resolveCompatibleBaseUrl,
+  type ProviderId,
+} from './openai-compatible-presets.js';
+import { makeReasoningPassbackFetch, type ReasoningStore } from './reasoning-passback-fetch.js';
 import { teeAndParse, type ParsedDeepseekSse } from './deepseek-sse-transform.js';
+import { deepseekTurnKey, prepareDeepseekRequestBody } from './deepseek-models.js';
 
 /**
  * Base URL for DeepSeek's OpenAI-compatible chat completions endpoint.
@@ -64,6 +74,33 @@ import { teeAndParse, type ParsedDeepseekSse } from './deepseek-sse-transform.js
  * createOpenAI() return value. Extracted per CLAUDE.md no-hardcoded-values rule.
  */
 const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1';
+
+/** Most DeepSeek turns whose reasoning is kept for pass-back; older ones are dropped. */
+export const MAX_DEEPSEEK_REASONING_TURNS = 500;
+
+/**
+ * Normalize a user-supplied Ollama URL to its OpenAI-compatible `/v1` base URL.
+ *
+ * Accepts bare host (`http://localhost:11434`), legacy native path
+ * (`http://localhost:11434/api`), or an explicit OpenAI-compatible URL
+ * (`http://10.0.0.167:11434/v1`). Trailing slashes are stripped.
+ *
+ * @param rawUrl - Configured `OLLAMA_BASE_URL` or undefined
+ * @returns Normalized base URL ending in `/v1`
+ */
+export function normalizeOllamaBaseUrl(rawUrl?: string): string {
+  const trimmed = (rawUrl ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return CREWLY_AGENT_DEFAULTS.OLLAMA_BASE_URL;
+  if (trimmed.endsWith('/v1')) return trimmed;
+  if (trimmed.endsWith('/api')) return `${trimmed.slice(0, -4)}/v1`;
+  return `${trimmed}/v1`;
+}
+
+/**
+ * A mistake in the user's configuration (missing key or base URL), as opposed to a
+ * failure to load a provider package. Shown to the user exactly as written.
+ */
+class ProviderConfigError extends Error {}
 
 /**
  * Factory for creating AI SDK language model instances from configuration.
@@ -78,8 +115,8 @@ const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1';
  * ```
  */
 export class ModelManager {
-  /** Cached provider module references to avoid re-importing */
-  private providerCache = new Map<ModelProvider, (modelId: string) => LanguageModel>();
+  /** Cached provider module references keyed by provider (plus baseURL when dynamic) */
+  private providerCache = new Map<string, (modelId: string) => LanguageModel>();
 
   /**
    * Per-instance buffer of parsed DeepSeek-R1 reasoning_content from in-flight
@@ -95,6 +132,15 @@ export class ModelManager {
    * its own ModelManager via `new ModelManager()` in the constructor.
    */
   private deepseekReasoningBuffer = '';
+
+  /** Reasoning to send back to OpenAI-compatible vendors, keyed by tool call id. */
+  private reasoningStore: ReasoningStore = new Map();
+
+  /** Reasoning captured from finished responses, keyed by assistant turn (see deepseekTurnKey). */
+  private deepseekReasoningByTurn = new Map<string, string>();
+
+  /** Responses whose turn has not been stored yet; settled before the next request is built. */
+  private deepseekPendingTurns: ParsedDeepseekSse[] = [];
 
   /** Tracks in-flight parsed-SSE handles so we can wait for drain on consume. */
   private deepseekParsedHandles: ParsedDeepseekSse[] = [];
@@ -124,7 +170,12 @@ export class ModelManager {
    * @returns Function that creates a model from a model ID string
    */
   private async getProviderFunction(provider: ModelProvider): Promise<(modelId: string) => LanguageModel> {
-    const cached = this.providerCache.get(provider);
+    const cacheKey = isOpenAiCompatibleProvider(provider)
+      ? `${provider}:${process.env[OPENAI_COMPATIBLE_PRESETS[provider].baseUrlEnvVar] ?? ''}:${process.env[OPENAI_COMPATIBLE_PRESETS[provider].apiKeyEnvVar] ?? ''}`
+      : provider === 'ollama'
+        ? `ollama:${normalizeOllamaBaseUrl(process.env.OLLAMA_BASE_URL)}:${process.env.OLLAMA_API_KEY ?? ''}`
+        : provider;
+    const cached = this.providerCache.get(cacheKey);
     if (cached) return cached;
 
     let providerFn: (modelId: string) => LanguageModel;
@@ -147,12 +198,19 @@ export class ModelManager {
           break;
         }
         case 'ollama': {
-          const { createOllama } = await import('ollama-ai-provider');
-          const baseURL = process.env.OLLAMA_BASE_URL || CREWLY_AGENT_DEFAULTS.OLLAMA_BASE_URL;
-          const ollamaProvider = createOllama({ baseURL });
-          // ollama-ai-provider exports LanguageModelV1 which is compatible but
-          // doesn't extend the newer LanguageModel union — safe to cast.
-          providerFn = (modelId: string) => ollamaProvider(modelId) as unknown as LanguageModel;
+          // Route Ollama through its OpenAI-compatible /v1/chat/completions
+          // endpoint via @ai-sdk/openai. The legacy `ollama-ai-provider` v1
+          // package only implements LanguageModelV1 and fails under AI SDK v6.
+          // Must use `.chat(modelId)` (not the bare factory which hits /responses).
+          const { createOpenAI } = await import('@ai-sdk/openai');
+          const baseURL = normalizeOllamaBaseUrl(process.env.OLLAMA_BASE_URL);
+          const customFetch = this.makeDeepseekFetch();
+          const ollamaProvider = createOpenAI({
+            baseURL,
+            apiKey: process.env.OLLAMA_API_KEY || 'ollama',
+            fetch: customFetch as unknown as typeof globalThis.fetch,
+          });
+          providerFn = (modelId: string) => ollamaProvider.chat(modelId);
           break;
         }
         case 'deepseek': {
@@ -169,7 +227,7 @@ export class ModelManager {
           // `this.deepseekReasoningBuffer`, which agent-runner consumes after
           // streamResult drains. See deepseek-sse-transform.ts for the parser.
           const { createOpenAI } = await import('@ai-sdk/openai');
-          const customFetch = this.makeDeepseekFetch();
+          const customFetch = this.makeDeepseekFetch(true);
           const deepseekProvider = createOpenAI({
             baseURL: DEEPSEEK_BASE_URL,
             apiKey: process.env.DEEPSEEK_API_KEY,
@@ -178,10 +236,35 @@ export class ModelManager {
           providerFn = (modelId: string) => deepseekProvider.chat(modelId);
           break;
         }
-        default:
-          throw new Error(`Unknown model provider: ${provider}`);
+        default: {
+          if (!isOpenAiCompatibleProvider(provider)) {
+            throw new Error(`Unknown model provider: ${provider}`);
+          }
+          // Generic OpenAI-compatible vendor (Qwen, Kimi, GLM, MiniMax, OpenRouter).
+          const preset = OPENAI_COMPATIBLE_PRESETS[provider];
+          const apiKey = process.env[preset.apiKeyEnvVar];
+          if (!apiKey) {
+            throw new ProviderConfigError(`${preset.label} API key is not set. Add it in Settings > API keys (${preset.apiKeyEnvVar}).`);
+          }
+          let baseURL: string;
+          try {
+            baseURL = resolveCompatibleBaseUrl(provider);
+          } catch (cause) {
+            throw new ProviderConfigError(cause instanceof Error ? cause.message : String(cause));
+          }
+          const { createOpenAI } = await import('@ai-sdk/openai');
+          const compat = createOpenAI({
+            baseURL,
+            apiKey,
+            fetch: makeReasoningPassbackFetch(this.reasoningStore),
+          });
+          providerFn = (modelId: string) => compat.chat(modelId);
+        }
       }
     } catch (error) {
+      if (error instanceof ProviderConfigError) {
+        throw new Error(error.message);
+      }
       if (error instanceof Error && error.message.startsWith('Unknown model provider:')) {
         throw error;
       }
@@ -191,7 +274,7 @@ export class ModelManager {
       );
     }
 
-    this.providerCache.set(provider, providerFn);
+    this.providerCache.set(cacheKey, providerFn);
     return providerFn;
   }
 
@@ -204,6 +287,11 @@ export class ModelManager {
     const settingsService = getSettingsService();
     const context = { runtime: 'crewly-agent' };
 
+    const compatKeys = await Promise.all(
+      (Object.keys(OPENAI_COMPATIBLE_PRESETS) as ProviderId[]).map(
+        async (p) => [p, !!(await settingsService.getApiKey(p, context))] as const,
+      ),
+    );
     const [geminiKey, anthropicKey, openaiKey, deepseekKey] = await Promise.all([
       settingsService.getApiKey('gemini', context),
       settingsService.getApiKey('anthropic', context),
@@ -217,6 +305,7 @@ export class ModelManager {
       google: !!geminiKey,
       ollama: true, // Ollama runs locally, always "available" if installed
       deepseek: !!deepseekKey,
+      ...(Object.fromEntries(compatKeys) as Record<ProviderId, boolean>),
     };
   }
 
@@ -266,6 +355,10 @@ export class ModelManager {
       case 'deepseek':
         process.env.DEEPSEEK_API_KEY = key;
         break;
+      default:
+        if (isOpenAiCompatibleProvider(provider)) {
+          process.env[OPENAI_COMPATIBLE_PRESETS[provider].apiKeyEnvVar] = key;
+        }
     }
   }
 
@@ -277,6 +370,9 @@ export class ModelManager {
     this.providerCache.clear();
     this.deepseekReasoningBuffer = '';
     this.deepseekParsedHandles = [];
+    this.reasoningStore.clear();
+    this.deepseekPendingTurns = [];
+    this.deepseekReasoningByTurn.clear();
   }
 
   /**
@@ -296,8 +392,11 @@ export class ModelManager {
    * append to the per-instance reasoning buffer. Each ModelManager instance
    * has its own buffer (one per AgentRunner per session).
    */
-  private makeDeepseekFetch(): (input: unknown, init?: unknown) => Promise<Response> {
+  private makeDeepseekFetch(rewriteRequests = false): (input: unknown, init?: unknown) => Promise<Response> {
     return async (input: unknown, init?: unknown): Promise<Response> => {
+      if (rewriteRequests) {
+        init = await this.prepareDeepseekInit(init);
+      }
       // Cast through `any` because @ai-sdk/openai's fetch type is the standard
       // global fetch shape; we re-export native fetch behavior identically.
       const response: Response = await (globalThis.fetch as any)(input, init);
@@ -310,6 +409,7 @@ export class ModelManager {
 
       const parsed = teeAndParse(response.body);
       this.deepseekParsedHandles.push(parsed);
+      this.deepseekPendingTurns.push(parsed);
 
       // Wrap into a new Response with the passthrough branch as body.
       // Headers, status, and statusText are copied so AI SDK sees an identical
@@ -320,6 +420,37 @@ export class ModelManager {
         headers: response.headers,
       });
     };
+  }
+
+  /**
+   * Rewrite an outgoing DeepSeek request: legacy model names, thinking mode and
+   * the reasoning pass-back required for tool calls. Non-JSON bodies pass through.
+   *
+   * @param init - The fetch init the AI SDK built
+   * @returns The same init with a rewritten body when it was a JSON string
+   */
+  private async prepareDeepseekInit(init: unknown): Promise<unknown> {
+    const i = init as { body?: unknown } | undefined;
+    if (!i || typeof i.body !== 'string') return init;
+    const pending = this.deepseekPendingTurns;
+    this.deepseekPendingTurns = [];
+    for (const h of pending) {
+      await h.whenDrained();
+      const turn = h.getTurn();
+      this.deepseekReasoningByTurn.set(deepseekTurnKey(turn.toolCallIds, turn.content), turn.reasoning);
+      // Bounded: a missing entry falls back to thinking off, so dropping the oldest is safe.
+      while (this.deepseekReasoningByTurn.size > MAX_DEEPSEEK_REASONING_TURNS) {
+        const oldest = this.deepseekReasoningByTurn.keys().next().value;
+        if (oldest === undefined) break;
+        this.deepseekReasoningByTurn.delete(oldest);
+      }
+    }
+    try {
+      const body = JSON.parse(i.body) as Record<string, unknown>;
+      return { ...i, body: JSON.stringify(prepareDeepseekRequestBody(body, this.deepseekReasoningByTurn)) };
+    } catch {
+      return init;
+    }
   }
 
   /**

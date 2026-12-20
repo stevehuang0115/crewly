@@ -53,7 +53,7 @@ import { TaskPoolService } from '../task-pool/task-pool.service.js';
 import type { TeamBudgetGateService } from '../budget/team-budget-gate.service.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
-import { DIRECT_DELIVERY_CONSTANTS, ORCHESTRATOR_SESSION_NAME, REDISPATCH_CONSTANTS, TUI_INPUT_GUARD } from '../../constants.js';
+import { AUTORUN_CONSTANTS, DIRECT_DELIVERY_CONSTANTS, ORCHESTRATOR_SESSION_NAME, REDISPATCH_CONSTANTS, TUI_INPUT_GUARD } from '../../constants.js';
 import { spendCapStopOf } from '../spend/spend-cap.gate.js';
 import { usageLimitOf } from '../runtime-fallback/usage-limit-state.js';
 import { SubAgentMessageQueue } from '../messaging/sub-agent-message-queue.service.js';
@@ -121,9 +121,18 @@ const DIRECT_BRIEF_ID_PATTERN = /(?:^|\n)WorkItem ([A-Za-z0-9][A-Za-z0-9:_-]*) �
  * @returns The WorkItem id, or null when the text is not such a brief
  */
 export function directBriefWorkItemId(message: string): string | null {
-  if (message.includes(DISPATCH_TAG)) return null;
-  return message.match(DIRECT_BRIEF_ID_PATTERN)?.[1] ?? null;
+  const brief = DIRECT_BRIEF_ID_PATTERN.exec(message);
+  if (!brief) return null;
+  // Mentioning the tag does not make a text a notice: every delegate-task
+  // brief tells the worker to read the id from its [CREWLY-DISPATCH] notice
+  // (CREW-1653). Whichever opening comes first says what the text is.
+  const notice = NOTICE_HEADER_PATTERN.exec(message);
+  return notice && notice.index < brief.index ? null : brief[1];
 }
+
+/** First line of a dispatch notice (single or batch), as this module writes it. */
+const NOTICE_HEADER_PATTERN =
+  /(?:^|\n)\[CREWLY-DISPATCH\] (?:WorkItem \S+ queued for you|\d+ WorkItems? (?:are|is) still queued for you)/;
 
 /** Tag every dispatch notice starts with. */
 const DISPATCH_TAG = '[CREWLY-DISPATCH]';
@@ -131,8 +140,20 @@ const DISPATCH_TAG = '[CREWLY-DISPATCH]';
 /**
  * WorkItem statuses after which a "queued for you" notice is stale: the work
  * is finished (or abandoned) and there is nothing left to claim.
+ *
+ * `done_by_worker` is included (CREW-1690): the agent reported the work done
+ * and it awaits review, so a notice that waited in the queue behind the agent's
+ * own turn (the terminal answered `queued:true`) must not be delivered after
+ * the fact. A rejected item continues as a new `:retry:N` item, so a notice
+ * for the old id never has work left to announce.
  */
-const FINISHED_WORK_ITEM_STATUSES: ReadonlySet<string> = new Set(['done', 'verified', 'cancelled', 'failed']);
+const FINISHED_WORK_ITEM_STATUSES: ReadonlySet<string> = new Set([
+  'done',
+  'done_by_worker',
+  'verified',
+  'cancelled',
+  'failed',
+]);
 
 /**
  * The WorkItem ids a dispatch notice announces, in order.
@@ -145,7 +166,8 @@ const FINISHED_WORK_ITEM_STATUSES: ReadonlySet<string> = new Set(['done', 'verif
  * @returns The announced ids, or null when the text is not a dispatch notice
  */
 export function dispatchNoticeWorkItemIds(message: string): string[] | null {
-  if (!message.includes(DISPATCH_TAG)) return null;
+  // A brief that quotes a notice or lists "1. x (type=…)" is still a brief.
+  if (!message.includes(DISPATCH_TAG) || directBriefWorkItemId(message)) return null;
   const single = message.match(/\[CREWLY-DISPATCH\] WorkItem (\S+) queued for you/);
   if (single) return [single[1]];
   const ids = [...message.matchAll(/^\s+\d+\.\s+(\S+) \(type=/gm)].map((m) => m[1]);
@@ -153,12 +175,22 @@ export function dispatchNoticeWorkItemIds(message: string): string[] | null {
 }
 
 /**
- * WorkItem statuses after which a queued DIRECT brief (team-leader
- * `delegate-task`) is no longer wanted: finished or abandoned like a notice's
+ * WorkItem statuses after which a queued hand-over (a notice, or a team-leader
+ * `delegate-task` brief) is no longer wanted: finished or abandoned
  * (`FINISHED_WORK_ITEM_STATUSES`), plus `blocked` (CREW-843: Nova blocked WI
  * 19826009 on a stopped team, and the stale brief was started on wake).
  */
-const UNWANTED_DIRECT_BRIEF_STATUSES: ReadonlySet<string> = new Set([...FINISHED_WORK_ITEM_STATUSES, 'blocked']);
+/** Reason of the outcome for a brief that was not written because its WorkItem already finished (CREW-966). */
+const BRIEF_FINISHED_REASON = 'work item already finished; no brief to push';
+
+const UNWANTED_QUEUED_HAND_OVER_STATUSES: ReadonlySet<string> = new Set([...FINISHED_WORK_ITEM_STATUSES, 'blocked']);
+
+/**
+ * Statuses after which a queued "queued for you" NOTICE (not a direct brief)
+ * is stale: the unwanted set plus `running`, because the work was already
+ * claimed and started, so announcing it as queued is wrong (CREW-1690).
+ */
+const STALE_NOTICE_STATUSES: ReadonlySet<string> = new Set([...UNWANTED_QUEUED_HAND_OVER_STATUSES, 'running']);
 
 /**
  * Whether a queued direct hand-over brief names a WorkItem that was
@@ -180,12 +212,13 @@ async function isStaleDirectBrief(
   const id = directBriefWorkItemId(message);
   if (!id) return false;
   const current = await findWorkItem(id);
-  return current !== null && UNWANTED_DIRECT_BRIEF_STATUSES.has(current.status);
+  return current !== null && UNWANTED_QUEUED_HAND_OVER_STATUSES.has(current.status);
 }
 
 /**
  * Whether a dispatch notice no longer announces any work: every WorkItem it
- * names is finished (done, verified, cancelled, failed) or gone from the pool.
+ * names is finished (done, verified, cancelled, failed), blocked, or gone from
+ * the pool.
  *
  * Notices that wait in the persisted agent message queue survive a restart.
  * Without this check they were delivered hours after their WorkItems were
@@ -216,7 +249,9 @@ export async function isStaleDispatchNotice(
   for (const id of ids) {
     if (isDelivered?.(id)) continue;
     const current = await findWorkItem(id);
-    if (current && !FINISHED_WORK_ITEM_STATUSES.has(current.status)) return false;
+    // Blocked is not work to announce: delivering the notice hands it back to
+    // the worker who blocked it (CREW-1653). Unblocking makes it queued again.
+    if (current && !STALE_NOTICE_STATUSES.has(current.status)) return false;
   }
   return true;
 }
@@ -386,6 +421,14 @@ export class WorkItemDispatchSubscriber {
    */
   private readonly confirmed = new Set<string>();
 
+  /**
+   * Keys held because a direct hand-over's brief waits on the agent's queue
+   * (the agent was not running). The key stays in {@link dispatched}, so
+   * nothing else pushes the task, but that queued brief's own hand-over may
+   * still take it — otherwise it would be dropped as already dispatched.
+   */
+  private readonly queuedBriefs = new Set<string>();
+
   /** Keys whose dispatch notice is waiting on the agent's message queue (`202 queued`) */
   private readonly pendingQueued = new Set<string>();
 
@@ -395,6 +438,13 @@ export class WorkItemDispatchSubscriber {
    * older than the window are dropped as new ones are written.
    */
   private readonly lastRepushAt = new Map<string, number>();
+
+  /**
+   * Briefs waiting to be delivered until the owner answers about auto-run
+   * config (the conversation cannot be cleared before that), keyed like
+   * {@link dispatched}. `text` is a hand-over's own wording, when there is one.
+   */
+  private readonly clearHolds = new Map<string, { timer: NodeJS.Timeout; text?: string }>();
 
   /** Pending direct-delivery grace timers, keyed like {@link dispatched} */
   private readonly graceTimers = new Map<string, NodeJS.Timeout>();
@@ -469,17 +519,58 @@ export class WorkItemDispatchSubscriber {
    * @param workItem - WI about to be written (target set)
    * @returns The note to put in front of the brief, or null
    */
-  private async prepareConversation(workItem: WorkItem): Promise<string | null> {
+  private async prepareConversation(workItem: WorkItem): Promise<{ note: string | null; held: boolean }> {
     try {
       const preparer = this.taskConversationPreparer ?? FreshTaskConversationService.getInstance();
       const result = await preparer.prepareForTask(workItem.target as string, workItem);
-      return result.cleared && result.handoverPath ? freshConversationNote(result.handoverPath) : null;
+      const note = result.cleared && result.handoverPath ? freshConversationNote(result.handoverPath) : null;
+      return { note, held: result.held === true };
     } catch (err) {
       this.logger.debug('Fresh-conversation prepare failed (non-fatal)', {
         workItemId: workItem.id,
         error: err instanceof Error ? err.message : String(err),
       });
-      return null;
+      return { note: null, held: false };
+    }
+  }
+
+  /**
+   * Keep a brief back while the clear it needs waits for the owner, and try
+   * again every {@link AUTORUN_CONSTANTS.HELD_RECHECK_MS}. It stops when the
+   * WorkItem is no longer queued. After a restart the startup backfill
+   * dispatches the WorkItem again.
+   *
+   * @param workItem - WorkItem to deliver later
+   * @param text - A hand-over's own wording, delivered instead of the built brief
+   */
+  holdForClear(workItem: WorkItem, text?: string): void {
+    const key = this.dispatchKey(workItem.id, workItem.target as string);
+    const held = this.clearHolds.get(key);
+    if (held) clearTimeout(held.timer);
+    const timer = setTimeout(() => void this.retryHeld(key, workItem.id), AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+    timer.unref?.();
+    this.clearHolds.set(key, { timer, text: text ?? held?.text });
+  }
+
+  /**
+   * Try a delivery again that was held because the conversation could not be
+   * cleared. Drops the hold when the WorkItem is no longer queued.
+   *
+   * @param key - Dispatch key of the hold
+   * @param workItemId - WorkItem to deliver
+   */
+  private async retryHeld(key: string, workItemId: string): Promise<void> {
+    try {
+      const current = await TaskPoolService.getInstance().findWorkItem(workItemId);
+      if (!current || current.status !== 'queued') {
+        this.clearHolds.delete(key);
+        return;
+      }
+      await this.redispatchOutcome(current);
+    } catch (err) {
+      this.logger.warn('Held brief retry failed', { workItemId, error: err instanceof Error ? err.message : String(err) });
+      const held = this.clearHolds.get(key);
+      if (held) held.timer.refresh();
     }
   }
 
@@ -663,9 +754,32 @@ export class WorkItemDispatchSubscriber {
 
     // A new task starts in a fresh conversation (old one saved first) so it
     // does not re-read the previous task's history on every turn.
-    const freshNote = await this.prepareConversation(workItem);
+    const { note: freshNote, held } = await this.prepareConversation(workItem);
+    if (held) {
+      this.dispatched.delete(key);
+      this.queuedBriefs.delete(key);
+      this.holdForClear(workItem);
+      return { status: 'held', reason: 'waiting for the owner to allow auto-run config before the conversation is cleared' };
+    }
+    const handOverText = this.clearHolds.get(key)?.text;
+    if (this.clearHolds.has(key)) {
+      clearTimeout(this.clearHolds.get(key)?.timer);
+      this.clearHolds.delete(key);
+    }
     const worktreeHint = await this.resolveWorktreeHint(workItem);
-    const message = this.buildDispatchMessage(workItem, freshNote, worktreeHint);
+    const message = handOverText
+      ? [freshNote, handOverText].filter(Boolean).join('\n')
+      : this.buildDispatchMessage(workItem, freshNote, worktreeHint);
+
+    // The brief was prepared from a snapshot taken before the (slow) steps above.
+    // An agent that finished the item meanwhile has nothing to be briefed on, and
+    // a write now meets its own half-typed turn: refused HTTP 409, traced as a
+    // failed redelivery (CREW-966).
+    if (await this.finishedMeanwhile(workItem.id)) {
+      this.dispatched.delete(key);
+      this.queuedBriefs.delete(key);
+      return { status: 'held', reason: BRIEF_FINISHED_REASON };
+    }
 
     try {
       const target = workItem.target;
@@ -692,6 +806,7 @@ export class WorkItemDispatchSubscriber {
         // The cap fired between the check above and the write: the brief is
         // on the agent's queue, not in front of it. Not delivered.
         this.dispatched.delete(key);
+        this.queuedBriefs.delete(key);
         this.logger.info('Dispatch held by the daily token cap — not delivered', {
           workItemId: workItem.id,
           target: workItem.target,
@@ -709,6 +824,7 @@ export class WorkItemDispatchSubscriber {
         return { status: 'queued', reason: 'on the agent queue (mid-turn or not active yet)' };
       }
       this.confirmed.add(key);
+      this.queuedBriefs.delete(key);
       this.pendingQueued.delete(key);
       this.recordDelivered(workItem.id, workItem.target);
       this.logger.info('Dispatched WorkItem to target session', {
@@ -723,8 +839,13 @@ export class WorkItemDispatchSubscriber {
       // 503 (backend not ready), connection refused. We do NOT keep the
       // key on failure so a later retry path can succeed.
       this.dispatched.delete(key);
+      this.queuedBriefs.delete(key);
       const status = (err as { response?: { status?: number } })?.response?.status;
       const errorText = err instanceof Error ? err.message : String(err);
+      // Refused because the agent was busy finishing this very item: not a failure.
+      if (status === 409 && (await this.finishedMeanwhile(workItem.id))) {
+        return { status: 'held', reason: BRIEF_FINISHED_REASON };
+      }
       // Warn, not debug: this is the one line that says why a brief did not
       // land (404 session gone, 409 input box not ours, 5xx, no response).
       this.logger.warn('Dispatch HTTP write failed — the brief did not reach the agent', {
@@ -738,6 +859,22 @@ export class WorkItemDispatchSubscriber {
         reason: status ? `write refused (HTTP ${status})` : `write failed (${errorText})`,
         ...(status ? { httpStatus: status } : {}),
       };
+    }
+  }
+
+  /**
+   * Whether the pool now shows the WorkItem finished (done_by_worker, done, verified, cancelled, failed).
+   * Fails open: an unreadable pool or an unknown item counts as not finished.
+   *
+   * @param workItemId - WorkItem to look up
+   * @returns True when its current status is a finished one
+   */
+  private async finishedMeanwhile(workItemId: string): Promise<boolean> {
+    try {
+      const current = await TaskPoolService.getInstance().findWorkItem(workItemId);
+      return !!current && (current.status === 'done_by_worker' || FINISHED_WORK_ITEM_STATUSES.has(current.status));
+    } catch {
+      return false;
     }
   }
 
@@ -756,9 +893,33 @@ export class WorkItemDispatchSubscriber {
     const key = this.dispatchKey(workItemId, target);
     // The grace timer is left running: if this hand-over fails and gives the
     // key back, the timer is what still delivers the task.
+    // Held for a queued brief: this is that brief being handed over.
+    if (this.queuedBriefs.has(key)) return true;
     if (this.dispatched.has(key)) return false;
     this.dispatched.add(key);
     return true;
+  }
+
+  /**
+   * The key taken by {@link claimDirectDelivery} now stands for a brief that
+   * waits on `target`'s queue. Call before queueing it.
+   *
+   * @param workItemId - WorkItem the brief hands over
+   * @param target - Session the brief waits for
+   */
+  holdForQueuedBrief(workItemId: string, target: string): void {
+    this.queuedBriefs.add(this.dispatchKey(workItemId, target));
+  }
+
+  /**
+   * Whether (WI, target) is held for a brief that waits on the agent's queue.
+   *
+   * @param workItemId - WorkItem id
+   * @param target - Session
+   * @returns True while that brief has not been delivered
+   */
+  isHeldForQueuedBrief(workItemId: string, target: string): boolean {
+    return this.queuedBriefs.has(this.dispatchKey(workItemId, target));
   }
 
   /**
@@ -775,6 +936,7 @@ export class WorkItemDispatchSubscriber {
     const key = this.dispatchKey(workItemId, target);
     this.dispatched.add(key);
     this.confirmed.add(key);
+    this.queuedBriefs.delete(key);
     this.pendingQueued.delete(key);
     this.recordDelivered(workItemId, target);
   }
@@ -822,6 +984,7 @@ export class WorkItemDispatchSubscriber {
     const key = this.dispatchKey(workItemId, target);
     this.dispatched.add(key);
     this.confirmed.add(key);
+    this.queuedBriefs.delete(key);
     this.pendingQueued.delete(key);
     this.recordDelivered(workItemId, target);
   }
@@ -849,6 +1012,7 @@ export class WorkItemDispatchSubscriber {
   releaseDirectDelivery(workItemId: string, target: string): void {
     const key = this.dispatchKey(workItemId, target);
     this.dispatched.delete(key);
+    this.queuedBriefs.delete(key);
     this.confirmed.delete(key);
   }
 
@@ -915,6 +1079,8 @@ export class WorkItemDispatchSubscriber {
 
   /** Stop every pending direct-delivery grace timer (tests / shutdown). */
   stop(): void {
+    for (const h of this.clearHolds.values()) clearTimeout(h.timer);
+    this.clearHolds.clear();
     for (const t of this.graceTimers.values()) clearTimeout(t);
     this.graceTimers.clear();
   }
@@ -993,6 +1159,7 @@ export class WorkItemDispatchSubscriber {
     this.pendingQueued.delete(key);
     this.confirmed.delete(key);
     this.dispatched.delete(key);
+    this.queuedBriefs.delete(key);
     const outcome = await this.dispatchOutcome(workItem);
     const reached = dispatchWrote(outcome);
     if (reached) {
@@ -1002,6 +1169,8 @@ export class WorkItemDispatchSubscriber {
       }
       this.lastRepushAt.set(key, now);
     }
+    // A brief for an item that finished meanwhile is neither re-pushed nor a failure.
+    if (!reached && outcome.status === 'held' && outcome.reason === BRIEF_FINISHED_REASON) return outcome;
     traceHarness('harness.redelivery', {
       workItem,
       session: workItem.target,
@@ -1039,6 +1208,7 @@ export class WorkItemDispatchSubscriber {
     for (const wi of batch) {
       const key = this.dispatchKey(wi.id, target);
       this.dispatched.delete(key);
+      this.queuedBriefs.delete(key);
       this.confirmed.delete(key);
     }
     // No fresh-conversation prepare here: a batch is a reminder for work that
@@ -1078,6 +1248,7 @@ export class WorkItemDispatchSubscriber {
         if (queuedReminder) this.pendingQueued.add(key);
         else {
           this.confirmed.add(key);
+          this.queuedBriefs.delete(key);
           this.pendingQueued.delete(key);
           this.recordDelivered(wi.id, target);
         }

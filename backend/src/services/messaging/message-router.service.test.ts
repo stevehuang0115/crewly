@@ -10,6 +10,7 @@
 
 import { MessageRouterService, MESSAGE_ROUTER_CONSTANTS } from './message-router.service.js';
 import type { SyncDevice, IncomingMessage, AgentMessagePayload } from '../cloud/cloud-sync.types.js';
+import { REMOTE_MESSAGE_NOTICE } from './remote-message-framing.js';
 
 // ---------------------------------------------------------------------------
 // Mocks
@@ -305,7 +306,7 @@ describe('MessageRouterService', () => {
 
       await router.handleIncomingMessage(msg);
 
-      expect(handler).toHaveBeenCalledWith('crewly-product-sam', 'Build feature X');
+      expect(handler).toHaveBeenCalledWith('crewly-product-sam', `[REMOTE from Laptop] ${REMOTE_MESSAGE_NOTICE}\nBuild feature X`);
     });
 
     it('ignores non-agent_message types (except cross-machine)', async () => {
@@ -508,7 +509,7 @@ describe('MessageRouterService', () => {
 
       const call = enqueueHandler.mock.calls[0][0];
       expect(call.content).toBe(
-        '[REMOTE from Sam] (task-update) Feature X is complete',
+        `[REMOTE from Sam] (task-update) ${REMOTE_MESSAGE_NOTICE}\nFeature X is complete`,
       );
     });
 
@@ -523,7 +524,7 @@ describe('MessageRouterService', () => {
       expect(deliveryHandler).toHaveBeenCalledTimes(1);
       expect(deliveryHandler).toHaveBeenCalledWith(
         'crewly-orc',
-        '[REMOTE from Sam] (task-update) Feature X is complete',
+        `[REMOTE from Sam] (task-update) ${REMOTE_MESSAGE_NOTICE}\nFeature X is complete`,
       );
     });
 
@@ -567,7 +568,7 @@ describe('MessageRouterService', () => {
       await router.handleIncomingMessage(msg);
 
       const call = enqueueHandler.mock.calls[0][0];
-      expect(call.content).toBe('[REMOTE from Test] (nested) inner message content');
+      expect(call.content).toBe(`[REMOTE from Test] (nested) ${REMOTE_MESSAGE_NOTICE}\ninner message content`);
     });
 
     it('falls back to payload.message when inner payload has no message', async () => {
@@ -587,7 +588,7 @@ describe('MessageRouterService', () => {
       await router.handleIncomingMessage(msg);
 
       const call = enqueueHandler.mock.calls[0][0];
-      expect(call.content).toBe('[REMOTE from Test] (flat) top-level message');
+      expect(call.content).toBe(`[REMOTE from Test] (flat) ${REMOTE_MESSAGE_NOTICE}\ntop-level message`);
     });
 
     it('does nothing when neither enqueueHandler nor localDeliveryHandler is set', async () => {

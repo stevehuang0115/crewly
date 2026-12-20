@@ -306,6 +306,7 @@ export class ChatService extends EventEmitter {
       senderType: 'user',
       senderId,
       content: input.content,
+      ownerVerified: input.ownerVerified === true,
       clientMessageId:
         typeof input.metadata?.clientMessageId === 'string'
           ? input.metadata.clientMessageId

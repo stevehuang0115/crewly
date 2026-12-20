@@ -11,6 +11,7 @@ const mockTelegramService = Object.assign(new EventEmitter(), {
 	disconnect: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
 	getStatus: jest.fn<() => Record<string, unknown>>().mockReturnValue({ connected: true }),
 	getBotUsername: jest.fn<() => string | null>().mockReturnValue('testbot'),
+	isOwnerUser: jest.fn<(userId: string) => boolean>().mockReturnValue(false),
 });
 
 jest.mock('./telegram.service.js', () => ({
@@ -158,6 +159,17 @@ describe('TelegramOrchestratorBridge', () => {
 					metadata: expect.objectContaining({ source: 'telegram', telegramChatId: '12345' }),
 				}),
 			);
+		});
+
+		it.each([true, false])('marks the turn as the owner only for a listed sender (listed: %s)', async (listed) => {
+			mockTelegramService.isOwnerUser.mockReturnValueOnce(listed);
+			await bridge.initialize();
+
+			mockTelegramService.emit('message', testMessage);
+			await new Promise(resolve => setTimeout(resolve, 10));
+
+			expect(mockTelegramService.isOwnerUser).toHaveBeenLastCalledWith(testMessage.userId);
+			expect(mockRecordTurn).toHaveBeenLastCalledWith(expect.objectContaining({ ownerVerified: listed }));
 		});
 
 		it('still delivers to the orchestrator when recording fails', async () => {

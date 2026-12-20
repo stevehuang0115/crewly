@@ -25,21 +25,34 @@ import { OrcReplyRouteService } from '../orc/orc-reply-route.service.js';
 import {
 	registerInProcessRuntime,
 	unregisterInProcessRuntime,
+	type InProcessRuntimeHandle,
 } from './crewly-agent/in-process-runtime-registry.js';
+import {
+	AntigravityStreamRuntimeService,
+	extractAntigravityModelFlags,
+	hasReplyToolCall,
+	isAntigravityStreamTransportEnabled,
+} from './antigravity-stream-runtime.service.js';
+import type { ClaudeRuntimeService } from './claude-runtime.service.js';
+import { ClaudeStreamRuntimeService, extractClaudeSessionFlags, isClaudeStreamTransportEnabled } from './claude-stream-runtime.service.js';
 import { StorageService } from '../core/storage.service.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
+import { resolveMemberCwd } from '../../utils/agent-cwd.utils.js';
 import {
+	ANTIGRAVITY_CONSTANTS,
 	CREWLY_CONSTANTS,
 	ENV_CONSTANTS,
 	OWNER_AUTH_CONSTANTS,
 	AGENT_TIMEOUTS,
 	ORCHESTRATOR_SESSION_NAME,
 	ORCHESTRATOR_ROLE,
+	ROLE_DISALLOWED_TOOLS,
 	RUNTIME_TYPES,
 	CLAUDE_STARTUP_CONSTANTS,
 	RuntimeType,
 	SESSION_COMMAND_DELAYS,
 	SUB_AGENT_QUEUE_CONSTANTS,
+	AGENT_FYI_CONSTANTS,
 	SESSION_RECREATION_CONSTANTS,
 	EVENT_DELIVERY_CONSTANTS,
 	TERMINAL_PATTERNS,
@@ -57,6 +70,8 @@ import {
 	TUI_INPUT_GUARD,
 	INPUT_BLOCKED_RETRY_CONSTANTS,
 	USAGE_LIMIT_STATE_CONSTANTS,
+	AUTORUN_CONSTANTS,
+	AGENT_DEFINITION_FILE_CONSTANTS,
 } from '../../constants.js';
 import { clearMemoryStop } from './memory-stop-hold.js';
 import { TuiInputGuardError, TuiPasteHoldError, screenShowsTurnInProgress, type TuiInputReading } from '../session/tui-input-guard.js';
@@ -65,9 +80,10 @@ import { extractSlackThreadKeys, formatSlackThreadKey } from '../slack/slack-thr
 import { delay } from '../../utils/async.utils.js';
 import { buildRuntimeModelFlags, isSafeSkillRuntimeFlag } from '../../utils/runtime-model-flags.utils.js';
 import { buildRemoteMcpLaunchFlags } from '../connector/remote-mcp-launch.service.js';
-import { effectiveMemberModelId, fallbackRuntimeModelId } from '../../utils/member-default-model.utils.js';
+import { claudeUnpinnedModel, effectiveMemberModelId, fallbackRuntimeModelId } from '../../utils/member-default-model.utils.js';
 import { canMemberDelegate, getLeadSubordinates } from '../../utils/team.utils.js';
 import { stripToolCallMarkup } from '../../utils/tool-call-markup.utils.js';
+import { stripNotifyMarkup } from '../../utils/notify-markup.utils.js';
 import { appendIncompleteNotice } from '../../utils/incomplete-turn.utils.js';
 import { filterAgentTurnReply } from '../../utils/agent-reply-filter.utils.js';
 import { getSettingsService } from '../settings/settings.service.js';
@@ -79,6 +95,8 @@ import { clearPlannedStop, markPlannedStop } from './planned-relaunch.registry.j
 import { ContextWindowMonitorService } from './context-window-monitor.service.js';
 import { OAuthReloginMonitorService } from './oauth-relogin-monitor.service.js';
 import { SubAgentMessageQueue } from '../messaging/sub-agent-message-queue.service.js';
+import { currentQueueMeta } from '../messaging/queue-priority.js';
+import { formatFyiBlock, withFyiBlock } from '../messaging/fyi-message.js';
 import { InFlightTurnTracker } from '../restart/in-flight-turn-tracker.service.js';
 import { getInProcessTurnFailureService } from './in-process-turn-failure.service.js';
 import { AgentTurnStateService } from '../monitoring/agent-turn-state.js';
@@ -115,7 +133,7 @@ import {
 } from '../../utils/terminal-string-ops.js';
 import { PtyActivityTrackerService } from './pty-activity-tracker.service.js';
 import { synthesizeSlackConversationId } from '../chat-v2/legacy-dto.utils.js';
-import { isRuntimeStartupBlockedError, type RuntimeStartupBlockedReason } from './runtime-startup-blocked.error.js';
+import { isRuntimeStartupBlockedError, RuntimeStartupBlockedError, type RuntimeStartupBlockedReason } from './runtime-startup-blocked.error.js';
 import { clearStartupBlock, recordStartupBlock, automaticStartBlockOf } from './startup-block.registry.js';
 import { getRuntimeConsentService } from '../harness/runtime-consent.service.js';
 import {
@@ -138,9 +156,12 @@ import { isTextInAntigravityInputBox } from './antigravity-runtime.service.js';
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
 import { RegistrationFlowRegistry, type RegistrationFlowCancelReason } from './registration-flow-registry.js';
 import { buildResumedKickoff } from './resumed-kickoff.js';
-import { claudeAccountConfigDir, claudeAccountEnv } from '../harness/claude-accounts.js';
+import { claudeAccountApiKey, claudeAccountConfigDir, claudeAccountEnv, runtimeTarget } from '../harness/claude-accounts.js';
+import { runtimeAccountEnv } from '../harness/runtime-accounts.js';
 import {
+	effectiveAntigravityApiKey,
 	effectiveClaudeAccount,
+	effectiveRuntimeAccount,
 	effectiveRuntimeType,
 	resolveLaunchRuntime,
 	runtimeFallbackBeforeDelivery,
@@ -152,8 +173,14 @@ import { usageLimitOf, usageLimitReason, usageLimitRemainingMs } from '../runtim
 import { noteTurnDelivery, traceTurnActivity, traceTurnError } from '../trace/trace-recorder.js';
 import { stripTraceMarkers } from '../trace/trace-markers.js';
 import { mintAgentBadge } from '../core/owner-auth.service.js';
-import { credentialGuardEnvFor } from './credential-guard.service.js';
+import {
+	credentialGuardEnvFor,
+	isCredentialGuardEnabled,
+	prepareCredentialGuard,
+	syncAntigravityCredentialHook,
+} from './credential-guard.service.js';
 import { isDriveWarm } from '../drive/drive-keep-warm.js';
+import { getAutorunGate } from '../autorun/autorun.wiring.js';
 
 /**
  * Whether a file exists (readable).
@@ -235,6 +262,10 @@ export function validateAgentRole(role: unknown, context?: string): asserts role
  * - Reliable message delivery to Claude Code with retry logic
  * - Health checking and status management
  */
+/** Kickoff of a fresh Claude Code conversation: its role prompt is already loaded as the agent definition (`--agent`). */
+const CLAUDE_AGENT_KICKOFF =
+	'Begin your work now. Follow the step-by-step instructions in your agent definition EXACTLY — start with Step 1, then Step 2, then Step 3 (register-self). Do NOT skip or reorder steps. Registration is required before the system will deliver messages to you.';
+
 /**
  * Key for the duplicate-write guard (#128): a hash of the whole message.
  *
@@ -309,12 +340,16 @@ export class AgentRegistrationService {
 	private busyHoldTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	/** Timers that write out messages held for a usage-limited agent */
 	private usageLimitFlushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	/** Sessions with a retry pending for messages held by the auto-run check */
+	private autorunHoldTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	/** Timers that deliver held colleague FYIs nothing else carried within the max hold */
+	private fyiReleaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	// Consecutive guard refusals per session, for escalation.
 	private guardRefusalCount = new Map<string, number>();
 
-	// In-process Crewly Agent runtimes (sessionName → runtime instance).
-	// Used for crewly-agent runtimeType agents that run without PTY sessions.
-	private inProcessRuntimes = new Map<string, CrewlyAgentExternalRuntimeService>();
+	// In-process / non-PTY runtimes (sessionName → runtime instance).
+	// Used for crewly-agent and antigravity-cli (stream-json) agents that run without PTY sessions.
+	private inProcessRuntimes = new Map<string, InProcessRuntimeHandle>();
 
 	/** #167: Optional scheduler service for DLQ drain on agent activation. */
 	private schedulerService: { drainDeadLetterQueue(sessionName: string): Promise<number> } | null = null;
@@ -526,10 +561,10 @@ export class AgentRegistrationService {
 			});
 		}
 
-		// Check in-process runtimes before defaulting to CLAUDE_CODE.
-		// crewly-agent runtimes may not have a team config entry yet.
-		if (this.inProcessRuntimes.has(sessionName)) {
-			return RUNTIME_TYPES.CREWLY_AGENT;
+		// Check in-process / non-PTY runtimes before defaulting to CLAUDE_CODE.
+		const inProcess = this.inProcessRuntimes.get(sessionName);
+		if (inProcess) {
+			return inProcess.runtimeType ?? RUNTIME_TYPES.CREWLY_AGENT;
 		}
 
 		return RUNTIME_TYPES.CLAUDE_CODE;
@@ -830,7 +865,8 @@ export class AgentRegistrationService {
 	 * Turn a member's model / reasoning-effort choice into launch flags for
 	 * its PTY runtime (`--model` for Claude Code, `-m` for Codex / Gemini,
 	 * `--model provider/model` for OpenCode). The in-process Crewly Agent
-	 * runtime reads `modelId` directly and gets no flags here.
+	 * runtime reads `modelId` directly and gets no flags here. Claude Code with
+	 * no model chosen gets the pinned default (`claudeUnpinnedModel`).
 	 *
 	 * @param sessionName - For logging
 	 * @param runtimeType - The member's runtime
@@ -839,6 +875,8 @@ export class AgentRegistrationService {
 	 * @returns Flags to inject after the binary, or `[]`
 	 */
 	private resolveModelFlags(sessionName: string, runtimeType: RuntimeType, modelId?: string, reasoningEffort?: string): string[] {
+		// Claude Code with no model chosen: pass ours, never the CLI's own default (it moved to Fable in 2.1.346).
+		if (!modelId && runtimeType === RUNTIME_TYPES.CLAUDE_CODE) modelId = claudeUnpinnedModel() ?? undefined;
 		const flags = buildRuntimeModelFlags(runtimeType, modelId, reasoningEffort);
 		if ((modelId || reasoningEffort) && flags.length === 0 && runtimeType !== RUNTIME_TYPES.CREWLY_AGENT) {
 			this.logger.warn('Ignoring per-agent model setting (not shell-safe or unsupported runtime)', { sessionName, runtimeType, modelId, reasoningEffort });
@@ -956,13 +994,47 @@ export class AgentRegistrationService {
 	}
 
 	/**
-	 * Get an in-process Crewly Agent runtime by session name.
-	 * Used by the terminal controller for force-delivery to in-process agents.
+	 * Create an Antigravity CLI stream-json runtime service instance.
+	 * Extracted as a method so unit tests can inject a stub cleanly.
+	 */
+	private createClaudeStreamRuntime(): ClaudeStreamRuntimeService {
+		return new ClaudeStreamRuntimeService(this.projectRoot);
+	}
+
+	/**
+	 * The API-key Claude Code account a session runs on over stream-json, if any.
+	 *
+	 * An account that signs in with an API key runs in print mode (no terminal):
+	 * the API bills print mode and terminal sessions apart, and a key can pay
+	 * for one and be refused in the other.
+	 *
+	 * @param sessionName - Agent session
+	 * @param runtimeType - Runtime being launched
+	 * @returns The account name, or null for a terminal launch
+	 */
+	private claudeStreamAccount(sessionName: string, runtimeType: RuntimeType): string | null {
+		if (runtimeType !== RUNTIME_TYPES.CLAUDE_CODE || !isClaudeStreamTransportEnabled()) return null;
+		const account = effectiveClaudeAccount(sessionName);
+		if (!account) return null;
+		try {
+			return claudeAccountApiKey(account) ? account : null;
+		} catch {
+			return null;
+		}
+	}
+
+	private createAntigravityStreamRuntime(): AntigravityStreamRuntimeService {
+		return new AntigravityStreamRuntimeService(this.projectRoot);
+	}
+
+	/**
+	 * Get an in-process / non-PTY runtime by session name.
+	 * Used by the terminal controller for force-delivery to non-PTY agents.
 	 *
 	 * @param sessionName - Session name to look up
-	 * @returns The CrewlyAgentExternalRuntimeService if it exists, undefined otherwise
+	 * @returns The InProcessRuntimeHandle if it exists, undefined otherwise
 	 */
-	getInProcessRuntime(sessionName: string): CrewlyAgentExternalRuntimeService | undefined {
+	getInProcessRuntime(sessionName: string): InProcessRuntimeHandle | undefined {
 		return this.inProcessRuntimes.get(sessionName);
 	}
 
@@ -1015,6 +1087,14 @@ export class AgentRegistrationService {
 			});
 		}
 		let storedSessionId = persistence?.getSessionId(sessionName) ?? null;
+		// A conversation is resumed only on the Claude account that made it: on
+		// another one Claude Code stops on "This session belongs to another
+		// account" and the agent hangs. The hand-over file carries the context.
+		const account = runtimeType === RUNTIME_TYPES.CLAUDE_CODE ? (effectiveClaudeAccount(sessionName) ?? '') : '';
+		if (storedSessionId && persistence && runtimeType === RUNTIME_TYPES.CLAUDE_CODE && persistence.getSessionAccount(sessionName) !== account) {
+			this.logger.info('Stored conversation belongs to another Claude account — not resuming it', { sessionName, sessionId: storedSessionId });
+			storedSessionId = null;
+		}
 		// A stop (idle eviction, manual) unregisters the session and drops its
 		// stored id; the last-conversations file still has it. Without this a
 		// stopped agent started a fresh conversation on every start.
@@ -1028,6 +1108,7 @@ export class AgentRegistrationService {
 				const remembered = rememberedConversationToResume({
 					file: persistence.lastConversationsFile(),
 					sessionName,
+					account,
 					claimedByOthers: claimed,
 				});
 				if (remembered) {
@@ -1145,9 +1226,9 @@ export class AgentRegistrationService {
 	 * The transcript is looked for under the Claude home the session runs on
 	 * NOW (`claudeHomeOverride`: another account's config dir after a runtime
 	 * fallback moved it there), which is also where `conversationExists` looks
-	 * before `--resume`. A switch between accounts copies the transcript there
-	 * first (runtime-fallback.wiring `carryClaudeConversation`), so the
-	 * conversation is found and resumed instead of starting fresh.
+	 * before `--resume`. A conversation is resumed only on the account that
+	 * made it (`planSessionRecovery`); after a switch the new one starts fresh
+	 * with the hand-over.
 	 * Only Claude Code, and only here — at a launch — so a conversation is
 	 * never cut in the middle of anything. Real state (tasks, teams, OKRs,
 	 * wiki) lives in Crewly and is read back at startup; the handover keeps
@@ -2202,6 +2283,8 @@ export class AgentRegistrationService {
 		const timeout = this.resolveRegistrationTimeout(role, runtimeType);
 		const checkInterval = this.testAwareInterval(REGISTRATION_DELIVERY_CONSTANTS.REGISTRATION_CHECK_INTERVAL_MS);
 
+		let busyDeferrals = 0;
+		const maxBusyDeferrals = 2;
 		for (let redelivery = 0; redelivery <= REGISTRATION_DELIVERY_CONSTANTS.MAX_REDELIVERIES; redelivery++) {
 			const startedAt = Date.now();
 			while (Date.now() - startedAt < timeout) {
@@ -2229,6 +2312,23 @@ export class AgentRegistrationService {
 			if (!sessionHelper.sessionExists(sessionName)) {
 				this.logger.warn('Registration re-delivery skipped — session no longer exists', { sessionName, role });
 				return;
+			}
+
+			// Do not paste a duplicate init prompt while the agent is still actively
+			// running its first turn (common on slow Antigravity API starts).
+			const busyCheck = (sessionHelper as { isAgentBusy?: (s: string) => Promise<boolean> }).isAgentBusy;
+			if (
+				runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI
+				&& busyDeferrals < maxBusyDeferrals
+				&& typeof busyCheck === 'function'
+				&& (await busyCheck.call(sessionHelper, sessionName))
+			) {
+				busyDeferrals++;
+				this.logger.info('Registration re-delivery deferred — Antigravity agent is still actively mid-turn', {
+					sessionName, role, runtimeType, busyDeferrals,
+				});
+				redelivery--;
+				continue;
 			}
 
 			this.logger.warn('No registration within timeout — re-delivering registration instruction', {
@@ -2401,7 +2501,7 @@ export class AgentRegistrationService {
 			// API keys ride in the spawn env too (never typed in) — this path had no
 			// settings keys at all before, so a recreated agent ran without them.
 			const recreationCwd = projectPath || process.cwd();
-			const recreationKeyEnv = await this.buildApiKeyEnv(runtimeType);
+			const recreationKeyEnv = await this.buildApiKeyEnv(runtimeType, sessionName);
 			await (await this.getSessionHelper()).createSession(sessionName, recreationCwd, {
 				env: { ...this.buildAgentIdentityEnv(sessionName, role, recreationCwd, runtimeType), ...recreationKeyEnv },
 			});
@@ -3143,7 +3243,7 @@ Loop until done, blocked, or explicitly reassigned:
 		const yamlSafeName = sessionName.replace(/"/g, '\\"');
 		const yamlSafeRole = (options?.role || 'developer').replace(/"/g, '\\"');
 		const fileContent = isClaudeAgent
-			? `---\nname: "${yamlSafeName}"\ndescription: "${yamlSafeRole} agent for Crewly orchestration"\n---\n\n${prompt}`
+			? `---\nname: "${yamlSafeName}"\ndescription: "${yamlSafeRole} ${AGENT_DEFINITION_FILE_CONSTANTS.MARKER}"\n---\n\n${prompt}`
 			: prompt;
 
 		try {
@@ -3498,7 +3598,7 @@ Loop until done, blocked, or explicitly reassigned:
 		// Create new session for orchestrator — with the identity env (D1), the
 		// same object the primary path spawns with, plus the settings API keys in
 		// the spawn env (never typed in). windowName not used in PTY backend.
-		const apiKeyEnv = await this.buildApiKeyEnv(config.runtimeType ?? RUNTIME_TYPES.CLAUDE_CODE);
+		const apiKeyEnv = await this.buildApiKeyEnv(config.runtimeType ?? RUNTIME_TYPES.CLAUDE_CODE, config.sessionName);
 		await (await this.getSessionHelper()).createSession(config.sessionName, config.projectPath, {
 			env: { ...this.buildAgentIdentityEnv(config.sessionName, ORCHESTRATOR_ROLE, config.projectPath, config.runtimeType), ...apiKeyEnv },
 		});
@@ -3585,7 +3685,10 @@ Loop until done, blocked, or explicitly reassigned:
 	 *
 	 * A Claude Code session the runtime fallback moved to another of the
 	 * owner's Claude Code accounts (issue #942) gets that account's config
-	 * dir (`CLAUDE_CONFIG_DIR`) and token instead of the default login.
+	 * dir (`CLAUDE_CONFIG_DIR`) and token instead of the default login. One
+	 * moved to another of the owner's Antigravity accounts gets that account's
+	 * HOME; one on another Codex account gets its CODEX_HOME
+	 * (services/harness/runtime-accounts.ts).
 	 *
 	 * @param sessionName - PTY session name (also the agent's identity)
 	 * @param role - Agent role (orchestrator, developer, …)
@@ -3595,9 +3698,19 @@ Loop until done, blocked, or explicitly reassigned:
 	 */
 	private buildAgentIdentityEnv(sessionName: string, role: string, cwd: string, runtimeType?: RuntimeType): Record<string, string> {
 		const account = runtimeType === RUNTIME_TYPES.CLAUDE_CODE ? effectiveClaudeAccount(sessionName) : null;
+		const agyFallbackKey =
+			runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && effectiveAntigravityApiKey(sessionName)
+				? getHarnessCredentialsStore().getAntigravityFallbackApiKey()
+				: null;
+		const otherAccount =
+			runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI || runtimeType === RUNTIME_TYPES.CODEX_CLI ? effectiveRuntimeAccount(sessionName, runtimeType) : null;
 		return {
 			...harnessEnvForAgents(process.env, runtimeType),
 			...(account ? claudeAccountEnv(account) : {}),
+			// Another of the owner's Antigravity / Codex accounts: its own HOME / CODEX_HOME.
+			...(otherAccount && runtimeType ? runtimeAccountEnv(runtimeTarget(runtimeType, otherAccount)) : {}),
+			// Moved onto the fallback Gemini API key (antigravity-cli@api): only this session gets it.
+			...(agyFallbackKey ? { [ENV_CONSTANTS.GEMINI_API_KEY]: agyFallbackKey } : {}),
 			// No predicted "user" text in the input box (2026-10-03 incident).
 			...(runtimeType === RUNTIME_TYPES.CLAUDE_CODE ? RUNTIME_INPUT_SAFETY.CLAUDE_CODE_ENV : {}),
 			[ENV_CONSTANTS.CREWLY_SESSION_NAME]: sessionName,
@@ -3638,13 +3751,34 @@ Loop until done, blocked, or explicitly reassigned:
 	 *   key", Nova 2026-09-26). When Codex already has its own login, the
 	 *   settings key is withheld.
 	 *
+	 * An Antigravity session the runtime fallback moved onto the fallback
+	 * Gemini API key (`antigravity-cli@api`) gets only that key.
+	 *
 	 * @param runtimeType - Runtime the session will run (selects key overrides)
+	 * @param sessionName - The session, when known (the fallback key override)
 	 * @returns Env entries for every key that is configured; empty when none are
 	 */
-	private async buildApiKeyEnv(runtimeType: RuntimeType): Promise<Record<string, string>> {
+	private async buildApiKeyEnv(runtimeType: RuntimeType, sessionName?: string): Promise<Record<string, string>> {
 		const settingsService = getSettingsService();
 		const runtimeContext = { runtime: runtimeType };
 		const env: Record<string, string> = {};
+
+		// On another of the owner's Antigravity / Codex accounts: that account's
+		// own login only (buildAgentIdentityEnv); no key from Settings.
+		if (
+			(runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI || runtimeType === RUNTIME_TYPES.CODEX_CLI) &&
+			effectiveRuntimeAccount(sessionName, runtimeType)
+		) {
+			return env;
+		}
+
+		// Moved by the runtime fallback onto the fallback Gemini API key: that
+		// key, already in the spawn env (buildAgentIdentityEnv), must win.
+		if (runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && effectiveAntigravityApiKey(sessionName)) {
+			const fallbackKey = getHarnessCredentialsStore().getAntigravityFallbackApiKey();
+			if (fallbackKey) env[ENV_CONSTANTS.GEMINI_API_KEY] = fallbackKey;
+			return env;
+		}
 
 		// Gemini key — needed by gemini-cli. An Antigravity session whose key
 		// was saved in Settings → Runtimes already got it at spawn
@@ -3842,31 +3976,39 @@ Loop until done, blocked, or explicitly reassigned:
 		// in flight joins it (same result, one PTY, one kickoff flow) — team
 		// start, reconciler wake and activateAgentBySession all land here.
 		const existingLock = this.sessionCreationLocks.get(config.sessionName);
-		if (existingLock && !config.forceRecreate) {
-			this.logger.info('Joining in-flight session creation (single-flight)', { sessionName: config.sessionName });
+		// An automatic forceRecreate joins too. Nobody asked for it, and the
+		// session being created right now is as fresh as the one it would
+		// build: killing it only starts the agent twice. This was the second
+		// orchestrator start after every backend restart — `crewly start` and
+		// the reconciler call /orchestrator/setup while the boot auto-start is
+		// still in flight (Windows host 2026-12-13: 1–2 min longer each time).
+		const joins = !config.forceRecreate || config.automatic === true;
+		if (existingLock && joins) {
+			this.logger.info('Joining in-flight session creation (single-flight)', { sessionName: config.sessionName, forceRecreate: config.forceRecreate === true });
 			try {
 				return await existingLock;
 			} catch {
 				// Previous creation failed, proceed with our own attempt
 				this.logger.info('Previous session creation failed, proceeding with new attempt', { sessionName: config.sessionName });
+				if (config.automatic) {
+					const refused = this.refuseBlockedAutomaticStart(config.sessionName);
+					if (refused) return refused;
+				}
 			}
 		}
 
-		// forceRecreate does not join: it waits for the in-flight creation to
-		// settle, then kills that session (aborting its registration flow) and
-		// builds its own. Chaining through the lock — set synchronously below —
-		// keeps it single-flight: later callers join the forceRecreate run, and
-		// two creations for one name never run at the same time.
-		const predecessor = existingLock && config.forceRecreate ? existingLock : undefined;
+		// A forceRecreate someone asked for does not join: it waits for the
+		// in-flight creation to settle, then kills that session (aborting its
+		// registration flow) and builds its own. Chaining through the lock —
+		// set synchronously below — keeps it single-flight: later callers join
+		// the forceRecreate run, and two creations for one name never run at
+		// the same time.
+		const predecessor = existingLock && !joins ? existingLock : undefined;
 		if (predecessor) {
 			this.logger.info('forceRecreate queued behind in-flight session creation', { sessionName: config.sessionName });
 		}
-		// An automatic forceRecreate queued behind a start that then ended blocked
-		// must not run: this was the second orchestrator start at boot (`crewly
-		// start` calls /orchestrator/setup while the boot auto-start is in flight).
 		const creationPromise = predecessor
-			? predecessor.catch(() => undefined).then(() =>
-				(config.automatic ? this.refuseBlockedAutomaticStart(config.sessionName) : null) ?? this._createAgentSessionImpl(config))
+			? predecessor.catch(() => undefined).then(() => this._createAgentSessionImpl(config))
 			: this._createAgentSessionImpl(config);
 		this.sessionCreationLocks.set(config.sessionName, creationPromise);
 		try {
@@ -3929,10 +4071,11 @@ Loop until done, blocked, or explicitly reassigned:
 		// The orchestrator's cwd is resolved deterministically (env > first
 		// project > CREWLY_HOME) regardless of which boot path called us — the
 		// boot path, /orchestrator/setup and the restart service used to pass
-		// three different directories (server-install finding 4).
+		// three different directories (server-install finding 4). A member
+		// never starts inside Crewly's own install folder (resolveMemberCwd).
 		const projectPath = role === ORCHESTRATOR_ROLE
 			? await this.resolveOrchestratorCwd()
-			: (config.projectPath ?? this.lastKnownCwd(sessionName) ?? process.cwd());
+			: resolveMemberCwd(sessionName, [config.projectPath, this.lastKnownCwd(sessionName)], getCrewlyHomePath());
 		const forceRecreate = config.forceRecreate ?? false;
 
 		// Get runtime type from config or default to claude-code
@@ -4030,6 +4173,12 @@ Loop until done, blocked, or explicitly reassigned:
 				// Same runtime, another of the owner's accounts: buildAgentIdentityEnv adds its env.
 				this.logger.info('Launching on another Claude Code account', { sessionName, account: launch.claudeAccount });
 			}
+			if (launch.runtimeAccount) {
+				// Another Antigravity / Codex account (its own HOME / CODEX_HOME) or Crewly Agent profile.
+				this.logger.info('Launching on another account', { sessionName, runtime: launch.runtime, account: launch.runtimeAccount });
+				// A Crewly Agent profile on a Crewly Agent member: the profile's model.
+				if (launch.runtime === runtimeType && launch.crewlyAgentModel) fallbackCrewlyAgentModel = launch.crewlyAgentModel;
+			}
 			if (launch.overridden && launch.runtime !== runtimeType) {
 				this.logger.info('Launching on the fallback runtime', { sessionName, configured: runtimeType, runtime: launch.runtime });
 				runtimeType = launch.runtime as RuntimeType;
@@ -4070,11 +4219,22 @@ Loop until done, blocked, or explicitly reassigned:
 			});
 
 			// Check if session already exists
-			const sessionExists = sessionHelper.sessionExists(sessionName);
+			let sessionExists = sessionHelper.sessionExists(sessionName);
 			this.logger.debug('Checked if session exists', {
 				sessionName,
 				sessionExists,
 			});
+
+			// When launching antigravity-cli over stream-json, clean up any stale legacy
+			// PTY session instead of entering PTY recovery.
+			const claudeStreamAccount = this.claudeStreamAccount(sessionName, runtimeType);
+			if (sessionExists && ((runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && isAntigravityStreamTransportEnabled()) || claudeStreamAccount)) {
+				this.logger.info('Killing stale PTY session before starting a stream-json runtime', { sessionName, runtimeType });
+				RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName);
+				this.cancelPendingRegistration(sessionName, 'session-killed');
+				await sessionHelper.killSession(sessionName).catch(() => {});
+				sessionExists = false;
+			}
 
 			if (!sessionExists) {
 				// Session doesn't exist, go directly to creating a new session
@@ -4345,7 +4505,8 @@ Loop until done, blocked, or explicitly reassigned:
 				// the model the fallback settings name (DeepSeek by default).
 				if (fallbackCrewlyAgentModel) memberModelId = fallbackCrewlyAgentModel;
 
-				// Parse modelId into model config (falls back to DEFAULT_MODEL)
+				// Parse modelId into model config (empty/malformed falls back to DEFAULT_MODEL;
+				// an unknown provider throws, so the start fails with a clear message)
 				const { parseModelId } = await import('./crewly-agent/types.js');
 				const modelConfig = memberModelId ? { model: parseModelId(memberModelId) } : {};
 
@@ -4419,6 +4580,407 @@ Loop until done, blocked, or explicitly reassigned:
 				};
 			}
 
+			// ===== Antigravity CLI stream-json branch =====
+			// Drives `agy --input-format stream-json --output-format stream-json`
+			// directly over NDJSON stdin/stdout, bypassing PTY/TUI scraping and
+			// 30-second idle polling. Set CREWLY_ANTIGRAVITY_TRANSPORT=pty to use
+			// the legacy PTY path instead.
+			if (runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && isAntigravityStreamTransportEnabled()) {
+				const existingStream = this.inProcessRuntimes.get(sessionName);
+				if (existingStream && existingStream.isReady() && !forceRecreate) {
+					this.logger.info('Antigravity stream-json session already running — reusing', { sessionName });
+					return {
+						success: true,
+						sessionName,
+						message: 'Antigravity CLI stream-json session is already running',
+					};
+				}
+				if (existingStream) {
+					existingStream.shutdown();
+					this.inProcessRuntimes.delete(sessionName);
+					unregisterInProcessRuntime(sessionName);
+				}
+
+				const cwdToUse = projectPath || this.projectRoot || process.cwd();
+				this.logger.info('Starting Antigravity CLI stream-json runtime', {
+					sessionName,
+					role,
+					cwd: cwdToUse,
+				});
+
+				// Best-effort project config & credential guard hook sync
+				await this.provisionRuntimeConfigFile(cwdToUse, runtimeType);
+				try {
+					if (!isCredentialGuardEnabled()) {
+						syncAntigravityCredentialHook(null);
+					} else {
+						const cred = prepareCredentialGuard(getCrewlyHomePath(), this.projectRoot);
+						syncAntigravityCredentialHook(cred.wrappers.antigravity);
+					}
+				} catch (guardErr) {
+					this.logger.warn('Antigravity credential guard setup failed (non-fatal)', {
+						sessionName,
+						error: guardErr instanceof Error ? guardErr.message : String(guardErr),
+					});
+				}
+
+				const effectiveFlags = [...runtimeFlags];
+				const sessionPlan = await this.planSessionRecovery(sessionName, runtimeType, effectiveFlags, cwdToUse);
+				const { modelId, reasoningEffort, otherFlags } = extractAntigravityModelFlags(effectiveFlags);
+				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType, sessionName);
+				const telemetryEnv = await this.buildTelemetryEnv(runtimeType);
+				const childEnv: Record<string, string> = {
+					...this.buildAgentIdentityEnv(sessionName, role, cwdToUse, runtimeType),
+					...telemetryEnv,
+					...apiKeyEnv,
+				};
+				// Moved by the runtime fallback onto the Gemini API key (its Google
+				// login ran out of quota): this session alone runs on the key.
+				const geminiApiKeyMode = effectiveAntigravityApiKey(sessionName);
+				if (geminiApiKeyMode) {
+					const fallbackKey = getHarnessCredentialsStore().getAntigravityFallbackApiKey();
+					if (!fallbackKey) {
+						throw new RuntimeStartupBlockedError('api_key_required', ANTIGRAVITY_CONSTANTS.MESSAGES.NO_FALLBACK_API_KEY);
+					}
+					childEnv[ENV_CONSTANTS.GEMINI_API_KEY] = fallbackKey;
+					this.logger.info('Launching Antigravity CLI on the fallback Gemini API key', { sessionName });
+				}
+
+				// Register session persistence before init so onConversationId can persist immediately
+				try {
+					const persistence = getSessionStatePersistence();
+					persistence.registerSession(
+						sessionName,
+						{ cwd: cwdToUse, command: 'agy', args: ['--input-format', 'stream-json', '--output-format', 'stream-json'] },
+						runtimeType,
+						role,
+						config.teamId,
+						config.memberId,
+					);
+				} catch (persistError) {
+					this.logger.warn('Failed to register Antigravity stream-json session for persistence (non-critical)', {
+						sessionName,
+						error: persistError instanceof Error ? persistError.message : String(persistError),
+					});
+				}
+
+				const agyRuntime = this.createAntigravityStreamRuntime();
+				try {
+					await getAutorunGate().assertApproved(sessionName, cwdToUse);
+					await agyRuntime.initializeStream({
+						sessionName,
+						role,
+						projectPath: cwdToUse,
+						memberId: config.memberId,
+						modelId,
+						reasoningEffort,
+						resumeSessionId: sessionPlan.resumeSessionId ?? undefined,
+						additionalAllowlistPaths: config.additionalAllowlistPaths,
+						extraFlags: otherFlags,
+						env: childEnv,
+						...(geminiApiKeyMode ? { geminiApiKeyMode: true } : {}),
+						...(effectiveRuntimeAccount(sessionName, RUNTIME_TYPES.ANTIGRAVITY_CLI) ? { noServer: true } : {}),
+						onConversationId: (convId) => {
+							try {
+								getSessionStatePersistence().updateSessionId(sessionName, convId);
+								this.logger.info('Antigravity conversation id recorded from stream-json init', {
+									sessionName,
+									sessionId: convId,
+								});
+							} catch {
+								// Persistence unavailable
+							}
+						},
+						onRecycled: (recycledSession) => {
+							// Flush any messages that InProcessTurnFailure enqueued while the
+							// crashed `agy` subprocess was restarting — otherwise they sit in
+							// SubAgentMessageQueue until the user sends a follow-up.
+							const flushTimer = setTimeout(() => {
+								const queue = SubAgentMessageQueue.getInstance();
+								if (!queue.hasPending(recycledSession)) return;
+								if (!this.inProcessRuntimes.get(recycledSession)?.isReady()) return;
+								void queue
+									.flush(
+										recycledSession,
+										(data) => this.sendMessageToAgent(recycledSession, data),
+										SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY,
+									)
+									.catch((err) => {
+										this.logger.warn('Failed to flush queued messages after Antigravity recycle', {
+											sessionName: recycledSession,
+											error: err instanceof Error ? err.message : String(err),
+										});
+									});
+							}, 1_500);
+							flushTimer.unref?.();
+						},
+					});
+					clearStartupBlock(sessionName);
+				} catch (initError) {
+					agyRuntime.shutdown();
+					if (isRuntimeStartupBlockedError(initError)) {
+						recordStartupBlock(sessionName, initError.reason, initError.message);
+						return {
+							success: false,
+							sessionName,
+							error: initError.message,
+							errorCode: initError.reason,
+						};
+					}
+					throw initError;
+				}
+
+				this.inProcessRuntimes.set(sessionName, agyRuntime);
+				registerInProcessRuntime(sessionName, agyRuntime);
+
+				// Auto-register agent active immediately (consistent with crewly-agent)
+				try {
+					const registerResult = await this.registerMemberActive(sessionName, role, config.memberId);
+					this.logger.info('Auto-registered Antigravity stream-json agent as active', {
+						sessionName,
+						role,
+						success: registerResult,
+					});
+				} catch (registerErr) {
+					this.logger.warn('Auto-registration failed for Antigravity stream-json agent (non-fatal)', {
+						sessionName,
+						error: registerErr instanceof Error ? registerErr.message : String(registerErr),
+					});
+				}
+
+				// Deliver full role prompt (fresh start) or concise resumed kickoff as Turn 1.
+				// Subsequent messages queue behind Turn 1 in FIFO order automatically.
+				try {
+					const prompt = await this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType);
+					let promptFilePath: string | undefined;
+					try {
+						promptFilePath = await this.writePromptFile(sessionName, prompt, {
+							runtimeType,
+							projectPath: cwdToUse,
+							role,
+						});
+					} catch {
+						// Non-fatal — we pass the prompt content directly on fresh starts
+					}
+					const switchNote = takeRuntimeSwitchKickoffNote(sessionName);
+					const kickoffMessage = sessionPlan.resumeSessionId
+						? `${this.resumedKickoff(sessionName, role, promptFilePath)}${switchNote ? `\n\n${switchNote}` : ''}`
+						: `${prompt}${switchNote ? `\n\n${switchNote}` : ''}`;
+
+					agyRuntime.handleMessage(kickoffMessage).catch((promptError) => {
+						this.logger.warn('Initial Antigravity stream-json kickoff turn failed (non-fatal)', {
+							sessionName,
+							error: promptError instanceof Error ? promptError.message : String(promptError),
+						});
+					});
+				} catch (promptLoadErr) {
+					this.logger.warn('Failed to load registration prompt for Antigravity stream-json agent (non-fatal)', {
+						sessionName,
+						error: promptLoadErr instanceof Error ? promptLoadErr.message : String(promptLoadErr),
+					});
+				}
+
+				// Start context window monitoring if applicable
+				if (role !== ORCHESTRATOR_ROLE && config.teamId && config.memberId) {
+					ContextWindowMonitorService.getInstance().startSessionMonitoring(
+						sessionName,
+						config.memberId,
+						config.teamId,
+						role,
+						runtimeType,
+					);
+				}
+
+				return {
+					success: true,
+					sessionName,
+					message: 'Antigravity CLI stream-json runtime initialized and registered',
+				};
+			}
+
+			// ===== Claude Code stream-json branch (API-key accounts) =====
+			// An account that signs in with an API key runs `claude -p` over NDJSON
+			// instead of a terminal session: the API bills the two apart, and a key
+			// can pay for print mode while a terminal session on it is refused
+			// ("Credit balance too low", 2026-12-19). Print mode also has no
+			// start-up menus. CREWLY_CLAUDE_API_KEY_TRANSPORT=pty opts out.
+			if (claudeStreamAccount) {
+				const existingStream = this.inProcessRuntimes.get(sessionName);
+				if (existingStream && existingStream.runtimeType === RUNTIME_TYPES.CLAUDE_CODE && existingStream.isReady() && !forceRecreate) {
+					this.logger.info('Claude Code stream-json session already running — reusing', { sessionName });
+					return { success: true, sessionName, message: 'Claude Code stream-json session is already running' };
+				}
+				if (existingStream) {
+					existingStream.shutdown();
+					this.inProcessRuntimes.delete(sessionName);
+					unregisterInProcessRuntime(sessionName);
+				}
+
+				const cwdToUse = projectPath || this.projectRoot || process.cwd();
+				this.logger.info('Starting Claude Code stream-json runtime', { sessionName, role, cwd: cwdToUse, account: claudeStreamAccount });
+				await this.provisionRuntimeConfigFile(cwdToUse, runtimeType);
+
+				const claudeService = this.createRuntimeService(runtimeType) as ClaudeRuntimeService;
+				const effectiveFlags = [...runtimeFlags];
+				effectiveFlags.push(...(await buildRemoteMcpLaunchFlags({ sessionName, role, runtimeType })).flags);
+				const sessionPlan = await this.planSessionRecovery(sessionName, runtimeType, effectiveFlags, cwdToUse);
+				const { resumeSessionId, presetSessionId, otherFlags } = extractClaudeSessionFlags(effectiveFlags);
+
+				// The role prompt is the agent definition (--agent), as in a terminal launch.
+				let agentName: string | undefined;
+				try {
+					const prompt = await this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType);
+					if (await this.writePromptFile(sessionName, prompt, { runtimeType, projectPath: cwdToUse, role })) agentName = sessionName;
+				} catch (promptError) {
+					this.logger.warn('Failed to write the agent definition for Claude Code stream-json (non-fatal)', {
+						sessionName,
+						error: promptError instanceof Error ? promptError.message : String(promptError),
+					});
+				}
+
+				let settingsPath: string | undefined;
+				try {
+					const guard = await claudeService.prepareGuardSettings(sessionName, cwdToUse);
+					if (guard.enabled) settingsPath = guard.settingsPath;
+					else this.logger.warn('Control-plane guard: disabled by kill switch (unguarded)', { sessionName, reason: guard.reason });
+				} catch (guardErr) {
+					this.logger.error('Control-plane guard: could not write settings — launching unguarded', {
+						sessionName,
+						error: guardErr instanceof Error ? guardErr.message : String(guardErr),
+					});
+				}
+
+				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType, sessionName);
+				const telemetryEnv = await this.buildTelemetryEnv(runtimeType);
+				const childEnv: Record<string, string> = {
+					...this.buildAgentIdentityEnv(sessionName, role, cwdToUse, runtimeType),
+					...telemetryEnv,
+					...apiKeyEnv,
+				};
+
+				try {
+					getSessionStatePersistence().registerSession(
+						sessionName,
+						{ cwd: cwdToUse, command: 'claude', args: ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json'] },
+						runtimeType,
+						role,
+						config.teamId,
+						config.memberId,
+					);
+				} catch (persistError) {
+					this.logger.warn('Failed to register Claude Code stream-json session for persistence (non-critical)', {
+						sessionName,
+						error: persistError instanceof Error ? persistError.message : String(persistError),
+					});
+				}
+				const recordConversation = (conversationId: string): void => {
+					try {
+						getSessionStatePersistence().updateSessionId(sessionName, conversationId, claudeStreamAccount);
+					} catch {
+						// Persistence unavailable
+					}
+				};
+				if (presetSessionId) recordConversation(presetSessionId);
+
+				const claudeStream = this.createClaudeStreamRuntime();
+				try {
+					claudeService.assertCanLaunch();
+					await getAutorunGate().assertApproved(sessionName, cwdToUse);
+					await claudeStream.initializeStream({
+						sessionName,
+						role,
+						projectPath: cwdToUse,
+						memberId: config.memberId,
+						resumeSessionId: sessionPlan.resumeSessionId ?? resumeSessionId,
+						presetSessionId,
+						agentName,
+						disallowedTools: ['EnterPlanMode', 'ExitPlanMode', ...(sessionName === ORCHESTRATOR_SESSION_NAME ? (ROLE_DISALLOWED_TOOLS[ORCHESTRATOR_ROLE] ?? []) : [])],
+						settingsPath,
+						extraFlags: otherFlags,
+						env: childEnv,
+						onConversationId: recordConversation,
+						onRecycled: (recycledSession) => {
+							// Messages queued while the crashed process was restarting.
+							const flushTimer = setTimeout(() => {
+								const queue = SubAgentMessageQueue.getInstance();
+								if (!queue.hasPending(recycledSession)) return;
+								if (!this.inProcessRuntimes.get(recycledSession)?.isReady()) return;
+								void queue
+									.flush(recycledSession, (data) => this.sendMessageToAgent(recycledSession, data), SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY)
+									.catch((err) => {
+										this.logger.warn('Failed to flush queued messages after a Claude Code stream-json restart', {
+											sessionName: recycledSession,
+											error: err instanceof Error ? err.message : String(err),
+										});
+									});
+							}, 1_500);
+							flushTimer.unref?.();
+						},
+					});
+					clearStartupBlock(sessionName);
+				} catch (initError) {
+					claudeStream.shutdown();
+					if (isRuntimeStartupBlockedError(initError)) {
+						recordStartupBlock(sessionName, initError.reason, initError.message);
+						return { success: false, sessionName, error: initError.message, errorCode: initError.reason };
+					}
+					throw initError;
+				}
+
+				this.inProcessRuntimes.set(sessionName, claudeStream);
+				registerInProcessRuntime(sessionName, claudeStream);
+
+				try {
+					const registerResult = await this.registerMemberActive(sessionName, role, config.memberId);
+					this.logger.info('Auto-registered Claude Code stream-json agent as active', { sessionName, role, success: registerResult });
+				} catch (registerErr) {
+					this.logger.warn('Auto-registration failed for Claude Code stream-json agent (non-fatal)', {
+						sessionName,
+						error: registerErr instanceof Error ? registerErr.message : String(registerErr),
+					});
+				}
+
+				// Turn 1: the kickoff. Later messages queue behind it.
+				{
+					const resumed = Boolean(claudeStream.getConversationId() && sessionPlan.resumeSessionId && claudeStream.getConversationId() === sessionPlan.resumeSessionId);
+					const handover = this.pendingHandovers.get(sessionName);
+					if (handover) this.pendingHandovers.delete(sessionName);
+					const switchNote = takeRuntimeSwitchKickoffNote(sessionName);
+					const base = resumed
+						? this.resumedKickoff(sessionName, role)
+						: agentName
+							? CLAUDE_AGENT_KICKOFF +
+								(handover
+									? ` This is a fresh conversation: your previous one had grown to ${handover.tokens} tokens and was closed. After registering, read ${handover.path} once — it holds the end of what was said before.`
+									: '')
+							: await this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType);
+					claudeStream.handleMessage(switchNote ? `${base}\n\n${switchNote}` : base).catch((promptError) => {
+						this.logger.warn('Initial Claude Code stream-json kickoff turn failed (non-fatal)', {
+							sessionName,
+							error: promptError instanceof Error ? promptError.message : String(promptError),
+						});
+					});
+				}
+
+				if (role !== ORCHESTRATOR_ROLE && config.teamId && config.memberId) {
+					ContextWindowMonitorService.getInstance().startSessionMonitoring(sessionName, config.memberId, config.teamId, role, runtimeType);
+				}
+
+				return { success: true, sessionName, message: 'Claude Code stream-json runtime initialized and registered' };
+			}
+
+			// A session that ran in-process before (stream-json) and launches in a
+			// terminal now: its old process must not keep taking the messages.
+			{
+				const stale = this.inProcessRuntimes.get(sessionName);
+				if (stale) {
+					this.logger.info('Stopping the in-process runtime of a session that launches in a terminal now', { sessionName, was: stale.runtimeType ?? RUNTIME_TYPES.CREWLY_AGENT });
+					stale.shutdown();
+					this.inProcessRuntimes.delete(sessionName);
+					unregisterInProcessRuntime(sessionName);
+				}
+			}
+
 			// Create new session (same approach for both orchestrator and team members)
 			// #222: Use projectRoot (crewly install dir) as fallback instead of process.cwd()
 			const cwdToUse = projectPath || this.projectRoot || process.cwd();
@@ -4441,7 +5003,7 @@ Loop until done, blocked, or explicitly reassigned:
 				// sat in scrollback, in ~/.crewly/logs/sessions/*.log, in
 				// ~/.bash_history and in the terminal-output API.
 				// setEnvironmentVariable refuses secrets.
-				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType);
+				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType, sessionName);
 				const telemetryEnv = await this.buildTelemetryEnv(runtimeType);
 				const createdSession = await sessionHelper.createSession(sessionName, cwdToUse, {
 					env: { ...this.buildAgentIdentityEnv(sessionName, role, cwdToUse, runtimeType), ...telemetryEnv, ...apiKeyEnv },
@@ -4859,6 +5421,19 @@ Loop until done, blocked, or explicitly reassigned:
 				};
 			}
 
+			// Antigravity re-reads project hooks on its next prompt and has no
+			// hook that can refuse the change, so no new turn is started while the
+			// project has auto-run commands the owner has not allowed
+			// (specs/2026-12-16-autorun-precheck.md).
+			const heldRuntime = runtimeType ?? (await this.resolveSessionRuntimeType(sessionName));
+			if (heldRuntime === RUNTIME_TYPES.ANTIGRAVITY_CLI && (await this.holdForAutorun(sessionName, message))) {
+				return {
+					success: true,
+					queued: true,
+					message: `${AUTORUN_CONSTANTS.QUEUED_MARKER} project has auto-run commands waiting for approval; message queued`,
+				};
+			}
+
 			// ===== In-process Crewly Agent delivery =====
 			// Route directly to the in-process runtime, bypassing PTY entirely.
 			// Fire-and-forget: mirrors PTY runtimes where the write returns immediately.
@@ -4880,7 +5455,7 @@ Loop until done, blocked, or explicitly reassigned:
 				}
 
 				// Extract conversationId from [CHAT:xxx] or [GCHAT:xxx ...] prefix for response routing
-				const chatPrefixMatch = message.match(/^\[(?:G?CHAT):([^\]\s]+)[^\]]*\]\s*/);
+				const chatPrefixMatch = message.match(/^\[(?:G?CHAT|REMOTE-IN):([^\]\s]+)[^\]]*\]\s*/);
 				const incomingConversationId = chatPrefixMatch?.[1];
 				// The Slack thread this delivery came from ([SLACK-THREAD:<key>]).
 				// The turn's text answers that thread, so the DM bridge posts it
@@ -4943,9 +5518,7 @@ Loop until done, blocked, or explicitly reassigned:
 						// For Slack-sourced messages: check if the agent already sent a
 						// reply via reply_slack tool during processing. If so, skip routing
 						// to avoid duplicates. If not, route normally to ensure delivery.
-						const agentAlreadyReplied = result.toolCalls?.some(
-							tc => tc.toolName === 'reply_slack' || tc.toolName === 'reply-slack'
-						) ?? false;
+						const agentAlreadyReplied = hasReplyToolCall(result.toolCalls);
 
 						// A model sometimes writes its function-call envelope into the
 						// *text* part as well as making the real call. The PTY runtimes
@@ -4983,14 +5556,19 @@ Loop until done, blocked, or explicitly reassigned:
 								toolCalls: result.toolCalls?.length ?? 0,
 							});
 						}
-						const { text: replyText, stripped: replyHadMarkup } = stripToolCallMarkup(
+						const afterToolMarkup = stripToolCallMarkup(
 							stripTraceMarkers(appendIncompleteNotice(turnFilter.text, result.incomplete)),
 						);
+						const afterNotifyMarkup = stripNotifyMarkup(afterToolMarkup.text);
+						const replyText = afterNotifyMarkup.text;
+						const replyHadMarkup = afterToolMarkup.stripped || afterNotifyMarkup.stripped;
 						if (replyHadMarkup) {
-							this.logger.warn('Stripped tool-call markup from in-process agent response', {
+							this.logger.warn('Stripped internal protocol markup from in-process agent response', {
 								sessionName,
 								rawLength: result.text?.length ?? 0,
 								cleanLength: replyText.length,
+								strippedToolMarkup: afterToolMarkup.stripped,
+								strippedNotifyMarkup: afterNotifyMarkup.stripped,
 								dropped: replyText.length === 0,
 							});
 						}
@@ -5133,7 +5711,17 @@ Loop until done, blocked, or explicitly reassigned:
 			turnTracker.settle(sessionName);
 			this.lastGuardRefusal.delete(sessionName);
 			this.busyHold.delete(sessionName);
-			const delivered = await this.sendMessageWithRetry(sessionName, message, maxDeliveryAttempts, runtimeType);
+			// Colleague FYIs held for this agent ride along with this turn. Not
+			// delivered (held, refused, failed): they go back and wait for the next.
+			const fyis = SubAgentMessageQueue.getInstance().takeHeldFyi(sessionName);
+			const sentText = withFyiBlock(message, fyis.map((f) => f.data));
+			let delivered = false;
+			try {
+				delivered = await this.sendMessageWithRetry(sessionName, sentText, maxDeliveryAttempts, runtimeType);
+			} finally {
+				if (!delivered) SubAgentMessageQueue.getInstance().restoreHeldFyi(sessionName, fyis);
+				else if (fyis.length > 0) this.logger.info('Held colleague FYIs delivered with this turn', { sessionName, fyis: fyis.length });
+			}
 			const refusal = this.lastGuardRefusal.get(sessionName);
 			if (!delivered && this.busyHold.delete(sessionName)) {
 				SubAgentMessageQueue.getInstance().enqueue(sessionName, message);
@@ -5149,7 +5737,7 @@ Loop until done, blocked, or explicitly reassigned:
 			}
 			if (delivered) {
 				// Never re-send a confirmed delivery (the scanner's re-queue).
-				for (const e of this.sentMessageTracker.get(sessionName) ?? []) if (e.message === message) e.confirmed = true;
+				for (const e of this.sentMessageTracker.get(sessionName) ?? []) if (e.message === sentText) e.confirmed = true;
 				this.guardRefusalCount.delete(sessionName);
 				this.busyHoldSince.delete(sessionName);
 				InputBlockedRetryService.getInstance().noteDelivered(sessionName);
@@ -5502,6 +6090,10 @@ Loop until done, blocked, or explicitly reassigned:
 	 * @returns True when the agent may be working
 	 */
 	private async isAgentWorkingNow(sessionName: string, quietMs: number): Promise<boolean> {
+		const inProcess = this.inProcessRuntimes.get(sessionName);
+		if (inProcess) {
+			return Boolean(inProcess.isBusy?.());
+		}
 		try {
 			const helper = await this.getSessionHelper();
 			if (await helper.isAgentBusy(sessionName)) return true;
@@ -5514,14 +6106,15 @@ Loop until done, blocked, or explicitly reassigned:
 	}
 
 	/**
-	 * For a Claude Code agent that is mid-turn, queue the message instead of
-	 * pasting it into the running turn (see {@link holdForBusyAgent}). Other
-	 * runtimes, and an agent that is not busy, are left to the caller.
+	 * For a Claude Code or Antigravity CLI agent that is mid-turn, queue the
+	 * message instead of pasting it into the running turn (see
+	 * {@link holdForBusyAgent}). Other runtimes, and an agent that is not busy,
+	 * are left to the caller.
 	 *
-	 * Why not let Claude Code queue it natively: checked on 2.1.289
-	 * (2026-10-05), a message submitted mid-turn is injected into the running
-	 * turn at its next tool call, and the agent may finish that turn without
-	 * ever answering it.
+	 * Why not let Claude Code / Antigravity queue it natively: Claude Code
+	 * injects mid-turn prompts at its next tool call, and Antigravity's TUI
+	 * auto-flushes combined queued prompts together and risks scrolled
+	 * input-box collisions while a turn is running.
 	 *
 	 * @param sessionName - The recipient
 	 * @param message - The message
@@ -5530,7 +6123,7 @@ Loop until done, blocked, or explicitly reassigned:
 	async holdIfMidTurn(sessionName: string, message: string): Promise<{ position: number; queueSize: number } | null> {
 		try {
 			const runtimeType = await this.resolveSessionRuntimeType(sessionName);
-			if (runtimeType !== RUNTIME_TYPES.CLAUDE_CODE) return null;
+			if (runtimeType !== RUNTIME_TYPES.CLAUDE_CODE && runtimeType !== RUNTIME_TYPES.ANTIGRAVITY_CLI) return null;
 			const helper = await this.getSessionHelper();
 			if (!helper.sessionExists(sessionName)) return null;
 			if (!(await helper.isAgentBusy(sessionName))) return null;
@@ -5538,6 +6131,158 @@ Loop until done, blocked, or explicitly reassigned:
 			return null;
 		}
 		return this.holdForBusyAgent(sessionName, message);
+	}
+
+	/**
+	 * Hold a colleague's FYI for an agent: it starts no turn and is delivered
+	 * with the agent's next message (see {@link sendMessageToAgent}). If none
+	 * comes within {@link AGENT_FYI_CONSTANTS.MAX_HOLD_MS}, the held FYIs are
+	 * delivered on their own, together, so nothing is lost.
+	 *
+	 * @param sessionName - The recipient
+	 * @param message - The text as it would be delivered (sender header included)
+	 * @returns How many FYIs are now held for the agent
+	 */
+	holdFyi(sessionName: string, message: string): { held: number } {
+		const held = SubAgentMessageQueue.getInstance().holdFyi(sessionName, message);
+		this.scheduleFyiRelease(sessionName);
+		return { held };
+	}
+
+	/**
+	 * Arm the max-hold timer for every agent with held FYIs (at boot: the
+	 * FYIs survived the restart, their timers did not).
+	 */
+	scheduleHeldFyiReleases(): void {
+		for (const sessionName of SubAgentMessageQueue.getInstance().sessionsWithHeldFyi()) this.scheduleFyiRelease(sessionName);
+	}
+
+	/**
+	 * One timer per agent, due when its oldest held FYI reaches the max hold.
+	 *
+	 * @param sessionName - The agent
+	 */
+	private scheduleFyiRelease(sessionName: string): void {
+		if (this.fyiReleaseTimers.has(sessionName)) return;
+		const oldest = SubAgentMessageQueue.getInstance().oldestHeldFyiAt(sessionName);
+		if (oldest === null) return;
+		const delayMs = Math.max(0, oldest + AGENT_FYI_CONSTANTS.MAX_HOLD_MS - Date.now());
+		const timer = setTimeout(() => {
+			this.fyiReleaseTimers.delete(sessionName);
+			void this.releaseHeldFyi(sessionName).catch((err) => this.logger.warn('Delivering held colleague FYIs failed', {
+				sessionName,
+				error: err instanceof Error ? err.message : String(err),
+			}));
+		}, delayMs);
+		timer.unref?.();
+		this.fyiReleaseTimers.set(sessionName, timer);
+	}
+
+	/**
+	 * Deliver an agent's held FYIs on their own, as one message, once the
+	 * oldest has waited the max hold. Held FYIs that something else already
+	 * carried are gone; newer ones re-arm the timer. If the agent cannot
+	 * take the message now it goes on its pending queue like any other.
+	 *
+	 * @param sessionName - The agent
+	 * @param now - Clock
+	 * @returns True when held FYIs were handed on (delivered or queued)
+	 */
+	async releaseHeldFyi(sessionName: string, now: number = Date.now()): Promise<boolean> {
+		const queue = SubAgentMessageQueue.getInstance();
+		const oldest = queue.oldestHeldFyiAt(sessionName);
+		if (oldest === null) return false;
+		if (now - oldest < AGENT_FYI_CONSTANTS.MAX_HOLD_MS) {
+			this.scheduleFyiRelease(sessionName);
+			return false;
+		}
+		const fyis = queue.takeHeldFyi(sessionName);
+		if (fyis.length === 0) return false;
+		const text = formatFyiBlock(fyis.map((f) => f.data), true);
+		this.logger.info('Held colleague FYIs reached the max hold — delivering them on their own', { sessionName, fyis: fyis.length });
+		const result = await this.sendMessageToAgent(sessionName, text);
+		// Not taken and not queued (session down, runtime gone): the pending
+		// queue keeps it, and the queued-wake sweep brings the agent back.
+		if (!result.success) queue.enqueue(sessionName, text);
+		return true;
+	}
+
+	/**
+	 * Hold a message for a running agent whose project gained auto-run commands
+	 * the owner has not allowed. The first hold posts the approval card (and
+	 * allowing it restarts the agent); the message stays in the persistent queue
+	 * and is tried again on a timer.
+	 *
+	 * @param sessionName - The agent session
+	 * @param message - The message that would start a turn
+	 * @returns True when the message was queued instead of delivered
+	 */
+	private async holdForAutorun(sessionName: string, message: string): Promise<boolean> {
+		const cwd = this.lastKnownCwd(sessionName);
+		if (!cwd) {
+			this.logger.warn('No working directory known for this session — auto-run check skipped', { sessionName });
+			return false;
+		}
+		const queue = SubAgentMessageQueue.getInstance();
+		const hold = (): void =>
+			queue.enqueue(sessionName, message, { queueMeta: { ...currentQueueMeta(sessionName, message), autorunHeld: true } });
+		try {
+			await getAutorunGate().assertApproved(sessionName, cwd);
+			// Allowed by now, but earlier messages are still waiting: queue
+			// behind them so they arrive in order.
+			if (!queue.sessionsHeldForAutorun().includes(sessionName)) return false;
+			hold();
+			this.scheduleAutorunRecheck(sessionName);
+			return true;
+		} catch (error) {
+			hold();
+			this.scheduleAutorunRecheck(sessionName);
+			this.logger.warn('Message held: the project has auto-run commands not allowed by the owner', {
+				sessionName,
+				cwd,
+				reason: error instanceof Error ? error.message : String(error),
+			});
+			return true;
+		}
+	}
+
+	/**
+	 * After a backend restart: try the messages the auto-run check had held
+	 * before it again. They are still on the persistent queue.
+	 */
+	rearmAutorunHolds(): void {
+		for (const sessionName of SubAgentMessageQueue.getInstance().sessionsHeldForAutorun()) {
+			this.scheduleAutorunRecheck(sessionName);
+		}
+	}
+
+	/**
+	 * Try the messages held by {@link holdForAutorun} again later.
+	 *
+	 * @param sessionName - The agent session
+	 */
+	private scheduleAutorunRecheck(sessionName: string): void {
+		if (this.autorunHoldTimers.has(sessionName)) return;
+		const timer = setTimeout(() => {
+			this.autorunHoldTimers.delete(sessionName);
+			const queue = SubAgentMessageQueue.getInstance();
+			if (!queue.hasPending(sessionName)) return;
+			void this.getSessionHelper()
+				.then(async (helper) => {
+					// Not running (yet): a flush would only use up delivery attempts.
+					if (!helper.sessionExists(sessionName)) {
+						this.scheduleAutorunRecheck(sessionName);
+						return;
+					}
+					await queue.flush(sessionName, (data) => this.sendMessageToAgent(sessionName, data), SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY);
+				})
+				.catch((err) => this.logger.warn('Writing out messages held for the auto-run check failed', {
+					sessionName,
+					error: err instanceof Error ? err.message : String(err),
+				}));
+		}, AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+		timer.unref?.();
+		this.autorunHoldTimers.set(sessionName, timer);
 	}
 
 	/**
@@ -7311,7 +8056,7 @@ Loop until done, blocked, or explicitly reassigned:
 		const baseMessage = resumedRole
 			? this.resumedKickoff(sessionName, resumedRole, isClaudeCode ? undefined : promptFilePath)
 			: isClaudeCode
-				? 'Begin your work now. Follow the step-by-step instructions in your agent definition EXACTLY — start with Step 1, then Step 2, then Step 3 (register-self). Do NOT skip or reorder steps. Registration is required before the system will deliver messages to you.' +
+				? CLAUDE_AGENT_KICKOFF +
 					(handover
 						? ` This is a fresh conversation: your previous one had grown to ${handover.tokens} tokens and was closed. After registering, read ${handover.path} once — it holds the end of what was said before.`
 						: '')

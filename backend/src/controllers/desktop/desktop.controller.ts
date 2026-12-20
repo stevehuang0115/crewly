@@ -28,7 +28,10 @@ import * as path from 'path';
 import type { Request, Response } from 'express';
 import { LoggerService, type ComponentLogger } from '../../services/core/logger.service.js';
 import { DesktopRemoteService, type DesktopRemoteInput } from '../../services/desktop/desktop-remote.service.js';
-import { rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
+import { callerAgentSession, isOwnerCaller, rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
+import { getDesktopApprovals, issueOwnerPass, takeOwnerPass } from '../../services/desktop/desktop-approval.service.js';
+import { isLoopbackRequest } from '../../middleware/api-token.middleware.js';
+import { DesktopPermissionsService, getDesktopPermissions, isDesktopPermission } from '../../services/desktop/desktop-permissions.service.js';
 
 let logger: ComponentLogger | null = null;
 function log(): ComponentLogger {
@@ -73,11 +76,13 @@ function skillPath(): string {
  *
  * @param input - Skill payload
  * @param agentSession - Who is asking, for the audit log and the banner
+ * @param opts - `byOwner`: the owner is acting (owner-only routes), so an irreversible action is not held
  * @returns The parsed reply and the HTTP status to send it with
  */
 export async function runDesktopAction(
   input: Record<string, unknown>,
   agentSession?: string,
+  opts: { byOwner?: boolean } = {},
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const script = skillPath();
   const raw = await new Promise<string>((resolve) => {
@@ -85,6 +90,9 @@ export async function runDesktopAction(
       env: {
         ...process.env,
         ...(agentSession ? { CREWLY_SESSION_NAME: agentSession } : {}),
+        // The owner's own action: a one-time pass, so the skill does not ask
+        // the owner to approve what the owner is doing.
+        ...(opts.byOwner ? { CREWLY_DESKTOP_OWNER_PASS: issueOwnerPass() } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -200,8 +208,62 @@ export async function desktopAct(req: Request, res: Response): Promise<void> {
   }
   const agent = agentOf(req);
   log().info('Desktop action requested', { action, agent });
-  const { status, body } = await runDesktopAction(input, agent);
+  const { status, body } = await runDesktopAction(input, agent, { byOwner: isOwnerCaller(req) });
   res.status(status).json(body);
+}
+
+/** A string field of a request body. */
+function field(body: Record<string, unknown>, name: string): string {
+  const v = body[name];
+  return typeof v === 'string' ? v : '';
+}
+
+/**
+ * POST /api/desktop/confirmations/check — the computer-use skill asks whether
+ * an irreversible action (send, delete, pay…) may run.
+ *
+ * The answer is `allowed` only when the owner approved this agent's same
+ * action and the approval has not been used, or when the call carries a pass
+ * issued to the owner's own action. Nothing in the request can approve it.
+ *
+ * @param req - Body `{ action, target, where?, matched, fingerprint, ownerPass? }`
+ * @param res - `{ data: { state, id?, message } }`
+ */
+export async function desktopConfirmationCheck(req: Request, res: Response): Promise<void> {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (takeOwnerPass(field(body, 'ownerPass'))) {
+    res.json({ success: true, data: { state: 'allowed', message: "The owner's own action." } });
+    return;
+  }
+  const target = field(body, 'target');
+  const fingerprint = field(body, 'fingerprint');
+  if (!target || !fingerprint) {
+    res.status(400).json({ success: false, reason: 'validation', message: 'target and fingerprint are required' });
+    return;
+  }
+  const agentSession = callerAgentSession(req);
+  const approvals = getDesktopApprovals();
+  if (!agentSession || !approvals) {
+    res.json({
+      success: true,
+      data: {
+        state: 'unavailable',
+        message: agentSession
+          ? 'The owner cannot be asked right now.'
+          : 'This call is not from a known agent, so there is nobody to ask the owner for.',
+      },
+    });
+    return;
+  }
+  const result = await approvals.check({
+    agentSession,
+    action: field(body, 'action'),
+    target,
+    where: field(body, 'where'),
+    matched: field(body, 'matched'),
+    fingerprint,
+  });
+  res.json({ success: true, data: result });
 }
 
 /**
@@ -295,7 +357,8 @@ async function readPresence(): Promise<Record<string, unknown>> {
 
 /** The remote desktop service, wired to this controller's skill runner. */
 function remote(): DesktopRemoteService {
-  return DesktopRemoteService.getInstance(runDesktopAction);
+  // The remote service is the owner's own hands (its routes are owner-only).
+  return DesktopRemoteService.getInstance((input, agentSession) => runDesktopAction(input, agentSession, { byOwner: true }));
 }
 
 /** 403 for an agent on the owner's remote-desktop controls (#999). */
@@ -312,10 +375,8 @@ const OWNER_ONLY_DESKTOP_REMOTE = Object.freeze({
  * @returns True for a loopback caller
  */
 export function isLocalRequest(req: Request): boolean {
-  const addr = req.socket?.remoteAddress ?? '';
   // Anything forwarded (a proxy, the relay adapter) is not "at the machine".
-  if (req.get('X-Forwarded-For')) return false;
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+  return isLoopbackRequest(req);
 }
 
 /**
@@ -384,4 +445,107 @@ export async function desktopRemoteInput(req: Request, res: Response): Promise<v
     return;
   }
   res.json({ success: true, data: result });
+}
+
+/** 403 for an agent on the owner's computer-control setup. */
+const OWNER_ONLY_DESKTOP_SETUP = Object.freeze({
+  success: false,
+  reason: 'owner_only',
+  message: 'Only the owner can set up computer control.',
+});
+
+/**
+ * The setup service. Startup wires the full one (owner notices, agent
+ * messages); before that, or if that wiring failed, the page still works with
+ * one that only reads the switches and runs the test.
+ *
+ * @returns The service
+ */
+function permissionsService(): DesktopPermissionsService {
+  const wired = getDesktopPermissions();
+  if (wired) return wired;
+  const home = process.env['CREWLY_HOME'] ?? path.join(process.env['HOME'] ?? '.', '.crewly');
+  const fallback = new DesktopPermissionsService({ runSkill: (input) => runDesktopAction(input), crewlyHome: home });
+  DesktopPermissionsService.setInstance(fallback);
+  return fallback;
+}
+
+/**
+ * GET /api/desktop/permissions — the two macOS switches, the app to switch
+ * on, and the agents waiting on one.
+ *
+ * @param req - Owner only
+ * @param res - `{ data: DesktopPermissionStatus }`
+ */
+export async function desktopPermissionsGet(req: Request, res: Response): Promise<void> {
+  if (rejectNonOwner(req, res, OWNER_ONLY_DESKTOP_SETUP)) return;
+  const svc = permissionsService();
+  res.json({ success: true, data: await svc.status() });
+}
+
+/**
+ * POST /api/desktop/permissions/open — open System Settings on a switch's
+ * page. Only from the machine itself: it opens a window on this Mac.
+ *
+ * @param req - Body `{ permission: 'accessibility' | 'screen-recording' }`
+ * @param res - `{ data: { opened, requested } }`
+ */
+export async function desktopPermissionsOpen(req: Request, res: Response): Promise<void> {
+  if (rejectNonOwner(req, res, OWNER_ONLY_DESKTOP_SETUP)) return;
+  if (!isLocalRequest(req)) {
+    res.status(403).json({ success: false, reason: 'local_only', message: 'System Settings can only be opened from the Mac itself.' });
+    return;
+  }
+  const svc = permissionsService();
+  const permission = ((req.body ?? {}) as { permission?: unknown }).permission;
+  if (!isDesktopPermission(permission)) {
+    res.status(400).json({ success: false, reason: 'validation', message: "permission must be 'accessibility' or 'screen-recording'" });
+    return;
+  }
+  if (!svc.supported) {
+    res.status(409).json({ success: false, reason: 'unsupported_platform', message: 'Computer control is macOS only for now.' });
+    return;
+  }
+  res.json({ success: true, data: await svc.openSettings(permission) });
+}
+
+/**
+ * POST /api/desktop/permissions/test — look at the screen, read a window,
+ * move the pointer and put it back. Nothing is clicked.
+ *
+ * @param req - Owner only
+ * @param res - `{ data: { ok, checks } }`
+ */
+export async function desktopPermissionsTest(req: Request, res: Response): Promise<void> {
+  if (rejectNonOwner(req, res, OWNER_ONLY_DESKTOP_SETUP)) return;
+  const svc = permissionsService();
+  if (!svc.supported) {
+    res.status(409).json({ success: false, reason: 'unsupported_platform', message: 'Computer control is macOS only for now.' });
+    return;
+  }
+  res.json({ success: true, data: await svc.runTest() });
+}
+
+/**
+ * POST /api/desktop/permissions/blocked — the computer-use skill was refused
+ * for a missing switch. The owner is told; the agent is told to retry once
+ * the switch is on. The agent is the verified caller, never a name in the body.
+ *
+ * @param req - Body `{ permission, task? }`
+ * @param res - `{ data: { ownerTold } }`
+ */
+export async function desktopPermissionsBlocked(req: Request, res: Response): Promise<void> {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const permission = body['permission'];
+  if (!isDesktopPermission(permission)) {
+    res.status(400).json({ success: false, reason: 'validation', message: "permission must be 'accessibility' or 'screen-recording'" });
+    return;
+  }
+  const agentSession = callerAgentSession(req);
+  const svc = permissionsService();
+  if (!agentSession) {
+    res.json({ success: true, data: { ownerTold: false } });
+    return;
+  }
+  res.json({ success: true, data: await svc.reportBlocked({ agentSession, permission, task: field(body, 'task') }) });
 }

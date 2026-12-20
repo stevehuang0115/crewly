@@ -191,6 +191,8 @@ describe('CloudTalkInboundService', () => {
   it('keeps the agent reply off Slack and uploads both turns with the agent, channel and Talk id', async () => {
     await service.handle(push());
     const [channel, owner] = deliver.mock.calls[0]!;
+    // Fetched from Cloud, so it counts as the owner's own words.
+    expect(chat.getRecentOwnerMessageContents(0)).toEqual([owner.content]);
     // The agent answers in the DM (reply-chat → recordTurn).
     const { message: reply } = chat.recordTurn({
       channelId: channel.id,

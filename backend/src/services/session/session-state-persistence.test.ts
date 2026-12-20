@@ -19,6 +19,7 @@ import {
 } from './session-state-persistence.js';
 import type { ISessionBackend, SessionOptions } from './session-backend.interface.js';
 import { RUNTIME_TYPES } from '../../constants.js';
+import { setRuntimeFallbackHooks, type RuntimeFallbackHooks } from '../runtime-fallback/effective-runtime.js';
 
 // Mock the logger service
 jest.mock('../core/logger.service.js', () => ({
@@ -395,6 +396,33 @@ describe('SessionStatePersistence', () => {
 			expect(persistence.isSessionRegistered('session2')).toBe(false);
 			expect(persistence.isSessionRegistered('session3')).toBe(true);
 		});
+
+		it('restores antigravity-cli stream-json metadata without spawning a PTY session', async () => {
+			const state: PersistedState = {
+				version: 1,
+				savedAt: new Date().toISOString(),
+				sessions: [
+					{
+						name: 'agy-stream',
+						cwd: '/project',
+						command: 'agy',
+						args: ['--input-format', 'stream-json', '--output-format', 'stream-json'],
+						runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI,
+						claudeSessionId: 'conv-agy-777',
+					},
+				],
+			};
+
+			await fs.writeFile(testFilePath, JSON.stringify(state));
+
+			const restored = await persistence.restoreState(mockBackend);
+
+			expect(restored).toBe(1);
+			expect(mockBackend.createSession).not.toHaveBeenCalled();
+			expect(persistence.isSessionRegistered('agy-stream')).toBe(true);
+			expect(persistence.isRestoredSession('agy-stream')).toBe(true);
+			expect(persistence.getSessionId('agy-stream')).toBe('conv-agy-777');
+		});
 	});
 
 	describe('clearSessionId', () => {
@@ -407,6 +435,46 @@ describe('SessionStatePersistence', () => {
 
 		it('is a no-op for an unknown session', () => {
 			expect(() => persistence.clearSessionId('nope')).not.toThrow();
+		});
+	});
+
+	describe('Claude account of a conversation id (CREW-1648)', () => {
+		const onAccount = (account: string | null): void =>
+			setRuntimeFallbackHooks({ accountFor: () => account } as unknown as RuntimeFallbackHooks);
+		const options: SessionOptions = { cwd: '/home/user/project', command: '/bin/zsh' };
+
+		beforeEach(() => persistence.registerSession('acct', options, RUNTIME_TYPES.CLAUDE_CODE, 'dev'));
+		afterEach(() => setRuntimeFallbackHooks(null));
+
+		it('records the account the session runs on, and keeps it when the id is stored again', () => {
+			onAccount('work');
+			persistence.updateSessionId('acct', 'id-work');
+			expect(persistence.getSessionAccount('acct')).toBe('work');
+			onAccount(null);
+			persistence.updateSessionId('acct', 'id-work');
+			expect(persistence.getSessionAccount('acct')).toBe('work');
+			persistence.updateSessionId('acct', 'id-default');
+			expect(persistence.getSessionAccount('acct')).toBe('');
+		});
+
+		it('keeps the account through re-registration and save/load, and drops it with the id', async () => {
+			persistence.updateSessionId('acct', 'id-work', 'work');
+			persistence.registerSession('acct', options, RUNTIME_TYPES.CLAUDE_CODE, 'dev');
+			expect(persistence.getSessionAccount('acct')).toBe('work');
+
+			(mockBackend.listSessions as jest.Mock).mockReturnValue(['acct']);
+			await persistence.saveState(mockBackend);
+			expect((await persistence.loadState())?.sessions[0].claudeSessionAccount).toBe('work');
+
+			persistence.clearSessionId('acct');
+			expect(persistence.getSessionAccount('acct')).toBe('');
+		});
+
+		it('remembers the account with the last conversation of a stopped session', async () => {
+			persistence.updateSessionId('acct', 'id-work', 'work');
+			persistence.unregisterSession('acct');
+			const remembered = JSON.parse(await fs.readFile(persistence.lastConversationsFile(), 'utf8'));
+			expect(remembered.acct.account).toBe('work');
 		});
 	});
 

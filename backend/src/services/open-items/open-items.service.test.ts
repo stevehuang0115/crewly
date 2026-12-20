@@ -1868,3 +1868,91 @@ describe('OpenItemsService — owner decisions asked in prose (crewly#1369)', ()
     expect(planned.some((p) => p.item.ownerQuestion)).toBe(false);
   });
 });
+
+describe('a delivery already in the thread (TKT-168/169/170, 2026-12-04)', () => {
+  const AT = new Date(2026, 11, 4, 14, 23, 58).getTime();
+  const OTHER = 'think-tank-sage-2ffacc8f';
+  const post = (id: string, senderId: string, offsetS: number, content: string, extra: Partial<OpenItemsChatMessage> = {}): OpenItemsChatMessage =>
+    ({ id, channelId: CHANNEL, threadId: ROOT, senderType: 'agent', senderId, content, createdAt: AT + offsetS * 1000, ...extra });
+  const REPORT = '跌的原因查到了：上市当天大盘 AI 股下跌，11/23 反弹它没跟上。出处 https://example.com/report';
+
+  /** A promise with work delegated to KAI that finishes `doneS` after it. */
+  async function setup(posts: OpenItemsChatMessage[], opts: { text?: string; delegate?: boolean; doneS?: number } = {}) {
+    const h = harness({ threadPosts: async () => posts });
+    h.clock.now = new Date(AT + 600_000);
+    const ask = (n: number) => ({ sourceConversationItemId: `src-${n}`, title: 'why it fell', description: 'why', ticketNumber: n });
+    const t = await h.requests.create(ask(1));
+    await h.requests.update(t.id, { chatRef: { channelId: CHANNEL, messageId: ROOT, threadRootId: ROOT } });
+    const delegate = opts.delegate ?? true;
+    if (delegate) {
+      h.pool.push({ ...createWorkItem({ type: 'delegate', owner: 'system', target: KAI, title: 'dig', requestId: t.id }), id: 'child-1', status: 'verified', createdAt: new Date(AT + 6000).toISOString(), completedAt: new Date(AT + (opts.doneS ?? 300) * 1000).toISOString() } as WorkItem);
+    }
+    const item: RequestOpenItem = {
+      id: 'c-1', type: 'commitment', status: 'open', agent: ATLAS, sourceMessageId: 'promise', createdAt: new Date(AT).toISOString(),
+      text: opts.text ?? 'Kai 今天补这一块（出处），补完在这条下面回你。', due: new Date(AT + 3_600_000).toISOString(), workItemId: 'fu-1',
+      ...(delegate ? { childWorkItemIds: ['child-1'] } : {}),
+    };
+    await h.requests.update(t.id, { status: 'awaiting_followup', openItems: [item] });
+    const status = async () => (await h.requests.getById(t.id))!.openItems![0].status;
+    return { h, t, status, ask };
+  }
+
+  it("the delegate's post made before its work was marked done closes the promise, with no wake", async () => {
+    const { h, status } = await setup([post('m1', KAI, 285, REPORT)]);
+    await h.service.sweep();
+    expect(await status()).toBe('delivered');
+    expect(h.closed).toEqual([{ id: 'fu-1', outcome: 'delivered' }]);
+    expect(h.woken).toEqual([]);
+  });
+
+  it('closes it when the child work finishes, instead of waking the promiser', async () => {
+    const { h, status } = await setup([post('m1', KAI, 285, REPORT)]);
+    expect(await h.service.onWorkItemSettled('child-1')).toEqual([]);
+    expect(await status()).toBe('delivered');
+    expect(h.woken).toEqual([]);
+  });
+
+  it("an unrelated agent's post does not close it", async () => {
+    const { h, status } = await setup([post('m1', OTHER, 285, REPORT)]);
+    await h.service.sweep();
+    expect(await status()).toBe('ready');
+    expect(await h.service.closeDelivered('TKT-1')).toBe(0);
+    expect(await status()).toBe('ready');
+  });
+
+  it("keeps the old limits: an interim note, a post long before the work finished, or one for a newer ticket of the thread", async () => {
+    for (const posts of [[post('m1', KAI, 285, REPORT, { metadata: { interim: true } })], [post('m1', KAI, 60, REPORT)]]) {
+      const { h, status } = await setup(posts, { doneS: 1200 });
+      h.clock.now = new Date(AT + 1_500_000);
+      await h.service.sweep();
+      expect(await status()).toBe('ready');
+    }
+    const { h, t, status, ask } = await setup([post('m1', KAI, 285, REPORT)]);
+    const newer = await h.requests.create(ask(2));
+    await h.requests.update(newer.id, { chatRef: { channelId: CHANNEL, messageId: 'later', threadRootId: ROOT } });
+    for (const [key, value] of mockFiles) {
+      const r = JSON.parse(value) as Request;
+      if (r.id === newer.id || r.id === t.id) mockFiles.set(key, JSON.stringify({ ...r, createdAt: new Date(AT + (r.id === t.id ? -100_000 : 100_000)).toISOString() }));
+    }
+    await h.service.sweep();
+    expect(await status()).toBe('ready');
+  });
+
+  it('a link promised and posted 58 s later is the delivery; words alone that soon are not', async () => {
+    const text = '大约 20 分钟，发完给你链接。';
+    const linked = await setup([post('m1', ATLAS, 58, '发好了：https://github.com/o/r/issues/1707')], { text, delegate: false });
+    await linked.h.service.sweep();
+    expect(await linked.status()).toBe('delivered');
+    const talk = await setup([post('m1', ATLAS, 58, '链接我会按刚才说的整理，先查一下有没有重复的。')], { text, delegate: false });
+    await talk.h.service.sweep();
+    expect(await talk.status()).toBe('open');
+  });
+
+  it('closeDelivered (reply --none) closes only what the thread shows delivered', async () => {
+    const { h, status } = await setup([post('m1', KAI, 285, REPORT)]);
+    expect(await h.service.closeDelivered('TKT-1')).toBe(1);
+    expect(await status()).toBe('delivered');
+    expect(await h.service.closeDelivered('TKT-1')).toBe(0);
+    expect(await h.service.closeDelivered('TKT-999')).toBe(0);
+  });
+});

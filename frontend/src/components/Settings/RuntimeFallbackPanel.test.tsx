@@ -8,15 +8,8 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import {
-  ClaudeAccountsSection,
-  FallbackOrderSection,
-  OrcFollowsToggle,
-  PerAgentOrderSection,
-  RuntimeSmokeTest,
-  formatResetTime,
-  testableRuntimes,
-} from './RuntimeFallbackPanel';
+import { FallbackOrderSection, OrcFollowsToggle, PerAgentOrderSection, RuntimeSmokeTest, formatResetTime, testableRuntimes } from './RuntimeFallbackPanel';
+import { RuntimeLoginsSection, resolveChainWithSources } from './RuntimeLogins';
 import { useRuntimeFallback } from '../../hooks/useRuntimeFallback';
 import { runtimeFallbackService, type RuntimeFallbackState } from '../../services/runtime-fallback.service';
 import { apiService } from '../../services/api.service';
@@ -29,8 +22,18 @@ vi.mock('../../services/runtime-fallback.service', async (importOriginal) => ({
     startSmokeTest: vi.fn(),
     getSmokeTest: vi.fn(),
     addClaudeAccount: vi.fn(),
+    setClaudeAccountApiKey: vi.fn(),
     signInClaudeAccount: vi.fn(),
     removeClaudeAccount: vi.fn(),
+    setAntigravityApiKey: vi.fn(),
+    removeAntigravityApiKey: vi.fn(),
+    addRuntimeAccount: vi.fn(),
+    signInRuntimeAccount: vi.fn(),
+    removeRuntimeAccount: vi.fn(),
+    loginStatus: vi.fn(),
+    submitLoginCode: vi.fn(),
+    cancelLogin: vi.fn(),
+    startMainSignIn: vi.fn(),
   },
 }));
 
@@ -48,6 +51,9 @@ function makeState(overrides: Partial<RuntimeFallbackState> = {}): RuntimeFallba
       chain: ['claude-code', 'crewly-agent', 'antigravity-cli'],
       memberChains: {},
       orcFollows: true,
+      runtimeChains: {},
+      continueWithDefault: true,
+      sameRuntimeFirst: true,
       crewlyAgentModel: 'deepseek/deepseek-chat',
       probeIntervalMinutes: 15,
     },
@@ -74,7 +80,7 @@ const RuntimeFallbackPanel: React.FC<{ smokePollMs?: number }> = ({ smokePollMs 
       <FallbackOrderSection fb={fb} />
       <PerAgentOrderSection fb={fb} />
       <OrcFollowsToggle fb={fb} />
-      <ClaudeAccountsSection fb={fb} />
+      <RuntimeLoginsSection fb={fb} />
       <RuntimeSmokeTest fb={fb} />
     </>
   );
@@ -124,6 +130,58 @@ describe('RuntimeFallbackPanel', () => {
     fireEvent.click(screen.getByLabelText('The orchestrator switches too'));
     fireEvent.click(screen.getByTestId('runtime-fallback-save'));
     await waitFor(() => expect(svc.updateSettings).toHaveBeenCalledWith(expect.objectContaining({ orcFollows: false })));
+  });
+
+  it('reorders a runtime\'s own logins and turns off continuing with the default order', async () => {
+    const API = { runtime: 'antigravity-cli@api', label: 'Antigravity CLI (Gemini API key)', selectable: true, exhausted: false };
+    svc.getState.mockResolvedValue(
+      makeState({ settings: { ...makeState().settings, chain: ['claude-code', 'antigravity-cli', 'antigravity-cli@api'] }, runtimes: [...makeState().runtimes, API], antigravityApiKey: true }),
+    );
+    svc.updateSettings.mockImplementation(async (patch) => makeState({ settings: { ...makeState().settings, ...patch } }));
+    render(<RuntimeFallbackPanel />);
+    const list = await screen.findByTestId('runtime-order-antigravity-cli');
+    expect(within(list).getAllByRole('listitem').map((li) => li.getAttribute('data-testid'))).toEqual([
+      'runtime-order-antigravity-cli-item-antigravity-cli',
+      'runtime-order-antigravity-cli-item-antigravity-cli@api',
+    ]);
+    fireEvent.click(within(list).getByLabelText('Move Antigravity · Gemini API key up'));
+    fireEvent.click(screen.getByTestId('runtime-orders-continue'));
+    fireEvent.click(screen.getByTestId('runtime-fallback-save'));
+    await waitFor(() =>
+      expect(svc.updateSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ runtimeChains: { 'antigravity-cli': ['antigravity-cli@api', 'antigravity-cli'] }, continueWithDefault: false }),
+      ),
+    );
+  });
+
+  it('keeps a login that is out of usage in the orders, dimmed, and skips it in the preview', async () => {
+    api.getTeams.mockResolvedValue([{ id: 't1', name: 'Core', members: [{ id: 'm1', name: 'Lyra', runtimeType: 'antigravity-cli' }] }] as never);
+    const API = { runtime: 'antigravity-cli@api', label: 'Antigravity CLI (Gemini API key)', selectable: true, exhausted: false };
+    svc.getState.mockResolvedValue(
+      makeState({
+        settings: { ...makeState().settings, chain: ['claude-code', 'antigravity-cli', 'antigravity-cli@api', 'crewly-agent'] },
+        runtimes: [...makeState().runtimes, API],
+        antigravityApiKey: true,
+        exhausted: [{ runtime: 'claude-code', since: '2026-10-01T12:00:00Z', ruleId: 'claude.hit_your_limit', switched: [], switchedTo: [], notified: true }],
+      }),
+    );
+    render(<RuntimeFallbackPanel />);
+    const item = await screen.findByTestId('fallback-global-item-claude-code');
+    expect(item).toHaveTextContent('Skipped: out of usage');
+    const step = await screen.findByTestId('fallback-preview-step-claude-code');
+    expect(step).toHaveTextContent('skipped now: out of usage');
+    expect(screen.getByTestId('fallback-preview-step-antigravity-cli@api')).toHaveTextContent('runtime order');
+    expect(screen.getByTestId('fallback-preview-step-crewly-agent')).toHaveTextContent('default order');
+  });
+
+  it('resolves an agent\'s order like the backend: own order, then runtime order, then default', () => {
+    const s = { ...makeState().settings, chain: ['claude-code', 'antigravity-cli', 'antigravity-cli@api'], runtimeChains: { 'antigravity-cli': ['antigravity-cli@api', 'antigravity-cli'] } };
+    expect(resolveChainWithSources(s, { primary: 'antigravity-cli' })).toEqual([
+      { runtime: 'antigravity-cli@api', source: 'runtime' },
+      { runtime: 'antigravity-cli', source: 'runtime' },
+      { runtime: 'claude-code', source: 'default' },
+    ]);
+    expect(resolveChainWithSources({ ...s, memberChains: { m1: ['crewly-agent'] } }, { memberId: 'm1', primary: 'antigravity-cli' })).toEqual([{ runtime: 'crewly-agent', source: 'agent' }]);
   });
 
   it('gives an agent its own order', async () => {
@@ -229,56 +287,209 @@ describe('formatResetTime', () => {
     expect(formatResetTime('2020-10-06T09:00:00')).toMatch(/^Oct 6, 9:00 AM$/);
   });
 
-  describe('more Claude Code accounts (#942)', () => {
+  it('does not offer an account in the runtime test (test Claude Code itself)', () => {
     const B = { runtime: 'claude-code@b', label: 'Claude Code (b)', selectable: true, exhausted: false };
-    const withB = (extra: Partial<RuntimeFallbackState> = {}) =>
-      makeState({ runtimes: [...makeState().runtimes, B], claudeAccounts: [{ name: 'b', target: 'claude-code@b', signedIn: true }], ...extra });
+    expect(testableRuntimes([B, { runtime: 'claude-code', label: 'Claude Code', selectable: true, exhausted: false }]).map((r) => r.runtime)).toEqual(['claude-code']);
+  });
+});
 
-    it('lists accounts and offers a signed-in one in the order', async () => {
-      svc.getState.mockResolvedValue(withB());
-      render(<RuntimeFallbackPanel />);
-      const row = await screen.findByTestId('claude-account-b');
-      expect(within(row).getByText('Signed in')).toBeInTheDocument();
-      const add = screen.getByTestId('fallback-global-add') as HTMLSelectElement;
-      expect(Array.from(add.options).map((o) => o.textContent)).toContain('Claude Code (b)');
-      // Neutral ownership note; no claim about what a provider's terms say.
-      const section = screen.getByTestId('claude-accounts');
-      expect(section).toHaveTextContent('Add only Claude Code accounts that you own.');
-      expect(section).not.toHaveTextContent(/terms/i);
-    });
+describe('Logins', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    api.getTeams.mockResolvedValue([] as never);
+  });
 
-    it('adds an account and shows where the sign-in link went', async () => {
-      svc.getState.mockResolvedValue(makeState());
-      const next = { ...withB(), login: { account: 'b', target: 'claude-code@b', status: 'started', dmAvailable: true, next: 'The sign-in link is in your Slack DM.' } };
-      svc.addClaudeAccount.mockResolvedValue(next);
-      render(<RuntimeFallbackPanel />);
-      const input = await screen.findByTestId('claude-account-name');
-      const button = screen.getByTestId('claude-account-add');
-      fireEvent.change(input, { target: { value: 'Bad Name' } });
-      expect(button).toBeDisabled();
-      fireEvent.change(input, { target: { value: ' B ' } });
-      fireEvent.click(button);
-      await waitFor(() => expect(svc.addClaudeAccount).toHaveBeenCalledWith('b'));
-      expect(await screen.findByTestId('claude-account-notice')).toHaveTextContent('The sign-in link is in your Slack DM.');
-      expect(await screen.findByTestId('claude-account-b')).toBeInTheDocument();
-    });
+  const B = { runtime: 'claude-code@b', label: 'Claude Code (b)', selectable: true, exhausted: false };
+  const withB = (extra: Partial<RuntimeFallbackState> = {}) =>
+    makeState({ runtimes: [...makeState().runtimes, B], claudeAccounts: [{ name: 'b', target: 'claude-code@b', signedIn: true }], ...extra });
+  const AGY_B = { runtime: 'antigravity-cli', name: 'b', target: 'antigravity-cli@b', signedIn: false, kind: 'subscription' as const };
+  const DS2 = { runtime: 'crewly-agent', name: 'ds2', target: 'crewly-agent@ds2', signedIn: true, kind: 'api_key' as const, model: 'deepseek/deepseek-chat' };
 
-    it('signs an account in again and removes one', async () => {
-      svc.getState.mockResolvedValue(withB({ claudeAccounts: [{ name: 'b', target: 'claude-code@b', signedIn: false }] }));
-      svc.signInClaudeAccount.mockResolvedValue({ ...withB(), login: { account: 'b', target: 'claude-code@b', status: 'started', dmAvailable: false, next: 'Slack is not connected.' } });
-      svc.removeClaudeAccount.mockResolvedValue(makeState({ claudeAccounts: [] }));
-      render(<RuntimeFallbackPanel />);
-      const row = await screen.findByTestId('claude-account-b');
-      expect(within(row).getByText('Not signed in')).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: 'Sign in b again' }));
-      expect(await screen.findByTestId('claude-account-notice')).toHaveTextContent('Slack is not connected.');
-      fireEvent.click(screen.getByRole('button', { name: 'Remove b' }));
-      await waitFor(() => expect(screen.queryByTestId('claude-account-b')).not.toBeInTheDocument());
-      expect(svc.removeClaudeAccount).toHaveBeenCalledWith('b');
-    });
+  it('shows one card per runtime with each login, its kind and status', async () => {
+    svc.getState.mockResolvedValue(withB({ antigravityApiKey: true }));
+    render(<RuntimeFallbackPanel />);
+    const claude = await screen.findByTestId('login-card-claude-code');
+    expect(within(claude).getByTestId('login-claude-code')).toHaveTextContent('Main sign-in');
+    expect(within(claude).getByTestId('login-claude-code@b')).toHaveTextContent(/bAvailable\s*Subscription/);
+    expect(within(screen.getByTestId('login-card-antigravity-cli')).getByTestId('login-antigravity-cli@api')).toHaveTextContent('API key');
+    expect(screen.getByTestId('login-card-codex-cli')).toHaveTextContent('Not set up');
+  });
 
-    it('does not offer an account in the runtime test (test Claude Code itself)', () => {
-      expect(testableRuntimes([B, { runtime: 'claude-code', label: 'Claude Code', selectable: true, exhausted: false }]).map((r) => r.runtime)).toEqual(['claude-code']);
+  it('offers Subscription and API key, and says why one is not offered', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByTestId('add-login-crewly-agent'));
+    expect(screen.getByTestId('add-login-crewly-agent-subscription')).toBeDisabled();
+    expect(screen.getByTestId('add-login-crewly-agent-subscription')).toHaveTextContent('Crewly Agent runs on API keys only');
+    expect(screen.getByTestId('add-login-crewly-agent-api_key')).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId('add-login-opencode-cli'));
+    expect(screen.getByTestId('add-login-opencode-cli-api_key')).toBeDisabled();
+  });
+
+  it('adds a Claude account by sign-in and shows the sign-in on the page', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.addClaudeAccount.mockResolvedValue({ ...withB(), login: { account: 'b', target: 'claude-code@b', status: 'started', inPage: true, next: 'Open the link below and sign in with that account.' } });
+    svc.loginStatus.mockResolvedValue({ state: 'awaiting_user', url: 'https://claude.ai/oauth/x', userCode: null, needsInput: true, message: null, screen: null });
+    svc.submitLoginCode.mockResolvedValue({ state: 'verifying', url: 'https://claude.ai/oauth/x', userCode: null, needsInput: false, message: null, screen: null });
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByTestId('add-login-claude-code'));
+    fireEvent.click(screen.getByTestId('add-login-claude-code-subscription'));
+    // Neutral ownership note; no claim about what a provider's terms say.
+    expect(screen.getByTestId('add-login-form-claude-code-subscription')).toHaveTextContent('Add only accounts that you own.');
+    expect(screen.getByTestId('add-login-form-claude-code-subscription')).not.toHaveTextContent(/terms/i);
+    const input = screen.getByTestId('add-login-name-claude-code');
+    const button = screen.getByTestId('add-login-submit-claude-code');
+    fireEvent.change(input, { target: { value: 'Bad Name' } });
+    expect(button).toBeDisabled();
+    fireEvent.change(input, { target: { value: ' B ' } });
+    fireEvent.click(button);
+    await waitFor(() => expect(svc.addClaudeAccount).toHaveBeenCalledWith('b'));
+    expect(await screen.findByTestId('login-claude-code@b')).toBeInTheDocument();
+    const panel = await screen.findByTestId('sign-in-claude-code@b');
+    expect(await within(panel).findByTestId('sign-in-link')).toHaveAttribute('href', 'https://claude.ai/oauth/x');
+    expect(svc.loginStatus).toHaveBeenCalledWith('claude-code', 'b');
+    fireEvent.change(within(panel).getByTestId('sign-in-input'), { target: { value: ' code#123 ' } });
+    fireEvent.click(within(panel).getByTestId('sign-in-submit'));
+    await waitFor(() => expect(svc.submitLoginCode).toHaveBeenCalledWith('claude-code', 'b', 'code#123'));
+    expect(await within(panel).findByText('Checking the sign-in…')).toBeInTheDocument();
+  });
+
+  it('adds a Claude account on an API key: no sign-in button', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.setClaudeAccountApiKey.mockResolvedValue(withB({ claudeAccounts: [{ name: 'b', target: 'claude-code@b', signedIn: true, kind: 'api_key' }] }));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByTestId('add-login-claude-code'));
+    fireEvent.click(screen.getByTestId('add-login-claude-code-api_key'));
+    fireEvent.change(screen.getByTestId('add-login-name-claude-code'), { target: { value: 'b' } });
+    expect(screen.getByTestId('add-login-submit-claude-code')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('add-login-key-claude-code'), { target: { value: ' sk-ant-test ' } });
+    fireEvent.click(screen.getByTestId('add-login-submit-claude-code'));
+    await waitFor(() => expect(svc.setClaudeAccountApiKey).toHaveBeenCalledWith('b', 'sk-ant-test'));
+    expect(svc.addClaudeAccount).not.toHaveBeenCalled();
+    const row = await screen.findByTestId('login-claude-code@b');
+    expect(row).toHaveTextContent('API key');
+    expect(within(row).queryByLabelText('Sign in Claude Code · b again')).not.toBeInTheDocument();
+  });
+
+  it('signs a Claude account in again and removes it', async () => {
+    svc.getState.mockResolvedValue(withB({ claudeAccounts: [{ name: 'b', target: 'claude-code@b', signedIn: false }] }));
+    svc.signInClaudeAccount.mockResolvedValue({ ...withB(), login: { account: 'b', target: 'claude-code@b', status: 'started', inPage: true, next: 'Open the link below.' } });
+    svc.loginStatus.mockResolvedValue({ state: 'starting', url: null, userCode: null, needsInput: false, message: null, screen: null });
+    svc.cancelLogin.mockResolvedValue({ state: 'cancelled', url: null, userCode: null, needsInput: false, message: null, screen: null });
+    svc.removeClaudeAccount.mockResolvedValue(makeState({ claudeAccounts: [] }));
+    render(<RuntimeFallbackPanel />);
+    expect(await screen.findByTestId('login-claude-code@b')).toHaveTextContent('Not signed in');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in Claude Code · b again' }));
+    const panel = await screen.findByTestId('sign-in-claude-code@b');
+    expect(await within(panel).findByText('Starting the sign-in…')).toBeInTheDocument();
+    fireEvent.click(within(panel).getByTestId('sign-in-cancel'));
+    await waitFor(() => expect(svc.cancelLogin).toHaveBeenCalledWith('claude-code', 'b'));
+    await waitFor(() => expect(screen.queryByTestId('sign-in-claude-code@b')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Claude Code · b' }));
+    await waitFor(() => expect(screen.queryByTestId('login-claude-code@b')).not.toBeInTheDocument());
+    expect(svc.removeClaudeAccount).toHaveBeenCalledWith('b');
+  });
+
+  it('signs a runtime\'s main login in on the page', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.startMainSignIn.mockResolvedValue({ status: 'started', progress: { state: 'starting', url: null, userCode: null, needsInput: false, message: null, screen: null } });
+    svc.loginStatus.mockResolvedValue({ state: 'awaiting_user', url: 'https://accounts.google.com/o/oauth2/x', userCode: null, needsInput: false, message: null, screen: null });
+    svc.cancelLogin.mockResolvedValue({ state: 'cancelled', url: null, userCode: null, needsInput: false, message: null, screen: null });
+    render(<RuntimeFallbackPanel />);
+    expect(await screen.findByTestId('login-antigravity-cli')).toHaveTextContent('Main sign-in');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in Antigravity · Main sign-in again' }));
+    await waitFor(() => expect(svc.startMainSignIn).toHaveBeenCalledWith('antigravity-cli'));
+    const panel = await screen.findByTestId('sign-in-antigravity-cli@_main');
+    expect(panel).toHaveTextContent('Antigravity · Main sign-in');
+    expect(await within(panel).findByTestId('sign-in-link')).toHaveAttribute('href', 'https://accounts.google.com/o/oauth2/x');
+    expect(svc.loginStatus).toHaveBeenCalledWith('antigravity-cli', '_main');
+    fireEvent.click(within(panel).getByTestId('sign-in-cancel'));
+    await waitFor(() => expect(svc.cancelLogin).toHaveBeenCalledWith('antigravity-cli', '_main'));
+  });
+
+  it('keeps the panel closed when the main sign-in could not start', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.startMainSignIn.mockRejectedValue(new Error('Antigravity CLI is not installed'));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in Claude Code · Main sign-in again' }));
+    await waitFor(() => expect(svc.startMainSignIn).toHaveBeenCalledWith('claude-code'));
+    expect(await screen.findByText('Antigravity CLI is not installed')).toBeInTheDocument();
+    expect(screen.queryByTestId('sign-in-claude-code@_main')).not.toBeInTheDocument();
+  });
+
+  it('shows why a main login without a page sign-in cannot sign in here', async () => {
+    const state = makeState();
+    state.settings = { ...state.settings, chain: [...state.settings.chain, 'opencode-cli'] };
+    svc.getState.mockResolvedValue(state);
+    render(<RuntimeFallbackPanel />);
+    const button = await screen.findByRole('button', { name: 'Sign in OpenCode · Main sign-in again' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'OpenCode signs in on this computer, not from this page yet');
+  });
+
+  it('saves and removes the Gemini API key of Antigravity', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.setAntigravityApiKey.mockResolvedValue(makeState({ antigravityApiKey: true }));
+    svc.removeAntigravityApiKey.mockResolvedValue(makeState({ antigravityApiKey: false }));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByTestId('add-login-antigravity-cli'));
+    fireEvent.click(screen.getByTestId('add-login-antigravity-cli-api_key'));
+    expect(screen.queryByTestId('add-login-name-antigravity-cli')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('add-login-key-antigravity-cli'), { target: { value: ' AIza-test ' } });
+    fireEvent.click(screen.getByTestId('add-login-submit-antigravity-cli'));
+    await waitFor(() => expect(svc.setAntigravityApiKey).toHaveBeenCalledWith('AIza-test'));
+    expect(await screen.findByTestId('login-antigravity-cli@api')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Antigravity · Gemini API key' }));
+    await waitFor(() => expect(screen.queryByTestId('login-antigravity-cli@api')).not.toBeInTheDocument());
+  });
+
+  it('adds an Antigravity sign-in, then signs it in again and removes it', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.addRuntimeAccount.mockResolvedValue({
+      ...makeState({ runtimeAccounts: [AGY_B] }),
+      login: { account: 'b', target: 'antigravity-cli@b', status: 'started', inPage: true, next: 'Open the link below and sign in with that account.' },
     });
+    svc.loginStatus.mockResolvedValue({ state: 'awaiting_user', url: 'https://accounts.google.com/o/x', userCode: null, needsInput: false, message: null, screen: null });
+    svc.signInRuntimeAccount.mockResolvedValue({
+      ...makeState({ runtimeAccounts: [AGY_B] }),
+      login: { account: 'b', target: 'antigravity-cli@b', status: 'started', dmAvailable: true, next: 'Link sent.' },
+    });
+    svc.removeRuntimeAccount.mockResolvedValue(makeState({ runtimeAccounts: [] }));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByTestId('add-login-antigravity-cli'));
+    fireEvent.click(screen.getByTestId('add-login-antigravity-cli-subscription'));
+    fireEvent.change(screen.getByTestId('add-login-name-antigravity-cli'), { target: { value: 'api' } });
+    expect(screen.getByTestId('add-login-submit-antigravity-cli')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('add-login-name-antigravity-cli'), { target: { value: 'B' } });
+    fireEvent.click(screen.getByTestId('add-login-submit-antigravity-cli'));
+    await waitFor(() => expect(svc.addRuntimeAccount).toHaveBeenCalledWith({ runtime: 'antigravity-cli', name: 'b' }));
+    expect(await screen.findByTestId('login-antigravity-cli@b')).toHaveTextContent('Not signed in');
+    const panel = await screen.findByTestId('sign-in-antigravity-cli@b');
+    expect(await within(panel).findByText('Waiting for you to finish on that page…')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in Antigravity · b again' }));
+    await waitFor(() => expect(svc.signInRuntimeAccount).toHaveBeenCalledWith('antigravity-cli', 'b'));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Antigravity · b' }));
+    await waitFor(() => expect(screen.queryByTestId('login-antigravity-cli@b')).not.toBeInTheDocument());
+    expect(svc.removeRuntimeAccount).toHaveBeenCalledWith('antigravity-cli', 'b');
+  });
+
+  it('adds a Crewly Agent profile only with a model and a key, and never shows the key back', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.addRuntimeAccount.mockResolvedValue(makeState({ runtimeAccounts: [DS2] }));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByTestId('add-login-crewly-agent'));
+    fireEvent.click(screen.getByTestId('add-login-crewly-agent-api_key'));
+    fireEvent.change(screen.getByTestId('add-login-name-crewly-agent'), { target: { value: 'ds2' } });
+    expect(screen.getByTestId('add-login-submit-crewly-agent')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('add-login-model-crewly-agent'), { target: { value: 'deepseek/deepseek-chat' } });
+    fireEvent.change(screen.getByTestId('add-login-key-crewly-agent'), { target: { value: 'sk-secret' } });
+    fireEvent.click(screen.getByTestId('add-login-submit-crewly-agent'));
+    await waitFor(() =>
+      expect(svc.addRuntimeAccount).toHaveBeenCalledWith({ runtime: 'crewly-agent', name: 'ds2', apiKey: 'sk-secret', model: 'deepseek/deepseek-chat' }),
+    );
+    const row = await screen.findByTestId('login-crewly-agent@ds2');
+    expect(row).toHaveTextContent('deepseek/deepseek-chat');
+    expect(row).toHaveTextContent('API key');
+    expect(document.body).not.toHaveTextContent('sk-secret');
   });
 });

@@ -23,6 +23,7 @@ import type { OwnerDecision, DecisionOption, GmailSendSubject } from '../../type
 import type { DecisionKindHandler } from '../decisions/decision.service.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import type { GmailDraftContent, GmailSendResult } from './gmail.service.js';
+import { looksLikeSecretFile } from './gmail-attachments.js';
 import { clearHeldSend, getHeldSend, holdGmailSend, markSettled, updateHeldSend, wasSettled, type HeldSend } from './gmail-send-gate.js';
 import { recordActivity, type ActivityActor } from '../activity/activity-log.service.js';
 
@@ -118,6 +119,8 @@ export function approvalQuestion(agentName: string, d: GmailDraftContent): strin
 	if (d.bcc) lines.push(`*Bcc:* ${d.bcc} _(the other recipients will not see this)_`);
 	lines.push(`*Subject:* ${d.subject}`);
 	if (d.attachments.length) lines.push(`*Attachments:* ${d.attachments.map((a) => `${a.filename} (${a.size} B)`).join(', ')}`);
+	const suspect = d.attachments.filter((a) => looksLikeSecretFile(a.filename)).map((a) => a.filename);
+	if (suspect.length) lines.push(`:warning: *Check before sending:* ${suspect.join(', ')} — the name looks like a key, password or env file.`);
 	return `${lines.join('\n')}\n\n${body || '(no plain-text body)'}`;
 }
 

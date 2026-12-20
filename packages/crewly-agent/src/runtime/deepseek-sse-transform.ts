@@ -42,9 +42,19 @@ interface DeepseekSseChunk {
 		delta?: {
 			content?: string;
 			reasoning_content?: string;
+			/** Ollama OpenAI-compatible thinking field (e.g. Qwen3 MLX) */
+			reasoning?: string;
+			tool_calls?: Array<{ id?: string }>;
 		};
 		finish_reason?: string | null;
 	}>;
+}
+
+/** What one streamed assistant response contained (enough to match it to a later request). */
+export interface DeepseekTurn {
+	reasoning: string;
+	content: string;
+	toolCallIds: string[];
 }
 
 /**
@@ -59,6 +69,10 @@ interface DeepseekSseChunk {
 export interface ParsedDeepseekSse {
 	passthroughBody: ReadableStream<Uint8Array>;
 	getReasoning(): string;
+	/** The assistant turn this response produced, used to send reasoning back on the next request. */
+	getTurn(): DeepseekTurn;
+	/** Resolves once the parser has seen the end of the stream (or after `timeoutMs`). */
+	whenDrained(timeoutMs?: number): Promise<void>;
 	/** True once the parser has seen the SSE `[DONE]` sentinel or stream end. */
 	isDrained(): boolean;
 }
@@ -83,7 +97,7 @@ export function parseSseBlock(block: string): string | null {
 		if (payload === '[DONE]') return null;
 		try {
 			const chunk = JSON.parse(payload) as DeepseekSseChunk;
-			const r = chunk.choices?.[0]?.delta?.reasoning_content;
+			const r = chunk.choices?.[0]?.delta?.reasoning_content ?? chunk.choices?.[0]?.delta?.reasoning;
 			if (typeof r === 'string') {
 				reasoning += r;
 			}
@@ -93,6 +107,29 @@ export function parseSseBlock(block: string): string | null {
 		}
 	}
 	return reasoning;
+}
+
+/**
+ * Add the content and tool-call ids of one SSE block to a turn record.
+ *
+ * @param block - One SSE event block
+ * @param turn - Turn record to update in place
+ */
+export function collectTurnFromBlock(block: string, turn: DeepseekTurn): void {
+	for (const line of block.split('\n')) {
+		if (!line.startsWith('data:')) continue;
+		const payload = line.slice(5).trim();
+		if (!payload || payload === '[DONE]') continue;
+		try {
+			const delta = (JSON.parse(payload) as DeepseekSseChunk).choices?.[0]?.delta;
+			if (typeof delta?.content === 'string') turn.content += delta.content;
+			for (const call of delta?.tool_calls ?? []) {
+				if (call.id && !turn.toolCallIds.includes(call.id)) turn.toolCallIds.push(call.id);
+			}
+		} catch {
+			// Malformed JSON: the consumer branch reports real errors.
+		}
+	}
 }
 
 /**
@@ -116,6 +153,11 @@ export function teeAndParse(body: ReadableStream<Uint8Array>): ParsedDeepseekSse
 	const [consumerBranch, parserBranch] = body.tee();
 	let reasoning = '';
 	let drained = false;
+	const turn: DeepseekTurn = { reasoning: '', content: '', toolCallIds: [] };
+	let markDrained: () => void = () => {};
+	const drainedPromise = new Promise<void>((resolve) => {
+		markDrained = resolve;
+	});
 
 	// Background reader: drain parserBranch, parse SSE, accumulate reasoning.
 	// Errors are swallowed — consumer branch is independent and unaffected.
@@ -133,6 +175,7 @@ export function teeAndParse(body: ReadableStream<Uint8Array>): ParsedDeepseekSse
 				while ((blankIdx = buffer.indexOf('\n\n')) >= 0) {
 					const block = buffer.slice(0, blankIdx);
 					buffer = buffer.slice(blankIdx + 2);
+					collectTurnFromBlock(block, turn);
 					const result = parseSseBlock(block);
 					if (result === null) {
 						drained = true;
@@ -143,6 +186,7 @@ export function teeAndParse(body: ReadableStream<Uint8Array>): ParsedDeepseekSse
 			}
 			// Flush trailing partial block (if SSE source ended mid-block — defensive)
 			if (buffer.trim()) {
+				collectTurnFromBlock(buffer, turn);
 				const result = parseSseBlock(buffer);
 				if (result && result !== null) reasoning += result;
 			}
@@ -152,6 +196,8 @@ export function teeAndParse(body: ReadableStream<Uint8Array>): ParsedDeepseekSse
 			console.warn('[DeepSeek SSE Transform] parser branch error (consumer unaffected):', err);
 		} finally {
 			drained = true;
+			turn.reasoning = reasoning;
+			markDrained();
 			try {
 				reader.releaseLock();
 			} catch {
@@ -164,5 +210,8 @@ export function teeAndParse(body: ReadableStream<Uint8Array>): ParsedDeepseekSse
 		passthroughBody: consumerBranch,
 		getReasoning: () => reasoning,
 		isDrained: () => drained,
+		getTurn: () => ({ ...turn, reasoning, toolCallIds: [...turn.toolCallIds] }),
+		whenDrained: (timeoutMs = 1000) =>
+			Promise.race([drainedPromise, new Promise<void>((r) => setTimeout(r, timeoutMs))]),
 	};
 }

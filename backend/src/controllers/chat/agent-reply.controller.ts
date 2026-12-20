@@ -23,10 +23,12 @@ import {
 } from '../../services/orc/work-item-destination.wiring.js';
 import { deliverReply, type DeliverReplyInput, type ReplyDelivery } from '../../services/orc/reply-destination.wiring.js';
 import type { ReplyReference } from '../../services/orc/agent-prompt-reference.service.js';
+import { resolveOrcDecisionTarget, type OrcDecisionTarget } from '../../services/orc/orc-post-placement.js';
 import { parseSlackThreadKey } from '../../services/slack/slack-thread-key.js';
 import { getOwnerMessageWatchdog, type OwnerMessageEntry } from '../../services/messaging/owner-message-watchdog.service.js';
 import { AgentPostLog } from '../../services/messaging/queue-priority.js';
 import { reportOwnerThreadAgentPost } from '../../services/messaging/owner-thread-sentinel.service.js';
+import { OpenItemsService } from '../../services/open-items/open-items.service.js';
 import { reportAgentPostForFollowThrough } from '../../services/agent/follow-through.service.js';
 import { LoggerService, type ComponentLogger } from '../../services/core/logger.service.js';
 import { agentResponse, deliverAgentReplyToConversation, isAgentsOwnConversation } from './chat.controller.js';
@@ -42,6 +44,8 @@ export interface AgentReplyDeps {
   ownsConversation: (agentSession: string, conversationId: string) => Promise<boolean>;
   /** The orchestrator answering a Slack thread through the master bot. */
   postOrcSlack: (input: { channelId: string; threadTs?: string; text: string }) => Promise<string>;
+  /** Where the answer to a named decision goes, from its card only (`reply --decision`) */
+  decisionTarget: (id: string, session: string) => Promise<OrcDecisionTarget>;
   /** Work-item destinations (specs/2026-10-01-decision-cards.md §6) — `--new-thread` */
   workDestination: () => Promise<WorkDestinationDeps>;
   /** The one destination resolver + delivery (specs/2026-10-02-harness-owned-routing.md) */
@@ -52,6 +56,38 @@ export interface AgentReplyDeps {
   ticketNoReply?: (agentSession: string, ticket: string) => Promise<NoReplyResult | null>;
   /** `reply --drive <session>`: the answer goes to the owner's Drive mode session (their phone), not Slack */
   driveReply?: (agentSession: string, sessionId: string, input: { text: string; interim: boolean; recap: boolean; ack?: boolean }) => Promise<{ conversationId: string; closed: boolean }>;
+}
+
+/**
+ * Default lookup of where the answer to a named decision goes (the card record).
+ *
+ * @param id - The decision id
+ * @param session - The asking session
+ * @returns The target, or why there is none
+ */
+async function defaultDecisionTarget(id: string, session: string): Promise<OrcDecisionTarget> {
+  const { defaultReplyDeliveryDeps } = await import('../../services/orc/reply-destination.wiring.js');
+  const { resolver } = await defaultReplyDeliveryDeps();
+  return resolveOrcDecisionTarget(id, session, {
+    decision: (d) => resolver.decision(d),
+    conversationOfSlackThread: async (c, t) => resolver.conversationOfSlackThread(c, t),
+  });
+}
+
+/**
+ * Add the promises just closed as delivered to a `--none` result.
+ *
+ * @param result - The ticket review's answer (null when not a chat ticket)
+ * @param delivered - Promises closed because their delivery is in the thread
+ * @returns The combined answer
+ */
+export function withDeliveredPromises(result: NoReplyResult | null, delivered: number): NoReplyResult | null {
+  if (!result || delivered === 0) return result;
+  return {
+    ...result,
+    closed: result.closed + delivered,
+    message: `Closed ${delivered} promise${delivered === 1 ? '' : 's'} already delivered in the thread. ${result.message}`,
+  };
 }
 
 /**
@@ -82,6 +118,7 @@ const defaultDeps: AgentReplyDeps = {
   deliver: deliverAgentReplyToConversation,
   ownsConversation: isAgentsOwnConversation,
   postOrcSlack: defaultPostOrcSlack,
+  decisionTarget: defaultDecisionTarget,
   workDestination: defaultWorkDestinationDeps,
   deliverReply: (input) => deliverReply(input),
   driveReply: async (agentSession, sessionId, input) => {
@@ -93,7 +130,9 @@ const defaultDeps: AgentReplyDeps = {
   ticketNoReply: async (agentSession, ticket) => {
     const review = getTicketReviewService();
     if (!review) throw new Error('ticket review is not ready yet');
-    return review.noReplyNeeded(ticket, agentSession);
+    // A promise already delivered in the thread (by the agent or its delegate) closes here too.
+    const delivered = (await OpenItemsService.getInstance()?.closeDelivered(ticket)) ?? 0;
+    return withDeliveredPromises(await review.noReplyNeeded(ticket, agentSession), delivered);
   },
   settleNoReply: async (agentSession, slackChannelId, threadTs) => {
     const { getSlackTypingPlaceholderService } = await import('../../services/slack/slack-typing-placeholder.service.js');
@@ -278,15 +317,34 @@ export function createAgentReplyHandler(deps: AgentReplyDeps = defaultDeps) {
       const origin = OrcReplyRouteService.getInstance().getLastOrigin(session);
       const owns = requestedConv && !isOrchestrator ? await deps.ownsConversation(session, requestedConv) : false;
 
-      const plan = planAgentReply({
-        session,
-        isOrchestrator,
-        content,
-        none,
-        requested: { conversationId: requestedConv, thread: requestedThread },
-        origin,
-        ownsConversation: () => owns,
-      });
+      // `reply --decision D-12` from the orchestrator: the card's own thread and
+      // nothing else, whatever turn it is in. A card that cannot take the post
+      // refuses it; a thread with no chat conversation behind it is posted to directly.
+      const namedDecision = isOrchestrator && typeof body.decision === 'string' ? body.decision.trim() : '';
+      if (namedDecision && !none) {
+        const target = await deps.decisionTarget(namedDecision, session);
+        if (!target.ok) {
+          res.status(409).json({ success: false, error: target.error });
+          return;
+        }
+        if (!target.conversationId) {
+          const ts = await deps.postOrcSlack({ channelId: target.slackChannelId, threadTs: target.threadTs, text: content });
+          res.status(201).json({ success: true, data: { slackChannelId: target.slackChannelId, threadTs: target.threadTs, messageTs: ts, decisionId: target.decisionId } });
+          return;
+        }
+      }
+
+      const plan: AgentReplyPlan = namedDecision && !none
+        ? { kind: 'orc-chat', reason: `decision ${namedDecision} card thread` }
+        : planAgentReply({
+            session,
+            isOrchestrator,
+            content,
+            none,
+            requested: { conversationId: requestedConv, thread: requestedThread },
+            origin,
+            ownsConversation: () => owns,
+          });
       logReplyPlan(session, plan);
 
       switch (plan.kind) {

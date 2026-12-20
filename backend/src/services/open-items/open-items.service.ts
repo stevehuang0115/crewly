@@ -116,6 +116,8 @@ export interface OpenItemsDeps {
   };
   /** Every WorkItem in the pool */
   listWorkItems: () => Promise<WorkItem[]>;
+  /** Messages of the request's chat thread, oldest first (re-checked for a delivery already posted) */
+  threadPosts?: (request: Request) => Promise<OpenItemsChatMessage[]>;
   /** Queue the follow-up WorkItem (held until delivered); returns its id */
   createFollowUp?: (input: FollowUpInput) => Promise<string | null>;
   /** Close the follow-up WorkItem: `delivered` → done, else cancelled */
@@ -437,6 +439,27 @@ const DELIVERABLE_FAMILIES: ReadonlyArray<readonly string[]> = [
 
 /** A post that only acknowledges or reports progress — not a delivery. */
 const NOT_A_DELIVERY = /^\s*(?:(?:收到|好的?|ok(?:ay)?|got it|on it|嗯+|明白)[\s，,。.!！~]*$|(?:在做|正在|还在|马上|稍等|working on|still working|in progress))/i;
+
+/**
+ * Whether a post carries the very thing a promise names: the promise is of a
+ * deliverable (link, file, preview…) and the post has a link or attachment.
+ *
+ * @param promise - The commitment's words
+ * @param message - The post
+ * @returns True when it hands the thing over
+ */
+export function carriesPromisedThing(promise: string, message: Pick<OpenItemsChatMessage, 'content' | 'metadata'>): boolean {
+  const p = promise.toLowerCase();
+  if (!DELIVERABLE_FAMILIES.some((f) => f.some((w) => p.includes(w)))) return false;
+  const meta = message.metadata ?? {};
+  const text = message.content ?? '';
+  return (
+    /https?:\/\/\S+/i.test(text) ||
+    (Array.isArray(meta.attachments) && meta.attachments.length > 0) ||
+    (Array.isArray(meta.files) && meta.files.length > 0) ||
+    /\[file uploaded:/i.test(text)
+  );
+}
 
 /**
  * Whether a post plausibly fulfils a promise (specs/2026-10-02-harness-owned-routing.md §5):
@@ -1327,7 +1350,9 @@ export class OpenItemsService {
     // A promise from an interim note ("the doc in ~30 min") is delivered by the
     // agent's next substantive real reply in the thread, however soon.
     if (item.fromInterim) return plausiblyFulfils('', message);
-    if (at - Date.parse(item.createdAt) < OPEN_ITEMS_CONSTANTS.MIN_DELIVERY_GAP_MS) return false;
+    // The gap keeps a second "here is my plan" from counting; a post that hands
+    // over the promised link or file is the delivery however soon (TKT-170).
+    if (at - Date.parse(item.createdAt) < OPEN_ITEMS_CONSTANTS.MIN_DELIVERY_GAP_MS && !carriesPromisedThing(item.text, message)) return false;
     if (!plausiblyFulfils(item.text, message)) return false;
     return !this.promisesAnew(item, message, at);
   }
@@ -1344,6 +1369,73 @@ export class OpenItemsService {
     return extractOpenItems(message.content, { now: new Date(at) }).commitments.some(
       (c) => questionSimilarity(c.text, item.text) < OPEN_ITEMS_CONSTANTS.SAME_QUESTION_SIMILARITY,
     );
+  }
+
+  /**
+   * A delivery that is already in the thread. A post is judged when it is
+   * made, and a delegate usually posts BEFORE its WorkItem is marked done
+   * (TKT-168/169: 43 s and 15 s before), so the same rules are applied again
+   * once the work state has moved. Posts made while a newer ticket of the same
+   * thread was open belong to that ticket.
+   *
+   * @param request - Request
+   * @param item - Commitment (with its child work linked)
+   * @param pool - Every WorkItem
+   * @returns The closed item, or null when nothing in the thread delivers it
+   */
+  private async deliveredInThread(request: Request, item: RequestOpenItem, pool: readonly WorkItem[]): Promise<RequestOpenItem | null> {
+    if (item.type !== 'commitment' || !ACTIVE_OPEN_ITEM_STATUSES.has(item.status) || item.status === 'waiting_owner') return null;
+    if (!this.deps.threadPosts || !request.chatRef) return null;
+    const posts = await this.deps.threadPosts(request).catch(() => [] as OpenItemsChatMessage[]);
+    if (posts.length === 0) return null;
+    const newer = (await this.deps.requests.listAll()).filter(
+      (r) =>
+        r.id !== request.id &&
+        r.chatRef?.channelId === request.chatRef!.channelId &&
+        r.chatRef.threadRootId === request.chatRef!.threadRootId &&
+        r.createdAt > request.createdAt,
+    );
+    for (const raw of posts) {
+      const message = withCanonicalSender(raw);
+      const at = message.createdAt;
+      if (at === undefined || isDriveModeRow(message)) continue;
+      if (newer.some((r) => Date.parse(r.createdAt) <= at && (r.status !== 'done' || Date.parse(r.updatedAt) > at))) continue;
+      if (!this.deliveredBy(item, message, pool)) continue;
+      this.logger.info('Commitment found delivered in the thread', { tkt: ticketLabel(request), item: item.id, by: message.senderId, message: message.id });
+      return { ...item, status: 'delivered', closedAt: new Date(at).toISOString(), closedReason: `posted in the thread (message ${message.id})` };
+    }
+    return null;
+  }
+
+  /**
+   * Close a ticket's promises that are already delivered in its thread
+   * (`reply --ticket <id> --none`). Promises with nothing delivering them stay.
+   *
+   * @param ref - `TKT-123`, `123` or id
+   * @returns How many were closed
+   */
+  async closeDelivered(ref: string): Promise<number> {
+    return this.serial(async () => {
+      const key = ref.trim();
+      const number = /^(?:tkt-)?0*(\d+)$/i.exec(key)?.[1];
+      const request = (await this.deps.requests.listAll()).find((r) => r.id === key || (number !== undefined && r.ticketNumber === Number(number)));
+      if (!request) return 0;
+      const pool = await this.deps.listWorkItems().catch(() => [] as WorkItem[]);
+      let closed = 0;
+      const items: RequestOpenItem[] = [];
+      for (const item of request.openItems ?? []) {
+        const children = item.type === 'commitment' ? childWorkFor(request, item, pool) : [];
+        const linked = children.length > 0 ? { ...item, childWorkItemIds: [...new Set([...(item.childWorkItemIds ?? []), ...children])] } : item;
+        const done = await this.deliveredInThread(request, linked, pool);
+        if (done) {
+          closed += 1;
+          if (done.workItemId) await this.closeFollowUp(done.workItemId, 'delivered', 'Delivered to the owner (found in the thread)');
+        }
+        items.push(done ?? item);
+      }
+      if (closed > 0) await this.save(request, items, false);
+      return closed;
+    });
   }
 
   /**
@@ -1444,7 +1536,7 @@ export class OpenItemsService {
             if (state.ready) {
               const ready = await this.markReady(request, item, state.finishedAt, state.done);
               items.push(ready);
-              woken.push(ready);
+              if (ready.status === 'ready') woken.push(ready);
               changed = true;
               continue;
             }
@@ -1485,6 +1577,11 @@ export class OpenItemsService {
    */
   private async markReady(request: Request, item: RequestOpenItem, finishedAt: string | undefined, done: WorkItem[]): Promise<RequestOpenItem> {
     const now = this.now();
+    const delivered = await this.deliveredInThread(request, item, await this.deps.listWorkItems().catch(() => [] as WorkItem[]));
+    if (delivered) {
+      if (delivered.workItemId) await this.closeFollowUp(delivered.workItemId, 'delivered', 'Delivered to the owner (found in the thread)');
+      return delivered;
+    }
     const what = done.map((w) => `"${short(w.title, 80)}"`).join(', ');
     // Too old to wake the agent about: the lead decides, the owner hears nothing.
     if (isPastReminderCutoff(item.createdAt, now.getTime())) {
@@ -1912,6 +2009,19 @@ export class OpenItemsService {
         closedAt: nowIso,
         closedReason: `follow-up ${followUp.id.slice(0, 8)} is ${followUp.status}${!delivered && followUp.cancelReason ? `: ${short(followUp.cancelReason, 160)}` : ''}`,
       };
+    }
+
+    // Already delivered in the thread (by the agent or its delegate): close it, remind nobody.
+    const linkedWork = childWorkFor(request, item, pool);
+    const posted = await this.deliveredInThread(
+      request,
+      linkedWork.length > 0 ? { ...item, childWorkItemIds: [...new Set([...(item.childWorkItemIds ?? []), ...linkedWork])] } : item,
+      pool,
+    );
+    if (posted) {
+      counts.closed += 1;
+      if (item.workItemId) await this.closeFollowUp(item.workItemId, 'delivered', 'Delivered to the owner (found in the thread)');
+      return posted;
     }
 
     // An old commitment the owner already moved past (replied in the thread, or the ticket is

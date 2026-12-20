@@ -51,8 +51,15 @@ vi.mock('../components/Modals/TeamModal', () => ({
     isOpen ? <div data-testid="edit-team-modal">Edit Team: {team?.name}</div> : null,
 }));
 vi.mock('../components/TeamDetail/AgentDetailModal', () => ({
-  AgentDetailModal: ({ member }: { member: { name: string } }) => <div data-testid="agent-modal">{member.name}</div>,
+  AgentDetailModal: ({ member, onSave }: { member: { id: string; name: string }; onSave: (id: string, updates: object) => void }) => (
+    <div data-testid="agent-modal">
+      {member.name}
+      <button onClick={() => onSave(member.id, agentEdit.updates)}>Save agent</button>
+    </div>
+  ),
 }));
+
+const agentEdit = vi.hoisted(() => ({ updates: {} as Record<string, unknown> }));
 
 const team = {
   id: 'team-1',
@@ -206,6 +213,36 @@ describe('TeamDetail page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'More actions for John' }));
     fireEvent.click(screen.getByText('View agent'));
     expect(screen.getByTestId('agent-modal')).toHaveTextContent('John');
+  });
+
+  const saveAgent = async (updates: Record<string, unknown>, url = '/teams/team-1', memberName = 'John', memberLine = 'member-line-member-1') => {
+    agentEdit.updates = updates;
+    renderAt(url);
+    await screen.findByTestId(memberLine);
+    fireEvent.click(screen.getByRole('button', { name: `More actions for ${memberName}` }));
+    fireEvent.click(screen.getByText('View agent'));
+    fireEvent.click(screen.getByText('Save agent'));
+    await waitFor(() => expect(fetchMock.mock.calls.some((c) => c[1]?.method === 'PUT')).toBe(true));
+    return fetchMock.mock.calls.filter((c) => c[1]?.method === 'PUT').map((c) => [c[0], JSON.parse(c[1].body as string)]);
+  };
+
+  it('saves every edited agent field, not only the runtime', async () => {
+    const updates = { runtimeType: 'crewly-agent', modelId: 'ollama/qwen3', reasoningEffort: '', expertId: 'architect' };
+    expect(await saveAgent(updates)).toEqual([['/api/teams/team-1/members/member-1', updates]]);
+  });
+
+  it('saves a runtime-only change', async () => {
+    expect(await saveAgent({ runtimeType: 'codex-cli' })).toEqual([
+      ['/api/teams/team-1/members/member-1', { runtimeType: 'codex-cli' }],
+    ]);
+  });
+
+  it('saves the orchestrator runtime through the runtime endpoint', async () => {
+    currentTeam = orcTeam;
+    const calls = await saveAgent(
+      { runtimeType: 'codex-cli', modelId: '' }, '/teams/orchestrator', 'Orchestrator', 'member-line-orc-1',
+    );
+    expect(calls).toEqual([['/api/teams/orchestrator/members/orc-1/runtime', { runtimeType: 'codex-cli' }]]);
   });
 
   it('stops an active team from the header ⋯', async () => {

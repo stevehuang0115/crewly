@@ -25,6 +25,8 @@
  */
 
 import { SLACK_TYPING_CONSTANTS } from '../../constants.js';
+import type { SlackConfig } from '../../types/slack.types.js';
+import { isSlackOwner } from './slack-owner-check.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import type { SlackTypingPlaceholderService, TypingIdentity, TypingKeyParts } from './slack-typing-placeholder.service.js';
 import type { DispatchMessageResult } from '../chat-v2/chat-v2.dispatcher.service.js';
@@ -276,21 +278,21 @@ export function deliveredSessions(dispatch: DispatchMessageResult | null, dmSess
 }
 
 /**
- * Whether a Slack message was written by the owner — not by an agent (on
- * any machine) and, when the owner is known, by the owner's user id. Same
- * rule as ticket intake's `isOwner`.
+ * Whether a Slack message was written by the owner: not by an agent (on any
+ * machine), and by a user {@link isSlackOwner} accepts.
  *
  * @param message - Author fields of the inbound message
- * @param ownerUserId - The workspace owner's Slack user id, when known
+ * @param ownerUserId - The workspace installer's Slack user id, when known
+ * @param config - Slack config, for the allow-list when no installer is known
  * @returns True for an owner-authored message
  */
 export function isOwnerAuthored(
   message: { userId?: string; authorAgentSession?: string },
   ownerUserId: string | null | undefined,
+  config?: SlackConfig | null,
 ): boolean {
   if (message.authorAgentSession) return false;
-  if (!message.userId) return false;
-  return !ownerUserId || message.userId === ownerUserId;
+  return isSlackOwner(message.userId, config, ownerUserId);
 }
 
 // ---------------------------------------------------------------------------

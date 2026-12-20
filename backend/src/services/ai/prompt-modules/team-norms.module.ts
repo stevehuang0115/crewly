@@ -12,6 +12,7 @@
  */
 
 import * as fs from 'fs';
+import { teamNormsDirOf } from './team-reference.module.js';
 import * as path from 'path';
 import type { PromptModule, ModuleConfig } from './prompt-module.interface.js';
 
@@ -132,6 +133,10 @@ export class TeamNormsModule implements PromptModule {
    */
   shouldInclude(config: ModuleConfig): boolean {
     if (!config.teamNormsPath) return false;
+    // team_references already prints every norm in the team's own norms
+    // folder (whenever the agent has a team); printing them again here put
+    // the same rules into the prompt twice.
+    if (config.teamId && path.resolve(config.teamNormsPath) === path.resolve(teamNormsDirOf(config.teamId))) return false;
     try {
       return fs.existsSync(config.teamNormsPath) &&
         fs.statSync(config.teamNormsPath).isDirectory();

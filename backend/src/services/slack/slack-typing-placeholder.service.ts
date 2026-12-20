@@ -53,7 +53,7 @@ export interface TypingSlackApi {
 }
 
 /** What the agent is doing while the reply is owed. */
-export type TypingPhase = 'waking' | 'queued' | 'typing';
+export type TypingPhase = 'waking' | 'queued' | 'typing' | 'usage_limited';
 
 /**
  * Why a placeholder came down without its agent posting the answer:
@@ -153,8 +153,8 @@ export function readableAgentName(name: string): string {
   return m[1].charAt(0).toUpperCase() + m[1].slice(1);
 }
 
-const FAILED_TEXT_PATTERN = new RegExp(
-  '^' + SLACK_TYPING_CONSTANTS.FAILED_TEXT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\{name\\\}/g, '.+') + '$',
+const FAILED_TEXT_PATTERNS = [SLACK_TYPING_CONSTANTS.FAILED_TEXT, SLACK_TYPING_CONSTANTS.APPROVAL_WAIT_TEXT].map(
+  (text) => new RegExp('^' + text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\{name\\\}/g, '.+').replace(/\\\{card\\\}/g, '.*') + '$'),
 );
 
 /**
@@ -167,7 +167,34 @@ const FAILED_TEXT_PATTERN = new RegExp(
  * @returns True when the text is the failed-placeholder notice
  */
 export function isFailedPlaceholderText(text: string): boolean {
-  return FAILED_TEXT_PATTERN.test(text.trim());
+  return FAILED_TEXT_PATTERNS.some((p) => p.test(text.trim()));
+}
+
+const HOLDING_TEXT_PATTERNS = [
+  SLACK_TYPING_CONSTANTS.TYPING_TEXT,
+  SLACK_TYPING_CONSTANTS.WAKING_TEXT,
+  SLACK_TYPING_CONSTANTS.WAKING_SLOW_TEXT,
+  SLACK_TYPING_CONSTANTS.QUEUED_TEXT,
+  SLACK_TYPING_CONSTANTS.USAGE_LIMITED_TEXT,
+  SLACK_TYPING_CONSTANTS.TIMEOUT_TEXT,
+].map((text) => {
+  // Slack returns the leading emoji as a shortcode (":gear:"), so only the
+  // words after the name are matched.
+  const tail = text.slice(text.indexOf('{name}') + '{name}'.length);
+  return new RegExp('.+' + tail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$');
+});
+
+/**
+ * Whether a Slack message is a typing placeholder that still stands for a
+ * reply to come (waking, queued, working, timed out): the agent holds the
+ * message but has not answered it.
+ *
+ * @param text - Slack message text
+ * @returns True when the text is such a placeholder
+ */
+export function isHoldingPlaceholderText(text: string): boolean {
+  const trimmed = text.trim();
+  return HOLDING_TEXT_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
 export class SlackTypingPlaceholderService {
@@ -382,13 +409,16 @@ export class SlackTypingPlaceholderService {
    * failed): say so in place of the placeholder and stop tracking it.
    *
    * @param key - Agent + conversation (+ thread)
+   * @param approvalCard - Set when the agent is stopped on an auto-run approval card: the notice names the card instead (`''` when it has no id yet)
    */
-  async fail(key: TypingKeyParts): Promise<void> {
+  async fail(key: TypingKeyParts, approvalCard?: string): Promise<void> {
     const k = keyOf(key);
     await this.inFlight.get(k);
     const [placeholder, ...others] = this.takeAll(key);
     if (!placeholder) return;
-    await this.edit(placeholder, SLACK_TYPING_CONSTANTS.FAILED_TEXT.replace('{name}', readableAgentName(placeholder.displayName)));
+    const template =
+      approvalCard === undefined ? SLACK_TYPING_CONSTANTS.FAILED_TEXT : SLACK_TYPING_CONSTANTS.APPROVAL_WAIT_TEXT.replace('{card}', approvalCard);
+    await this.edit(placeholder, template.replace('{name}', readableAgentName(placeholder.displayName)));
     for (const other of others) await this.remove(other);
   }
 
@@ -442,7 +472,9 @@ export class SlackTypingPlaceholderService {
         ? SLACK_TYPING_CONSTANTS.WAKING_TEXT
         : phase === 'queued'
           ? SLACK_TYPING_CONSTANTS.QUEUED_TEXT
-          : SLACK_TYPING_CONSTANTS.TYPING_TEXT;
+          : phase === 'usage_limited'
+            ? SLACK_TYPING_CONSTANTS.USAGE_LIMITED_TEXT
+            : SLACK_TYPING_CONSTANTS.TYPING_TEXT;
     return template.replace('{name}', readableAgentName(name));
   }
 
@@ -1120,6 +1152,8 @@ export class SlackTypingPlaceholderService {
     this.pruneExpired();
     this.expired.set(k, { placeholder, at: Date.now() });
     this.persist();
+    // Do not overwrite an honest usage-limit pause note with "still working on this".
+    if (placeholder.phase === 'usage_limited') return;
     try {
       await this.deps.slack.updateMessage(
         placeholder.slackChannelId,

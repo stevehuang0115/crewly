@@ -22,7 +22,7 @@ import * as path from 'path';
 import { existsSync, mkdirSync } from 'fs';
 import * as os from 'os';
 import { LoggerService } from '../core/logger.service.js';
-import { CREWLY_CONSTANTS } from '../../constants.js';
+import { CREWLY_CONSTANTS, CREWLY_PLUGIN_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import { parseSkillMd } from '../../utils/skill-md-parser.js';
 
 // =============================================================================
@@ -99,6 +99,9 @@ interface SkillDefinition {
   assignableRoles?: string[];
 }
 
+/** Category of a skill whose SKILL.md names none. */
+const DEFAULT_SKILL_CATEGORY = 'custom';
+
 /**
  * Internal representation of a loaded skill with its instructions content
  * and directory name for catalog generation.
@@ -113,6 +116,12 @@ interface LoadedSkill {
   /** Optional absolute base path override for the usage command. When set, the
    *  skill's usage line will use this path instead of the catalog-level skillsRelativePath. */
   basePath?: string;
+  /** Switched off (`isEnabled: false` in its SKILL.md): left out of the catalog */
+  disabled?: boolean;
+  /** False when the skill has no `execute.sh`: its SKILL.md is the instructions */
+  hasScript?: boolean;
+  /** Id of the Crewly Plugin this skill belongs to, when it has one */
+  plugin?: string;
 }
 
 /**
@@ -346,11 +355,26 @@ export class SkillCatalogService {
         { absolute: true, setBasePath: true },
       );
 
+      // Tell each marketplace skill which plugin it belongs to (settings line).
+      const pluginBySkill = await this.readPluginLinks();
+      for (const s of marketplaceSkills) {
+        const plugin = pluginBySkill.get(s.dirName);
+        if (plugin) s.plugin = plugin;
+      }
+
       // Scan addon-installed skills at ~/.crewly/skills/agent/ (e.g. from crewly-pro)
       const addonSkillsPath = path.join(os.homedir(), '.crewly', 'skills', 'agent');
       const addonSkills = await this.scanSkillDirectoriesAt(
         addonSkillsPath,
         { absolute: true, setBasePath: true },
+      );
+
+      // Skills created on this machine (POST /api/skills, the dashboard's
+      // "New skill") are saved at ~/.crewly/skills/<id>. They were never
+      // scanned, so no agent ever saw a skill its own team wrote.
+      const userSkills = await this.scanSkillDirectoriesAt(
+        path.join(os.homedir(), '.crewly', 'skills'),
+        { absolute: true, setBasePath: true, directOnly: true },
       );
 
       // Merge: addon skills take precedence over bundled on name conflict
@@ -364,7 +388,13 @@ export class SkillCatalogService {
       for (const s of addonSkills) {
         skillsByName.set(s.definition.name, s);
       }
-      const skills = Array.from(skillsByName.values());
+      for (const s of userSkills) {
+        skillsByName.set(s.definition.name, s);
+      }
+      // A skill the owner switched off is not offered to agents. The copy
+      // that carries the switch wins the merge above, so it also hides a
+      // marketplace skill of the same name.
+      const skills = Array.from(skillsByName.values()).filter((s) => !s.disabled);
 
       if (skills.length === 0) {
         this.logger.warn('No agent skills found during catalog generation');
@@ -519,7 +549,7 @@ export class SkillCatalogService {
    */
   private async scanSkillDirectoriesAt(
     pathOrRelative: string,
-    options?: { absolute?: boolean; setBasePath?: boolean },
+    options?: { absolute?: boolean; setBasePath?: boolean; directOnly?: boolean },
   ): Promise<LoadedSkill[]> {
     const skillsRootDir = options?.absolute
       ? pathOrRelative
@@ -558,7 +588,7 @@ export class SkillCatalogService {
           }
           skills.push(skill);
         }
-      } else {
+      } else if (!options?.directOnly) {
         // Category subdirectory (e.g., core/, marketplace/) — recurse
         const nestedEntries = await fs.readdir(skillDir, { withFileTypes: true });
         for (const nested of nestedEntries) {
@@ -627,14 +657,16 @@ export class SkillCatalogService {
         id: (frontmatter.id as string) || `skill-${dirName}`,
         name: frontmatter.name as string,
         description: frontmatter.description as string,
-        category: frontmatter.category as string,
+        // A skill from another source (an Anthropic-style SKILL.md has only
+        // name + description) has no category: list it, do not drop it.
+        category: (frontmatter.category as string) || DEFAULT_SKILL_CATEGORY,
         execution: frontmatter.execution as SkillDefinition['execution'],
         tags: frontmatter.tags as string[],
         version: frontmatter.version as string,
         assignableRoles: frontmatter.assignableRoles as string[] | undefined,
       };
 
-      if (!definition.name || !definition.description || !definition.category) {
+      if (!definition.name || !definition.description) {
         this.logger.warn('SKILL.md missing required fields', {
           dirName,
           path: skillMdPath,
@@ -646,6 +678,8 @@ export class SkillCatalogService {
         definition,
         instructions: body,
         dirName,
+        disabled: frontmatter.isEnabled === false,
+        hasScript: existsSync(path.join(skillDir, 'execute.sh')),
       };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -834,9 +868,18 @@ export class SkillCatalogService {
     // otherwise fall back to the catalog-level skillsRelativePath (bundled skills)
     const effectivePath = skill.basePath || skillsRelativePath;
     lines.push(
-      `**Usage:** \`bash ${effectivePath}/${skill.dirName}/execute.sh '{}'\``
+      skill.hasScript === false
+        ? `**Usage:** no script. Read \`${effectivePath}/${skill.dirName}/SKILL.md\` and follow it.`
+        : `**Usage:** \`bash ${effectivePath}/${skill.dirName}/execute.sh '{}'\``
     );
     lines.push('');
+
+    if (skill.plugin) {
+      lines.push(
+        `Part of plugin ${skill.plugin}; settings at ${path.join(os.homedir(), '.crewly', CREWLY_PLUGIN_CONSTANTS.DATA_DIR_NAME, skill.plugin, 'settings.json')}`
+      );
+      lines.push('');
+    }
 
     // Extract and include Parameters section from instructions.md if available
     const parametersSection = this.extractParametersSection(skill.instructions);
@@ -850,6 +893,26 @@ export class SkillCatalogService {
     lines.push('');
 
     return lines;
+  }
+
+  /**
+   * Reads the installed-items manifest and maps each skill id to the plugin it
+   * belongs to. A missing or unreadable manifest gives an empty map.
+   *
+   * @returns Map of skill id to plugin id
+   */
+  private async readPluginLinks(): Promise<Map<string, string>> {
+    const links = new Map<string, string>();
+    try {
+      const file = path.join(os.homedir(), '.crewly', 'marketplace', MARKETPLACE_CONSTANTS.MANIFEST_FILE);
+      const manifest = JSON.parse(await fs.readFile(file, 'utf-8')) as { items?: Array<{ id: string; type: string; plugin?: string }> };
+      for (const item of manifest.items ?? []) {
+        if (item.type === 'skill' && item.plugin) links.set(item.id, item.plugin);
+      }
+    } catch {
+      // No manifest yet: no plugin links.
+    }
+    return links;
   }
 
   /**

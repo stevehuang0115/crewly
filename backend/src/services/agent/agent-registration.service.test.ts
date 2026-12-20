@@ -14,8 +14,9 @@ import { RestartDrainService } from '../restart/restart-drain.service.js';
 import { LoggerService } from '../core/logger.service.js';
 import * as sessionModule from '../session/index.js';
 import { getSessionStatePersistence } from '../session/index.js';
+import { setRuntimeFallbackHooks, type RuntimeFallbackHooks } from '../runtime-fallback/effective-runtime.js';
 import { RuntimeServiceFactory } from './runtime-service.factory.js';
-import { CREWLY_CONSTANTS, RUNTIME_TYPES, TUI_INPUT_GUARD } from '../../constants.js';
+import { CREWLY_CONSTANTS, RUNTIME_TYPES, TUI_INPUT_GUARD, AGENT_FYI_CONSTANTS, AUTORUN_CONSTANTS } from '../../constants.js';
 import { isPlannedRelaunch } from './planned-relaunch.registry.js';
 
 // Mock dependencies
@@ -303,6 +304,7 @@ describe('AgentRegistrationService', () => {
 			isSessionRegistered: jest.fn().mockReturnValue(false),
 			isRestoredSession: jest.fn().mockReturnValue(false),
 			getSessionId: jest.fn().mockReturnValue(undefined),
+			getSessionAccount: jest.fn().mockReturnValue(''),
 			updateSessionId: jest.fn(),
 		});
 
@@ -1029,15 +1031,20 @@ describe('AgentRegistrationService', () => {
 			const realFs = jest.requireActual<typeof import('fs')>('fs');
 			let crewlyHome: string;
 			const originalCrewlyHome = process.env.CREWLY_HOME;
+			const originalAgyTransport = process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
 
 			beforeEach(() => {
 				crewlyHome = realFs.mkdtempSync('/tmp/crewly-agy-reg-');
 				process.env.CREWLY_HOME = crewlyHome;
+				// Exercise the legacy PTY spawn path for PTY env-isolation assertions
+				process.env.CREWLY_ANTIGRAVITY_TRANSPORT = 'pty';
 			});
 			afterEach(() => {
 				realFs.rmSync(crewlyHome, { recursive: true, force: true });
 				if (originalCrewlyHome === undefined) delete process.env.CREWLY_HOME;
 				else process.env.CREWLY_HOME = originalCrewlyHome;
+				if (originalAgyTransport === undefined) delete process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
+				else process.env.CREWLY_ANTIGRAVITY_TRANSPORT = originalAgyTransport;
 			});
 
 			/** Save an Antigravity key the way Settings → Runtimes does. */
@@ -1111,6 +1118,166 @@ describe('AgentRegistrationService', () => {
 				expect((service as any).buildAgentIdentityEnv('s', 'developer', '/p', RUNTIME_TYPES.ANTIGRAVITY_CLI).GEMINI_API_KEY).toBe('AIza-harness-key');
 				expect((service as any).buildAgentIdentityEnv('s', 'developer', '/p', RUNTIME_TYPES.GEMINI_CLI).GEMINI_API_KEY).toBeUndefined();
 				expect((service as any).buildAgentIdentityEnv('s', 'developer', '/p').GEMINI_API_KEY).toBeUndefined();
+			});
+		});
+
+		describe('antigravity-cli stream-json runtime', () => {
+			const originalAgyTransport = process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
+
+			beforeEach(() => {
+				delete process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
+			});
+
+			afterEach(async () => {
+				await service.terminateAgentSession('agy-stream-session', 'developer').catch(() => {});
+				if (originalAgyTransport === undefined) delete process.env.CREWLY_ANTIGRAVITY_TRANSPORT;
+				else process.env.CREWLY_ANTIGRAVITY_TRANSPORT = originalAgyTransport;
+			});
+
+			it('boots antigravity-cli via stream-json without creating a PTY session and routes messages directly', async () => {
+				const fakeStream = {
+					runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI,
+					childPid: 8888,
+					initializeStream: jest.fn().mockImplementation(async (cfg: { onConversationId?: (id: string) => void }) => {
+						cfg.onConversationId?.('conv-stream-42');
+					}),
+					isReady: jest.fn().mockReturnValue(true),
+					isBusy: jest.fn().mockReturnValue(false),
+					handleMessage: jest.fn().mockResolvedValue({
+						text: 'Done',
+						steps: 1,
+						usage: { input: 100, output: 20, cachedInput: 50 },
+						toolCalls: [
+							{
+								toolName: 'run_command',
+								args: { CommandLine: 'bash /app/skills/reply-slack/execute.sh \'{"text":"Done"}\'' },
+								result: 'ok',
+							},
+						],
+						finishReason: 'stop',
+					}),
+					shutdown: jest.fn(),
+				};
+				jest.spyOn(service as any, 'createAntigravityStreamRuntime').mockReturnValue(fakeStream);
+				jest.spyOn(service as any, 'provisionRuntimeConfigFile').mockResolvedValue(undefined);
+				jest.spyOn(service as any, 'registerMemberActive').mockResolvedValue(true);
+				jest.spyOn(service as any, 'loadRegistrationPrompt').mockResolvedValue('Role prompt');
+				jest.spyOn(service as any, 'writePromptFile').mockResolvedValue('/tmp/agy-stream-session-init.md');
+				const routeSlackSpy = jest.spyOn(service as any, 'routeInProcessResponseToSlack').mockImplementation(() => {});
+
+				const created = await service.createAgentSession({
+					sessionName: 'agy-stream-session',
+					role: 'developer',
+					runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI,
+					projectPath: '/test/project',
+				});
+
+				expect(created.success).toBe(true);
+				expect(mockSessionHelper.createSession).not.toHaveBeenCalled();
+				expect(fakeStream.initializeStream).toHaveBeenCalledWith(
+					expect.objectContaining({
+						sessionName: 'agy-stream-session',
+						projectPath: '/test/project',
+					}),
+				);
+				expect(service.isInProcessRuntimeActive('agy-stream-session')).toBe(true);
+				expect(await (service as any).resolveSessionRuntimeType('agy-stream-session')).toBe(RUNTIME_TYPES.ANTIGRAVITY_CLI);
+
+				// Delivering a Slack-tagged message skips auto-routing because run_command already called reply-slack
+				const delivered = await service.sendMessageToAgent(
+					'agy-stream-session',
+					'[SLACK:C123:1700.1] Please check status',
+					RUNTIME_TYPES.ANTIGRAVITY_CLI,
+				);
+				expect(delivered.success).toBe(true);
+				await new Promise((r) => setImmediate(r));
+				expect(routeSlackSpy).not.toHaveBeenCalled();
+
+				// Shutting down cleans up stream runtime
+				await service.terminateAgentSession('agy-stream-session', 'developer');
+				expect(fakeStream.shutdown).toHaveBeenCalled();
+				expect(service.isInProcessRuntimeActive('agy-stream-session')).toBe(false);
+			});
+		});
+
+		describe('Claude Code on an API-key account (stream-json)', () => {
+			beforeEach(() => {
+				Object.assign(mockRuntimeService, {
+					assertCanLaunch: jest.fn(),
+					prepareGuardSettings: jest.fn().mockResolvedValue({ enabled: true, settingsPath: '/guard/claude-key-session.settings.json' }),
+				});
+			});
+
+			afterEach(async () => {
+				await service.terminateAgentSession('claude-key-session', 'developer').catch(() => {});
+			});
+
+			const fakeClaudeStream = () => ({
+				runtimeType: RUNTIME_TYPES.CLAUDE_CODE,
+				childPid: 9999,
+				initializeStream: jest.fn().mockImplementation(async (cfg: { onConversationId?: (id: string) => void }) => {
+					cfg.onConversationId?.('conv-claude-1');
+				}),
+				getConversationId: jest.fn().mockReturnValue('conv-claude-1'),
+				isReady: jest.fn().mockReturnValue(true),
+				isBusy: jest.fn().mockReturnValue(false),
+				handleMessage: jest.fn().mockResolvedValue({ text: 'ok', steps: 1, usage: { input: 1, output: 1 }, toolCalls: [], finishReason: 'stop' }),
+				shutdown: jest.fn(),
+			});
+
+			it('runs in print mode without a terminal session, and sends the kickoff as the first turn', async () => {
+				const fakeStream = fakeClaudeStream();
+				jest.spyOn(service as any, 'claudeStreamAccount').mockReturnValue('key-account');
+				jest.spyOn(service as any, 'createClaudeStreamRuntime').mockReturnValue(fakeStream);
+				jest.spyOn(service as any, 'provisionRuntimeConfigFile').mockResolvedValue(undefined);
+				jest.spyOn(service as any, 'registerMemberActive').mockResolvedValue(true);
+				jest.spyOn(service as any, 'loadRegistrationPrompt').mockResolvedValue('Role prompt');
+				jest.spyOn(service as any, 'writePromptFile').mockResolvedValue('/test/project/.claude/agents/claude-key-session.md');
+
+				const created = await service.createAgentSession({
+					sessionName: 'claude-key-session',
+					role: 'developer',
+					runtimeType: RUNTIME_TYPES.CLAUDE_CODE,
+					projectPath: '/test/project',
+				});
+
+				if (!created.success) throw new Error(`launch failed: ${JSON.stringify(created)}`);
+				expect(created.success).toBe(true);
+				expect(mockSessionHelper.createSession).not.toHaveBeenCalled();
+				expect(fakeStream.initializeStream).toHaveBeenCalledWith(
+					expect.objectContaining({
+						sessionName: 'claude-key-session',
+						projectPath: '/test/project',
+						agentName: 'claude-key-session',
+						disallowedTools: ['EnterPlanMode', 'ExitPlanMode'],
+						settingsPath: '/guard/claude-key-session.settings.json',
+					}),
+				);
+				expect(fakeStream.handleMessage).toHaveBeenCalledTimes(1);
+				expect(fakeStream.handleMessage.mock.calls[0][0]).toContain('Begin your work now');
+				expect(service.isInProcessRuntimeActive('claude-key-session')).toBe(true);
+
+				const delivered = await service.sendMessageToAgent('claude-key-session', 'hello', RUNTIME_TYPES.CLAUDE_CODE);
+				expect(delivered.success).toBe(true);
+				expect(fakeStream.handleMessage).toHaveBeenLastCalledWith('hello', undefined);
+			});
+
+			it('stops the print-mode process when the session launches in a terminal again', async () => {
+				const fakeStream = fakeClaudeStream();
+				const account = jest.spyOn(service as any, 'claudeStreamAccount').mockReturnValue('key-account');
+				jest.spyOn(service as any, 'createClaudeStreamRuntime').mockReturnValue(fakeStream);
+				jest.spyOn(service as any, 'provisionRuntimeConfigFile').mockResolvedValue(undefined);
+				jest.spyOn(service as any, 'registerMemberActive').mockResolvedValue(true);
+				jest.spyOn(service as any, 'loadRegistrationPrompt').mockResolvedValue('Role prompt');
+				jest.spyOn(service as any, 'writePromptFile').mockResolvedValue('/p.md');
+				await service.createAgentSession({ sessionName: 'claude-key-session', role: 'developer', runtimeType: RUNTIME_TYPES.CLAUDE_CODE, projectPath: '/test/project' });
+				expect(service.isInProcessRuntimeActive('claude-key-session')).toBe(true);
+
+				// The session moves to a subscription account: a terminal launch.
+				account.mockReturnValue(null);
+				await service.createAgentSession({ sessionName: 'claude-key-session', role: 'developer', runtimeType: RUNTIME_TYPES.CLAUDE_CODE, projectPath: '/test/project' }).catch(() => undefined);
+				expect(fakeStream.shutdown).toHaveBeenCalled();
+				expect(service.isInProcessRuntimeActive('claude-key-session')).toBe(false);
 			});
 		});
 
@@ -1655,6 +1822,115 @@ describe('AgentRegistrationService', () => {
 			}
 		});
 
+		// specs/2026-12-16-autorun-precheck.md: Antigravity re-reads project
+		// hooks on its next prompt, so no turn is started while one is not allowed.
+		it('holds an Antigravity message while the project has auto-run commands not allowed', async () => {
+			const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+			const wiring = await import('../autorun/autorun.wiring.js');
+			const assertApproved = jest.fn().mockRejectedValue(new Error('Waiting for your approval'));
+			const gateSpy = jest.spyOn(wiring, 'getAutorunGate').mockReturnValue({ assertApproved } as never);
+			const cwdSpy = jest.spyOn(service as never, 'lastKnownCwd').mockReturnValue('/test/project' as never);
+			mockSessionHelper.sessionExists.mockReturnValue(true);
+			try {
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue({
+					team: { id: 't' },
+					member: { agentStatus: 'active', role: 'developer', runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI },
+				});
+				const result = await service.sendMessageToAgent('test-session', 'held for approval', RUNTIME_TYPES.ANTIGRAVITY_CLI);
+				expect(result).toMatchObject({ success: true, queued: true });
+				expect(result.message).toContain('[AUTORUN_HOLD]');
+				expect(assertApproved).toHaveBeenCalledWith('test-session', '/test/project');
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+				expect(SubAgentMessageQueue.getInstance().hasPending('test-session')).toBe(true);
+				// Tried again later, and still held while not allowed.
+				await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+				expect(assertApproved).toHaveBeenCalledTimes(2);
+				expect(SubAgentMessageQueue.getInstance().hasPending('test-session')).toBe(true);
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+			} finally {
+				SubAgentMessageQueue.getInstance().dequeueAll('test-session');
+				jest.clearAllTimers();
+				gateSpy.mockRestore();
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue(null);
+				cwdSpy.mockRestore();
+			}
+		});
+
+		const antigravityMember = (): void => {
+			mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue({
+				team: { id: 't' },
+				member: { agentStatus: 'active', role: 'developer', runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI },
+			});
+		};
+
+		it('delivers held Antigravity messages once, in order, after approval', async () => {
+			const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+			const wiring = await import('../autorun/autorun.wiring.js');
+			const assertApproved = jest.fn().mockRejectedValue(new Error('Waiting for your approval'));
+			const gateSpy = jest.spyOn(wiring, 'getAutorunGate').mockReturnValue({ assertApproved } as never);
+			const cwdSpy = jest.spyOn(service as never, 'lastKnownCwd').mockReturnValue('/test/project' as never);
+			mockSessionHelper.sessionExists.mockReturnValue(true);
+			let sendSpy: jest.SpyInstance | undefined;
+			try {
+				antigravityMember();
+				await service.sendMessageToAgent('test-session', 'first', RUNTIME_TYPES.ANTIGRAVITY_CLI);
+				await service.sendMessageToAgent('test-session', 'second', RUNTIME_TYPES.ANTIGRAVITY_CLI);
+				assertApproved.mockResolvedValue(undefined);
+				// Sent after approval but before the retry: waits its turn.
+				const third = await service.sendMessageToAgent('test-session', 'third', RUNTIME_TYPES.ANTIGRAVITY_CLI);
+				expect(third).toMatchObject({ queued: true });
+				sendSpy = jest.spyOn(service, 'sendMessageToAgent').mockResolvedValue({ success: true });
+				await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS * 4);
+				expect(sendSpy.mock.calls.map((call) => call[1])).toEqual(['first', 'second', 'third']);
+				expect(SubAgentMessageQueue.getInstance().hasPending('test-session')).toBe(false);
+			} finally {
+				sendSpy?.mockRestore();
+				SubAgentMessageQueue.getInstance().dequeueAll('test-session');
+				jest.clearAllTimers();
+				gateSpy.mockRestore();
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue(null);
+				cwdSpy.mockRestore();
+			}
+		});
+
+		it('retries messages held before a restart, once the agent is running', async () => {
+			const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+			const queue = SubAgentMessageQueue.getInstance();
+			queue.enqueue('test-session', 'held before restart', { queueMeta: { autorunHeld: true } });
+			const sendSpy = jest.spyOn(service, 'sendMessageToAgent').mockResolvedValue({ success: true });
+			mockSessionHelper.sessionExists.mockReturnValue(false);
+			try {
+				service.rearmAutorunHolds();
+				await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS);
+				expect(sendSpy).not.toHaveBeenCalled();
+				expect(queue.hasPending('test-session')).toBe(true);
+				mockSessionHelper.sessionExists.mockReturnValue(true);
+				await jest.advanceTimersByTimeAsync(AUTORUN_CONSTANTS.HELD_RECHECK_MS * 2);
+				expect(sendSpy).toHaveBeenCalledTimes(1);
+				expect(sendSpy).toHaveBeenCalledWith('test-session', 'held before restart');
+			} finally {
+				sendSpy.mockRestore();
+				queue.dequeueAll('test-session');
+				jest.clearAllTimers();
+			}
+		});
+
+		it('does not run the auto-run check for runtimes that refuse the change themselves', async () => {
+			const wiring = await import('../autorun/autorun.wiring.js');
+			const assertApproved = jest.fn().mockRejectedValue(new Error('Waiting for your approval'));
+			const gateSpy = jest.spyOn(wiring, 'getAutorunGate').mockReturnValue({ assertApproved } as never);
+			mockSessionHelper.sessionExists.mockReturnValue(true);
+			mockSessionHelper.capturePane.mockReturnValue('⏺ Processing...\n');
+			try {
+				const resultPromise = service.sendMessageToAgent('test-session', 'go on', RUNTIME_TYPES.CLAUDE_CODE);
+				await jest.advanceTimersByTimeAsync(300000);
+				expect((await resultPromise).message ?? '').not.toContain('[AUTORUN_HOLD]');
+				expect(assertApproved).not.toHaveBeenCalled();
+			} finally {
+				gateSpy.mockRestore();
+			}
+		}, 120000);
+
 		it('records a successful PTY delivery as an in-flight turn', async () => {
 			const { InFlightTurnTracker } = await import('../restart/in-flight-turn-tracker.service.js');
 			InFlightTurnTracker.resetInstance();
@@ -1777,6 +2053,25 @@ describe('AgentRegistrationService', () => {
 				expect(await service.holdIfMidTurn('test-session', 'hi')).toBeNull();
 			});
 
+			it('queues for a busy Antigravity CLI agent as well', async () => {
+				mockSessionHelper.sessionExists.mockReturnValue(true);
+				(mockSessionHelper as any).isAgentBusy = jest.fn().mockResolvedValue(true as never);
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue({
+					team: { id: 't' },
+					member: { agentStatus: 'active', runtimeType: 'antigravity-cli' },
+				});
+				const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+				const queue = SubAgentMessageQueue.getInstance();
+				queue.clear('test-session');
+
+				const held = await service.holdIfMidTurn('test-session', 'dispatch while agy busy');
+
+				expect(held).toEqual({ position: 1, queueSize: 1 });
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+				queue.clear('test-session');
+				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue(null);
+			});
+
 			it('leaves other runtimes to the caller', async () => {
 				mockSessionHelper.sessionExists.mockReturnValue(true);
 				(mockSessionHelper as any).isAgentBusy = jest.fn().mockResolvedValue(true as never);
@@ -1786,6 +2081,103 @@ describe('AgentRegistrationService', () => {
 				});
 				expect(await service.holdIfMidTurn('test-session', 'hi')).toBeNull();
 				mockStorageService.findMemberBySessionName = jest.fn().mockResolvedValue(null);
+			});
+		});
+
+		// 2026-11-28 usage audit: colleague FYIs are held, ride along with the
+		// next delivery, and go out on their own only after the max hold.
+		describe('held colleague FYIs', () => {
+			const atPromptThenProcessing = (): void => {
+				mockSessionHelper.capturePane
+					.mockReturnValueOnce('❯ \n')
+					.mockReturnValueOnce('❯ \n')
+					.mockReturnValueOnce('❯ \n')
+					.mockReturnValueOnce('⏺ Processing...\n');
+			};
+			let queue: import('../messaging/sub-agent-message-queue.service.js').SubAgentMessageQueue;
+			beforeEach(async () => {
+				const { SubAgentMessageQueue } = await import('../messaging/sub-agent-message-queue.service.js');
+				queue = SubAgentMessageQueue.getInstance();
+				queue.clear('test-session');
+				queue.takeHeldFyi('test-session');
+				mockSessionHelper.sessionExists.mockReturnValue(true);
+			});
+			afterEach(() => {
+				queue.clear('test-session');
+				queue.takeHeldFyi('test-session');
+			});
+
+			it('holdFyi holds without typing anything or queuing pending work', () => {
+				expect(service.holdFyi('test-session', 'fyi one')).toEqual({ held: 1 });
+				expect(service.holdFyi('test-session', 'fyi two')).toEqual({ held: 2 });
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+				expect(queue.hasPending('test-session')).toBe(false);
+			});
+
+			it('the next message carries every held FYI after it, in one delivery', async () => {
+				service.holdFyi('test-session', 'fyi one');
+				service.holdFyi('test-session', 'fyi two');
+				atPromptThenProcessing();
+				const resultPromise = service.sendMessageToAgent('test-session', 'real work');
+				await jest.advanceTimersByTimeAsync(60000);
+				expect((await resultPromise).success).toBe(true);
+				expect(mockSessionHelper.sendMessage).toHaveBeenCalledTimes(1);
+				const sent = String((mockSessionHelper.sendMessage as jest.Mock).mock.calls[0][1]);
+				expect(sent.startsWith('real work\n\n')).toBe(true);
+				expect(sent).toContain('FYI notes from colleagues');
+				expect(sent.indexOf('fyi one')).toBeLessThan(sent.indexOf('fyi two'));
+				expect(queue.oldestHeldFyiAt('test-session')).toBeNull();
+			});
+
+			it('held FYIs stay held when the agent is busy and the message is queued', async () => {
+				(mockSessionHelper as any).isAgentBusy = jest.fn().mockResolvedValue(true as never);
+				service.holdFyi('test-session', 'fyi one');
+				const resultPromise = service.sendMessageToAgent('test-session', 'real work');
+				await jest.advanceTimersByTimeAsync(20000);
+				expect(await resultPromise).toMatchObject({ success: true, queued: true });
+				expect(queue.peek('test-session').map((m) => m.data)).toEqual(['real work']);
+				expect(queue.takeHeldFyi('test-session').map((m) => m.data)).toEqual(['fyi one']);
+				delete (mockSessionHelper as any).isAgentBusy;
+			});
+
+			it('before the max hold, a release does nothing', async () => {
+				service.holdFyi('test-session', 'fyi one');
+				expect(await service.releaseHeldFyi('test-session', Date.now() + AGENT_FYI_CONSTANTS.MAX_HOLD_MS - 1000)).toBe(false);
+				expect(mockSessionHelper.sendMessage).not.toHaveBeenCalled();
+				expect(queue.oldestHeldFyiAt('test-session')).not.toBeNull();
+			});
+
+			it('at the max hold, held FYIs are delivered on their own, together', async () => {
+				service.holdFyi('test-session', 'fyi one');
+				service.holdFyi('test-session', 'fyi two');
+				atPromptThenProcessing();
+				const released = service.releaseHeldFyi('test-session', Date.now() + AGENT_FYI_CONSTANTS.MAX_HOLD_MS);
+				await jest.advanceTimersByTimeAsync(60000);
+				expect(await released).toBe(true);
+				expect(mockSessionHelper.sendMessage).toHaveBeenCalledTimes(1);
+				const sent = String((mockSessionHelper.sendMessage as jest.Mock).mock.calls[0][1]);
+				expect(sent.startsWith('[Crewly: FYI notes from colleagues, held for a while')).toBe(true);
+				expect(sent).toContain('fyi one');
+				expect(sent).toContain('fyi two');
+				expect(queue.oldestHeldFyiAt('test-session')).toBeNull();
+			});
+
+			it('the max-hold timer fires by itself', async () => {
+				service.holdFyi('test-session', 'fyi one');
+				atPromptThenProcessing();
+				await jest.advanceTimersByTimeAsync(AGENT_FYI_CONSTANTS.MAX_HOLD_MS + 60000);
+				expect(mockSessionHelper.sendMessage).toHaveBeenCalledTimes(1);
+				expect(String((mockSessionHelper.sendMessage as jest.Mock).mock.calls[0][1])).toContain('fyi one');
+				expect(queue.oldestHeldFyiAt('test-session')).toBeNull();
+			});
+
+			it('a release the agent cannot take puts the FYIs on its pending queue, never drops them', async () => {
+				mockSessionHelper.sessionExists.mockReturnValue(false);
+				service.holdFyi('test-session', 'fyi one');
+				const released = service.releaseHeldFyi('test-session', Date.now() + AGENT_FYI_CONSTANTS.MAX_HOLD_MS);
+				await jest.advanceTimersByTimeAsync(60000);
+				expect(await released).toBe(true);
+				expect(queue.peek('test-session').map((m) => m.data).join('')).toContain('fyi one');
 			});
 		});
 
@@ -2801,6 +3193,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(true),
 				isRestoredSession: jest.fn().mockReturnValue(false),
 				getSessionId: jest.fn().mockReturnValue('preset-uuid'),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId,
 			});
 			await (service as any).detectAndStoreSessionId('test-session', '/test/project');
@@ -2822,6 +3215,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(false),
 				getSessionId: jest.fn().mockReturnValue(storedId),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				getSessionMetadata: jest.fn().mockReturnValue(cwd ? { cwd } : undefined),
 				getRegisteredSessionsMap: () => new Map(),
 				lastConversationsFile: () => lastFile,
@@ -2866,6 +3260,65 @@ describe('AgentRegistrationService', () => {
 		});
 	});
 
+	describe('a conversation is only resumed on the Claude account that made it (CREW-1648)', () => {
+		const nodeFs = jest.requireActual('fs');
+		const nodePath = jest.requireActual('path');
+		let dir: string;
+		let lastFile: string;
+		/** Persistence holding one stored id and its account. */
+		const stored = (id: string | undefined, account: string) => {
+			(sessionModule.getSessionStatePersistence as any).mockReturnValue({
+				getSessionId: jest.fn().mockReturnValue(id),
+				getSessionAccount: jest.fn().mockReturnValue(account),
+				isRestoredSession: jest.fn().mockReturnValue(false),
+				getSessionMetadata: jest.fn().mockReturnValue(undefined),
+				getRegisteredSessionsMap: jest.fn().mockReturnValue(new Map()),
+				lastConversationsFile: () => lastFile,
+				updateSessionId: jest.fn(),
+			});
+		};
+		const launchOn = async (account: string | null) => {
+			setRuntimeFallbackHooks({ accountFor: () => account } as unknown as RuntimeFallbackHooks);
+			const flags: string[] = [];
+			await (service as any).planSessionRecovery('pia', RUNTIME_TYPES.CLAUDE_CODE, flags, dir);
+			return flags;
+		};
+		beforeEach(() => {
+			dir = nodeFs.mkdtempSync(nodePath.join(jest.requireActual('os').tmpdir(), 'acct-resume-'));
+			lastFile = nodePath.join(dir, 'last-conversations.json');
+		});
+		afterEach(() => {
+			setRuntimeFallbackHooks(null);
+			nodeFs.rmSync(dir, { recursive: true, force: true });
+		});
+
+		it.each([
+			['default login -> another account', '', 'x'],
+			['one account -> another', 'a', 'b'],
+			['another account -> default login', 'a', null],
+		])('starts fresh: %s', async (_name, owner, target) => {
+			stored('old-conv', owner);
+			const flags = await launchOn(target);
+			expect(flags[0]).toBe('--session-id');
+			expect(flags).not.toContain('old-conv');
+		});
+
+		it.each([
+			['default login', '', null],
+			['the same other account', 'x', 'x'],
+		])('resumes on a same-account relaunch: %s', async (_name, owner, target) => {
+			stored('own-conv', owner);
+			expect(await launchOn(target)).toEqual(['--resume', 'own-conv']);
+		});
+
+		it('applies the same rule to the conversation remembered at a stop', async () => {
+			nodeFs.writeFileSync(lastFile, JSON.stringify({ pia: { sessionId: 'c', cwd: dir, at: Date.now(), account: 'a' } }));
+			stored(undefined, '');
+			expect((await launchOn('b'))[0]).toBe('--session-id');
+			expect(await launchOn('a')).toEqual(['--resume', 'c']);
+		});
+	});
+
 	describe('session resume via --resume CLI flag', () => {
 		it('should inject --resume flag for restored Claude Code sessions with stored session ID', async () => {
 			// Mark session as restored with a stored session ID
@@ -2875,6 +3328,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(true),
 				getSessionId: jest.fn().mockReturnValue('abc-123-session-uuid'),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId: jest.fn(),
 			});
 
@@ -2906,6 +3360,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(true),
 				getSessionId: jest.fn().mockReturnValue(undefined),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId: jest.fn(),
 			});
 
@@ -2962,6 +3417,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(true),
 				getSessionId: jest.fn().mockReturnValue('abc-123-session-uuid'),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId: jest.fn(),
 			});
 
@@ -2998,6 +3454,7 @@ describe('AgentRegistrationService', () => {
 				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(true),
 				getSessionId: jest.fn().mockReturnValue('abc-123'),
+				getSessionAccount: jest.fn().mockReturnValue(''),
 				updateSessionId: jest.fn(),
 			});
 
@@ -3236,6 +3693,9 @@ describe('AgentRegistrationService', () => {
 		it('maps a member model / effort onto the runtime flag and ignores unsafe values', () => {
 			const resolveModelFlags = (service as any).resolveModelFlags.bind(service);
 			expect(resolveModelFlags('s', 'claude-code', 'opus', 'high')).toEqual(['--model', 'opus', '--effort', 'high']);
+			// No model chosen on Claude Code → pinned to opus, not the CLI default
+			expect(resolveModelFlags('s', 'claude-code')).toEqual(['--model', 'opus']);
+			expect(resolveModelFlags('s', 'codex-cli')).toEqual([]);
 			expect(resolveModelFlags('s', 'codex-cli', 'gpt-5.6-sol')).toEqual(['-m', 'gpt-5.6-sol']);
 			expect(resolveModelFlags('s', 'crewly-agent', 'google/gemini-3-flash-preview')).toEqual([]);
 			expect(resolveModelFlags('s', 'claude-code', 'opus && rm -rf /')).toEqual([]);
@@ -6309,6 +6769,23 @@ describe('AgentRegistrationService', () => {
 			expect(await followUp).toEqual(BLOCKED);
 			expect(impl).toHaveBeenCalledTimes(1);
 			expect(registry.startupBlockOf('crewly-orc')).not.toBeNull();
+		});
+
+		it('an automatic forceRecreate joins a start in flight instead of killing it and starting again', async () => {
+			let endFirst: () => void = () => undefined;
+			impl.mockImplementationOnce(
+				() => new Promise((resolve) => { endFirst = () => resolve({ success: true, sessionName: 'crewly-orc', message: 'boot' }); }),
+			);
+			impl.mockResolvedValue({ success: true, sessionName: 'crewly-orc', message: 'second' });
+
+			const boot = service.createAgentSession({ sessionName: 'crewly-orc', role: 'orchestrator', forceRecreate: true });
+			await Promise.resolve();
+			const followUp = service.createAgentSession({ sessionName: 'crewly-orc', role: 'orchestrator', forceRecreate: true, automatic: true });
+			endFirst();
+
+			expect((await boot).message).toBe('boot');
+			expect((await followUp).message).toBe('boot');
+			expect(impl).toHaveBeenCalledTimes(1);
 		});
 
 		it('a forceRecreate that was asked for, queued behind a start that ends blocked, still runs', async () => {

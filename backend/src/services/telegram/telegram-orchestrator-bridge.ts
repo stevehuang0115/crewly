@@ -139,6 +139,7 @@ export class TelegramOrchestratorBridge {
 				content: msg.text,
 				senderId: msg.userName || msg.userId,
 				source: 'telegram',
+				ownerVerified: this.telegramService.isOwnerUser(msg.userId),
 				metadata: { telegramChatId: msg.chatId, telegramMessageId: msg.messageId },
 			});
 			if (!recorded) {

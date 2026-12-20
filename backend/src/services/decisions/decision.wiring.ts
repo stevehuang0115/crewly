@@ -7,10 +7,10 @@
  * @module services/decisions/decision.wiring
  */
 
-import { RECURRING_CHANGE_HANDOFF_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS } from '../../constants.js';
+import { DECISION_REMOTE_REPLY_CONSTANTS, ORCHESTRATOR_SESSION_NAME, RECURRING_CHANGE_HANDOFF_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS } from '../../constants.js';
 import type { Team } from '../../types/index.js';
 import type { SlackIncomingMessage, SlackInteractionEvent, SlackReactionEvent } from '../../types/slack.types.js';
-import { isUserAllowed } from '../../types/slack.types.js';
+import { hasSlackOwner, isSlackOwner } from '../slack/slack-owner-check.js';
 import { LoggerService } from '../core/logger.service.js';
 import { getSlackService } from '../slack/slack.service.js';
 import { getSlackAgentIdentityService } from '../slack/slack-agent-identity.service.js';
@@ -33,6 +33,7 @@ import { TaskPoolService } from '../task-pool/task-pool.service.js';
 import { createWorkItem } from '../../types/v2/work-item.types.js';
 import { createSkipAllCommandInterceptor } from './decision-skip-command.js';
 import { recordActivity } from '../activity/activity-log.service.js';
+import { DecisionRemoteReplyService } from './decision-remote-reply.service.js';
 
 /** What the composition root provides. */
 export interface DecisionWiringInput {
@@ -53,19 +54,14 @@ export interface DecisionWiringInput {
 const logger = LoggerService.getInstance().createComponentLogger('DecisionCards');
 
 /**
- * Whether a Slack user may answer decisions: the configured allow-list
- * when there is one, else the workspace installer when known, else anyone
- * who is not a bot (single-person workspaces before Cloud config).
+ * Whether a Slack user may answer decisions ({@link isSlackOwner}).
  *
  * @param userId - Slack user id
- * @returns True for the owner
+ * @returns True only for a configured owner
  */
 export function isDecisionOwner(userId: string): boolean {
   const slack = getSlackService();
-  const config = slack.getConfig();
-  if (config?.allowedUserIds && config.allowedUserIds.length > 0) return isUserAllowed(userId, config);
-  const owner = slack.getOwnerUserId?.() ?? null;
-  return owner ? owner === userId : true;
+  return isSlackOwner(userId, slack.getConfig(), slack.getOwnerUserId?.() ?? null);
 }
 
 /** The ticket side of decisions (resolve / mark / log). */
@@ -163,6 +159,7 @@ export function createDecisionService(input: DecisionWiringInput): DecisionServi
     slack: () => getSlackService(),
     instanceId: () => getSlackInstanceRegistryService()?.getInstanceId() ?? '',
     isOwner: isDecisionOwner,
+    ownerConfigured: () => hasSlackOwner(getSlackService().getConfig(), getSlackService().getOwnerUserId?.() ?? null),
     ownerUserId: () => getSlackService().getOwnerUserId?.() ?? null,
     userName: async (userId) => (await getSlackService().getUserBasic(userId).catch(() => null))?.name,
     identityOf,
@@ -291,6 +288,56 @@ export function attachDecisionSlackListeners(service: DecisionService): () => vo
     slack.off('interaction', onInteraction);
     slack.off('reaction', onReaction);
     slack.off('message', onMessage);
+  };
+}
+
+/**
+ * Cards answered by typing in their thread when the owner's message reaches
+ * another machine of the account: tell the holding machine (relay), and act on
+ * what other machines tell this one. Never throws.
+ *
+ * @param service - The decision service
+ * @returns Detach function
+ */
+export async function attachRemoteDecisionReplies(service: DecisionService): Promise<() => void> {
+  const [{ CloudSyncService }, { accountInstances }] = await Promise.all([
+    import('../cloud/cloud-sync.service.js'),
+    import('../colleague/colleague.wiring.js'),
+  ]);
+  const sync = CloudSyncService.getInstance();
+  const identityOf = createAgentSlackIdentityResolver(async () => []);
+  const instanceId = (): string => getSlackInstanceRegistryService()?.getInstanceId() ?? '';
+  const remote = new DecisionRemoteReplyService({
+    service,
+    instanceId,
+    isConfiguredOwner: isDecisionOwner,
+    tokens: async (session) => {
+      // A single-machine account has no one to pass a reply to.
+      if ((await accountInstances()).size < 2) return [];
+      const own = (await identityOf(session ?? ORCHESTRATOR_SESSION_NAME).catch(() => null))?.botToken;
+      return [...new Set([own, getSlackService().getBotToken() ?? undefined].filter((t): t is string => !!t))];
+    },
+    send: async (target, reply) => {
+      if (!sync.isStarted()) return false;
+      // Only a machine of this account is ever addressed.
+      const queueId = (await accountInstances()).get(target);
+      if (!queueId) return false;
+      await sync.sendToPeerQueueId(queueId, DECISION_REMOTE_REPLY_CONSTANTS.MESSAGE_TYPE, reply);
+      return true;
+    },
+  });
+  const failed = (err: unknown): void => void logger.warn('Cross-machine card reply failed', { error: err instanceof Error ? err.message : String(err) });
+  const onSlack = (message: SlackIncomingMessage): void => void remote.forward(message).catch(failed);
+  const onRelay = (msg: { type?: string; payload?: unknown }): void => {
+    if (msg.type !== DECISION_REMOTE_REPLY_CONSTANTS.MESSAGE_TYPE) return;
+    void remote.receive(msg.payload).catch(failed);
+  };
+  const slack = getSlackService();
+  slack.on('message', onSlack);
+  sync.on('message', onRelay);
+  return () => {
+    slack.off('message', onSlack);
+    sync.off('message', onRelay);
   };
 }
 

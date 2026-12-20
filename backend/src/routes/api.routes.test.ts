@@ -56,6 +56,7 @@ jest.mock('../services/agent/crewly-agent/approval-queue.service.js', () => ({
 	ApprovalQueueService: { getInstance: () => ({}) },
 }));
 jest.mock('../controllers/browser/browser.routes.js', () => ({ createBrowserRouter: () => Router() }));
+jest.mock('../controllers/browser-scripts/browser-scripts.routes.js', () => ({ createBrowserScriptsRouter: () => Router() }));
 jest.mock('../controllers/cross-machine/index.js', () => ({ createCrossMachineRouter: () => Router() }));
 jest.mock('../controllers/onboarding/website-analysis.routes.js', () => ({ createWebsiteAnalysisRouter: () => Router() }));
 jest.mock('../controllers/onboarding/onboarding.routes.js', () => ({ createOnboardingRouter: () => Router() }));

@@ -64,6 +64,8 @@ function runSkill(input: string, env: NodeJS.ProcessEnv = {}): SkillRun {
       PATH: `${stubBin}:${process.env.PATH ?? ''}`,
       CREWLY_HOME: crewlyHome,
       CREWLY_SESSION_NAME: TEST_SESSION,
+      // Nothing listens here: a refusal must not reach a real Crewly on this machine.
+      CREWLY_API_URL: 'http://127.0.0.1:9',
       CREWLY_DESKTOP_AUDIT_SHOTS: '0',
       CREWLY_DESKTOP_NO_BANNER: '1',
       ...env,

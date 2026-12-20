@@ -191,6 +191,48 @@ describe('CloudClientService', () => {
     });
   });
 
+  describe('onConnected()', () => {
+    it('runs a listener after a successful connect, and not after a failed one', async () => {
+      const listener = jest.fn();
+      service.onConnected(listener);
+
+      mockFetch.mockResolvedValueOnce(mockResponse('Unauthorized', 401));
+      await expect(service.connect(CLOUD_URL, TOKEN)).rejects.toThrow();
+      await Promise.resolve();
+      expect(listener).not.toHaveBeenCalled();
+
+      mockFetch.mockResolvedValueOnce(mockResponse({ tier: 'pro' }));
+      await service.connect(CLOUD_URL, TOKEN);
+      await new Promise((r) => setImmediate(r));
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    it('a throwing or rejecting listener never fails the connect', async () => {
+      service.onConnected(() => {
+        throw new Error('boom');
+      });
+      service.onConnected(async () => {
+        throw new Error('async boom');
+      });
+      const ok = jest.fn();
+      service.onConnected(ok);
+      mockFetch.mockResolvedValueOnce(mockResponse({ tier: 'free' }));
+      await expect(service.connect(CLOUD_URL, TOKEN)).resolves.toEqual({ success: true, tier: 'free' });
+      await new Promise((r) => setImmediate(r));
+      expect(ok).toHaveBeenCalledTimes(1);
+    });
+
+    it('the returned function removes the listener', async () => {
+      const listener = jest.fn();
+      const off = service.onConnected(listener);
+      off();
+      mockFetch.mockResolvedValueOnce(mockResponse({ tier: 'free' }));
+      await service.connect(CLOUD_URL, TOKEN);
+      await new Promise((r) => setImmediate(r));
+      expect(listener).not.toHaveBeenCalled();
+    });
+  });
+
   // ----- disconnect() -----------------------------------------------------
 
   describe('disconnect()', () => {

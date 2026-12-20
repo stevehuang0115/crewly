@@ -412,3 +412,22 @@ describe('TelegramService', () => {
 		});
 	});
 });
+
+describe('TelegramService.isOwnerUser', () => {
+	const withIds = (allowedUserIds?: string[]) => {
+		const service = new TelegramService();
+		(service as unknown as { config: unknown }).config = { botToken: 'x', ...(allowedUserIds ? { allowedUserIds } : {}) };
+		return service;
+	};
+
+	it('is a listed user only', () => {
+		expect(withIds(['42']).isOwnerUser('42')).toBe(true);
+		expect(withIds(['42']).isOwnerUser('43')).toBe(false);
+	});
+
+	it('is nobody without an allow list', () => {
+		expect(withIds().isOwnerUser('42')).toBe(false);
+		expect(withIds([]).isOwnerUser('42')).toBe(false);
+		expect(new TelegramService().isOwnerUser('42')).toBe(false);
+	});
+});

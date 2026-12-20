@@ -147,6 +147,31 @@ check_node() {
   fi
 }
 
+# Make new terminals load nvm. nvm's own installer only edits a shell startup
+# file that already exists, and a fresh macOS account has none (no ~/.zshrc):
+# Node and `crewly` worked during this run and were "command not found" in
+# every terminal opened afterwards.
+persist_nvm_in_shell_profile() {
+  local file
+  case "$(basename "${SHELL:-}")" in
+    zsh) file="$HOME/.zshrc" ;;
+    bash) if [ "$(uname -s)" = "Darwin" ]; then file="$HOME/.bash_profile"; else file="$HOME/.bashrc"; fi ;;
+    *) file="$HOME/.profile" ;;
+  esac
+  if [ -f "$file" ] && grep -q 'nvm\.sh' "$file" 2>/dev/null; then
+    return 0
+  fi
+  if {
+    printf '\n# added by the Crewly installer: load nvm (Node.js)\n'
+    printf 'export NVM_DIR="%s"\n' "$NVM_DIR"
+    printf '%s\n' '[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"'
+  } >>"$file" 2>/dev/null; then
+    echo -e "${GREEN}  ✓ New terminals will load Node.js (added nvm to ${file/#$HOME/~})${NC}"
+  else
+    echo -e "${YELLOW}  ⚠ Could not write ${file/#$HOME/~}; add nvm to your shell startup file to use crewly in new terminals.${NC}"
+  fi
+}
+
 install_node_via_nvm() {
   echo -e "${BLUE}  Installing Node.js via nvm...${NC}"
 
@@ -169,6 +194,8 @@ install_node_via_nvm() {
   nvm install --lts
   nvm use --lts
   set -u
+
+  persist_nvm_in_shell_profile
 
   echo -e "${GREEN}  ✓ Node.js $(node -v) installed via nvm${NC}"
 }

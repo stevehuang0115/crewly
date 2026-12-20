@@ -1,4 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach, vi, type Mocked, type MockInstance } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, type Mocked, type MockInstance, beforeAll, afterAll } from 'vitest';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createOpenAI } from '@ai-sdk/openai';
 import { AgentRunnerService, AgentRunTimeoutError, ToolCallLoopDetector } from './agent-runner.service.js';
 import { ModelManager } from './model-manager.js';
 import { CrewlyApiClient } from './api-client.js';
@@ -2753,4 +2756,93 @@ describe('AgentRunnerService run wall-clock budget', () => {
 
       await expect(runner.run('quick')).resolves.toMatchObject({ text: 'fast enough' });
     });
+});
+
+describe('AgentRunnerService streaming against an API that rejects the call', () => {
+  let server: Server;
+  let baseURL = '';
+  let requests = 0;
+  let reply = '';
+  let status = 400;
+  let stderr: string[] = [];
+
+  beforeAll(async () => {
+    server = createServer((_req, res) => {
+      requests++;
+      // `retry-after-ms` keeps the SDK's own retries of a 429 instant.
+      res.writeHead(status, { 'Content-Type': 'application/json', 'retry-after-ms': '1' });
+      res.end(JSON.stringify({ error: { message: reply, type: 'invalid_request_error' } }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    baseURL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  /** Run one turn through the real streamText path against the mock server. */
+  const runTurn = async (serverMessage: string, serverStatus = 400): Promise<unknown> => {
+    reply = serverMessage;
+    status = serverStatus;
+    requests = 0;
+    const model = createOpenAI({ baseURL, apiKey: 'ollama' }).chat('llama3');
+    const modelManager = {
+      getModel: vi.fn<any>().mockResolvedValue(model),
+      consumeDeepseekReasoning: vi.fn<any>().mockResolvedValue(null),
+    } as any;
+    const runner = new AgentRunnerService(
+      {
+        model: { provider: 'ollama', modelId: 'llama3' },
+        maxSteps: 2,
+        sessionName: 'test-session',
+        apiBaseUrl: 'http://localhost:8787',
+        systemPrompt: 'You are a test agent.',
+        maxHistoryMessages: 20,
+        compactionThreshold: 0.8,
+      },
+      modelManager,
+      {} as any,
+    );
+    await runner.initialize();
+    // The runner's backoff between its retries.
+    vi.spyOn(runner as any, 'sleep').mockResolvedValue(undefined);
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      return await runner.run('hello').then(() => undefined, (error: unknown) => error);
+    } finally {
+      stderr = logged.mock.calls.map(([first]) => String((first as Error)?.message ?? first));
+      logged.mockRestore();
+    }
+  };
+
+  it('fails with the reason instead of "No output generated", after one request', async () => {
+    const error = await runTurn('registry.ollama.ai/library/llama3:latest does not support tools');
+    expect((error as Error).message).toBe(
+      'Model ollama/llama3 does not support tools, so it cannot run an agent. Choose a model with tool support.',
+    );
+    expect(requests).toBe(1);
+  });
+
+  it.each([
+    [400, 'bad request', 1],
+    [401, 'Incorrect API key provided', 1],
+    [404, 'The model `llama3` does not exist', 1],
+    // Recoverable: 4 runner attempts of 3 SDK requests each.
+    [429, 'Rate limit reached for requests', 12],
+  ])('fails with the provider message on HTTP %i', async (httpStatus, message, expectedRequests) => {
+    const error = await runTurn(message, httpStatus);
+    expect((error as Error).message).toBe(`Model ollama/llama3 request failed (HTTP ${httpStatus}): ${message}`);
+    expect((error as Error).cause).toBeDefined();
+    expect(requests).toBe(expectedRequests);
+    // The backend reads usage limits off stderr.
+    expect(stderr.join('\n')).toContain(message);
+  });
+
+  it('redacts an API key the provider echoes back', async () => {
+    const key = `sk-proj-${'a1B2'.repeat(12)}`;
+    const error = await runTurn(`Incorrect API key provided: ${key}`, 401);
+    expect((error as Error).message).toContain('HTTP 401');
+    expect((error as Error).message).not.toContain(key);
+  });
 });

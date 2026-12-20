@@ -59,7 +59,7 @@ const api = vi.mocked(apiService);
 
 function fallbackState(overrides: Partial<RuntimeFallbackState> = {}): RuntimeFallbackState {
   return {
-    settings: { enabled: true, chain: ['claude-code', 'crewly-agent'], memberChains: {}, orcFollows: true, crewlyAgentModel: 'deepseek/deepseek-chat', probeIntervalMinutes: 15 },
+    settings: { enabled: true, chain: ['claude-code', 'crewly-agent'], memberChains: {}, orcFollows: true, sameRuntimeFirst: true, crewlyAgentModel: 'deepseek/deepseek-chat', probeIntervalMinutes: 15 },
     runtimes: [
       { runtime: 'claude-code', label: 'Claude Code', selectable: true, exhausted: false },
       { runtime: 'codex-cli', label: 'Codex', selectable: false, reason: 'Not signed in', exhausted: false },

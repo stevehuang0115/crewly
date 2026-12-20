@@ -417,6 +417,21 @@ describe('trace-metrics', () => {
 			expect(m.stalls.items).toEqual([expect.objectContaining({ ongoing: true, start: at(0), end: at(100) })]);
 		});
 
+		it('a done request has no ongoing stall even if an agent hold was never closed (CREW-965)', () => {
+			const open = [requestCreated(0, 'r1'), wiCreated(0, 'wi-1', 'sam'), wiStatus(1, 'wi-1', 'sam', 'queued', 'running')];
+			const quiet = { now: new Date(T0 + 600 * MIN), stallMinutes: 30 };
+			// Same trace, request still open: the stall runs to now (unchanged).
+			expect(summarizeTraceMetrics(computeTraceMetrics(root(), [...open, requestStatus(10, 'r1', 'open', 'running')], quiet)).ongoingStall).toBe(true);
+			// Request done: nothing left to wait for.
+			const done = computeTraceMetrics(root(), [...open, requestStatus(10, 'r1', 'running', 'done')], quiet);
+			expect(done.outcome.requestStatus).toBe('done');
+			expect(done.stalls.items.filter((x) => x.ongoing)).toEqual([]);
+			expect(summarizeTraceMetrics(done).ongoingStall).toBe(false);
+			// A cancelled request ends the same way.
+			const cancelled = computeTraceMetrics(root(), [...open, requestStatus(10, 'r1', 'running', 'cancelled')], quiet);
+			expect(cancelled.stalls.items.filter((x) => x.ongoing)).toEqual([]);
+		});
+
 		it('has no ongoing stall once nothing is open', () => {
 			const m = computeTraceMetrics(root(), [wiCreated(0, 'wi-1', 'sam'), wiStatus(5, 'wi-1', 'sam', 'queued', 'done')], { now: new Date(T0 + 500 * MIN) });
 			expect(m.stalls.count).toBe(0);

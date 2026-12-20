@@ -566,6 +566,11 @@ export interface SlackIncomingMessage {
   fileFailures?: Array<{ name: string; reason: string }>;
   /** Whether the message has any file attachments (images or other) */
   hasFiles?: boolean;
+  /**
+   * Set when the "which machine?" routing already decided this machine gets
+   * the message (see owner-message-router.service.ts): it is not asked again.
+   */
+  routedDelivery?: boolean;
   /** Transport that delivered the event (`socket` when omitted) */
   source?: SlackTransport;
   /** Slack `event_id` when known (cloud transport) */
@@ -955,6 +960,8 @@ export interface SlackConversationContext {
   messageTs?: string;
   /** Slack user who wrote the message being handled (`userId` is the thread starter) */
   messageUserId?: string;
+  /** The message is a copy another machine handed over. */
+  handoff?: boolean;
   /** Slack workspace (team) id of the message being handled */
   slackTeamId?: string;
 }

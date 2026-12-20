@@ -1,72 +1,42 @@
 /**
- * System Tray Module
- *
- * Creates and manages the system tray icon and its context menu.
- * Provides controls for starting/stopping the Crewly backend,
- * opening the dashboard, and quitting the app.
+ * The tray icon and its menu.
  *
  * @module desktop/main/tray
  */
 
-import { Tray, Menu, shell, app, type BrowserWindow } from 'electron';
-import * as path from 'path';
-import type { ProcessManager } from './process-manager';
+import { Menu, Tray, nativeImage } from 'electron';
+import type { Strings } from './strings';
 
-/** Singleton tray instance */
-let tray: Tray | null = null;
+/** What the tray menu can do. */
+export interface TrayActions {
+	open: () => void;
+	restart: () => void;
+	stopAndQuit: () => void;
+	openLogs: () => void;
+	quit: () => void;
+}
 
 /**
- * Creates the system tray icon and context menu.
+ * Create the tray icon.
  *
- * @param mainWindow - The main BrowserWindow (shown when "Open Dashboard" is clicked)
- * @param processManager - Manages the crewly backend process
+ * @param iconPath - PNG used for the icon
+ * @param texts - Menu texts
+ * @param actions - Menu handlers
+ * @returns The tray
  */
-export function createTray(
-  mainWindow: BrowserWindow | null,
-  processManager: ProcessManager,
-): void {
-  const iconPath = path.join(__dirname, '..', '..', 'resources', 'tray-icon.png');
-  tray = new Tray(iconPath);
-  tray.setToolTip('Crewly');
-
-  const contextMenu = Menu.buildFromTemplate([
-    {
-      label: processManager.isRunning() ? '● Crewly Running' : '○ Crewly Stopped',
-      enabled: false,
-    },
-    { type: 'separator' },
-    {
-      label: 'Start Server',
-      click: () => { processManager.start(); },
-    },
-    {
-      label: 'Stop Server',
-      click: () => { processManager.stop(); },
-    },
-    {
-      label: 'Open Dashboard',
-      click: () => {
-        shell.openExternal('http://localhost:8788');
-      },
-    },
-    { type: 'separator' },
-    {
-      label: 'Setup Wizard',
-      click: () => { mainWindow?.show(); },
-    },
-    { type: 'separator' },
-    {
-      label: 'Quit',
-      click: () => {
-        processManager.stop();
-        app.exit(0);
-      },
-    },
-  ]);
-
-  tray.setContextMenu(contextMenu);
-
-  tray.on('click', () => {
-    mainWindow?.show();
-  });
+export function createTray(iconPath: string, texts: Strings, actions: TrayActions): Tray {
+	const tray = new Tray(nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 }));
+	tray.setToolTip(texts.trayTooltip);
+	tray.setContextMenu(
+		Menu.buildFromTemplate([
+			{ label: texts.trayOpen, click: actions.open },
+			{ label: texts.trayRestart, click: actions.restart },
+			{ label: texts.trayLogs, click: actions.openLogs },
+			{ type: 'separator' },
+			{ label: texts.trayQuit, click: actions.quit },
+			{ label: texts.trayStop, click: actions.stopAndQuit },
+		]),
+	);
+	tray.on('click', actions.open);
+	return tray;
 }

@@ -85,6 +85,21 @@ function buildApp() {
 }
 
 describe('chat-v2 controller (REST)', () => {
+  it.each([
+    ['the dashboard owner', ownerAuthHeaders, true],
+    ['the phone / portal relay', relayAuthHeaders, true],
+    ['an agent', () => agentAuthHeaders('pia'), false],
+  ])('a post by %s counts as owner words: %#', async (_who, headers, counts) => {
+    const { app, service } = buildApp();
+    const room = service.createHuddle({ name: 'room', memberSessions: ['pia'], principal: { userId: 'dev-user-001', source: 'oss' } });
+    const res = await request(app).post(`/api/chat/channels/${room.id}/messages`).set(headers()).send({ content: 'go ahead' });
+    expect(res.status).toBe(201);
+    expect(service.getRecentOwnerMessageContents(0)).toEqual(counts ? ['go ahead'] : []);
+    // A body cannot claim the mark.
+    await request(app).post(`/api/chat/channels/${room.id}/messages`).set(agentAuthHeaders('pia')).send({ content: 'claimed', ownerVerified: true, metadata: { ownerVerified: true } });
+    expect(service.getRecentOwnerMessageContents(0)).not.toContain('claimed');
+  });
+
   it('GET /api/chat/search — a badged agent searches its own view; a bare session header or no query is refused', async () => {
     const { app, service } = buildApp();
     try {
@@ -1754,6 +1769,72 @@ describe('chat-v2 controller — owner posts to a shared channel (crewly#1543 sl
       setSharedChannelSendService(null);
       const res = await request(app).post('/api/chat/channels/external-link-1/messages').send({ content: 'hi' });
       expect(res.status).toBe(503);
+    } finally {
+      service.close();
+    }
+  });
+});
+
+describe('POST /chat/messages/:id/files/open (the portal opens a file)', () => {
+  function appWith(open: (id: string, name: string) => Promise<unknown>) {
+    const db = openChatDatabase({ dbPath: ':memory:', inMemory: true, skipIntegrityCheck: true });
+    const service = new ChatV2Service({ config: loadChatV2Config({}), db, now: () => 1000 });
+    const app = express();
+    app.use(express.json());
+    app.use(ownerUnlessAgentForTests);
+    app.use('/api/chat', createChatV2Router(service, { fileOpener: { open: open as never } }));
+    return { app, service };
+  }
+
+  it('answers the owner (dashboard or relay) with where to fetch the file', async () => {
+    const open = jest.fn(async () => ({ handoffId: 'hf_x', fileName: 'a.m4a', mimeType: 'audio/mp4', sizeBytes: 5, expiresAt: 'later' }));
+    const { app, service } = appWith(open);
+    try {
+      for (const headers of [ownerAuthHeaders, relayAuthHeaders]) {
+        const res = await request(app).post('/api/chat/messages/m1/files/open').set(headers()).send({ name: 'a.m4a' });
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual({ success: true, data: expect.objectContaining({ handoffId: 'hf_x' }) });
+      }
+      expect(open).toHaveBeenCalledWith('m1', 'a.m4a');
+    } finally {
+      service.close();
+    }
+  });
+
+  it('refuses an agent, asks for a name, and words what went wrong', async () => {
+    const { OpenFileError } = await import('../../services/chat-v2/message-file-open.js');
+    const { app, service } = appWith(async () => {
+      throw new OpenFileError('file_missing', 'gone');
+    });
+    try {
+      const agent = await request(app).post('/api/chat/messages/m1/files/open').set(agentAuthHeaders('pia')).send({ name: 'a.m4a' });
+      expect(agent.status).toBe(403);
+      await request(app).post('/api/chat/messages/m1/files/open').set(ownerAuthHeaders()).send({}).expect(400);
+      const gone = await request(app).post('/api/chat/messages/m1/files/open').set(ownerAuthHeaders()).send({ name: 'a.m4a' });
+      expect(gone.status).toBe(404);
+      expect(gone.body).toMatchObject({ success: false, code: 'file_missing' });
+    } finally {
+      service.close();
+    }
+  });
+
+  it('the service hands the opener a message\'s text and shared files', () => {
+    const { service } = appWith(async () => null);
+    try {
+      const room = service.createHuddle({ name: 'room', memberSessions: ['pia'], principal: { userId: 'dev-user-001', source: 'oss' } });
+      const { message } = service.recordTurn({
+        channelId: room.id,
+        senderType: 'agent',
+        senderId: 'pia',
+        content: 'Shared report.pdf',
+        metadata: { source: 'reply-tool', files: [{ name: 'report.pdf', path: '/p/report.pdf' }] },
+      });
+      expect(service.getMessageFileSources(message.id)).toEqual({
+        content: 'Shared report.pdf',
+        metadata: expect.objectContaining({ files: [{ name: 'report.pdf', path: '/p/report.pdf' }] }),
+        attachments: [],
+      });
+      expect(service.getMessageFileSources('nope')).toBeNull();
     } finally {
       service.close();
     }

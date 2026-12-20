@@ -397,6 +397,22 @@ describe('WhatsAppOrchestratorBridge', () => {
     });
   });
 
+  describe('verified-owner mark', () => {
+    it.each([true, false])('marks the turn only for the owner chat (%s)', async (isOwner) => {
+      const bridge = getWhatsAppOrchestratorBridge();
+      const service = getWhatsAppService();
+      jest.spyOn(service, 'sendMessage').mockResolvedValue();
+      const check = jest.spyOn(service, 'isOwnerChat').mockReturnValue(isOwner);
+      bridge.setMessageQueueService({ enqueue: jest.fn().mockImplementation((m: any) => m.sourceMetadata.whatsappResolve('ok')) } as any);
+      await bridge.initialize();
+      const handled = new Promise<void>((resolve) => bridge.once('message_handled', () => resolve()));
+      service.emit('message', { messageId: 'm9', chatId: '555@s.whatsapp.net', from: '555@s.whatsapp.net', text: '发 W3', isGroup: false, contactName: 'A', timestamp: Date.now() });
+      await handled;
+      expect(check).toHaveBeenCalledWith('555@s.whatsapp.net');
+      expect(mockRecordTurn).toHaveBeenCalledWith(expect.objectContaining({ senderType: 'user', ownerVerified: isOwner }));
+    });
+  });
+
   describe('auditor fallback routing', () => {
     it('should return offline message when both orchestrator and auditor are inactive', async () => {
       (isOrchestratorActive as jest.Mock).mockResolvedValue(false);

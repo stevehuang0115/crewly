@@ -1042,6 +1042,17 @@ while true; do
     exit 0
   fi
 
+  # Re-read service.env before every launch, so an edit takes effect on the
+  # next restart. It used to be read once when this script started, and the
+  # script runs for weeks: on 2026-12-01 a value added there never reached
+  # the backend through several restarts.
+  if [ -f "$SERVICE_ENV" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    source "$SERVICE_ENV" || log_line "Could not read $SERVICE_ENV (status $?); keeping the values read earlier."
+    set +a
+  fi
+
   STARTED_AT=$(date +%s 2>/dev/null) || STARTED_AT=0
   "$NODE_BIN" dist/cli/cli/src/index.js start >> "$LOG_DIR/service.log" 2>&1 &
   NODE_PID=$!

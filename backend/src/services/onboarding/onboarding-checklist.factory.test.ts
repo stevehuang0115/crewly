@@ -83,7 +83,7 @@ describe('createDefaultOnboardingDeps', () => {
 		expect(deps.hasOwnerMessage()).toBe(false);
 		chatV2.getRecentOwnerMessageContents.mockReturnValue(['hello']);
 		expect(deps.hasOwnerMessage()).toBe(true);
-		expect(chatV2.getRecentOwnerMessageContents).toHaveBeenCalledWith(0, 1);
+		expect(chatV2.getRecentOwnerMessageContents).toHaveBeenCalledWith(0, 1, { includeUnverified: true });
 		expect(deps.getCloudState()).toEqual({ connected: false, tier: null });
 		cloud.isConnected.mockReturnValue(true);
 		expect(deps.getCloudState()).toEqual({ connected: true, tier: 'pro' });

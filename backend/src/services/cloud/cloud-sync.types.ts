@@ -206,6 +206,10 @@ export type MessageType =
   // `{actionId, instanceId, session, kind}` - no text; CanvasInboundService
   // fetches the action from Cloud with this machine's token.
   | 'canvas_action'
+  // The owner replied in a thread whose decision card another machine of the
+  // account holds. `data` is `{channel, ts, threadTs}` only; that machine reads
+  // the message from Slack itself (decision-remote-reply.service.ts).
+  | 'decision_thread_reply'
   // Colleague message (message-colleague skill): one agent writes to another
   // agent of the same account on this machine. `data` is a
   // ColleagueWireMessage (services/colleague/colleague-message.types.ts).

@@ -57,6 +57,10 @@ Output:
 }
 ```
 
+## Kept pages
+
+When a cleanup WorkItem finishes (`done` or `verified`), every page it listed that is still there, unchanged, is recorded as kept in `<vault>/.wiki-cleanup-keeps.json` (page path, content hash, when, which WorkItem). `scan` leaves a kept page out for 30 days (`WIKI_CLEANUP_KEEP_CONSTANTS.HOLD_DAYS`) or until its content changes, whichever comes first, and counts it in `summary.keptOnHold`. Failed, cancelled and rejected items record nothing, and neither does a hand-run `scan` / `apply`. To have a vault's kept pages listed again sooner, delete that file.
+
 ## Scan rules
 
 | Rule | Default | Disables via | What it catches |

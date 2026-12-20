@@ -12,7 +12,7 @@ import {
 	applyControlPlaneSettingsFlag,
 	ControlPlaneSettings,
 } from './control-plane-guard.service.js';
-import { CONTROL_PLANE_GUARD_CONSTANTS, AGENT_STATUS_HOOK_CONSTANTS, SUBAGENT_GUARD_CONSTANTS, claudeAutoCompactWindow } from '../../constants.js';
+import { CONTROL_PLANE_GUARD_CONSTANTS, AGENT_STATUS_HOOK_CONSTANTS, SUBAGENT_GUARD_CONSTANTS, claudeAutoCompactWindow, claudeAccountExtrasSettings } from '../../constants.js';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..');
 
@@ -152,6 +152,12 @@ describe('control-plane-guard.service', () => {
 			expect(settings.autoCompactWindow).toBe(claudeAutoCompactWindow());
 		});
 
+		it("keeps the owner's claude.ai connectors, synced skills and remote MCP server out (2026-12-18)", () => {
+			expect(settings.disableClaudeAiConnectors).toBe(true);
+			expect(settings.syncClaudeAiSkills).toBe(false);
+			expect(settings.deniedMcpServers).toEqual([{ serverName: 'claude-code-remote' }]);
+		});
+
 		it('attaches the hook to PreToolUse for Bash', () => {
 			expect(settings.hooks.PreToolUse).toEqual([
 				{ matcher: 'Bash', hooks: [{ type: 'command', command: 'bash hook.sh paths' }] },
@@ -258,6 +264,32 @@ describe('control-plane-guard.service', () => {
 			expect(toSafeFileStem('../../etc/passwd')).toBe('__.._etc_passwd');
 			expect(toSafeFileStem('a/b c')).toBe('a_b_c');
 			expect(toSafeFileStem('')).toBe('_');
+		});
+	});
+
+	describe('the auto-run re-check hook', () => {
+		const paths = resolveControlPlanePaths(roots, ['team-a']);
+
+		it('runs on project config changes only when a command is given', () => {
+			expect(buildControlPlaneSettings(paths, 'bash hook.sh paths').hooks.ConfigChange).toBeUndefined();
+			const s = buildControlPlaneSettings(paths, 'bash hook.sh paths', undefined, undefined, undefined, null, null, 'node recheck.js');
+			expect(s.hooks.ConfigChange).toEqual([
+				{ matcher: 'project_settings|local_settings|skills', hooks: [{ type: 'command', command: 'node recheck.js' }] },
+			]);
+		});
+
+		it('is written into the session settings, failing closed, when a project is given', async () => {
+			const home = mkdtempSync(path.join(tmpdir(), 'cpg-recheck-'));
+			try {
+				const r = await prepareControlPlaneGuard('rc1', { crewlyHome: home, installRoot: REPO_ROOT, projectPath: '/work/pro j' }, {});
+				const settings = JSON.parse(readFileSync((r as { settingsPath: string }).settingsPath, 'utf8'));
+				const command = settings.hooks.ConfigChange[0].hooks[0].command as string;
+				expect(command).toContain('autorun-recheck.js');
+				expect(command).toContain("'/work/pro j'");
+				expect(command.endsWith('|| exit 2')).toBe(true);
+			} finally {
+				rmSync(home, { recursive: true, force: true });
+			}
 		});
 	});
 
@@ -416,6 +448,21 @@ describe('control-plane-guard.service', () => {
 				'claude --dangerously-skip-permissions --settings "/h/(x)y.json"',
 			);
 		});
+	});
+});
+
+describe('claudeAccountExtrasSettings', () => {
+	it("turns the owner's claude.ai extras off by default", () => {
+		expect(claudeAccountExtrasSettings({})).toEqual({
+			disableClaudeAiConnectors: true,
+			syncClaudeAiSkills: false,
+			deniedMcpServers: [{ serverName: 'claude-code-remote' }],
+		});
+		expect(claudeAccountExtrasSettings({ CREWLY_CLAUDE_AI_EXTRAS: 'off' })).not.toBeNull();
+	});
+	it('keeps them with CREWLY_CLAUDE_AI_EXTRAS=on', () => {
+		expect(claudeAccountExtrasSettings({ CREWLY_CLAUDE_AI_EXTRAS: 'on' })).toBeNull();
+		expect(claudeAccountExtrasSettings({ CREWLY_CLAUDE_AI_EXTRAS: ' ON ' })).toBeNull();
 	});
 });
 

@@ -426,19 +426,56 @@ describe('loginHarness', () => {
 		expect(io.lines.join('\n')).not.toContain('sk-ant-api03-secret');
 	});
 
-	it('Antigravity: only a Gemini API key, pasted without echo, with where to get one and the first-run note', async () => {
+	it('Antigravity: API key login pastes without echo, with where to get one and the first-run note', async () => {
 		const agy = { ...ANTIGRAVITY, installed: true, version: '1.2.11', loginState: 'logged_out' as const };
 		const { service, mocks } = makeService({ submitApiKey: jest.fn(async () => ({ ...agy, loginState: 'logged_in' })) });
 		const io = makeIO(['AIza-test-key']);
 		expect(await loginHarness(io, service, driverFor(makeDriver('in-process', {})), agy, { interactive: true })).toBe('succeeded');
-		// One method only: no "how do you want to log in" menu, no broker, straight to the key.
 		expect(io.asked).toEqual(['secret:  Paste your Gemini API key (not shown): ']);
 		expect(mocks.submitApiKey).toHaveBeenCalledWith('antigravity-cli', 'AIza-test-key');
 		const out = io.lines.join('\n');
 		expect(out).toContain('https://aistudio.google.com/apikey');
-		expect(out).toContain('never a Google account login');
+		expect(out).toContain('Google account OAuth');
 		expect(out).toContain('sends you a card in Slack');
 		expect(out).not.toContain('AIza-test-key');
+	});
+
+	it('Antigravity with Google OAuth + API key methods offers menu and supports OAuth broker login', async () => {
+		const agyDual = {
+			...ANTIGRAVITY,
+			installed: true,
+			version: '1.2.11',
+			loginState: 'logged_out' as const,
+			loginMethods: [
+				{ id: 'oauth' as const, label: 'Google account (OAuth)', kind: 'broker' as const },
+				{ id: 'api_key' as const, label: 'Gemini API key', kind: 'api_key' as const },
+			],
+		};
+		const { service } = makeService();
+		const driver = makeDriver(
+			'in-process',
+			{
+				id: 'agy-1',
+				harnessId: 'antigravity-cli',
+				method: 'oauth',
+				state: 'awaiting_user',
+				url: 'https://accounts.google.com/o/oauth2/auth?client_id=test',
+				userCode: null,
+				needsInput: true,
+			},
+			[
+				{
+					state: 'succeeded',
+					needsInput: false,
+					message: 'Logged in.',
+				},
+			],
+		);
+		// Choose option 1 (Google account OAuth), then paste the auth code
+		const io = makeIO(['1', '4/0AQSTgQ-code']);
+		expect(await loginHarness(io, service, driverFor(driver), agyDual, { interactive: true, timing: fastTiming() })).toBe('succeeded');
+		expect(io.lines.join('\n')).toContain('Google account (OAuth)');
+		expect(io.lines.join('\n')).toContain('Gemini API key');
 	});
 
 	it('Antigravity with --yes never prompts and points at crewly login antigravity', async () => {

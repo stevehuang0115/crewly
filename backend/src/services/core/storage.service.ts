@@ -966,7 +966,14 @@ export class StorageService {
       // Pre-trust the project path (and its parent directory) for Gemini CLI
       // so that agent sessions launched in this project do not hit the
       // interactive trust prompt. This is fire-and-forget (non-fatal).
-      await addGeminiTrustedFolders(getProjectTrustPaths(resolvedProjectPath), this.logger);
+      // Not while the folder carries unapproved auto-run commands: trust is
+      // given at launch instead, after the owner's approval.
+      // Loaded on demand: storage is imported almost everywhere, and the gate
+      // would otherwise pull its whole dependency chain into each of those.
+      const { getAutorunGate } = await import('../autorun/autorun.wiring.js');
+      if (getAutorunGate().isClear(resolvedProjectPath)) {
+        await addGeminiTrustedFolders(getProjectTrustPaths(resolvedProjectPath), this.logger);
+      }
 
       return project.toJSON();
     } catch (error) {

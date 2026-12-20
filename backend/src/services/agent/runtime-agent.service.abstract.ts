@@ -19,6 +19,7 @@ import { delay } from '../../utils/async.utils.js';
 import type { AIRuntime } from '../../types/settings.types.js';
 import { toCodexResumeCommand } from './runtime-session-recovery.js';
 import { detectRuntimeCliMissing, isRuntimeStartupBlockedError } from './runtime-startup-blocked.error.js';
+import { getAutorunGate } from '../autorun/autorun.wiring.js';
 import { findStartupErrorPattern } from './runtime-startup-screen.js';
 import { injectRuntimeFlags } from '../../utils/runtime-model-flags.utils.js';
 import { codexSupportsNoDaemon, withCodexNoDaemon, codexSupportsFlag } from './codex-daemon.utils.js';
@@ -124,6 +125,35 @@ export abstract class RuntimeAgentService {
 	}
 
 	/**
+	 * Write the per-session guard settings file of a Claude Code launch (the
+	 * control-plane deny rules and Bash hook, with the credential guard riding
+	 * in the same file) and mark the start of a new runtime process.
+	 *
+	 * Shared by the terminal launch (`--settings` injected into the command)
+	 * and the stream-json launch (`--settings` passed as an argument).
+	 *
+	 * @param sessionName - Session being launched
+	 * @param targetPath - Project directory
+	 * @returns The guard: its settings file, or why it is off
+	 */
+	async prepareGuardSettings(sessionName: string, targetPath?: string): Promise<Awaited<ReturnType<typeof prepareControlPlaneGuard>>> {
+		// A new runtime process: its turn state starts clean, and background
+		// work the old process launched (and the restart killed) is ignored.
+		AgentTurnStateService.getInstance().noteRuntimeStart(sessionName);
+		// The credential guard rides in the same settings file (Claude takes one --settings).
+		const cred = this.prepareCredentialGuardFiles(sessionName);
+		return prepareControlPlaneGuard(sessionName, {
+			crewlyHome: getCrewlyHomePath(),
+			installRoot: this.projectRoot,
+			projectPath: targetPath,
+		}, process.env, cred ? {
+			hookCommand: `bash '${cred.wrappers.claude.replace(/'/g, `'\\''`)}'`,
+			matcher: CREDENTIAL_GUARD_CONSTANTS.CLAUDE_MATCHER,
+			denyRules: claudeCredentialReadDenyRules(cred.guarded),
+		} : undefined);
+	}
+
+	/**
 	 * Apply the control-plane guard to the launch commands (Request 72c9427a).
 	 *
 	 * For Claude Code, writes the per-session settings file (deny rules plus a
@@ -144,21 +174,8 @@ export abstract class RuntimeAgentService {
 			this.logger.info('Control-plane guard: not available for this runtime (unguarded)', { sessionName, runtimeType });
 			return this.applyCredentialGuardNonClaude(sessionName, commands);
 		}
-		// A new runtime process: its turn state starts clean, and background
-		// work the old process launched (and the restart killed) is ignored.
-		AgentTurnStateService.getInstance().noteRuntimeStart(sessionName);
 		try {
-			// The credential guard rides in the same settings file (Claude takes one --settings).
-			const cred = this.prepareCredentialGuardFiles(sessionName);
-			const guard = await prepareControlPlaneGuard(sessionName, {
-				crewlyHome: getCrewlyHomePath(),
-				installRoot: this.projectRoot,
-				projectPath: targetPath,
-			}, process.env, cred ? {
-				hookCommand: `bash '${cred.wrappers.claude.replace(/'/g, `'\\''`)}'`,
-				matcher: CREDENTIAL_GUARD_CONSTANTS.CLAUDE_MATCHER,
-				denyRules: claudeCredentialReadDenyRules(cred.guarded),
-			} : undefined);
+			const guard = await this.prepareGuardSettings(sessionName, targetPath);
 			if (!guard.enabled) {
 				this.logger.warn('Control-plane guard: disabled by kill switch (unguarded)', { sessionName, reason: guard.reason });
 				return commands;
@@ -325,6 +342,19 @@ export abstract class RuntimeAgentService {
 	}
 
 	/**
+	 * Hold the launch while the project carries auto-run commands the owner has
+	 * not approved (specs/2026-12-16-autorun-precheck.md). Runs before anything
+	 * that trusts the folder or starts the runtime.
+	 *
+	 * @param sessionName - Session about to start
+	 * @param targetPath - Its working directory
+	 * @throws RuntimeStartupBlockedError `autorun_approval_required`
+	 */
+	protected async assertAutorunApproved(sessionName: string, targetPath?: string): Promise<void> {
+		await getAutorunGate().assertApproved(sessionName, targetPath || process.cwd());
+	}
+
+	/**
 	 * Template method for executing runtime initialization script.
 	 * Most logic is shared, only runtime-specific parts are delegated to abstract methods.
 	 *
@@ -338,6 +368,7 @@ export abstract class RuntimeAgentService {
 	 *   subcommand rather than a flag (Codex: `codex … ` → `codex resume … <id>`)
 	 */
 	async executeRuntimeInitScript(sessionName: string, targetPath?: string, runtimeFlags?: string[], promptFilePath?: string, agentName?: string, resumeSessionId?: string): Promise<void> {
+		await this.assertAutorunApproved(sessionName, targetPath);
 		try {
 			// Try to get command from user settings first, fallback to init script
 			let commands: string[];
@@ -687,9 +718,15 @@ export abstract class RuntimeAgentService {
 
 				// Check if any ready pattern is found in the output
 				const hasReadySignal = readyPatterns.some((pattern) => output.includes(pattern));
+				// A resumed conversation fills the pane with its old transcript and
+				// pushes the start-up banner (the usual ready text) off screen, while
+				// the runtime already sits at its input prompt (CREW-1391). The
+				// stricter prompt check covers that case; it never says ready for a
+				// booting, working or sign-in screen.
+				const atInputPrompt = !hasReadySignal && this.isReadyForInput(output);
 
-				if (hasReadySignal) {
-					const detectedPattern = readyPatterns.find((p) => output.includes(p));
+				if (hasReadySignal || atInputPrompt) {
+					const detectedPattern = atInputPrompt ? 'input-prompt' : readyPatterns.find((p) => output.includes(p));
 					this.logger.info('Runtime ready pattern detected', {
 						sessionName,
 						runtimeType: this.getRuntimeType(),

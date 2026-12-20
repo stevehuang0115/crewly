@@ -179,7 +179,7 @@ describe('transcribe', () => {
 
 		const ff = calls.find((c) => c.command === FFMPEG) ?? { args: [] as readonly string[] };
 		expect(ff.args).toEqual(expect.arrayContaining(['-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le']));
-		expect(ff.args[ff.args.indexOf('-i') + 1]).toMatch(/clip\.m4a$/);
+		expect(ff.args[ff.args.indexOf('-i') + 1]).toMatch(/source\.m4a$/);
 
 		const w = calls.find((c) => c.command === BIN) ?? { args: [] as readonly string[] };
 		expect(w.args[w.args.indexOf('-m') + 1]).toBe(MODEL);
@@ -325,5 +325,16 @@ describe('setup', () => {
 		await expect(svc.startSetup()).rejects.toMatchObject({ code: 'failed' });
 		expect((await svc.getStatus()).setup).toMatchObject({ state: 'failed' });
 		await expect(makeService({ isFile: () => false }).startSetup()).rejects.toMatchObject({ code: 'failed' });
+	});
+});
+
+describe('WAV upload', () => {
+	it('never gives ffmpeg its input file as the output', async () => {
+		const calls: string[][] = [];
+		const inner = fakeRun();
+		const svc = makeService({ run: (cmd, args, opts) => (calls.push([cmd, ...args]), inner(cmd, args, opts)) });
+		await svc.transcribe({ audio: Buffer.alloc(64, 1).toString('base64'), mimeType: 'audio/wav' });
+		const ffmpeg = calls.find((c) => c[0] === FFMPEG)!;
+		expect(ffmpeg[ffmpeg.indexOf('-i') + 1]).not.toBe(ffmpeg[ffmpeg.length - 1]);
 	});
 });

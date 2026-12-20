@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "lastUpdated": "2026-10-27T01:11:19.863Z",
+  "lastUpdated": "2026-12-19T23:48:21.398Z",
   "cdnBaseUrl": "https://raw.githubusercontent.com/stevehuang0115/crewly/main",
   "source": "github",
   "items": [
@@ -159,56 +159,6 @@
       }
     },
     {
-      "id": "bug-triage",
-      "type": "skill",
-      "name": "Bug Triage",
-      "description": "Triage a bug report by searching the codebase for related files and suggesting severity, priority, and assignee.",
-      "author": "Crewly Team",
-      "version": "1.0.0",
-      "category": "development",
-      "tags": [
-        "bug",
-        "triage",
-        "priority",
-        "severity",
-        "issue",
-        "project-management"
-      ],
-      "license": "MIT",
-      "downloads": 0,
-      "rating": 0,
-      "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
-      "source": "config/skills/agent/marketplace/bug-triage",
-      "assets": {
-        "archive": "config/skills/agent/marketplace/bug-triage",
-        "checksum": "",
-        "sizeBytes": 8009
-      },
-      "metadata": {
-        "skillType": "claude-skill",
-        "assignableRoles": [
-          "qa",
-          "qa-engineer",
-          "product-manager",
-          "tpm",
-          "developer",
-          "generalist"
-        ],
-        "triggers": [
-          "triage bug",
-          "bug triage",
-          "classify bug",
-          "prioritize bug",
-          "analyze bug"
-        ],
-        "files": [
-          "execute.sh",
-          "SKILL.md"
-        ]
-      }
-    },
-    {
       "id": "chrome-browser",
       "type": "skill",
       "name": "Claude Code Chrome Browser",
@@ -271,12 +221,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-19T23:48:21.398Z",
       "source": "config/skills/agent/marketplace/code-review",
       "assets": {
         "archive": "config/skills/agent/marketplace/code-review",
         "checksum": "",
-        "sizeBytes": 11012
+        "sizeBytes": 10855
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -324,12 +274,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-19T22:49:51.292Z",
       "source": "config/skills/agent/marketplace/computer-use",
       "assets": {
         "archive": "config/skills/agent/marketplace/computer-use",
         "checksum": "",
-        "sizeBytes": 24786
+        "sizeBytes": 24953
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -349,54 +299,6 @@
           "scroll",
           "accessibility",
           "ui elements"
-        ],
-        "files": [
-          "execute.sh",
-          "SKILL.md"
-        ]
-      }
-    },
-    {
-      "id": "daily-standup-report",
-      "type": "skill",
-      "name": "Daily Standup Report",
-      "description": "Generate a daily standup report from git commits, task status, and agent activity.",
-      "author": "Crewly Team",
-      "version": "1.0.0",
-      "category": "development",
-      "tags": [
-        "standup",
-        "report",
-        "daily",
-        "git",
-        "status",
-        "project-management"
-      ],
-      "license": "MIT",
-      "downloads": 0,
-      "rating": 0,
-      "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
-      "source": "config/skills/agent/marketplace/daily-standup-report",
-      "assets": {
-        "archive": "config/skills/agent/marketplace/daily-standup-report",
-        "checksum": "",
-        "sizeBytes": 6271
-      },
-      "metadata": {
-        "skillType": "claude-skill",
-        "assignableRoles": [
-          "product-manager",
-          "tpm",
-          "developer",
-          "generalist",
-          "fullstack-dev"
-        ],
-        "triggers": [
-          "standup",
-          "daily standup",
-          "standup report",
-          "what did we do yesterday"
         ],
         "files": [
           "execute.sh",
@@ -451,54 +353,6 @@
       }
     },
     {
-      "id": "dep-updater",
-      "type": "skill",
-      "name": "Dependency Updater",
-      "description": "Check for outdated npm packages and show available updates with change type.",
-      "author": "Crewly Team",
-      "version": "1.0.0",
-      "category": "development",
-      "tags": [
-        "dependencies",
-        "npm",
-        "outdated",
-        "updates",
-        "maintenance"
-      ],
-      "license": "MIT",
-      "downloads": 0,
-      "rating": 0,
-      "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
-      "source": "config/skills/agent/marketplace/dep-updater",
-      "assets": {
-        "archive": "config/skills/agent/marketplace/dep-updater",
-        "checksum": "",
-        "sizeBytes": 4530
-      },
-      "metadata": {
-        "skillType": "claude-skill",
-        "assignableRoles": [
-          "developer",
-          "frontend-developer",
-          "backend-developer",
-          "fullstack-dev",
-          "generalist"
-        ],
-        "triggers": [
-          "check updates",
-          "outdated",
-          "update deps",
-          "dependency check",
-          "npm outdated"
-        ],
-        "files": [
-          "execute.sh",
-          "SKILL.md"
-        ]
-      }
-    },
-    {
       "id": "email-responder",
       "type": "skill",
       "name": "Email Responder",
@@ -537,56 +391,6 @@
           "email response",
           "draft email",
           "respond to email"
-        ],
-        "files": [
-          "execute.sh",
-          "SKILL.md"
-        ]
-      }
-    },
-    {
-      "id": "env-setup-checker",
-      "type": "skill",
-      "name": "Environment Setup Checker",
-      "description": "Validate Node/Python versions, check dependencies, and verify .env variables are set.",
-      "author": "Crewly Team",
-      "version": "1.0.0",
-      "category": "development",
-      "tags": [
-        "environment",
-        "setup",
-        "node",
-        "python",
-        "dependencies",
-        "dotenv"
-      ],
-      "license": "MIT",
-      "downloads": 0,
-      "rating": 0,
-      "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
-      "source": "config/skills/agent/marketplace/env-setup-checker",
-      "assets": {
-        "archive": "config/skills/agent/marketplace/env-setup-checker",
-        "checksum": "",
-        "sizeBytes": 5447
-      },
-      "metadata": {
-        "skillType": "claude-skill",
-        "assignableRoles": [
-          "developer",
-          "frontend-developer",
-          "backend-developer",
-          "fullstack-dev",
-          "qa-engineer",
-          "generalist"
-        ],
-        "triggers": [
-          "check env",
-          "environment check",
-          "setup check",
-          "verify setup",
-          "health check"
         ],
         "files": [
           "execute.sh",
@@ -730,52 +534,6 @@
       }
     },
     {
-      "id": "git-commit-helper",
-      "type": "skill",
-      "name": "Git Commit Helper",
-      "description": "Analyze staged changes and create a well-formatted conventional commit message.",
-      "author": "Crewly Team",
-      "version": "1.0.0",
-      "category": "development",
-      "tags": [
-        "git",
-        "commit",
-        "conventional-commits",
-        "version-control"
-      ],
-      "license": "MIT",
-      "downloads": 0,
-      "rating": 0,
-      "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
-      "source": "config/skills/agent/marketplace/git-commit-helper",
-      "assets": {
-        "archive": "config/skills/agent/marketplace/git-commit-helper",
-        "checksum": "",
-        "sizeBytes": 4080
-      },
-      "metadata": {
-        "skillType": "claude-skill",
-        "assignableRoles": [
-          "developer",
-          "frontend-developer",
-          "backend-developer",
-          "fullstack-dev",
-          "generalist"
-        ],
-        "triggers": [
-          "commit",
-          "git commit",
-          "conventional commit",
-          "commit changes"
-        ],
-        "files": [
-          "execute.sh",
-          "SKILL.md"
-        ]
-      }
-    },
-    {
       "id": "gmail",
       "type": "skill",
       "name": "Gmail",
@@ -882,7 +640,7 @@
       "name": "Marketplace Publish",
       "description": "Package and submit skills to the Crewly marketplace. Validates, archives, and submits for review to both local and remote registries.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "automation",
       "tags": [
         "marketplace",
@@ -895,12 +653,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-09T17:25:42.618Z",
       "source": "config/skills/agent/marketplace/marketplace-publish",
       "assets": {
         "archive": "config/skills/agent/marketplace/marketplace-publish",
         "checksum": "",
-        "sizeBytes": 10263
+        "sizeBytes": 12929
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -966,56 +724,6 @@
         "files": [
           ".env.example",
           "generate.sh",
-          "SKILL.md"
-        ]
-      }
-    },
-    {
-      "id": "notebooklm",
-      "type": "skill",
-      "name": "NotebookLM",
-      "description": "Interact with Google NotebookLM to create notebooks, add sources, and generate audio overviews. Requires NotebookLM MCP server to be configured.",
-      "author": "Crewly Team",
-      "version": "0.1.0",
-      "category": "research",
-      "tags": [
-        "notebooklm",
-        "research",
-        "audio",
-        "notebook",
-        "google",
-        "mcp"
-      ],
-      "license": "MIT",
-      "downloads": 0,
-      "rating": 0,
-      "createdAt": "2026-02-28T00:00:00.000Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
-      "source": "config/skills/agent/marketplace/notebooklm",
-      "assets": {
-        "archive": "config/skills/agent/marketplace/notebooklm",
-        "checksum": "",
-        "sizeBytes": 2702
-      },
-      "metadata": {
-        "skillType": "mcp-skill",
-        "assignableRoles": [
-          "researcher",
-          "developer",
-          "generalist",
-          "fullstack-dev",
-          "qa",
-          "qa-engineer"
-        ],
-        "triggers": [
-          "notebooklm",
-          "notebook lm",
-          "create notebook",
-          "audio overview",
-          "research notebook"
-        ],
-        "files": [
-          "execute.sh",
           "SKILL.md"
         ]
       }
@@ -1254,53 +962,6 @@
       }
     },
     {
-      "id": "readme-generator",
-      "type": "skill",
-      "name": "README Generator",
-      "description": "Auto-generate a README.md from package.json and project structure.",
-      "author": "Crewly Team",
-      "version": "1.0.0",
-      "category": "development",
-      "tags": [
-        "readme",
-        "documentation",
-        "markdown",
-        "project-setup"
-      ],
-      "license": "MIT",
-      "downloads": 0,
-      "rating": 0,
-      "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
-      "source": "config/skills/agent/marketplace/readme-generator",
-      "assets": {
-        "archive": "config/skills/agent/marketplace/readme-generator",
-        "checksum": "",
-        "sizeBytes": 4574
-      },
-      "metadata": {
-        "skillType": "claude-skill",
-        "assignableRoles": [
-          "developer",
-          "frontend-developer",
-          "backend-developer",
-          "fullstack-dev",
-          "product-manager",
-          "generalist"
-        ],
-        "triggers": [
-          "generate readme",
-          "create readme",
-          "readme",
-          "project docs"
-        ],
-        "files": [
-          "execute.sh",
-          "SKILL.md"
-        ]
-      }
-    },
-    {
       "id": "rednote-reader",
       "type": "skill",
       "name": "RedNote (小红书) Reader",
@@ -1497,105 +1158,6 @@
           "pattern-template.example.md",
           "seo_ops.py",
           "seo-ops.config.example.json",
-          "SKILL.md"
-        ]
-      }
-    },
-    {
-      "id": "social-media-post",
-      "type": "skill",
-      "name": "Social Media Draft Generator",
-      "description": "Generate platform-optimized social media drafts for Twitter/X, LinkedIn, and Reddit. It only writes drafts — you review each one and publish it yourself.",
-      "author": "Crewly Team",
-      "version": "1.1.0",
-      "category": "development",
-      "tags": [
-        "social-media",
-        "content",
-        "twitter",
-        "linkedin",
-        "reddit",
-        "marketing"
-      ],
-      "license": "MIT",
-      "downloads": 0,
-      "rating": 0,
-      "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-10-14T03:53:59.392Z",
-      "source": "config/skills/agent/marketplace/social-media-post",
-      "assets": {
-        "archive": "config/skills/agent/marketplace/social-media-post",
-        "checksum": "",
-        "sizeBytes": 11076
-      },
-      "metadata": {
-        "skillType": "claude-skill",
-        "assignableRoles": [
-          "product-manager",
-          "generalist",
-          "designer",
-          "sales"
-        ],
-        "triggers": [
-          "social media post",
-          "tweet",
-          "linkedin post",
-          "social post",
-          "create post"
-        ],
-        "files": [
-          "execute.sh",
-          "SKILL.md"
-        ]
-      }
-    },
-    {
-      "id": "test-runner",
-      "type": "skill",
-      "name": "Test Runner",
-      "description": "Detect the test framework and run tests with coverage reporting.",
-      "author": "Crewly Team",
-      "version": "1.0.0",
-      "category": "development",
-      "tags": [
-        "testing",
-        "jest",
-        "vitest",
-        "pytest",
-        "coverage",
-        "ci"
-      ],
-      "license": "MIT",
-      "downloads": 0,
-      "rating": 0,
-      "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
-      "source": "config/skills/agent/marketplace/test-runner",
-      "assets": {
-        "archive": "config/skills/agent/marketplace/test-runner",
-        "checksum": "",
-        "sizeBytes": 4794
-      },
-      "metadata": {
-        "skillType": "claude-skill",
-        "assignableRoles": [
-          "developer",
-          "qa",
-          "qa-engineer",
-          "frontend-developer",
-          "backend-developer",
-          "fullstack-dev",
-          "generalist"
-        ],
-        "triggers": [
-          "run tests",
-          "test",
-          "test runner",
-          "execute tests",
-          "check tests"
-        ],
-        "files": [
-          "execute.sh",
           "SKILL.md"
         ]
       }

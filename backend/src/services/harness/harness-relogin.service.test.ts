@@ -7,10 +7,15 @@ import { EventEmitter } from 'events';
 import { HARNESS_CONSTANTS } from '../../constants.js';
 import {
 	HarnessReloginService,
+	OwnerLoginInputError,
 	describeWaitingAgents,
 	formatFailureDm,
+	formatInstallFailedDm,
+	formatInstallStartedDm,
+	formatInstallSucceededDm,
 	formatLinkDm,
 	formatNoBrokerLoginDm,
+	formatNotInstalledDm,
 	formatOwnerSuccessDm,
 	formatRejectedDm,
 	formatScreenDm,
@@ -26,6 +31,7 @@ import {
 	type ConfiguredAgent,
 	type HarnessReloginDeps,
 	type ReloginAgentResumer,
+	type ReloginInstaller,
 	type ReloginReplyTarget,
 } from './harness-relogin.service.js';
 import { getHarnessService, setHarnessServiceForTesting } from './harness.service.js';
@@ -451,6 +457,62 @@ describe('backoff', () => {
 		expect(ctx.state.get('claude-code').noticeCount).toBe(3);
 	});
 
+	it('a notice that cannot be delivered (no Slack) is retried at 10, 20, 40, 60 min, not on every pass', async () => {
+		const tries: string[] = [];
+		let reachable = false;
+		const ctx = setup({
+			notifier: {
+				sendToOwner: async (text: string) => {
+					tries.push(text);
+					return reachable ? ORC_DM : false;
+				},
+				isAvailable: () => true,
+			},
+		});
+		await signOutClaude(ctx);
+		expect(tries).toHaveLength(1);
+		const probesAfterFirst = ctx.verifyLogin.mock.calls.length;
+
+		// Passes every 30 s for 9 minutes: no new try, and no new sign-in probe.
+		for (let i = 0; i < 18; i++) {
+			jest.advanceTimersByTime(30 * 1000);
+			await ctx.service.checkHarnesses();
+			await flush();
+		}
+		expect(tries).toHaveLength(1);
+		expect(ctx.verifyLogin.mock.calls.length).toBe(probesAfterFirst);
+
+		const passFor = async (minutes: number): Promise<void> => {
+			for (let i = 0; i < minutes; i++) {
+				jest.advanceTimersByTime(60 * 1000);
+				await ctx.service.checkHarnesses();
+				await flush();
+			}
+		};
+		await passFor(1); // 10 min after the first try
+		expect(tries).toHaveLength(2);
+		await passFor(19);
+		expect(tries).toHaveLength(2);
+		await passFor(1); // 20 min after the second
+		expect(tries).toHaveLength(3);
+		await passFor(40);
+		expect(tries).toHaveLength(4);
+		await passFor(59);
+		expect(tries).toHaveLength(4);
+		await passFor(1); // capped at 60 min
+		expect(tries).toHaveLength(5);
+		expect(ctx.state.get('claude-code').noticeCount).toBeUndefined();
+
+		// Slack is connected: the next try lands, and from there the normal 3 h backoff applies.
+		reachable = true;
+		await passFor(60);
+		expect(tries).toHaveLength(6);
+		expect(tries[5]).not.toMatch(/^Reminder/);
+		expect(ctx.state.get('claude-code').noticeCount).toBe(1);
+		await passFor(120);
+		expect(tries).toHaveLength(6);
+	});
+
 	it('survives a backend restart: no second notice inside the backoff, a reminder after it', async () => {
 		const state = new MemoryReloginStateStore();
 		const first = setup({ state });
@@ -624,13 +686,18 @@ describe('owner replies `login` → link → code → agents back (Claude)', () 
 		expect(ctx.sent).toHaveLength(before); // no failure DM for the cancelled one
 	});
 
-	it('DMs a failure when the login cannot even start', async () => {
+	it('DMs a failure when the login cannot even start, and hints install when not_installed', async () => {
 		const ctx = setup();
 		await signOutClaude(ctx);
+		ctx.broker.startError = new LoginBrokerError('spawn_failed', 'posix_spawnp failed');
+		ctx.service.handleOwnerReply('login', ORC_DM);
+		await flush();
+		expect(ctx.sent[ctx.sent.length - 1].text).toMatch(/Crewly could not start the sign-in \(posix_spawnp failed\)/);
+
 		ctx.broker.startError = new LoginBrokerError('not_installed', 'claude is not installed');
 		ctx.service.handleOwnerReply('login', ORC_DM);
 		await flush();
-		expect(ctx.sent[ctx.sent.length - 1].text).toMatch(/Crewly could not start the sign-in \(claude is not installed\)/);
+		expect(ctx.sent[ctx.sent.length - 1].text).toBe(formatNotInstalledDm('claude-code', MACHINE));
 	});
 
 	it('an unrecognised screen: DMs the screen after a while and types an `input …` reply into it', async () => {
@@ -865,21 +932,36 @@ describe('owner-requested login (relogin <harness>)', () => {
 	it('asks which harness for an unknown one, and explains harnesses without a link login', async () => {
 		const ctx = setup();
 		expect(ctx.service.handleOwnerReply('登录 cursor', ORC_THREAD)).toBe(true);
-		expect(ctx.service.handleOwnerReply('登录 agy', ORC_THREAD)).toBe(true);
 		expect(ctx.service.handleOwnerReply('relogin gemini', ORC_THREAD)).toBe(true);
 		expect(ctx.service.handleOwnerReply('login', ORC_THREAD)).toBe(true); // no flow: which one?
 		await flush();
 		expect(ctx.broker.startCalls).toHaveLength(0);
-		expect(ctx.sent.map((m) => m.target)).toEqual([ORC_THREAD, ORC_THREAD, ORC_THREAD, ORC_THREAD]);
+		expect(ctx.sent.map((m) => m.target)).toEqual([ORC_THREAD, ORC_THREAD, ORC_THREAD]);
 		expect(ctx.sent[0].text).toMatch(/doesn't run "cursor"/);
-		expect(ctx.sent[1].text).toMatch(/Gemini API key/);
-		expect(ctx.sent[2].text).toMatch(/enterprise-only/);
-		expect(ctx.sent[3].text).toMatch(/^Which one should I sign in\?/);
-		expect(ctx.service.startOwnerLogin('antigravity-cli', { requestedBy: 'orchestrator' })).toEqual({
+		expect(ctx.sent[1].text).toMatch(/enterprise-only/);
+		expect(ctx.sent[2].text).toMatch(/^Which one should I sign in\?/);
+		expect(ctx.service.startOwnerLogin('gemini-cli', { requestedBy: 'orchestrator' })).toEqual({
 			status: 'no_broker_login',
-			harnessId: 'antigravity-cli',
-			message: formatNoBrokerLoginDm('antigravity-cli'),
+			harnessId: 'gemini-cli',
+			message: formatNoBrokerLoginDm('gemini-cli'),
 		});
+	});
+
+	it('starts Google OAuth broker login for antigravity and relays the pasted auth code', async () => {
+		const ctx = setup();
+		expect(ctx.service.handleOwnerReply('登录 agy', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(ctx.broker.startCalls).toEqual([{ harnessId: 'antigravity-cli', method: 'oauth' }]);
+		const sessionId = [...ctx.broker.sessions.keys()][0];
+		ctx.broker.patch(sessionId, {
+			state: 'awaiting_user',
+			url: 'https://accounts.google.com/o/oauth2/auth?client_id=test&state=abc',
+			needsInput: true,
+		});
+		await flush();
+		expect(ctx.sent[ctx.sent.length - 1].text).toContain('https://accounts.google.com/o/oauth2/auth?client_id=test&state=abc');
+		expect(ctx.service.handleOwnerReply('4/0AQSTgQ-auth-code-123456', ORC_THREAD)).toBe(true);
+		expect(ctx.broker.inputs).toEqual([{ id: sessionId, text: '4/0AQSTgQ-auth-code-123456' }]);
 	});
 
 	describe('a `login` written in the DM every machine shares', () => {
@@ -999,9 +1081,19 @@ describe('owner-requested login (relogin <harness>)', () => {
 
 		it('does nothing on a machine with nothing signed out', () => {
 			const ctx = setup();
-			expect(ctx.service.handleSiblingLogin(null, SHARED_THREAD)).toBe(false);
-			expect(ctx.service.handleSiblingLogin('codex-cli', SHARED_THREAD)).toBe(false);
+			expect(ctx.service.handleSiblingLogin('login', SHARED_THREAD)).toBe(false);
+			expect(ctx.service.handleSiblingLogin('login codex', SHARED_THREAD)).toBe(false);
 			expect(ctx.broker.startCalls).toHaveLength(0);
+		});
+
+		it('starts nothing for words that are not a login request', async () => {
+			const ctx = setup({ agents: [], sessionsByHarness: {} });
+			ctx.login.codexStatus = 'logged_out';
+			ctx.service.reportExpiry({ harnessId: 'codex-cli', sessionName: 'qa-1', source: 'output' });
+			await flush();
+			const before = ctx.broker.startCalls.length;
+			expect(ctx.service.handleSiblingLogin('thanks, looks good', SHARED_THREAD)).toBe(false);
+			expect(ctx.broker.startCalls.length).toBe(before);
 		});
 
 		it('starts the sign-in for what is signed out here and answers in the owner\'s thread', async () => {
@@ -1011,8 +1103,8 @@ describe('owner-requested login (relogin <harness>)', () => {
 			await flush();
 			const before = ctx.broker.startCalls.length;
 
-			expect(ctx.service.handleSiblingLogin('claude-code', SHARED_THREAD)).toBe(false);
-			expect(ctx.service.handleSiblingLogin(null, SHARED_THREAD)).toBe(true);
+			expect(ctx.service.handleSiblingLogin('login claude', SHARED_THREAD)).toBe(false);
+			expect(ctx.service.handleSiblingLogin('login', SHARED_THREAD)).toBe(true);
 			await flush();
 			expect(ctx.broker.startCalls.length).toBe(before + 1);
 
@@ -1106,7 +1198,7 @@ describe("HarnessReloginService — another of the owner's Claude Code accounts 
 		// No agent is restarted, no default-login probe; the fallback learns about it.
 		expect(ctx.resumer.resume).not.toHaveBeenCalled();
 		expect(ctx.verifyLogin).not.toHaveBeenCalled();
-		expect(onAccountLogin).toHaveBeenCalledWith('b');
+		expect(onAccountLogin).toHaveBeenCalledWith('b', 'claude-code');
 		expect(ctx.dms[ctx.dms.length - 1]).toMatch(/^Done: Claude Code account `b` is signed in on iriss-air\.lan\./);
 		expect(ctx.dms[ctx.dms.length - 1]).toContain('moving to it now');
 		expect(ctx.dms[ctx.dms.length - 1]).not.toContain('Settings');
@@ -1137,7 +1229,9 @@ describe("HarnessReloginService — another of the owner's Claude Code accounts 
 			{ harnessId: 'claude-code', method: 'subscription', account: 'work' },
 			{ harnessId: 'claude-code', method: 'subscription' },
 		]);
-		expect(ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'dashboard', account: 'work' })).toMatchObject({ status: 'no_broker_login' });
+		expect(ctx.service.startOwnerLogin('gemini-cli' as never, { requestedBy: 'dashboard', account: 'work' })).toMatchObject({ status: 'no_broker_login' });
+		// Codex and Antigravity have accounts too.
+		expect(ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'dashboard', account: 'work' })).toMatchObject({ status: 'started', account: 'work' });
 	});
 
 	it("an expired account link asks again by the account's name, without reminders", async () => {
@@ -1158,8 +1252,97 @@ describe("HarnessReloginService — another of the owner's Claude Code accounts 
 		const session = ctx.broker.start('claude-code', 'subscription', { account: 'b' });
 		ctx.broker.finish(session.id, 'succeeded', 'Logged in.');
 		await flush();
-		expect(onAccountLogin).toHaveBeenCalledWith('b');
+		expect(onAccountLogin).toHaveBeenCalledWith('b', 'claude-code');
 		expect(ctx.resumer.resume).not.toHaveBeenCalled();
+	});
+});
+
+describe('HarnessReloginService — sign-ins started on the dashboard', () => {
+	it('shows the link and code on the page and sends nothing to Slack', async () => {
+		const ctx = setup();
+		const onAccountLogin = jest.fn();
+		ctx.service.setAccountLoginHandler(onAccountLogin);
+		const before = ctx.dms.length;
+		ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'dashboard', account: 'work', quiet: true });
+		const id = [...ctx.broker.sessions.keys()][0];
+		expect(ctx.service.ownerLoginStatus('codex-cli', 'work')).toMatchObject({ state: 'starting', url: null });
+		ctx.broker.patch(id, { state: 'awaiting_user', url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234' });
+		await flush();
+		expect(ctx.service.ownerLoginStatus('codex-cli', 'work')).toEqual({
+			state: 'awaiting_user',
+			url: 'https://auth.openai.com/codex/device',
+			userCode: 'ABCD-1234',
+			needsInput: false,
+			message: null,
+			screen: null,
+		});
+		ctx.broker.finish(id, 'succeeded', 'Logged in.');
+		await flush();
+		expect(ctx.dms.length).toBe(before);
+		expect(onAccountLogin).toHaveBeenCalledWith('work', 'codex-cli');
+		expect(ctx.service.ownerLoginStatus('codex-cli', 'work')).toMatchObject({ state: 'succeeded' });
+	});
+
+	it('types a pasted code in, and reports a sign-in that ended', async () => {
+		const ctx = setup();
+		ctx.service.startOwnerLogin('claude-code', { requestedBy: 'dashboard', account: 'b', quiet: true });
+		const id = [...ctx.broker.sessions.keys()][0];
+		ctx.broker.patch(id, { state: 'awaiting_user', url: CLAUDE_URL, needsInput: true });
+		await flush();
+		expect(ctx.service.submitOwnerLoginCode('claude-code', 'b', ` ${AUTH_CODE} `).state).toBe('verifying');
+		expect(ctx.broker.inputs).toEqual([{ id, text: AUTH_CODE }]);
+		ctx.broker.finish(id, 'failed', 'Invalid code.');
+		await flush();
+		expect(ctx.service.ownerLoginStatus('claude-code', 'b')).toMatchObject({ state: 'failed', message: 'Invalid code.' });
+		expect(() => ctx.service.submitOwnerLoginCode('claude-code', 'b', AUTH_CODE)).toThrow(OwnerLoginInputError);
+		expect(ctx.dms.filter((d) => d.includes('Invalid code'))).toEqual([]);
+	});
+
+	it('the main sign-in of a working runtime: shown on the page, no DM, agents mid-turn are not restarted', async () => {
+		const ctx = setup();
+		const before = ctx.dms.length;
+		ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'dashboard', quiet: true });
+		const id = [...ctx.broker.sessions.keys()][0];
+		ctx.broker.patch(id, { state: 'awaiting_user', url: 'https://auth.openai.com/codex/device', userCode: 'WXYZ-9876' });
+		await flush();
+		expect(ctx.service.ownerLoginStatus('codex-cli', null)).toMatchObject({ state: 'awaiting_user', userCode: 'WXYZ-9876' });
+		ctx.broker.finish(id, 'succeeded', 'Logged in.');
+		await flush();
+		expect(ctx.service.ownerLoginStatus('codex-cli', null)).toMatchObject({ state: 'succeeded' });
+		expect(ctx.resumer.resume).not.toHaveBeenCalled();
+		expect(ctx.dms.length).toBe(before);
+	});
+
+	it('the main sign-in of a signed-out runtime restarts every agent waiting on it, still without a DM', async () => {
+		const ctx = setup();
+		await signOutClaude(ctx);
+		const before = ctx.dms.length;
+		ctx.service.startOwnerLogin('claude-code', { requestedBy: 'dashboard', quiet: true });
+		const id = [...ctx.broker.sessions.keys()].pop() as string;
+		ctx.broker.patch(id, { state: 'awaiting_user', url: CLAUDE_URL, needsInput: true });
+		await flush();
+		expect(ctx.service.submitOwnerLoginCode('claude-code', null, AUTH_CODE).state).toBe('verifying');
+		ctx.login.probe = 'logged_in';
+		ctx.broker.finish(id, 'succeeded', 'Logged in.');
+		await flush();
+		expect(ctx.service.ownerLoginStatus('claude-code', null)).toMatchObject({ state: 'succeeded' });
+		expect(ctx.resumer.resume).toHaveBeenCalledWith(expect.arrayContaining(['crewly-orc', 'ella-1']));
+		expect(ctx.dms.length).toBe(before);
+	});
+
+	it('cancels a sign-in; a sign-in Slack started still goes to Slack', async () => {
+		const ctx = setup();
+		ctx.service.startOwnerLogin('antigravity-cli', { requestedBy: 'dashboard', account: 'work', quiet: true });
+		const id = [...ctx.broker.sessions.keys()][0];
+		expect(ctx.service.cancelOwnerLogin('antigravity-cli', 'work').state).toBe('cancelled');
+		expect(ctx.broker.get(id).state).toBe('cancelled');
+		expect(ctx.service.ownerLoginStatus('codex-cli', 'other').state).toBe('none');
+		const before = ctx.dms.length;
+		ctx.service.startOwnerLogin('codex-cli', { requestedBy: 'orchestrator', account: 'work' });
+		const slackId = [...ctx.broker.sessions.keys()].pop() as string;
+		ctx.broker.patch(slackId, { state: 'awaiting_user', url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234' });
+		await flush();
+		expect(ctx.dms.length).toBe(before + 1);
 	});
 });
 
@@ -1221,5 +1404,283 @@ describe('HarnessReloginService — `login` signs in the account the agent actua
 		await ctx.service.checkHarnesses();
 		expect(ctx.service.handleOwnerReply('login', ORC_DM)).toBe(true);
 		expect(ctx.broker.startCalls).toEqual([{ harnessId: 'claude-code', method: 'subscription', account: 'b' }]);
+	});
+});
+
+describe('HarnessReloginService — Slack DM harness install & not_installed auto-continue', () => {
+	function makeInstaller(result: { state: 'succeeded' | 'failed'; log?: string } = { state: 'succeeded', log: 'Installed.\n' }) {
+		let jobSeq = 0;
+		const startInstall = jest.fn((harnessId: HarnessId) => ({
+			jobId: `job-${++jobSeq}`,
+			harnessId,
+			state: 'running' as const,
+			log: '',
+			usedUserPrefix: false,
+		}));
+		const waitForJob = jest.fn(async (jobId: string) => ({
+			jobId,
+			harnessId: 'antigravity-cli' as HarnessId,
+			state: result.state,
+			log: result.log ?? '',
+			usedUserPrefix: false,
+		}));
+		const installer: ReloginInstaller = {
+			startInstall: startInstall as unknown as ReloginInstaller['startInstall'],
+			waitForJob: waitForJob as unknown as ReloginInstaller['waitForJob'],
+		};
+		return { installer, startInstall, waitForJob };
+	}
+
+	it('relogin <harness> hitting not_installed hints `install <harness>`, then replying `install agy` installs and auto-continues login', async () => {
+		const { installer, startInstall } = makeInstaller({ state: 'succeeded', log: 'Installed.\n' });
+		const ctx = setup({ installer });
+		const origStart = ctx.broker.start.bind(ctx.broker);
+		let installed = false;
+		ctx.broker.start = (harnessId, method, options) => {
+			if (!installed && harnessId === 'antigravity-cli') {
+				throw new LoginBrokerError('not_installed', 'Antigravity CLI is not installed (`agy` not found)');
+			}
+			return origStart(harnessId, method, options);
+		};
+
+		// 1. Owner asks to relogin antigravity while agy is missing
+		expect(ctx.service.handleOwnerReply('relogin antigravity', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(ctx.sent[0].target).toEqual(ORC_THREAD);
+		expect(ctx.sent[0].text).toBe(formatNotInstalledDm('antigravity-cli', MACHINE));
+		expect(ctx.sent[0].text).toContain('`install antigravity`');
+
+		// 2. Owner replies `install agy` in the same thread -> installs and auto-starts login
+		installed = true;
+		expect(ctx.service.handleOwnerReply('install agy', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(startInstall).toHaveBeenCalledWith('antigravity-cli');
+		expect(ctx.sent[1].text).toBe(formatInstallStartedDm('antigravity-cli', MACHINE, false));
+		expect(ctx.sent[2].text).toBe(formatInstallSucceededDm('antigravity-cli', { machine: MACHINE, continuingLogin: true }));
+		expect(ctx.broker.startCalls).toEqual([{ harnessId: 'antigravity-cli', method: 'oauth' }]);
+	});
+
+	it('standalone `install claude` and `install codex` report start and completion without auto-starting login', async () => {
+		const { installer, startInstall } = makeInstaller({ state: 'succeeded', log: 'Installed.\n' });
+		const ctx = setup({ installer });
+		expect(ctx.service.handleOwnerReply('install claude', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(startInstall).toHaveBeenCalledWith('claude-code');
+		expect(ctx.sent[0].text).toBe(formatInstallStartedDm('claude-code', MACHINE, false));
+		expect(ctx.sent[1].text).toBe(formatInstallSucceededDm('claude-code', { machine: MACHINE, continuingLogin: false }));
+		expect(ctx.sent[1].text).toContain('`relogin claude`');
+		expect(ctx.broker.startCalls).toHaveLength(0);
+
+		expect(ctx.service.handleOwnerReply('install codex', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(startInstall).toHaveBeenCalledWith('codex-cli');
+		expect(ctx.broker.startCalls).toHaveLength(0);
+	});
+
+	it('reports redacted install failure and keeps pending login so a retry still auto-continues', async () => {
+		let shouldSucceed = false;
+		const installer: ReloginInstaller = {
+			startInstall: jest.fn((harnessId: HarnessId) => ({
+				jobId: shouldSucceed ? 'job-2' : 'job-1',
+				harnessId,
+				state: 'running' as const,
+				log: '',
+				usedUserPrefix: false,
+			})),
+			waitForJob: jest.fn(async (jobId: string) => ({
+				jobId,
+				harnessId: 'antigravity-cli' as HarnessId,
+				state: shouldSucceed ? ('succeeded' as const) : ('failed' as const),
+				log: shouldSucceed ? 'Installed.\n' : 'Download failed: HTTP 502 AIzaSy1234567890123456789012345678901234\nInstall failed.\n',
+				usedUserPrefix: false,
+			})),
+		};
+		const ctx = setup({ installer });
+		const origStart = ctx.broker.start.bind(ctx.broker);
+		ctx.broker.start = (harnessId, method, options) => {
+			if (!shouldSucceed) throw new LoginBrokerError('not_installed', 'Antigravity CLI is not installed (`agy` not found)');
+			return origStart(harnessId, method, options);
+		};
+
+		ctx.service.handleOwnerReply('relogin agy', ORC_THREAD);
+		await flush();
+		expect(ctx.sent[0].text).toContain('`install antigravity`');
+
+		// First install attempt fails
+		ctx.service.handleOwnerReply('install antigravity', ORC_THREAD);
+		await flush();
+		const failDm = ctx.sent[ctx.sent.length - 1].text;
+		expect(failDm).toContain('Installing Antigravity CLI on iriss-air.lan failed');
+		expect(failDm).toContain('HTTP 502');
+		expect(failDm).not.toContain('AIzaSy1234567890');
+		expect(failDm).toContain('`install antigravity`');
+		expect(ctx.broker.startCalls).toHaveLength(0);
+		expect(formatInstallFailedDm('antigravity-cli', 'HTTP 502', MACHINE)).toContain('`install antigravity`');
+
+		// Retry succeeds -> auto-continues login
+		shouldSucceed = true;
+		ctx.service.handleOwnerReply('install agy', ORC_THREAD);
+		await flush();
+		expect(ctx.broker.startCalls).toEqual([{ harnessId: 'antigravity-cli', method: 'oauth' }]);
+	});
+
+	it('coalesces concurrent `install agy` messages while an install is already running', async () => {
+		let finishJob!: (job: { jobId: string; harnessId: HarnessId; state: 'succeeded'; log: string; usedUserPrefix: boolean }) => void;
+		const startInstall = jest.fn((harnessId: HarnessId) => ({
+			jobId: 'job-1',
+			harnessId,
+			state: 'running' as const,
+			log: '',
+			usedUserPrefix: false,
+		}));
+		const installer: ReloginInstaller = {
+			startInstall,
+			waitForJob: jest.fn(
+				() =>
+					new Promise((resolve) => {
+						finishJob = resolve;
+					}),
+			),
+		};
+		const ctx = setup({ installer });
+
+		expect(ctx.service.handleOwnerReply('install agy', ORC_THREAD)).toBe(true);
+		await flush();
+		expect(ctx.service.handleOwnerReply('install antigravity', ORC_THREAD)).toBe(true);
+		await flush();
+
+		expect(startInstall).toHaveBeenCalledTimes(1);
+		expect(ctx.sent[0].text).toBe(formatInstallStartedDm('antigravity-cli', MACHINE, false));
+		expect(ctx.sent[1].text).toBe(formatInstallStartedDm('antigravity-cli', MACHINE, true));
+
+		finishJob({ jobId: 'job-1', harnessId: 'antigravity-cli', state: 'succeeded', log: 'Installed.\n', usedUserPrefix: false });
+		await flush();
+		expect(ctx.sent[2].text).toBe(formatInstallSucceededDm('antigravity-cli', { machine: MACHINE, continuingLogin: false }));
+	});
+});
+
+describe('multi-machine thread routing and interactive Slack machine picker', () => {
+	const MACHINES = [
+		{ instanceId: 'dev-air', name: 'iriss-air.lan', isLocal: true, online: true },
+		{ instanceId: 'dev-win', name: 'DESKTOP-RIG1SOO', isLocal: false, online: true },
+	];
+
+	function makeMultiMachineCtx() {
+		const startInstall = jest.fn((harnessId: HarnessId) => ({
+			jobId: 'local-job',
+			harnessId,
+			state: 'running' as const,
+			log: '',
+			usedUserPrefix: false,
+		}));
+		const installer: ReloginInstaller = {
+			startInstall,
+			waitForJob: jest.fn().mockResolvedValue({
+				jobId: 'local-job',
+				harnessId: 'antigravity-cli',
+				state: 'succeeded',
+				log: 'ok',
+				usedUserPrefix: false,
+			}),
+		};
+		const ctx = setup({ installer });
+		const postedBlocks: Array<{ text: string; blocks: unknown[]; target?: ReloginReplyTarget | null }> = [];
+		const updatedMessages: Array<{ channelId: string; messageTs: string; text: string }> = [];
+		let threadRootText: string | null = null;
+
+		const notifierWithExtras = {
+			sendToOwner: async (text: string, target?: ReloginReplyTarget | null) => {
+				ctx.sent.push({ text, target });
+				return target ?? { channelId: 'DMASTER' };
+			},
+			sendBlocksToOwner: jest.fn(async (text: string, blocks: unknown[], target?: ReloginReplyTarget | null) => {
+				postedBlocks.push({ text, blocks, target });
+				return { channelId: target?.channelId ?? 'D1', messageTs: '999.1' };
+			}),
+			updateOwnerMessage: jest.fn(async (channelId: string, messageTs: string, text: string) => {
+				updatedMessages.push({ channelId, messageTs, text });
+			}),
+			readThreadRootText: jest.fn(async () => threadRootText),
+		};
+		ctx.service.setNotifier(notifierWithExtras);
+
+		const relay = {
+			hasSiblings: () => true,
+			listMachines: jest.fn(async () => MACHINES),
+			ask: jest.fn(async () => false),
+			askOn: jest.fn(async () => true),
+			installOn: jest.fn(async () => true),
+			passCode: jest.fn(async () => 1),
+		};
+		ctx.service.setSiblings(relay);
+
+		return {
+			...ctx,
+			startInstall,
+			relay,
+			postedBlocks,
+			updatedMessages,
+			setThreadRootText: (t: string | null) => {
+				threadRootText = t;
+			},
+		};
+	}
+
+	it('auto-routes `install antigravity` in DESKTOP-RIG1SOO thread to DESKTOP-RIG1SOO instead of running locally', async () => {
+		const ctx = makeMultiMachineCtx();
+		ctx.setThreadRootText('*Crewly auto-upgraded to 1.47.12 (machine: DESKTOP-RIG1SOO)*\nMachine: DESKTOP-RIG1SOO');
+		const threadTarget: ReloginReplyTarget = { channelId: 'DMASTER', threadTs: '1700.1', messageTs: '1700.2' };
+
+		expect(ctx.service.handleOwnerReply('install antigravity', threadTarget)).toBe(true);
+		await flush();
+
+		expect(ctx.startInstall).not.toHaveBeenCalled();
+		expect(ctx.relay.installOn).toHaveBeenCalledWith('dev-win', 'antigravity-cli', threadTarget);
+	});
+
+	it('routes explicit `relogin antigravity on DESKTOP-RIG1SOO` directly and passes subsequent OAuth code to dev-win', async () => {
+		const ctx = makeMultiMachineCtx();
+		const target: ReloginReplyTarget = { channelId: 'DMASTER', threadTs: '1800.1', messageTs: '1800.1' };
+
+		expect(ctx.service.handleOwnerReply('relogin antigravity on DESKTOP-RIG1SOO', target)).toBe(true);
+		await flush();
+
+		expect(ctx.broker.startCalls).toHaveLength(0);
+		expect(ctx.relay.askOn).toHaveBeenCalledWith('dev-win', 'antigravity-cli', target);
+
+		const code = '4/0AeaYSHAbCdEfGhIjKlMnOpQrStUvWxYz123456';
+		expect(ctx.service.handleOwnerReply(code, { channelId: 'DMASTER', threadTs: '1800.1', messageTs: '1800.2' })).toBe(true);
+		expect(ctx.relay.passCode).toHaveBeenCalledWith(code, { channelId: 'DMASTER', threadTs: '1800.1', messageTs: '1800.2' }, 'dev-win');
+	});
+
+	it('shows interactive Slack machine picker for top-level `install antigravity` and forwards when DESKTOP-RIG1SOO is clicked', async () => {
+		const ctx = makeMultiMachineCtx();
+		const topLevel: ReloginReplyTarget = { channelId: 'DMASTER', threadTs: '1900.1', messageTs: '1900.1' };
+
+		expect(ctx.service.handleOwnerReply('install antigravity', topLevel)).toBe(true);
+		await flush();
+
+		expect(ctx.startInstall).not.toHaveBeenCalled();
+		expect(ctx.relay.installOn).not.toHaveBeenCalled();
+		expect(ctx.postedBlocks).toHaveLength(1);
+
+		const actionsBlock = (ctx.postedBlocks[0].blocks as Array<{ type: string; elements?: Array<{ value?: string }> }>).find(
+			(b) => b.type === 'actions',
+		);
+		const winVal = JSON.parse(actionsBlock!.elements![1].value!) as { r: string; m: string };
+		expect(winVal.m).toBe('dev-win');
+
+		const handled = await ctx.service.handleMachinePickerChoice({
+			userId: 'U-OWNER',
+			channelId: 'DMASTER',
+			messageTs: '999.1',
+			threadTs: '1900.1',
+			requestId: winVal.r,
+			instanceId: 'dev-win',
+			cancelled: false,
+		});
+		expect(handled).toBe(true);
+		expect(ctx.updatedMessages[0].text).toContain('DESKTOP-RIG1SOO');
+		expect(ctx.relay.installOn).toHaveBeenCalledWith('dev-win', 'antigravity-cli', topLevel);
 	});
 });

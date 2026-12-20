@@ -137,6 +137,7 @@ describe('SignInNeededChip', () => {
     it('maps runtimes to the broker login', () => {
       expect(brokerLoginFor('claude-code')).toMatchObject({ harnessId: 'claude-code', method: 'subscription' });
       expect(brokerLoginFor('codex-cli')).toMatchObject({ harnessId: 'codex-cli', method: 'device' });
+      expect(brokerLoginFor('antigravity-cli')).toMatchObject({ harnessId: 'antigravity-cli', method: 'oauth' });
       expect(brokerLoginFor('gemini-cli')).toBeNull();
       expect(brokerLoginFor(null)).toBeNull();
     });

@@ -50,6 +50,8 @@ export interface ClaudeAccountInfo {
 	target: string;
 	/** A login is stored (token) or present in its config dir */
 	signedIn: boolean;
+	/** `api_key`: runs on an Anthropic API key (pay per use); `subscription`: Claude Code's own login */
+	kind: 'subscription' | 'api_key';
 	/** Its config dir */
 	configDir: string;
 }
@@ -57,7 +59,8 @@ export interface ClaudeAccountInfo {
 /** Where accounts live (injectable for tests). */
 export interface ClaudeAccountsLocation {
 	crewlyHome?: string;
-	credentials?: Pick<HarnessCredentialsStore, 'getClaudeAccountToken' | 'listClaudeAccountsWithToken' | 'legacyClaudeTokenEnv'>;
+	credentials?: Pick<HarnessCredentialsStore, 'getClaudeAccountToken' | 'listClaudeAccountsWithToken' | 'legacyClaudeTokenEnv'> &
+		Partial<Pick<HarnessCredentialsStore, 'getClaudeAccountApiKey' | 'listClaudeApiKeyAccounts'>>;
 }
 
 /** An invalid account name. */
@@ -202,7 +205,8 @@ export function listClaudeAccounts(location: ClaudeAccountsLocation = {}): strin
 		// no accounts yet
 	}
 	try {
-		for (const name of (location.credentials ?? getHarnessCredentialsStore()).listClaudeAccountsWithToken()) {
+		const store = location.credentials ?? getHarnessCredentialsStore();
+		for (const name of [...store.listClaudeAccountsWithToken(), ...(store.listClaudeApiKeyAccounts?.() ?? [])]) {
 			if (isValidClaudeAccountName(name)) names.add(name);
 		}
 	} catch {
@@ -212,7 +216,24 @@ export function listClaudeAccounts(location: ClaudeAccountsLocation = {}): strin
 }
 
 /**
- * Whether an account has a login. Claude Code's own state decides: its
+ * The Anthropic API key an account runs on, when it is an API key account
+ * (pay per use) rather than a subscription login.
+ *
+ * @param account - Account name
+ * @param location - Credentials override
+ * @returns The key, or null
+ */
+export function claudeAccountApiKey(account: string, location: ClaudeAccountsLocation = {}): string | null {
+	try {
+		return (location.credentials ?? getHarnessCredentialsStore()).getClaudeAccountApiKey?.(account) ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Whether an account has a login. An API key account has one while its key
+ * is stored. Otherwise Claude Code's own state decides: its
  * credentials file in the account's config dir, or what `claude auth status`
  * last said for that config dir (it also sees a keychain login, which leaves
  * no file; the answer is refreshed by `refreshClaudeNativeLogins`). A token
@@ -224,6 +245,7 @@ export function listClaudeAccounts(location: ClaudeAccountsLocation = {}): strin
  * @returns True when signed in
  */
 export function isClaudeAccountSignedIn(account: string, location: ClaudeAccountsLocation = {}): boolean {
+	if (claudeAccountApiKey(account, location) !== null) return true;
 	if (fs.existsSync(path.join(claudeAccountConfigDir(account, location.crewlyHome), HARNESS_CONSTANTS.CLAUDE.CREDENTIALS_FILE))) return true;
 	if (cachedClaudeNativeLogin(account) === true) return true;
 	try {
@@ -244,6 +266,7 @@ export function describeClaudeAccounts(location: ClaudeAccountsLocation = {}): C
 		name,
 		target: runtimeTarget(RUNTIME_TYPES.CLAUDE_CODE, name),
 		signedIn: isClaudeAccountSignedIn(name, location),
+		kind: claudeAccountApiKey(name, location) !== null ? 'api_key' : 'subscription',
 		configDir: claudeAccountConfigDir(name, location.crewlyHome),
 	}));
 }
@@ -268,6 +291,15 @@ export function describeClaudeAccounts(location: ClaudeAccountsLocation = {}): C
  * ```
  */
 export function claudeAccountEnv(account: string, location: ClaudeAccountsLocation = {}): Record<string, string> {
+	// An API key account: the key is the login, handed only to this account's sessions.
+	const apiKey = claudeAccountApiKey(account, location);
+	if (apiKey) {
+		return {
+			[HARNESS_CONSTANTS.CLAUDE.CONFIG_DIR_ENV]: claudeAccountConfigDir(account, location.crewlyHome),
+			[HARNESS_CONSTANTS.CLAUDE.OAUTH_TOKEN_ENV]: '',
+			[HARNESS_CONSTANTS.CLAUDE.API_KEY_ENV]: apiKey,
+		};
+	}
 	let legacy: Record<string, string> = {};
 	try {
 		legacy = (location.credentials ?? getHarnessCredentialsStore()).legacyClaudeTokenEnv(account);
@@ -342,7 +374,26 @@ export function prepareClaudeAccountAfterLogin(account: string, crewlyHome?: str
 }
 
 /**
- * Remove an account: its legacy stored token (if any) and its config dir.
+ * Make an account run on an Anthropic API key: create its dir if needed,
+ * store the key, and pre-approve the key in the account's Claude config so an
+ * agent does not stop at "Do you want to use this API key?".
+ *
+ * @param account - Account name (valid)
+ * @param apiKey - Anthropic API key (already checked)
+ * @param location - CREWLY_HOME / credentials store
+ */
+export function setClaudeAccountApiKey(
+	account: string,
+	apiKey: string,
+	location: { crewlyHome?: string; credentials?: Pick<HarnessCredentialsStore, 'setClaudeAccountApiKey'> } = {},
+): void {
+	const dir = ensureClaudeAccountDir(account, { crewlyHome: location.crewlyHome });
+	(location.credentials ?? getHarnessCredentialsStore()).setClaudeAccountApiKey(account, apiKey);
+	prepareClaudeConfigForCrewlyLogin({ apiKey }, { env: { [HARNESS_CONSTANTS.CLAUDE.CONFIG_DIR_ENV]: dir } });
+}
+
+/**
+ * Remove an account: what is stored for it (legacy token, API key) and its config dir.
  *
  * @param account - Account name (valid)
  * @param location - CREWLY_HOME / credentials store

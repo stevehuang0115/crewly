@@ -140,24 +140,80 @@ export interface OrcDecisionPlacementDeps {
   conversationOfSlackThread: (slackChannelId: string, threadTs: string) => Promise<{ conversationId: string } | null>;
 }
 
+/** Where an orchestrator answer to a decision goes, or why it cannot go anywhere. */
+export type OrcDecisionTarget =
+  | { ok: true; decisionId: string; slackChannelId: string; threadTs: string; thread: string; conversationId?: string }
+  | { ok: false; decisionId: string; error: string };
+
+/**
+ * Error for a post that NAMED a decision (`reply --decision D-12`) whose card
+ * cannot take it. The post is refused; it never falls back to another place.
+ */
+export class DecisionPlacementError extends Error {
+  /** @param message - What to tell the orchestrator */
+  constructor(message: string) {
+    super(message);
+    this.name = 'DecisionPlacementError';
+  }
+}
+
+/**
+ * Where the answer to one decision goes, read from the card record only: its
+ * own Slack thread. The card must exist, be the session's, and carry a thread.
+ * When the thread is not tied to a chat conversation the target has no
+ * `conversationId` and the caller posts straight to the thread.
+ *
+ * @param id - The decision id (`D-12`)
+ * @param session - The asking session
+ * @param deps - Decision and thread lookups
+ * @returns The target, or the reason there is none
+ */
+export async function resolveOrcDecisionTarget(
+  id: string,
+  session: string,
+  deps: Pick<OrcDecisionPlacementDeps, 'decision' | 'conversationOfSlackThread'>,
+): Promise<OrcDecisionTarget> {
+  const key = id.trim().toUpperCase();
+  const d = await deps.decision(key).catch(() => null);
+  if (!d) return { ok: false, decisionId: key, error: `Your message was NOT delivered: there is no decision ${key}.` };
+  if (d.asker !== session && d.requestedBy !== session) {
+    return { ok: false, decisionId: key, error: `Your message was NOT delivered: decision ${key} was not asked by you.` };
+  }
+  if (!d.slackChannelId || !d.threadTs) {
+    return { ok: false, decisionId: key, error: `Your message was NOT delivered: decision ${key} has no Slack thread of its own, so there is nowhere to answer it. Run reply without --decision to say it elsewhere.` };
+  }
+  const mapped = await deps.conversationOfSlackThread(d.slackChannelId, d.threadTs).catch(() => null);
+  return {
+    ok: true,
+    decisionId: d.id,
+    slackChannelId: d.slackChannelId,
+    threadTs: d.threadTs,
+    thread: formatSlackThreadKey(d.slackChannelId, d.threadTs),
+    ...(mapped ? { conversationId: mapped.conversationId } : {}),
+  };
+}
+
 /**
  * Where an orchestrator post that answers an owner decision goes: the card's
  * thread. The decision is the one the post names (`reply --decision D-12`),
  * else the one the harness just told the orchestrator about, when that
  * `[DECISION …]` note is the last thing delivered to it and the post is not a
- * deliberate cross-post. The orchestrator's posts never went through the
- * agents' reply resolver, so `--decision` was dropped and the answer to D-890
- * landed at the top of #air-rednote-team, the conversation of its previous
- * turn (2026-10-19).
+ * deliberate cross-post. A post that NAMES a decision is placed from that
+ * card only: when the card cannot take it this throws, and the post is never
+ * placed in the conversation the orchestrator last touched (D-178 and D-181
+ * landed in colleague DMs that way, 2026-12-02). The implied decision keeps
+ * the old behaviour: null means "place the post as before".
  *
  * @param input - The decision the post names, whether it is a cross-post, and the orchestrator session
  * @param deps - Prompt reference, last delivery, decision and thread lookups
  * @returns Conversation and thread key, or null to place the post as before
+ * @throws DecisionPlacementError when a NAMED decision has no thread to take the post
  */
 export async function placeOrcPostInDecisionThread(
   input: { decisionId?: string; crossPost?: boolean; session: string },
   deps: OrcDecisionPlacementDeps,
 ): Promise<{ conversationId: string; thread: string; decisionId: string } | null> {
+  const named = !!input.decisionId?.trim();
   let id = input.decisionId?.trim().toUpperCase();
   if (!id && !input.crossPost) {
     const prompt = deps.promptReference();
@@ -165,10 +221,16 @@ export async function placeOrcPostInDecisionThread(
     if (current) id = prompt?.reference.decisionId;
   }
   if (!id) return null;
-  const d = await deps.decision(id).catch(() => null);
-  if (!d || !d.slackChannelId || !d.threadTs) return null;
-  if (d.asker !== input.session && d.requestedBy !== input.session) return null;
-  const mapped = await deps.conversationOfSlackThread(d.slackChannelId, d.threadTs).catch(() => null);
-  if (!mapped) return null;
-  return { conversationId: mapped.conversationId, thread: formatSlackThreadKey(d.slackChannelId, d.threadTs), decisionId: d.id };
+  const target = await resolveOrcDecisionTarget(id, input.session, deps);
+  if (!target.ok) {
+    if (named) throw new DecisionPlacementError(target.error);
+    return null;
+  }
+  if (!target.conversationId) {
+    if (named) {
+      throw new DecisionPlacementError(`Your message was NOT delivered: the thread of decision ${target.decisionId} is not tied to a chat conversation here.`);
+    }
+    return null;
+  }
+  return { conversationId: target.conversationId, thread: target.thread, decisionId: target.decisionId };
 }

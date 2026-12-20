@@ -40,11 +40,23 @@ ENTRY="$(jq -c --arg r "$REPO" '.[$r] // empty' "$GATES" 2>/dev/null)"
 N_CMDS="$(printf '%s' "$ENTRY" | jq '.gate | length')"
 [ "${N_CMDS:-0}" -gt 0 ] || fail "the local-gates entry for $REPO has no gate commands"
 
-VIEW="$("$GH" pr view "$PR" -R "$REPO" --json headRefOid,baseRefName 2>&1)" || fail "could not read PR #$PR with gh: $VIEW"
-SHA="$(printf '%s' "$VIEW" | jq -r .headRefOid)"
-BASE_REF="$(printf '%s' "$VIEW" | jq -r .baseRefName)"
+# Runs gh and sets GH_OUT (stdout) and GH_ERR (stderr). They stay apart because gh can print
+# hints on stderr even when it succeeds, which would corrupt the JSON read from stdout.
+gh_read() {
+  local errfile rc
+  errfile="$(mktemp "${TMPDIR:-/tmp}/local-gate-gh.XXXXXX")" || fail "could not make a temp file"
+  GH_OUT="$("$GH" "$@" 2>"$errfile")"; rc=$?
+  GH_ERR="$(cat "$errfile")"
+  rm -f "$errfile"
+  return "$rc"
+}
+
+gh_read pr view "$PR" -R "$REPO" --json headRefOid,baseRefName || fail "could not read PR #$PR with gh: $GH_ERR $GH_OUT"
+SHA="$(printf '%s' "$GH_OUT" | jq -r .headRefOid)"
+BASE_REF="$(printf '%s' "$GH_OUT" | jq -r .baseRefName)"
 [[ "$SHA" =~ ^[0-9a-f]{7,64}$ ]] || fail "gh returned no head commit for PR #$PR"
-BASE_SHA="$("$GH" api "repos/$REPO/commits/$BASE_REF" --jq .sha 2>&1)" || fail "could not read the head of $BASE_REF: $BASE_SHA"
+gh_read api "repos/$REPO/commits/$BASE_REF" --jq .sha || fail "could not read the head of $BASE_REF: $GH_ERR $GH_OUT"
+BASE_SHA="$GH_OUT"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/local-gate.XXXXXX")" || fail "could not make a temp dir"
 trap 'rm -rf "$WORK"' EXIT

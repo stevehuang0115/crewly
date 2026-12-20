@@ -518,6 +518,77 @@ describe('AutoUpdateService', () => {
 				expect(h.notices).toHaveLength(1);
 			});
 
+			describe('repeated identical failure', () => {
+				const ebusy = 'npm ERR! code EBUSY\nnpm ERR! syscall rename\n';
+				const failing = (): jest.Mock => jest.fn(async () => ({ ok: false, code: 4, outputTail: ebusy }));
+
+				it('stops retrying the same version after the same error twice, and tells the owner once', async () => {
+					const h = makeHarness(home, { runInstall: failing() });
+					await h.service.runCycle();
+					h.clock.now += AUTO_UPDATE_CONSTANTS.FAILURE_BACKOFF_MS + 1;
+					await h.service.runCycle();
+					await flush();
+					expect(h.service.getState().stoppedVersion).toBe('1.20.144');
+					expect(h.notices).toHaveLength(1);
+					expect(h.notices[0].message).toContain('stopped retrying');
+					expect(h.notices[0].message).toContain('EBUSY');
+
+					// Many later cycles: no npm, no more notices.
+					for (let i = 0; i < 5; i++) {
+						h.clock.now += AUTO_UPDATE_CONSTANTS.FAILURE_BACKOFF_MS + 1;
+						const result = await h.service.runCycle();
+						expect(result.outcome).toBe('skipped');
+					}
+					await flush();
+					expect(h.deps.runInstall).toHaveBeenCalledTimes(2);
+					expect(h.notices).toHaveLength(1);
+				});
+
+				it('a different error does not count as a repeat', async () => {
+					const outputs = ['npm ERR! code EBUSY\n', 'npm ERR! code EACCES\n'];
+					const h = makeHarness(home, { runInstall: jest.fn(async () => ({ ok: false, code: 4, outputTail: outputs.shift() ?? 'npm ERR! code EBUSY\n' })) });
+					await h.service.runCycle();
+					h.clock.now += AUTO_UPDATE_CONSTANTS.FAILURE_BACKOFF_MS + 1;
+					await h.service.runCycle();
+					expect(h.service.getState().stoppedVersion).toBeNull();
+					expect(h.service.getState().sameFailureCount).toBe(1);
+				});
+
+				it('a newer version on the registry starts again', async () => {
+					let latest = '1.20.144';
+					const h = makeHarness(home, { runInstall: failing(), fetchLatestVersion: jest.fn(async () => latest) });
+					await h.service.runCycle();
+					h.clock.now += AUTO_UPDATE_CONSTANTS.FAILURE_BACKOFF_MS + 1;
+					await h.service.runCycle();
+					expect(h.service.getState().stoppedVersion).toBe('1.20.144');
+
+					latest = '1.20.145';
+					h.clock.now += AUTO_UPDATE_CONSTANTS.FAILURE_BACKOFF_MS + 1;
+					const result = await h.service.runCycle();
+					expect(result.outcome).toBe('install-failed');
+					expect(result.version).toBe('1.20.145');
+					expect(h.deps.runInstall).toHaveBeenCalledTimes(3);
+					expect(h.service.getState().stoppedVersion).toBeNull();
+				});
+
+				it('Windows deferred install that comes back on the old version twice also stops', async () => {
+					const h = makeHarness(home, { currentVersion: '1.20.143', deferInstall: jest.fn(), requestRestart: jest.fn(() => true) });
+					const writeMarker = (): void => {
+						fs.writeFileSync(markerPath(), JSON.stringify({ fromVersion: '1.20.143', toVersion: '1.20.144', at: new Date(h.clock.now).toISOString() }));
+					};
+					for (let i = 0; i < 2; i++) {
+						writeMarker();
+						h.service.start();
+						h.service.stop();
+						h.clock.now += 1000;
+					}
+					expect(h.service.getState().stoppedVersion).toBe('1.20.144');
+					h.clock.now += AUTO_UPDATE_CONSTANTS.FAILURE_BACKOFF_MS + 1;
+					expect((await h.service.runCycle()).outcome).toBe('skipped');
+					expect(h.deps.requestRestart).not.toHaveBeenCalled();
+				});
+			});
+
 			it('restart unavailable: failure recorded and marker removed', async () => {
 				const h = makeHarness(home, { requestRestart: jest.fn(() => false) });
 				expect((await h.service.runCycle()).outcome).toBe('restart-unavailable');

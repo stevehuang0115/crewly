@@ -14,12 +14,12 @@
 
 import { RUNTIME_CONSENT_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../core/logger.service.js';
-import type { ReloginReplyTarget } from './harness-relogin.service.js';
-import type { ConsentReply, ConsentSiblingRelay, RuntimeConsentService } from './runtime-consent.service.js';
+import { parseConsentReply, type ConsentSiblingRelay, type RuntimeConsentService } from './runtime-consent.service.js';
+import { createOwnerPointerReader, parseOwnerPointer, pointerOf, type OwnerMessagePointer, type OwnerMessagePointerReader } from '../slack/slack-owner-pointer.js';
 
 /** What travels on the relay. */
 export type ConsentWireMessage =
-	| { v: number; kind: 'reply'; id: string; reply: ConsentReply; target: ReloginReplyTarget | null; inThread: boolean; fromInstanceId: string }
+	| { v: number; kind: 'reply'; id: string; pointer: OwnerMessagePointer; fromInstanceId: string }
 	| { v: number; kind: 'ack'; id: string; fromInstanceId: string };
 
 /** What the relay needs from the rest of the backend (injectable). */
@@ -56,24 +56,8 @@ export function parseConsentWire(payload: unknown): ConsentWireMessage | null {
 	if (typeof id !== 'string' || !id || typeof fromInstanceId !== 'string' || !fromInstanceId) return null;
 	if (p['kind'] === 'ack') return { v: RUNTIME_CONSENT_CONSTANTS.RELAY_WIRE_VERSION, kind: 'ack', id, fromInstanceId };
 	if (p['kind'] !== 'reply') return null;
-	const reply = p['reply'];
-	if (reply !== 'accept' && reply !== 'decline') return null;
-	// `inThread` is absent from a 1.36.0 sender: treated as not in a thread, as before.
-	return { v: RUNTIME_CONSENT_CONSTANTS.RELAY_WIRE_VERSION, kind: 'reply', id, reply, target: parseTarget(p['target']), inThread: p['inThread'] === true, fromInstanceId };
-}
-
-/**
- * Read the conversation an answer was written in. An agent's own-bot DM is
- * dropped: only the machine that runs that agent can post there.
- *
- * @param value - Wire value
- * @returns The target, or null
- */
-function parseTarget(value: unknown): ReloginReplyTarget | null {
-	if (!value || typeof value !== 'object') return null;
-	const t = value as Record<string, unknown>;
-	if (typeof t['channelId'] !== 'string' || !t['channelId'] || typeof t['agentSession'] === 'string') return null;
-	return { channelId: t['channelId'], ...(typeof t['threadTs'] === 'string' && t['threadTs'] ? { threadTs: t['threadTs'] } : {}) };
+	const pointer = parseOwnerPointer(p['pointer']);
+	return pointer ? { v: RUNTIME_CONSENT_CONSTANTS.RELAY_WIRE_VERSION, kind: 'reply', id, pointer, fromInstanceId } : null;
 }
 
 /**
@@ -85,10 +69,13 @@ function parseTarget(value: unknown): ReloginReplyTarget | null {
 export function createConsentSiblingRelay(deps: ConsentRelayDeps): ConsentSiblingRelay {
 	return {
 		hasSiblings: () => deps.hasOtherMachines(),
-		forward: async ({ id, reply, target, inThread }) => {
+		forward: async ({ id, target }) => {
+			// The answer stays here: the other machine reads it from Slack.
+			const pointer = pointerOf(target);
+			if (!pointer) return 0;
 			const selfId = await deps.selfId();
 			const instances = await deps.accountInstances();
-			const message: ConsentWireMessage = { v: RUNTIME_CONSENT_CONSTANTS.RELAY_WIRE_VERSION, kind: 'reply', id, reply, target, inThread, fromInstanceId: selfId };
+			const message: ConsentWireMessage = { v: RUNTIME_CONSENT_CONSTANTS.RELAY_WIRE_VERSION, kind: 'reply', id, pointer, fromInstanceId: selfId };
 			let sent = 0;
 			for (const [instanceId, queueId] of instances) {
 				if (instanceId === selfId) continue;
@@ -118,9 +105,10 @@ export function createConsentSiblingRelay(deps: ConsentRelayDeps): ConsentSiblin
  */
 export async function receiveConsentWire(
 	payload: unknown,
-	consent: Pick<RuntimeConsentService, 'handleSiblingReply' | 'handleSiblingAck'>,
+	consent: Pick<RuntimeConsentService, 'handleSiblingReply' | 'handleSiblingAck' | 'askedAt' | 'noteUncheckedReply'>,
 	deps: ConsentRelayDeps,
-): Promise<'ignored' | 'not_waiting' | 'taken' | 'ack'> {
+	reader: Pick<OwnerMessagePointerReader, 'read' | 'shouldNote'>,
+): Promise<'ignored' | 'not_waiting' | 'taken' | 'ack' | 'refused' | 'unreadable'> {
 	const message = parseConsentWire(payload);
 	if (!message) return 'ignored';
 	const selfId = await deps.selfId();
@@ -134,7 +122,17 @@ export async function receiveConsentWire(
 		consent.handleSiblingAck(message.id);
 		return 'ack';
 	}
-	if (!consent.handleSiblingReply(message.reply, message.target, message.inThread)) return 'not_waiting';
+	const askedAt = consent.askedAt();
+	if (askedAt === null) return 'not_waiting';
+	const found = await reader.read(message.pointer);
+	if (found.status !== 'ok') {
+		if (found.status === 'unreadable' && reader.shouldNote()) consent.noteUncheckedReply();
+		return found.status;
+	}
+	const reply = parseConsentReply(found.text);
+	// An answer written before this question was asked does not answer it.
+	if (!reply || Number(found.ts) * 1000 < askedAt - RUNTIME_CONSENT_CONSTANTS.ASK_CLOCK_SKEW_MS) return 'refused';
+	if (!consent.handleSiblingReply(reply, found.target, found.inThread)) return 'not_waiting';
 	try {
 		await deps.send(senderQueue, { v: RUNTIME_CONSENT_CONSTANTS.RELAY_WIRE_VERSION, kind: 'ack', id: message.id, fromInstanceId: selfId });
 	} catch (error) {
@@ -169,11 +167,12 @@ export async function startRuntimeConsentRelay(consent: RuntimeConsentService): 
 			logger,
 		};
 		consent.setSiblings(createConsentSiblingRelay(deps));
+		const reader = await createOwnerPointerReader();
 		if (listening) return;
 		listening = true;
 		sync.on('message', (msg: { type: string; payload: unknown }) => {
 			if (msg.type !== RUNTIME_CONSENT_CONSTANTS.RELAY_MESSAGE_TYPE) return;
-			void receiveConsentWire(msg.payload, consent, deps)
+			void receiveConsentWire(msg.payload, consent, deps, reader)
 				.then((outcome) => logger.info('Consent message from another machine', { outcome }))
 				.catch((error: unknown) => logger.warn('Consent message failed', { error: error instanceof Error ? error.message : String(error) }));
 		});

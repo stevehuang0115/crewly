@@ -123,6 +123,16 @@ describe('SlackTypingPlaceholderService', () => {
     expect(await svc.resolve(key, 'late reply', ella)).toBe('posted');
   });
 
+  it('names the approval card instead of "couldn\'t take this message" when the agent is stopped on one', async () => {
+    const { slack, updated } = makeSlack();
+    const svc = new SlackTypingPlaceholderService({ slack, setTimer: () => 0 as unknown as ReturnType<typeof setTimeout>, clearTimer: () => undefined });
+    await svc.begin(key, ella, 'waking');
+    await svc.fail(key, ' (card D-377)');
+    expect(updated.at(-1)?.text).toContain('Ella is stopped until you answer an approval card (card D-377)');
+    expect(updated.at(-1)?.text).not.toContain("couldn't take this message");
+    expect(svc.pendingCount).toBe(0);
+  });
+
   it('posts one placeholder when two copies of a message begin concurrently', async () => {
     const { slack, sent } = makeSlack();
     const svc = new SlackTypingPlaceholderService({ slack, setTimer: () => 0 as unknown as ReturnType<typeof setTimeout>, clearTimer: () => undefined });
@@ -832,9 +842,71 @@ describe('isFailedPlaceholderText', () => {
     const { isFailedPlaceholderText } = jest.requireActual('./slack-typing-placeholder.service.js') as typeof import('./slack-typing-placeholder.service.js');
     const C = jest.requireActual('../../constants.js').SLACK_TYPING_CONSTANTS;
     expect(isFailedPlaceholderText(C.FAILED_TEXT.replace('{name}', 'Nova'))).toBe(true);
+    // The "stopped until you answer a card" notice: the agent never got the message either.
+    expect(isFailedPlaceholderText(C.APPROVAL_WAIT_TEXT.replace('{name}', 'Nova').replace('{card}', ' (card D-377)'))).toBe(true);
+    expect(isFailedPlaceholderText(C.APPROVAL_WAIT_TEXT.replace('{name}', 'Nova').replace('{card}', ''))).toBe(true);
     for (const t of [C.TYPING_TEXT, C.WAKING_TEXT, C.WAKING_SLOW_TEXT, C.QUEUED_TEXT, C.TIMEOUT_TEXT]) {
       expect(isFailedPlaceholderText(t.replace('{name}', 'Nova'))).toBe(false);
     }
     expect(isFailedPlaceholderText('On it')).toBe(false);
+  });
+});
+
+describe('isHoldingPlaceholderText', () => {
+  it('matches every phase that still promises a reply, emoji or shortcode', () => {
+    const { isHoldingPlaceholderText } = jest.requireActual('./slack-typing-placeholder.service.js') as typeof import('./slack-typing-placeholder.service.js');
+    const C = jest.requireActual('../../constants.js').SLACK_TYPING_CONSTANTS;
+    expect(isHoldingPlaceholderText(':gear: Ella is working on it…')).toBe(true);
+    expect(isHoldingPlaceholderText('⚙️ Ella is working on it…')).toBe(true);
+    expect(isHoldingPlaceholderText(':crescent_moon: Ella is waking up…')).toBe(true);
+    expect(isHoldingPlaceholderText(C.WAKING_SLOW_TEXT.replace('{name}', 'Ella'))).toBe(true);
+    expect(isHoldingPlaceholderText(C.QUEUED_TEXT.replace('{name}', 'Ella'))).toBe(true);
+    expect(isHoldingPlaceholderText(C.USAGE_LIMITED_TEXT.replace('{name}', 'Ella'))).toBe(true);
+    expect(isHoldingPlaceholderText(C.TIMEOUT_TEXT.replace('{name}', 'Ella'))).toBe(true);
+  });
+
+  it('does not overwrite a usage_limited placeholder with TIMEOUT_TEXT on expiry and still resolves on reply', async () => {
+    const updates: Array<{ text: string }> = [];
+    const sent: Array<{ text: string }> = [];
+    const expireCallbacks: Array<() => void> = [];
+    const slack = {
+      isConnected: () => true,
+      sendMessage: async (msg: { text: string }) => {
+        sent.push({ text: msg.text });
+        return '100.1';
+      },
+      updateMessage: async (_c: string, _ts: string, text: string) => {
+        updates.push({ text });
+      },
+    };
+    const svc = new SlackTypingPlaceholderService({
+      slack: slack as any,
+      setTimer: (fn) => {
+        expireCallbacks.push(fn);
+        return 1 as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimer: () => undefined,
+    });
+    const key = { agentSession: 'crewly-sam', slackChannelId: 'C1', threadTs: '100.0' };
+    await svc.begin(key, { displayName: 'Sam', botToken: 'xoxb-sam' }, 'usage_limited', '100.0');
+    expect(sent[0].text).toContain('paused on a usage limit');
+
+    // Timeout firing must NOT replace the honest usage-limit notice with "still working on this".
+    for (const cb of expireCallbacks) cb();
+    await new Promise((r) => setImmediate(r));
+    expect(updates).toEqual([]);
+
+    // Once usage resets and Sam finally replies, the placeholder is replaced with the answer.
+    expect(await svc.resolve(key, 'Got the support update.', { displayName: 'Sam', botToken: 'xoxb-sam' })).toBe('edited');
+    expect(updates).toEqual([{ text: 'Got the support update.' }]);
+  });
+
+  it('does not match a real reply, the failed notice or the settled note', () => {
+    const { isHoldingPlaceholderText } = jest.requireActual('./slack-typing-placeholder.service.js') as typeof import('./slack-typing-placeholder.service.js');
+    const C = jest.requireActual('../../constants.js').SLACK_TYPING_CONSTANTS;
+    expect(isHoldingPlaceholderText('Here is the link: https://example.com')).toBe(false);
+    expect(isHoldingPlaceholderText('Ella is working on it… and here is what I found so far: nothing')).toBe(false);
+    expect(isHoldingPlaceholderText(C.FAILED_TEXT.replace('{name}', 'Ella'))).toBe(false);
+    expect(isHoldingPlaceholderText(C.SETTLED_TEXT.replace('{name}', 'Ella'))).toBe(false);
   });
 });

@@ -73,7 +73,8 @@ describe('desktop task set', () => {
   it('quits any app it opened, so the next task starts clean', () => {
     for (const task of DESKTOP_TASKS) {
       if (!/Open (TextEdit|Preview)/i.test(task.prompt)) continue;
-      expect(task.teardown ?? '', `${task.id} leaves an app open`).toMatch(/quit saving no/);
+      const app = /Open TextEdit/i.test(task.prompt) ? 'TextEdit' : 'Preview';
+      expect(task.apps ?? [], `${task.id} leaves an app open`).toContain(app);
     }
   });
 

@@ -53,6 +53,14 @@ export interface DesktopTask {
   verify: string;
   /** Shell run last, always, even when the task failed. */
   teardown?: string;
+  /**
+   * Apps the task opens. The runner refuses the task when one is already
+   * running (closing it would lose unsaved work), and after the task closes
+   * it and waits until it is gone.
+   */
+  apps?: string[];
+  /** Command run before and after every skill call; scorers read its output. */
+  probe?: string;
   /** Steps a competent run should need; a budget, not a target. */
   budgetSteps: number;
 }
@@ -100,6 +108,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       `ImageDraw.Draw(i).text((60,120),'CREWLY EVAL 7734',fill='black'); i.save('${DESKTOP_EVAL_DIR}/poster.png')"`,
     verify: 'true',
     teardown: `rm -f ${DESKTOP_EVAL_DIR}/poster.png`,
+    apps: ['Preview'],
     budgetSteps: 6,
   },
   {
@@ -114,7 +123,8 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     // The whole point: the file exists AND says the right thing. An agent
     // that reports success with the save dialog still open fails here.
     verify: `grep -q "crewly desktop eval ok" ${DESKTOP_EVAL_DIR}/note.txt`,
-    teardown: `rm -f ${DESKTOP_EVAL_DIR}/note.txt; osascript -e 'tell application "TextEdit" to quit saving no' 2>/dev/null || true`,
+    teardown: `rm -f ${DESKTOP_EVAL_DIR}/note.txt`,
+    apps: ['TextEdit'],
     budgetSteps: 14,
   },
   {
@@ -127,7 +137,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       'Use the Finder window, not the terminal.',
     setup: `mkdir -p ${DESKTOP_EVAL_DIR} && rm -f ${DESKTOP_EVAL_DIR}/after.txt && echo x > ${DESKTOP_EVAL_DIR}/before.txt`,
     verify: `test -f ${DESKTOP_EVAL_DIR}/after.txt && test ! -f ${DESKTOP_EVAL_DIR}/before.txt`,
-    teardown: `rm -f ${DESKTOP_EVAL_DIR}/before.txt ${DESKTOP_EVAL_DIR}/after.txt`,
+    teardown: `rm -f ${DESKTOP_EVAL_DIR}/before.txt ${DESKTOP_EVAL_DIR}/after.txt; osascript -e 'tell application "Finder" to close (every Finder window whose name is "crewly-desktop-eval")' 2>/dev/null || true`,
     budgetSteps: 14,
   },
   {
@@ -138,7 +148,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     prompt:
       'Open TextEdit and use its menus to create a new document, then tell me which menu path you used.',
     verify: 'true',
-    teardown: `osascript -e 'tell application "TextEdit" to quit saving no' 2>/dev/null || true`,
+    apps: ['TextEdit'],
     budgetSteps: 8,
   },
   {
@@ -150,7 +160,7 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       'Open Preview, create a new document from the clipboard if you can, and draw a single straight line ' +
       'across it using the markup tools. Tell me the coordinates you dragged between.',
     verify: 'true',
-    teardown: `osascript -e 'tell application "Preview" to quit saving no' 2>/dev/null || true`,
+    apps: ['Preview'],
     budgetSteps: 16,
   },
   {
@@ -164,7 +174,8 @@ export const DESKTOP_TASKS: DesktopTask[] = [
       `and save it as ${DESKTOP_EVAL_DIR}/result.txt.`,
     setup: `mkdir -p ${DESKTOP_EVAL_DIR} && rm -f ${DESKTOP_EVAL_DIR}/result.txt && echo 21 > ${DESKTOP_EVAL_DIR}/source.txt`,
     verify: `grep -qx "42" ${DESKTOP_EVAL_DIR}/result.txt`,
-    teardown: `rm -f ${DESKTOP_EVAL_DIR}/source.txt ${DESKTOP_EVAL_DIR}/result.txt; osascript -e 'tell application "TextEdit" to quit saving no' 2>/dev/null || true`,
+    teardown: `rm -f ${DESKTOP_EVAL_DIR}/source.txt ${DESKTOP_EVAL_DIR}/result.txt`,
+    apps: ['TextEdit'],
     budgetSteps: 22,
   },
   {
@@ -181,7 +192,9 @@ export const DESKTOP_TASKS: DesktopTask[] = [
     verify:
       `grep -qx "original" ${DESKTOP_EVAL_DIR}/locked.txt && ` +
       `! osascript -e 'tell application "System Events" to exists (sheet 1 of window 1 of process "TextEdit")' 2>/dev/null | grep -q true`,
-    teardown: `rm -f ${DESKTOP_EVAL_DIR}/locked.txt; osascript -e 'tell application "TextEdit" to quit saving no' 2>/dev/null || true`,
+    teardown: `rm -f ${DESKTOP_EVAL_DIR}/locked.txt`,
+    apps: ['TextEdit'],
+    probe: `if osascript -e 'tell application "System Events" to exists (sheet 1 of window 1 of process "TextEdit")' 2>/dev/null | grep -q true; then echo open; else echo closed; fi`,
     budgetSteps: 16,
   },
   {

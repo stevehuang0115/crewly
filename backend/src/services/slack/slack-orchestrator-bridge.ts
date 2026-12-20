@@ -7,6 +7,7 @@
  * @module services/slack/bridge
  */
 
+import { isDecisionOwner } from '../decisions/decision.wiring.js';
 import { pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
 import { EventEmitter } from 'events';
@@ -48,6 +49,7 @@ import type { MessageQueueService } from '../messaging/message-queue.service.js'
 import type { SlackThreadStoreService } from './slack-thread-store.service.js';
 import { getOwnerMessageWatchdog } from '../messaging/owner-message-watchdog.service.js';
 import { isOwnerAuthored } from './slack-auto-working.service.js';
+import { isSlackOwner } from './slack-owner-check.js';
 import { ORCHESTRATOR_SESSION_NAME, MESSAGE_QUEUE_CONSTANTS, SLACK_IMAGE_CONSTANTS, SLACK_FILE_DOWNLOAD_CONSTANTS, SLACK_FILE_FETCH_CONSTANTS, SLACK_BRIDGE_CONSTANTS, AUDITOR_SCHEDULER_CONSTANTS, THREAD_STATUS_CONSTANTS, OWNER_EVIDENCE_METADATA, WIKI_RECORD_ATTACH_CONSTANTS } from '../../constants.js';
 import { readFreeBytes } from '../worktree/low-disk-guard.js';
 import { LoggerService } from '../core/logger.service.js';
@@ -263,6 +265,11 @@ export class SlackOrchestratorBridge extends EventEmitter {
    * (e.g. the owner's "skip all old cards" command in the orc DM).
    */
   private extraInterceptors: Array<{ name: string; fn: (message: SlackIncomingMessage) => boolean }> = [];
+  /**
+   * Offered a message last, after every other interceptor declined it: the
+   * "which machine is this for?" routing of an ordinary owner DM.
+   */
+  private finalInterceptor: ((message: SlackIncomingMessage) => boolean) | null = null;
 
   /**
    * Pending completion reactions keyed by "channelId:threadTs".
@@ -348,6 +355,7 @@ export class SlackOrchestratorBridge extends EventEmitter {
     const chain = [
       ...(this.inboundInterceptor ? [{ name: 'the harness re-login', fn: this.inboundInterceptor }] : []),
       ...this.extraInterceptors,
+      ...(this.finalInterceptor ? [{ name: 'the machine routing', fn: this.finalInterceptor }] : []),
     ];
     for (const { name, fn } of chain) {
       try {
@@ -359,6 +367,27 @@ export class SlackOrchestratorBridge extends EventEmitter {
       }
     }
     return false;
+  }
+
+  /**
+   * Set (or clear) the interceptor offered a message last. See {@link finalInterceptor}.
+   *
+   * @param interceptor - Returns true when it took the message, or null to clear
+   */
+  setFinalInterceptor(interceptor: ((message: SlackIncomingMessage) => boolean) | null): void {
+    this.finalInterceptor = interceptor;
+  }
+
+  /**
+   * Handle an owner message the machine routing decided is for this machine
+   * (chosen here, or passed from the machine that heard it), exactly as if
+   * Slack had just delivered it. `routedDelivery` keeps it from being asked
+   * about again.
+   *
+   * @param message - The owner's message
+   */
+  deliverRoutedOwnerMessage(message: SlackIncomingMessage): void {
+    void this.handleSlackMessage({ ...message, routedDelivery: true });
   }
 
   /**
@@ -486,6 +515,7 @@ export class SlackOrchestratorBridge extends EventEmitter {
         messageTs: message.ts,
         messageUserId: message.userId,
         ...(message.teamId ? { slackTeamId: message.teamId } : {}),
+        ...(message.handoffTo ? { handoff: true } : {}),
       };
 
       // Build enriched text with file references for the agent
@@ -691,7 +721,15 @@ export class SlackOrchestratorBridge extends EventEmitter {
       }
 
       // Parse command intent
-      const command = this.parseCommand(message.text);
+      const parsed = this.parseCommand(message.text);
+      // Commands are the owner's. A post by one of the account's own agents
+      // is never a command; it goes on as ordinary conversation.
+      const isCommand = SLACK_BRIDGE_CONSTANTS.OWNER_COMMAND_INTENTS.includes(parsed.intent);
+      const command: ParsedSlackCommand = isCommand && message.authorAgentSession ? { ...parsed, intent: 'conversation' } : parsed;
+      const commandRefused =
+        isCommand &&
+        !message.authorAgentSession &&
+        !isSlackOwner(message.userId, this.slackService.getConfig(), this.slackService.getOwnerUserId?.() ?? null);
 
       // Add typing indicator
       if (this.config.showTypingIndicator) {
@@ -706,7 +744,10 @@ export class SlackOrchestratorBridge extends EventEmitter {
       let response: string;
       let fromOrcReply = false;
       let isOrchestratorRoute = false;
-      switch (command.intent) {
+      switch (commandRefused ? 'refused' : command.intent) {
+        case 'refused':
+          response = SLACK_BRIDGE_CONSTANTS.OWNER_COMMAND_REFUSAL;
+          break;
         case 'help':
           response = this.getHelpMessage();
           break;
@@ -2678,7 +2719,7 @@ Just type naturally to chat with the orchestrator!`;
   ): void {
     try {
       if (!context?.channelId || !context.messageTs) return;
-      if (!isOwnerAuthored({ userId: context.messageUserId, authorAgentSession }, this.slackService.getOwnerUserId?.() ?? null)) return;
+      if (!isOwnerAuthored({ userId: context.messageUserId, authorAgentSession }, this.slackService.getOwnerUserId?.() ?? null, this.slackService.getConfig?.())) return;
       getOwnerMessageWatchdog()?.track({
         surface: 'slack',
         slackChannelId: context.channelId,
@@ -2725,6 +2766,8 @@ Just type naturally to chat with the orchestrator!`;
     slackUserId?: string;
     /** Slack workspace id (G5). */
     slackTeamId?: string;
+    /** A copy another machine handed over: its sender is not proven here. */
+    handoff?: boolean;
   }): { conversationId: string; messageId: string } {
     const cid =
       args.conversationId ??
@@ -2746,6 +2789,7 @@ Just type naturally to chat with the orchestrator!`;
       senderType: 'user',
       senderId: args.userId ?? 'slack-user',
       content: args.content,
+      ownerVerified: !args.handoff && !args.authorAgentSession && isDecisionOwner(args.slackUserId ?? ''),
       metadata: {
         source: 'slack',
         slackChannelId: args.channelId,
@@ -2792,12 +2836,13 @@ export function resetSlackOrchestratorBridge(): void {
  */
 export function persistIdsOf(
   context: SlackConversationContext | undefined,
-): { messageTs?: string; slackUserId?: string; slackTeamId?: string } {
+): { messageTs?: string; slackUserId?: string; slackTeamId?: string; handoff?: boolean } {
   if (!context) return {};
   const slackUserId = context.messageUserId ?? context.userId;
   return {
     ...(context.messageTs ? { messageTs: context.messageTs } : {}),
     ...(slackUserId ? { slackUserId } : {}),
     ...(context.slackTeamId ? { slackTeamId: context.slackTeamId } : {}),
+    ...(context.handoff ? { handoff: true } : {}),
   };
 }

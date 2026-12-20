@@ -6,12 +6,14 @@
 
 | Caller | Result |
 |---|---|
-| Loopback: socket `127.0.0.1` / `::1` / `::ffff:127.0.0.1`, or the first `X-Forwarded-For` hop when `CREWLY_TRUST_PROXY=1` | handler, **byte-identical** to before |
+| Local: socket `127.0.0.1` / `::1` / `::ffff:127.0.0.1` and no proxy forwarding header | handler, **byte-identical** to before |
 | Non-loopback with a valid API token (`X-Crewly-Token`, `Authorization: Bearer`, or the `crewly_token` cookie) | handler |
 | Non-loopback without one | `401` + `WWW-Authenticate: Crewly-Token`, the same body as `/api` |
 | `CREWLY_PUBLIC_HEALTH=1` (or `true`) | handler, for everyone |
 
-Loopback classification is `getClientAddress` from the API-token middleware (spec: README "API token"). A forged `X-Forwarded-For` does nothing unless `CREWLY_TRUST_PROXY` is set.
+Local classification is `isLoopbackRequest` from the API-token middleware (spec: README "API token"). A request carrying a proxy forwarding header is never local; `CREWLY_TRUST_PROXY` only changes the logged client address.
+
+By default the server listens on `127.0.0.1` only, so a non-loopback caller cannot connect at all. The LAN cases below apply when `CREWLY_BIND_HOST=0.0.0.0` (or one interface's address) opens it to the network.
 
 ## Why
 

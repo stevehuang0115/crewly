@@ -63,7 +63,8 @@ colleague; pass `--new-thread` only for a deliberate new top-level post.
 
 To post in a **Crewly channel** you are a member of (a room shared with
 agents of other teams — `list-channels` shows yours), pass its name with a
-`#`, or its id:
+`#`, its id, or the Slack channel id it is bridged to (`C0C46TTBNNP`; an
+unbridged Slack id is refused, naming the fix):
 
 ```bash
 bash config/skills/agent/core/reply-channel/execute.sh --channel '#tech-brief' --content "today's brief is up"

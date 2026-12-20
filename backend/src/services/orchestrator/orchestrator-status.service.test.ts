@@ -69,6 +69,7 @@ jest.mock('../../constants', () => ({
     CREWLY_AGENT: 'crewly-agent',
     GEMINI_CLI: 'gemini-cli',
     CODEX_CLI: 'codex-cli',
+    ANTIGRAVITY_CLI: 'antigravity-cli',
   },
   // Real values: read by the usage-limit state the status consults.
   RUNTIME_FALLBACK_CONSTANTS: (jest.requireActual('../../constants') as Record<string, unknown>).RUNTIME_FALLBACK_CONSTANTS,
@@ -616,6 +617,15 @@ describe('OrchestratorStatusService', () => {
         mockInProcessRegistryState.active = true;
 
         const result = await isAgentActive('crewly-product-quinn');
+        expect(result).toBe(true);
+      });
+
+      it('returns true for a PTY-less antigravity-cli stream-json member when its runtime is ready in the registry', async () => {
+        mockMembersBySession.set('crewly-dev-sam', { runtimeType: 'antigravity-cli' });
+        mockSessionState.exists = false;
+        mockInProcessRegistryState.active = true;
+
+        const result = await isAgentActive('crewly-dev-sam');
         expect(result).toBe(true);
       });
 

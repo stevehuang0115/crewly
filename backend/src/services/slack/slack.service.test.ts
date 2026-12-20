@@ -131,6 +131,26 @@ describe('SlackService', () => {
       await service.updateMessage('C123', '111.333', 'Edited [TRACE:tr-20261003-0123abcd]');
       expect(update).toHaveBeenCalledWith(expect.objectContaining({ text: 'Edited' }));
     });
+
+    it('strips trailing [NOTIFY] blocks and unwraps [NOTIFY]-only replies before posting', async () => {
+      const service = new SlackService();
+      const postMessage = jest.fn().mockResolvedValue({ ts: '111.334' });
+      (service as any).client = { chat: { postMessage } };
+
+      await service.sendMessage({
+        channelId: 'C123',
+        text: 'Already on 1.47.13.\n\n[NOTIFY]\nconversationId: c1\ntype: info\n---\nDuplicate notice.\n[/NOTIFY]',
+        skipChatV2Mirror: true,
+      });
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Already on 1.47.13.' }));
+
+      await service.sendMessage({
+        channelId: 'C123',
+        text: '[NOTIFY]\nconversationId: c1\ntype: info\n---\nOnly inside notify.\n[/NOTIFY]',
+        skipChatV2Mirror: true,
+      });
+      expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Only inside notify.' }));
+    });
     it('skips and logs a message with no text, blocks or attachments instead of posting "New message"', async () => {
       const service = new SlackService();
       const postMessage = jest.fn().mockResolvedValue({ ts: '111.444' });

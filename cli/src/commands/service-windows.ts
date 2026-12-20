@@ -55,6 +55,10 @@ export const WINDOWS_SERVICE = {
 	PORT_CHECK_TIMEOUT_MS: 2_000,
 	/** Port Crewly listens on unless CREWLY_WEB_PORT says otherwise */
 	DEFAULT_PORT: 8787,
+	/** Optional KEY=VALUE file the supervisor reads before every launch, in the Crewly home */
+	ENV_FILE: 'service.env',
+	/** Key in ENV_FILE whose ';' list of folders goes in front of PATH */
+	PATH_PREPEND_KEY: 'CREWLY_PATH_PREPEND',
 	/** CLI entry inside the package */
 	CLI_ENTRY: 'dist/cli/cli/src/index.js',
 	/** Shared service log, in `<crewlyHome>/logs` */
@@ -185,6 +189,7 @@ const HOME = process.env.CREWLY_HOME || path.join(os.homedir(), '.crewly');
 const LOG = path.join(HOME, 'logs', ${JSON.stringify(W.LOG_FILE)});
 const LOCK = path.join(HOME, ${JSON.stringify(W.LOCK_FILE)});
 const PIDFILE = path.join(HOME, ${JSON.stringify(W.PID_FILE)});
+const ENV_FILE = path.join(HOME, ${JSON.stringify(W.ENV_FILE)});
 const MARKER = path.join(HOME, ${JSON.stringify(SAFE_RESTART_CONSTANTS.SHUTDOWN_MARKER_DIR)}, ${JSON.stringify(SAFE_RESTART_CONSTANTS.SHUTDOWN_MARKER_FILE)});
 const PORT = Number(process.env.CREWLY_WEB_PORT) || ${W.DEFAULT_PORT};
 const WATCHDOG = process.argv.includes(${JSON.stringify(W.WATCHDOG_ARG)});
@@ -235,6 +240,32 @@ function releaseLock() {
   } catch (_) { /* already gone */ }
 }
 
+// Optional KEY=VALUE lines in <home>/service.env, read before every launch
+// (the same file the macOS and Linux services read). CREWLY_PATH_PREPEND is a
+// ';' list of folders put in front of PATH: the desktop app points it at the
+// Node.js, Git Bash and jq it ships, so nothing has to be on the user's PATH.
+function serviceEnv() {
+  const env = Object.assign({}, process.env);
+  let text = '';
+  try { text = fs.readFileSync(ENV_FILE, 'utf-8'); } catch (_) { return env; }
+  for (const raw of text.split(/\\r?\\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim().replace(/^export\\s+/, '');
+    let value = line.slice(eq + 1).trim();
+    if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value[value.length - 1] === value[0]) value = value.slice(1, -1);
+    if (key === ${JSON.stringify(W.PATH_PREPEND_KEY)}) {
+      const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'Path';
+      env[pathKey] = value + (env[pathKey] ? ';' + env[pathKey] : '');
+    } else {
+      env[key] = value;
+    }
+  }
+  return env;
+}
+
 function runCrewly() {
   return new Promise((resolve) => {
     let out = 'ignore';
@@ -245,7 +276,7 @@ function runCrewly() {
         cwd: ROOT,
         stdio: ['ignore', out, out],
         windowsHide: true,
-        env: Object.assign({}, process.env, { NODE_ENV: process.env.NODE_ENV || 'development' }),
+        env: Object.assign(serviceEnv(), { NODE_ENV: process.env.NODE_ENV || 'development' }),
       });
     } catch (error) {
       if (typeof out === 'number') fs.closeSync(out);

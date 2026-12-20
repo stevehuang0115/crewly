@@ -132,3 +132,28 @@ DNS. The server passes its bind host at construction
   `conversation-cloud-sync.service.test.ts`: three ENOTFOUND fetches trip the
   breaker through the raw error, the next answer clears it; the upload warns
   once, not per retry.
+
+## Fetch pool rebuild (2026-12-02)
+
+A different failure looks the same in the logs: on 2026-12-02 one backend failed
+every Cloud call with `fetch failed` for an hour while a fresh Node process on
+the same machine reached Cloud in 0.2 s. The log kept only `fetch failed`, never
+the cause, so the reason (a dead pooled connection or a stuck lookup inside the
+process) could not be read.
+
+`NetworkStatusService.recordFailure` (called by relay, cloud-sync, conversation
+sync and the Slack Cloud clients) now also:
+
+- logs one `Fetch failed` line per source (throttled like the other lines) with
+  the error code from `error.cause` and a message with every URL removed
+  (`describeFetchFailure`, `services/core/fetch-pool-reset.ts`);
+- counts transport failures (`UND_ERR_*`, `ECONNRESET`, `ETIMEDOUT`, `EPIPE`,
+  `ECONNABORTED`, or a bare `fetch failed`) and, after
+  `POOL_RESET_AFTER_FAILURES` (5) inside `POOL_RESET_WINDOW_MS` (5 min), swaps the
+  process-wide fetch dispatcher for a new one (`resetFetchDispatcher`), at most
+  once per `POOL_RESET_COOLDOWN_MS` (2 min). A success clears the count.
+
+A lost network (`ENOTFOUND`, ...) and a refused connection do not count: a
+rebuild cannot help there. The swap writes the dispatcher slot undici shares
+across versions (`undici.globalDispatcher.2` on Node 26, `.1` on Node 20 to 24);
+no dependency is added. Before the first `fetch` there is nothing to rebuild.

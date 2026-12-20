@@ -43,6 +43,7 @@ import {
 	unbindTab,
 	getBindings,
 	listBrowserSessions,
+	getBrowserLiveEndpoint,
 	getBrowserSession,
 	getBrowserSessionFrame,
 	getBrowserSessionFrameJson,
@@ -179,6 +180,8 @@ export function createBrowserRouter(): Router {
 	// The frame route returns image bytes for an <img> and is owner-surface
 	// only; see BrowserSessionService for why frames never go anywhere else.
 	router.get('/sessions', listBrowserSessions);
+	// Before `/sessions/:id`: the portal asks where to open the live channel.
+	router.get('/sessions/live-endpoint', getBrowserLiveEndpoint);
 	router.get('/sessions/:id', getBrowserSession);
 	router.get('/sessions/:id/frame', getBrowserSessionFrame);
 	// JSON variant for callers reaching this instance over the relay, whose

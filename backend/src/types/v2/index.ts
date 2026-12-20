@@ -132,6 +132,7 @@ export {
   TRIGGER_CREATORS,
   isInternalByDefault,
   isRecurringTrigger,
+  isOneShotTrigger,
   TriggerManagedBy,
 } from './trigger.types.js';
 

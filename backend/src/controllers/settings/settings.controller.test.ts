@@ -12,7 +12,7 @@ import path from 'path';
 import os from 'os';
 import { SettingsService, SettingsValidationError, resetSettingsService } from '../../services/settings/settings.service.js';
 import { getDefaultSettings, UpdateSettingsInput, CrewlySettings, maskApiKeysSettings } from '../../types/settings.types.js';
-import settingsRouter from './settings.controller.js';
+import settingsRouter, { testCompatibleKey } from './settings.controller.js';
 import { agentAuthHeaders, callerIdentityForTests, ownerAuthHeaders } from '../../middleware/caller-identity.testing.js';
 import { setApiKeyAccessDepsForTesting } from '../../services/settings/api-key-access.service.js';
 
@@ -949,5 +949,146 @@ describe('Settings Controller — who may write and read keys (#1012)', () => {
       }
       expect((await request(app).get('/api/settings/api-key/nope').set(agentAuthHeaders(AGENT))).status).toBe(400);
     });
+  });
+
+  describe('GET /api/settings/ollama-models', () => {
+    const originalFetch = globalThis.fetch;
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    it('returns discovered ollama/* models from /api/tags', async () => {
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          models: [
+            { name: 'qwen3.6:35b-mlx', size: 23105798956, capabilities: ['completion', 'tools', 'thinking'] },
+            { name: 'qwen3.8:27b-mlx', size: 18174721847 },
+          ],
+        }),
+      }) as unknown as typeof fetch;
+
+      const res = await request(app).get('/api/settings/ollama-models?baseUrl=http://10.0.0.167:11434/v1');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data).toEqual({
+        baseUrl: 'http://10.0.0.167:11434',
+        reachable: true,
+        models: [
+          { id: 'ollama/qwen3.6:35b-mlx', name: 'qwen3.6:35b-mlx', size: 23105798956, capabilities: ['completion', 'tools', 'thinking'] },
+          { id: 'ollama/qwen3.8:27b-mlx', name: 'qwen3.8:27b-mlx', size: 18174721847 },
+        ],
+      });
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        'http://10.0.0.167:11434/api/tags',
+        expect.objectContaining({ method: 'GET' }),
+      );
+    });
+
+    it('falls back to /v1/models when /api/tags returns non-OK', async () => {
+      globalThis.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({ ok: false, status: 404 })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({ data: [{ id: 'local-qwen' }] }),
+        }) as unknown as typeof fetch;
+
+      const res = await request(app).get('/api/settings/ollama-models?baseUrl=http://localhost:1234');
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({
+        baseUrl: 'http://localhost:1234',
+        reachable: true,
+        models: [{ id: 'ollama/local-qwen', name: 'local-qwen' }],
+      });
+    });
+
+    it('returns reachable: false without failing when Ollama is offline', async () => {
+      globalThis.fetch = jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) as unknown as typeof fetch;
+
+      const res = await request(app).get('/api/settings/ollama-models?baseUrl=http://127.0.0.1:11434');
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual({
+        baseUrl: 'http://127.0.0.1:11434',
+        reachable: false,
+        models: [],
+        error: 'ECONNREFUSED',
+      });
+    });
+
+    it('rejects non-http(s) baseUrl with 400', async () => {
+      const res = await request(app).get('/api/settings/ollama-models?baseUrl=file:///etc/passwd');
+      expect(res.status).toBe(400);
+      expect(res.body.success).toBe(false);
+    });
+  });
+});
+
+describe('testCompatibleKey (OpenAI-compatible providers)', () => {
+  let originalFetch: typeof global.fetch;
+  beforeEach(() => { originalFetch = global.fetch; });
+  afterEach(() => { global.fetch = originalFetch; });
+
+  it('accepts a good key and calls {base}/models with a Bearer header', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+    global.fetch = fetchMock;
+    const result = await testCompatibleKey('kimi', 'k-good', 'https://api.moonshot.ai/v1/');
+    expect(result).toEqual({ valid: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://api.moonshot.ai/v1/models',
+      expect.objectContaining({ headers: { Authorization: 'Bearer k-good' } }),
+    );
+  });
+
+  it('uses the default base URL when none is given (glm)', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+    global.fetch = fetchMock;
+    await testCompatibleKey('glm', 'k');
+    expect(fetchMock.mock.calls[0][0]).toBe('https://api.z.ai/api/paas/v4/models');
+  });
+
+  it('checks the key endpoint for openrouter', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({ ok: true, status: 200 });
+    global.fetch = fetchMock;
+    await testCompatibleKey('openrouter', 'k');
+    expect(fetchMock.mock.calls[0][0]).toBe('https://openrouter.ai/api/v1/key');
+  });
+
+  it('reports a bad key (401)', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 401 });
+    expect(await testCompatibleKey('minimax', 'bad')).toEqual({ valid: false, error: 'Invalid API key' });
+  });
+
+  it('reports a wrong base URL (404) naming the URL', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 404 });
+    const result = await testCompatibleKey('kimi', 'k', 'https://wrong.example.com/v9');
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain('https://wrong.example.com/v9/models');
+    expect(result.error).toContain('base URL');
+  });
+
+  it('reports an unreachable host', async () => {
+    global.fetch = jest.fn().mockRejectedValue(new Error('getaddrinfo ENOTFOUND nope.invalid'));
+    const result = await testCompatibleKey('kimi', 'k', 'https://nope.invalid/v1');
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain('Could not reach https://nope.invalid/v1/models');
+  });
+
+  it('asks for a base URL when the provider has none (qwen) without calling out', async () => {
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock;
+    const result = await testCompatibleKey('qwen', 'k');
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain('base URL');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-http base URLs and garbage', async () => {
+    global.fetch = jest.fn();
+    expect((await testCompatibleKey('kimi', 'k', 'ftp://x/v1')).error).toContain('http');
+    expect((await testCompatibleKey('kimi', 'k', 'not a url')).error).toContain('not a valid URL');
   });
 });

@@ -5,6 +5,7 @@
 import {
 	isOwnerLoginRequestEvidence,
 	normaliseLoginText,
+	parseOwnerInstallRequest,
 	parseOwnerLoginRequest,
 	resolveHarnessName,
 } from './owner-login-request.js';
@@ -166,5 +167,31 @@ describe('isOwnerLoginRequestEvidence', () => {
 		expect(isOwnerLoginRequestEvidence('is claude still logged in?', 'claude-code')).toBe(false);
 		expect(isOwnerLoginRequestEvidence('部署一下 CE 站点', 'claude-code')).toBe(false);
 		expect(isOwnerLoginRequestEvidence('', 'claude-code')).toBe(false);
+	});
+});
+
+describe('parseOwnerInstallRequest', () => {
+	it('recognises English and Chinese install commands for all known harnesses and aliases', () => {
+		expect(parseOwnerInstallRequest('install antigravity')).toEqual({ harnessId: 'antigravity-cli' });
+		expect(parseOwnerInstallRequest('install agy')).toEqual({ harnessId: 'antigravity-cli' });
+		expect(parseOwnerInstallRequest('install antigravity-cli')).toEqual({ harnessId: 'antigravity-cli' });
+		expect(parseOwnerInstallRequest('install claude')).toEqual({ harnessId: 'claude-code' });
+		expect(parseOwnerInstallRequest('install claude code')).toEqual({ harnessId: 'claude-code' });
+		expect(parseOwnerInstallRequest('install claude-code')).toEqual({ harnessId: 'claude-code' });
+		expect(parseOwnerInstallRequest('install codex')).toEqual({ harnessId: 'codex-cli' });
+		expect(parseOwnerInstallRequest('install codex cli')).toEqual({ harnessId: 'codex-cli' });
+		expect(parseOwnerInstallRequest('please install agy!')).toEqual({ harnessId: 'antigravity-cli' });
+		expect(parseOwnerInstallRequest('安装 agy')).toEqual({ harnessId: 'antigravity-cli' });
+		expect(parseOwnerInstallRequest('安装antigravity')).toEqual({ harnessId: 'antigravity-cli' });
+		expect(parseOwnerInstallRequest('帮我安装 claude code')).toEqual({ harnessId: 'claude-code' });
+	});
+
+	it('leaves non-harness installs and longer sentences to the orchestrator', () => {
+		expect(parseOwnerInstallRequest('install pdf-tools')).toBeNull();
+		expect(parseOwnerInstallRequest('install my-skill')).toBeNull();
+		expect(parseOwnerInstallRequest('install cursor')).toBeNull();
+		expect(parseOwnerInstallRequest('can you install antigravity and check the logs')).toBeNull();
+		expect(parseOwnerInstallRequest('install')).toBeNull();
+		expect(parseOwnerInstallRequest('')).toBeNull();
 	});
 });

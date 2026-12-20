@@ -24,6 +24,7 @@ import { createSlackThreadRouter } from '../controllers/slack/slack-thread.route
 import { createMemoryRouter } from '../controllers/memory/memory.routes.js';
 import { createWikiRouter } from '../controllers/wiki/wiki.routes.js';
 import { createCredentialsRouter } from '../controllers/credentials/credentials.routes.js';
+import { createKeysyncRouter } from '../controllers/keysync/keysync.routes.js';
 import { createQualityGateRouter } from './modules/quality-gate.routes.js';
 import { createMarketplaceRouter } from '../controllers/marketplace/index.js';
 import { createTemplateRouter } from '../controllers/template/index.js';
@@ -34,6 +35,7 @@ import { createCloudRouter } from '../controllers/cloud/index.js';
 import { createPrReviewRouter } from '../controllers/pr-review/pr-review.routes.js';
 import { createApprovalsRouter } from '../controllers/approvals/approvals.routes.js';
 import { createAgentHooksRouter } from '../controllers/agent-hooks/agent-hooks.routes.js';
+import { createBrowserScriptsRouter } from '../controllers/browser-scripts/browser-scripts.routes.js';
 import { createBrowserRouter } from '../controllers/browser/browser.routes.js';
 import { createCrossMachineRouter } from '../controllers/cross-machine/index.js';
 import { createColleagueRouter } from '../controllers/colleague/index.js';
@@ -59,6 +61,7 @@ import { createSubagentsRouter } from '../controllers/subagents/subagents.routes
 import { createWorktreeJanitorRouter } from '../controllers/worktree-janitor/worktree-janitor.routes.js';
 import { createTeamHealthRouter } from '../controllers/team-health/team-health.routes.js';
 import { createUsageLedgerRouter } from '../controllers/usage-ledger/usage-ledger.routes.js';
+import { createUsageAuditRouter } from '../controllers/usage-audit/usage-audit.routes.js';
 import { createBoardRouter } from '../controllers/board/board.routes.js';
 import { createFissionRouter } from '../controllers/fission/fission.routes.js';
 import { createMissionPolicyRouter } from '../controllers/mission/mission-policy.routes.js';
@@ -74,6 +77,7 @@ import { createDriveLogsRouter } from '../controllers/drive-logs/drive-logs.cont
 import { createBriefingRouter } from '../controllers/briefing/briefing.controller.js';
 import { createCanvaRouter } from '../controllers/canva/canva.routes.js';
 import { createAppsRouter } from '../controllers/apps/apps.routes.js';
+import { createCrewlyPluginRouter } from '../controllers/crewly-plugin/crewly-plugin.routes.js';
 import { createMicrosoftTodoRouter } from '../controllers/microsoft/microsoft-todo.routes.js';
 import { createConnectorRouter } from '../controllers/connector/connector.routes.js';
 import { createAgentSelfImprovementRouter } from '../controllers/agent-self-improvement/agent-self-improvement.controller.js';
@@ -166,6 +170,8 @@ export function createApiRoutes(apiController: ApiController): Router {
 
   // Credentials routes for OAuth tokens and API keys used by skills
   router.use('/credentials', createCredentialsRouter());
+  // Settings API key sync across machines (CREW-1393); off until the owner turns it on
+  router.use('/keysync', createKeysyncRouter());
 
   // Quality gate routes for running quality checks before task completion
   router.use('/quality-gates', createQualityGateRouter());
@@ -200,6 +206,8 @@ export function createApiRoutes(apiController: ApiController): Router {
 
   // Crewly in Chrome routes for browser control
   router.use('/browser', createBrowserRouter());
+  // Owner-approved page scripts run on a schedule (specs/2026-12-14-browser-scripts.md)
+  router.use('/browser-scripts', createBrowserScriptsRouter());
 
   // Cross-machine communication routes for Slack-based inter-machine messaging
   router.use('/cross-machine', createCrossMachineRouter());
@@ -295,6 +303,8 @@ export function createApiRoutes(apiController: ApiController): Router {
 
   // Usage ledger: per-ticket time / token reports and the owner's report categories
   router.use('/usage-ledger', createUsageLedgerRouter());
+  // Team usage audit: wasted tokens and what the team lead can change (read-only, lead sees its own team)
+  router.use('/usage-audit', createUsageAuditRouter());
 
   // Owner board (crewly#1247): the snapshot pushed to Cloud, for the local dashboard
   router.use('/board', createBoardRouter());
@@ -326,6 +336,8 @@ export function createApiRoutes(apiController: ApiController): Router {
   // Crewly Apps: agents publish small web apps to apps.crewlyai.com and read/write
   // their data through this instance's Cloud login. Backs publish-app / app-data.
   router.use('/apps', createAppsRouter());
+  // Crewly Plugin settings and prompt overrides (plugin-data store)
+  router.use('/crewly-plugins', createCrewlyPluginRouter());
 
   // Microsoft To Do on the owner's account — Cloud holds the `microsoft` grant. Backs the todo-* skills.
   router.use('/microsoft-todo', createMicrosoftTodoRouter());
