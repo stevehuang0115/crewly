@@ -1,7 +1,52 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-19T23:29:38.362Z",
+  "lastUpdated": "2026-12-20T01:39:11.006Z",
   "cdnBaseUrl": "https://raw.githubusercontent.com/stevehuang0115/crewly/main",
   "source": "github",
-  "items": []
+  "items": [
+    {
+      "id": "video-studio",
+      "type": "plugin",
+      "name": "Video Studio",
+      "description": "Make a short film from AI-generated clips in Google Flow (Veo): keyframes, one clip per pair of keyframes, a judge step per clip with re-draws, and a pixel-matched stitch. Includes a clip board that shows every clip, its verdict and its credit cost.",
+      "author": "Crewly Team",
+      "version": "1.0.0",
+      "category": "video",
+      "tags": [
+        "video",
+        "veo",
+        "flow",
+        "ffmpeg",
+        "browser"
+      ],
+      "license": "MIT",
+      "source": "config/plugins/video-studio",
+      "assets": {
+        "archive": "config/plugins/video-studio",
+        "checksum": "sha256:9d88e829f8da88f530d832de19f7cde75e95f14c4579501025d281b2acb8b723",
+        "sizeBytes": 22144
+      },
+      "metadata": {
+        "platforms": [
+          "darwin"
+        ],
+        "includesSkills": [
+          "flow-generate-video",
+          "video-clip-judge",
+          "video-seamless-stitch"
+        ],
+        "hasUi": true,
+        "spendsMoney": true,
+        "files": [
+          "README.md",
+          "plugin.json",
+          "prompts/clip-prompt.md",
+          "prompts/judge-checklist.md",
+          "prompts/stitch-check.md",
+          "settings.schema.json",
+          "ui/index.html"
+        ]
+      }
+    }
+  ]
 }

@@ -10,7 +10,7 @@ triggers:
   - keyframe video
 assignableRoles:
   - "*"
-version: "1.0.0"
+version: "1.1.0"
 tags:
   - video
   - veo
@@ -24,6 +24,26 @@ Order of work: keyframes -> clips -> judge each clip -> re-draw rejects -> stitc
 Related skills: `video-clip-judge` (the gate after every clip), `video-seamless-stitch` (the join), `remote-browser` (drives Chrome; see also its `SOP-google-flow-video.md` for upload and file-input gotchas).
 
 Needs Crewly in Chrome to be drivable and signed in to a Google account whose Flow plan includes Veo. Use that account's own Flow URL (`https://flow.google.com/u/<n>/`, where `<n>` is the browser's account index); a different signed-in account may have no Veo access or a smaller credit pool. All commands: `CREWLY_SESSION_NAME=<me> bash config/skills/agent/remote-browser/execute.sh -a <action> ...`. Never click "Always approve": spending stays confirmed.
+
+## Plugin settings
+
+This skill is part of the Crewly Plugin `video-studio`. The plugin is optional: with no plugin installed, use the default values below and the rules in this file. Before starting a film (and again at the start of every run, because the user may have changed them), read each setting. The command prints the value, or the default you pass when the plugin or the setting is missing, and always exits 0:
+
+```bash
+~/.crewly/marketplace/_common/plugin-setting video-studio flowAccountIndex 0
+~/.crewly/marketplace/_common/plugin-setting video-studio model veo-3.1-fast
+~/.crewly/marketplace/_common/plugin-setting video-studio clipSeconds 8
+~/.crewly/marketplace/_common/plugin-setting video-studio creditBudgetPerFilm 100
+~/.crewly/marketplace/_common/plugin-setting video-studio maxRedrawsPerClip 2
+```
+
+- `flowAccountIndex` (default 0): the `<n>` in `https://flow.google.com/u/<n>/`.
+- `model` (default `veo-3.1-fast`): the Veo model to pick in Flow.
+- `clipSeconds` (default 8): clip length. Read "8 s" below as this value.
+- `creditBudgetPerFilm` (default 100): the credit cap for the film. If the user gave you another cap for this film, theirs wins. Stop and ask before a draw would pass it.
+- `maxRedrawsPerClip` (default 2): re-draws allowed per clip. Read "2 re-draws" below as this value.
+
+The clip prompt template can be edited by the user. Read it at the start of each run (never keep a copy from an earlier run): `~/.crewly/marketplace/_common/plugin-prompt video-studio clip-prompt`. If it prints nothing or fails, use the transition rules in step 5.
 
 ## Budget rules
 

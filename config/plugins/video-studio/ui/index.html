@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clip board - Video Studio</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { min-height: 100vh; font-family: Nunito, ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif; font-weight: 600; color: #eef1ff; background: linear-gradient(180deg, #1b2050 0%, #2a2a5a 45%, #4c3558 80%, #613a50 100%); background-attachment: fixed; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 24px 48px; }
+  header.top { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 26px; font-weight: 800; }
+  .sub { margin-top: 6px; font-size: 14px; color: #9ab0d9; }
+  .credits { min-width: 200px; font-size: 13px; font-weight: 800; }
+  .bar { height: 7px; margin-top: 8px; border-radius: 999px; background: rgba(150,165,230,.2); overflow: hidden; }
+  .bar > i { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #6f9bff, #9b6cf0); }
+  .handler { margin: 18px 0 0; font-size: 14px; color: #c9d4f5; }
+  .handler b { color: #eef1ff; }
+  .banner { margin-top: 16px; padding: 16px 18px; border-radius: 18px; border: 1px solid rgba(245,199,110,.45); background: rgba(70,50,70,.7); font-size: 14px; line-height: 1.45; }
+  .banner h2 { margin: 0 0 4px; font-size: 15px; font-weight: 800; }
+  .banner.err { border-color: rgba(255,154,154,.5); background: rgba(80,40,70,.7); }
+  .banner.info { border-color: rgba(143,176,255,.45); background: rgba(40,50,110,.6); }
+  .banner button { margin-top: 12px; }
+  .grid { margin-top: 20px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .card { display: flex; flex-direction: column; border-radius: 18px; overflow: hidden; border: 1px solid rgba(150,165,230,.2); background: rgba(30,38,92,.55); }
+  .thumb { position: relative; height: 140px; }
+  .pill { display: inline-block; border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 13px; font-weight: 700; color: #eef1ff; border: 1px solid rgba(150,165,230,.28); background: rgba(34,42,92,.55); }
+  .thumb .num { position: absolute; left: 10px; top: 10px; padding: 4px 10px; font-size: 12px; border: 0; background: rgba(27,32,80,.7); }
+  .thumb .len { position: absolute; right: 10px; bottom: 10px; padding: 4px 10px; font-size: 12px; border: 0; background: rgba(40,30,50,.7); }
+  .body { padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 8px; flex: 1; }
+  .title { font-size: 15px; font-weight: 800; }
+  .meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; color: #9ab0d9; }
+  .tag { border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 700; border: 1px solid; }
+  .tag.ok { color: #34c38f; border-color: rgba(52,195,143,.5); background: rgba(52,195,143,.1); }
+  .tag.wn { color: #f5c76e; border-color: rgba(245,199,110,.5); background: rgba(245,199,110,.1); }
+  .tag.bl { color: #8fb0ff; border-color: rgba(143,176,255,.5); background: rgba(143,176,255,.1); }
+  .tag.er { color: #ff9a9a; border-color: rgba(255,154,154,.5); background: rgba(255,154,154,.1); }
+  .note { font-size: 13px; line-height: 1.4; color: #c9d4f5; }
+  .mini { height: 5px; border-radius: 999px; background: rgba(150,165,230,.2); overflow: hidden; }
+  .mini > i { display: block; height: 100%; background: #8fb0ff; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 6px; }
+  button { cursor: pointer; font: inherit; }
+  button.pill:hover:not(:disabled) { background: rgba(60,72,140,.7); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.main { border: 0; border-radius: 999px; padding: 8px 18px; font-size: 13px; font-weight: 800; color: #fff; background: #2f6fed; }
+  button.link { border: 0; background: none; color: #8fb0ff; font-size: 13px; font-weight: 700; padding: 8px 10px; }
+  .sent { border-radius: 12px; padding: 7px 12px; font-size: 12px; border: 1px solid rgba(143,176,255,.45); color: #c9d4f5; }
+  textarea { width: 100%; min-height: 84px; resize: vertical; border-radius: 12px; padding: 10px 12px; font: inherit; font-size: 13px; color: #eef1ff; border: 1px solid rgba(150,165,230,.3); background: rgba(20,24,64,.8); }
+  .hint { font-size: 12px; color: #9ab0d9; }
+  .empty { margin-top: 20px; padding: 56px 20px; text-align: center; border-radius: 18px; border: 1px solid rgba(150,165,230,.2); background: rgba(30,38,92,.55); }
+  .empty .ico { width: 60px; height: 60px; margin: 0 auto 14px; border-radius: 16px; display: flex; align-items: center; justify-content: center; font-size: 26px; background: linear-gradient(135deg, #4f6fe0, #8b5cd6); }
+  .empty h2 { margin: 0 0 6px; font-size: 18px; font-weight: 800; }
+  .empty p { margin: 0 auto 14px; max-width: 440px; font-size: 14px; line-height: 1.5; color: #9ab0d9; }
+  .empty .ex { display: inline-block; padding: 8px 16px; border-radius: 999px; font-size: 13px; border: 1px dashed rgba(150,165,230,.4); color: #eef1ff; }
+  [hidden] { display: none !important; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } .wrap { padding: 18px 14px 36px; } .credits { width: 100%; } }
+</style>
+</head>
+<body>
+<div class="wrap" data-crewly-id="clip-board">
+  <header class="top">
+    <div>
+      <h1>Clip board</h1>
+      <div class="sub" id="sub">Video Studio</div>
+    </div>
+    <div class="credits" id="credits" hidden>
+      <span id="creditsText"></span>
+      <div class="bar"><i id="creditsBar" style="width:0%"></i></div>
+    </div>
+  </header>
+  <p class="handler" id="handler" hidden></p>
+  <div class="banner" id="nobody" hidden>
+    <h2>Nobody is handling changes here</h2>
+    <div>You can still ask for redos and add comments. They are saved and will be handled once someone is chosen.</div>
+  </div>
+  <div class="banner err" id="error" hidden>
+    <h2>Couldn't reach the app service</h2>
+    <div id="errorText">Showing the clips we saved last time. Nothing was lost. Redo and comments are paused until the connection is back.</div>
+    <button class="main" id="retry" type="button">Try again</button>
+  </div>
+  <div class="banner info" id="redoBanner" hidden></div>
+  <section class="grid" id="grid" data-crewly-id="clips"></section>
+  <section class="empty" id="empty" hidden>
+    <div class="ico" aria-hidden="true">&#127902;</div>
+    <h2>No clips yet</h2>
+    <p>Ask your agent to make a film and its clips will show up here, with a review result and the credits each one used.</p>
+    <span class="ex">&ldquo;Make a 30-second film about a harbor at dawn.&rdquo;</span>
+  </section>
+</div>
+<script>
+(function () {
+  'use strict';
+  var CACHE_KEY = 'video-studio-clip-board';
+  var MAX_TEXT = 500;
+  var MAX_TITLE = 80;
+  var GRADIENTS = [
+    'linear-gradient(135deg,#4a5fd0,#d28a5c)',
+    'linear-gradient(135deg,#3b7fb8,#8a5cd6)',
+    'linear-gradient(135deg,#6a58b0,#d0668f)',
+    'linear-gradient(135deg,#3f8f9a,#6a6ad6)',
+    'linear-gradient(135deg,#8a5cb8,#d09a5c)'
+  ];
+  var state = { clips: [], film: null, online: true, ready: false, openComment: null, sent: {} };
+
+  function $(id) { return document.getElementById(id); }
+
+  /** Makes text safe to put in a message an agent will read: no control characters, one line, capped length. */
+  function clean(value, max) {
+    var s = String(value == null ? '' : value);
+    s = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ');
+    s = s.replace(/\s+/g, ' ').trim();
+    return s.length > max ? s.slice(0, max) + '...' : s;
+  }
+
+  function num(value, fallback) {
+    var n = Number(value);
+    return isFinite(n) ? n : fallback;
+  }
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+
+  function saveCache() {
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify({ clips: state.clips, film: state.film })); } catch (e) { /* storage may be blocked */ }
+  }
+
+  function loadCache() {
+    try {
+      var raw = localStorage.getItem(CACHE_KEY);
+      if (!raw) return false;
+      var data = JSON.parse(raw);
+      if (data && Array.isArray(data.clips)) { state.clips = data.clips; state.film = data.film || null; return true; }
+    } catch (e) { /* unreadable cache is the same as no cache */ }
+    return false;
+  }
+
+  function verdictOf(d) {
+    if (d.verdict === 'passed') return { cls: 'ok', text: 'Passed review' };
+    if (d.verdict === 'redrawing') {
+      return { cls: 'bl', text: 'Redrawing, try ' + num(d.draw, 1) + ' of ' + num(d.maxDraws, 2) };
+    }
+    if (d.verdict === 'redo') return { cls: 'wn', text: 'Needs a redo' };
+    if (d.verdict === 'failed') return { cls: 'er', text: 'Failed review' };
+    return { cls: 'bl', text: 'Waiting for review' };
+  }
+
+  function render() {
+    var clips = state.clips.slice().sort(function (a, b) { return num(a.data.index, 0) - num(b.data.index, 0); });
+    $('error').hidden = state.online;
+    $('empty').hidden = !(state.ready && clips.length === 0 && state.online);
+    $('grid').hidden = clips.length === 0;
+    $('nobody').hidden = !(state.film && state.film.nobodyHandles === true);
+    var handler = state.film && typeof state.film.handledBy === 'string' ? clean(state.film.handledBy, 60) : '';
+    var h = $('handler');
+    h.hidden = !handler || (state.film && state.film.nobodyHandles === true);
+    h.textContent = '';
+    if (handler) { h.appendChild(document.createTextNode('Changes you ask for here are handled by ')); h.appendChild(el('b', null, handler)); }
+
+    $('sub').textContent = 'Video Studio' + (state.film && state.film.name ? ' \u00b7 Film: ' + clean(state.film.name, MAX_TITLE) : '');
+    var used = state.film && state.film.creditsUsed != null ? num(state.film.creditsUsed, 0)
+      : clips.reduce(function (sum, c) { return sum + num(c.data.credits, 0); }, 0);
+    var budget = state.film ? num(state.film.creditBudget, 0) : 0;
+    $('credits').hidden = clips.length === 0;
+    $('creditsText').textContent = 'Credits used: ' + used + (budget > 0 ? ' of ' + budget : '');
+    $('creditsBar').style.width = (budget > 0 ? Math.min(100, Math.round(used / budget * 100)) : 0) + '%';
+
+    var redoing = clips.filter(function (c) { return c.data.verdict === 'redrawing'; });
+    var rb = $('redoBanner');
+    rb.hidden = redoing.length === 0;
+    if (redoing.length) {
+      rb.textContent = 'Redoing ' + redoing.length + (redoing.length === 1 ? ' clip' : ' clips') + ': '
+        + redoing.map(function (c) { return 'Clip ' + num(c.data.index, '?'); }).join(', ')
+        + (redoing.length === 1 ? ' is' : ' are') + ' being redrawn.';
+    }
+
+    var grid = $('grid');
+    grid.textContent = '';
+    clips.forEach(function (clip, i) { grid.appendChild(card(clip, i)); });
+  }
+
+  function card(clip, i) {
+    var d = clip.data;
+    var c = el('article', 'card');
+    c.setAttribute('data-crewly-id', 'clip-' + clip.id);
+    var thumb = el('div', 'thumb');
+    thumb.style.background = GRADIENTS[i % GRADIENTS.length];
+    thumb.appendChild(el('span', 'pill num', 'Clip ' + num(d.index, i + 1)));
+    thumb.appendChild(el('span', 'pill len', num(d.seconds, 8) + ' s'));
+    c.appendChild(thumb);
+    var body = el('div', 'body');
+    body.appendChild(el('div', 'title', clean(d.title || 'Untitled clip', MAX_TITLE)));
+    var meta = el('div', 'meta');
+    var v = verdictOf(d);
+    meta.appendChild(el('span', 'tag ' + v.cls, v.text));
+    meta.appendChild(el('span', null, num(d.credits, 0) + ' credits'));
+    body.appendChild(meta);
+    if (d.verdict === 'redrawing') {
+      var mini = el('div', 'mini'); var fill = el('i');
+      fill.style.width = Math.min(100, Math.round(num(d.draw, 1) / Math.max(1, num(d.maxDraws, 2)) * 100)) + '%';
+      mini.appendChild(fill); body.appendChild(mini);
+    }
+    if (d.note) body.appendChild(el('div', 'note', clean(d.note, 200)));
+
+    if (state.openComment === clip.id) {
+      var ta = el('textarea'); ta.maxLength = MAX_TEXT; ta.setAttribute('aria-label', 'Comment for clip ' + num(d.index, i + 1));
+      body.appendChild(ta);
+      body.appendChild(el('div', 'hint', 'Goes to the person who handles changes. If nobody is chosen yet, it is saved.'));
+      var row = el('div', 'actions');
+      var send = el('button', 'main', 'Send comment'); send.type = 'button';
+      send.addEventListener('click', function () { sendComment(clip, ta.value); });
+      var cancel = el('button', 'link', 'Cancel'); cancel.type = 'button';
+      cancel.addEventListener('click', function () { state.openComment = null; render(); });
+      row.appendChild(send); row.appendChild(cancel); body.appendChild(row);
+    } else {
+      var acts = el('div', 'actions');
+      var redo = el('button', 'pill', 'Redo this clip'); redo.type = 'button';
+      redo.disabled = !state.online || d.verdict === 'redrawing';
+      redo.addEventListener('click', function () { redoClip(clip); });
+      var com = el('button', 'pill', 'Comment'); com.type = 'button';
+      com.disabled = !state.online;
+      com.addEventListener('click', function () { state.openComment = clip.id; render(); });
+      acts.appendChild(redo); acts.appendChild(com); body.appendChild(acts);
+      if (state.sent[clip.id]) body.appendChild(el('div', 'sent', state.sent[clip.id]));
+    }
+    c.appendChild(body);
+    return c;
+  }
+
+  function filmName() { return state.film && state.film.name ? clean(state.film.name, MAX_TITLE) : 'unnamed film'; }
+
+  async function redoClip(clip) {
+    var d = clip.data;
+    var msg = 'Redo requested for clip ' + num(d.index, '?') + ' ("' + clean(d.title, MAX_TITLE) + '") of film "' + filmName() + '". Clip id: ' + clean(clip.id, 64) + '.';
+    try {
+      await crewly.db.update('clips', clip.id, { redoRequested: true, redoRequestedAt: Date.now() }, { ifRev: clip.rev });
+      await crewly.notify(msg);
+      state.sent[clip.id] = 'Redo requested. It will be handled by whoever handles changes.';
+    } catch (e) {
+      state.sent[clip.id] = 'Could not send the redo request: ' + clean(e && e.message, 120) + '. Try again.';
+    }
+    await load();
+  }
+
+  async function sendComment(clip, text) {
+    var comment = clean(text, MAX_TEXT);
+    if (!comment) { state.sent[clip.id] = 'Write a comment first.'; render(); return; }
+    var d = clip.data;
+    var msg = 'Comment on clip ' + num(d.index, '?') + ' ("' + clean(d.title, MAX_TITLE) + '") of film "' + filmName() + '": ' + comment;
+    try {
+      await crewly.db.update('clips', clip.id, { lastComment: comment, lastCommentAt: Date.now() }, { ifRev: clip.rev });
+      await crewly.notify(msg);
+      state.sent[clip.id] = 'Comment sent.';
+      state.openComment = null;
+    } catch (e) {
+      state.sent[clip.id] = 'Could not send the comment: ' + clean(e && e.message, 120) + '. Try again.';
+      state.openComment = null;
+    }
+    await load();
+  }
+
+  async function load() {
+    try {
+      await crewly.ready;
+      var clips = await crewly.db.list('clips', { limit: 200 });
+      var films = await crewly.db.list('films', { limit: 20 });
+      state.clips = (clips && clips.docs) || [];
+      var docs = (films && films.docs) || [];
+      docs.sort(function (a, b) { return num(b.updatedAt, 0) - num(a.updatedAt, 0); });
+      state.film = docs.length ? docs[0].data : null;
+      state.online = true;
+      saveCache();
+    } catch (e) {
+      state.online = false;
+      if (!state.clips.length) loadCache();
+      $('errorText').textContent = 'Showing the clips we saved last time. Nothing was lost. Redo and comments are paused until the connection is back.';
+    }
+    state.ready = true;
+    render();
+  }
+
+  $('retry').addEventListener('click', load);
+  load().then(function () {
+    try {
+      crewly.db.subscribe('clips', load);
+      crewly.db.subscribe('films', load);
+    } catch (e) { /* live updates are optional; Try again still works */ }
+  });
+})();
+</script>
+</body>
+</html>

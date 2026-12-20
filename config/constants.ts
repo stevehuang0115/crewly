@@ -1928,6 +1928,8 @@ export const CREWLY_PLUGIN_CONSTANTS = {
 	SOURCE_REL_DIR: 'config/plugins',
 	/** Repo-relative path of the plugin registry file. */
 	REGISTRY_REL_PATH: 'config/plugins/registry.json',
+	/** Repo-relative folders (inside the Crewly package) that hold skills Crewly ships; `requires.skills` may name any of them. */
+	SHIPPED_SKILL_REL_DIRS: ['config/skills/agent', 'config/skills/agent/core', 'config/skills/agent/marketplace'],
 	/** Manifest file name inside a plugin folder. */
 	MANIFEST_FILE: 'plugin.json',
 	/** Current plugin.json schema version. */

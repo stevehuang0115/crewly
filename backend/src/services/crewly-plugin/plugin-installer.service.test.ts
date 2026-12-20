@@ -9,6 +9,7 @@ import {
   compareVersions,
   installPlugin,
   uninstallPlugin,
+  shippedSkillExistsInPackage,
   type PluginInstallerDeps,
   type PluginSkillItem,
 } from './plugin-installer.service.js';
@@ -326,7 +327,20 @@ describe('installPlugin', () => {
 
     expect(result.success).toBe(true);
     expect(result.settingsApplied).toBe(true);
-    expect(w.settingsCalls).toEqual([{ id: 'video-studio', defaults: { language: 'en' }, prompts: { 'brief.md': 'Write a brief.' } }]);
+    expect(w.settingsCalls).toEqual([{ id: 'video-studio', defaults: { language: 'en' }, prompts: { brief: 'Write a brief.' } }]);
+  });
+
+  it('keys default prompts by name without ".md" and skips files that are not prompts', async () => {
+    const w = await makeWorld([]);
+    const entries = pluginEntries([], { settings: { schema: 'settings.schema.json', defaults: {} } });
+    entries.set('settings.schema.json', Buffer.from(JSON.stringify({ properties: {} })));
+    entries.set('prompts/clip-prompt.md', Buffer.from('Clip.'));
+    entries.set('prompts/.DS_Store', Buffer.from('junk'));
+    entries.set('prompts/notes.txt', Buffer.from('not a prompt'));
+    const result = await installPlugin(serve(w, entries), w.deps);
+
+    expect(result.success).toBe(true);
+    expect(Object.keys(w.settingsCalls[0].prompts)).toEqual(['clip-prompt']);
   });
 
   it('marks the sidecar publish pending when nothing can publish (offline or signed out)', async () => {
@@ -788,3 +802,47 @@ describe('installPlugin: sidecar publish (T4)', () => {
     expect(res.publishError).toContain('still online');
   });
 });
+
+describe('installPlugin: requires.skills may name shipped core skills (T6)', () => {
+  const entriesRequiring = (): Map<string, Buffer> =>
+    pluginEntries([{ id: 'flow-generate-video', version: '1.0.0' }], { requires: { skills: ['remote-browser'] } } as Partial<PluginManifest>);
+
+  it('refuses when the shipped-skill check is absent (unknown is not fine)', async () => {
+    const w = await makeWorld([{ id: 'flow-generate-video', version: '1.0.0' }]);
+    delete w.deps.shippedSkillExists;
+    const res = await installPlugin(serve(w, entriesRequiring()), w.deps);
+    expect(res.success).toBe(false);
+    expect(res.message).toContain('remote-browser');
+    expect(w.installCalls).toEqual([]);
+  });
+
+  it('refuses when the shipped-skill check says no', async () => {
+    const w = await makeWorld([{ id: 'flow-generate-video', version: '1.0.0' }]);
+    w.deps.shippedSkillExists = () => false;
+    const res = await installPlugin(serve(w, entriesRequiring()), w.deps);
+    expect(res.success).toBe(false);
+    expect(res.message).toContain('remote-browser');
+  });
+
+  it('accepts when the shipped-skill check says yes', async () => {
+    const w = await makeWorld([{ id: 'flow-generate-video', version: '1.0.0' }]);
+    w.deps.shippedSkillExists = (id) => id === 'remote-browser';
+    const res = await installPlugin(serve(w, entriesRequiring()), w.deps);
+    expect(res.success).toBe(true);
+  });
+
+  it('createDefaultDeps wires the shipped-skill check to the package', async () => {
+    const { createDefaultDeps } = await import('./plugin-installer.service.js');
+    const deps = await createDefaultDeps();
+    expect(deps.shippedSkillExists?.('remote-browser')).toBe(true);
+    expect(deps.shippedSkillExists?.('no-such-skill-xyz')).toBe(false);
+  });
+
+  it('shippedSkillExistsInPackage refuses unknown and path-like ids', () => {
+    expect(shippedSkillExistsInPackage('remote-browser')).toBe(true);
+    expect(shippedSkillExistsInPackage('no-such-skill-xyz')).toBe(false);
+    expect(shippedSkillExistsInPackage('../package')).toBe(false);
+    expect(shippedSkillExistsInPackage('')).toBe(false);
+  });
+});
+
