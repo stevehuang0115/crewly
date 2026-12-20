@@ -374,3 +374,7 @@ One PR each.
 - UI customisation; per-team settings.
 - `rednote`, `computer-use`, `ai-studio` as plugins.
 - Removal of the hook extension code if nothing uses it.
+
+## HTTP API for the plugin pages (T8)
+
+Owner-only writes; reads open. `GET /api/crewly-plugins` (list, with `registryError` when the registry cannot be fetched), `GET /api/crewly-plugins/:id`, `GET /api/crewly-plugins/jobs/:jobId`, `POST /:id/install {version, ownerTeam?}` (202 + job id; 409 `version_moved` if the registry moved on, 409 `busy` if a job runs), `POST /:id/uninstall {deleteData?}` (202 + job id), `PUT /:id/owner {ownerTeam}`. Types: `backend/src/services/crewly-plugin/plugin-api.types.ts`. Mobile relay allowlist carries only list, one plugin, jobs, install and uninstall; settings, prompts and owner stay off it.

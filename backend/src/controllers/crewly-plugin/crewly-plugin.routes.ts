@@ -8,6 +8,13 @@
  * - PUT    /:id/prompts/:name      — { text } save an override (owner only)
  * - DELETE /:id/prompts/:name      — remove the override (owner only)
  *
+ * - GET    /                       — plugins: registry merged with this machine
+ * - GET    /jobs/:jobId            — one install or uninstall job
+ * - GET    /:id                    — one plugin
+ * - POST   /:id/install            — { version, ownerTeam? } starts a job (owner only)
+ * - POST   /:id/uninstall          — { deleteData? } starts a job (owner only)
+ * - PUT    /:id/owner              — { ownerTeam } who handles board changes (owner only)
+ *
  * Writes are owner only: a prompt override changes what every later run is
  * told to do, so an agent must not be able to set one.
  *
@@ -16,12 +23,13 @@
 
 import { Router, type Request, type Response } from 'express';
 import { ownerOnly } from '../../middleware/caller-identity.middleware.js';
+import { PluginApiError, type PluginApiService, getSharedPluginApiService } from '../../services/crewly-plugin/plugin-api.service.js';
 import { PluginDataError, PluginSettingsService, getSharedPluginSettingsService } from '../../services/crewly-plugin/plugin-settings.service.js';
 
 const OWNER_ONLY = Object.freeze({
 	success: false,
 	error: 'owner_only',
-	message: 'Only the owner can change plugin settings and prompts.',
+	message: 'Only the owner can change plugins, their settings and prompts.',
 });
 
 /**
@@ -35,6 +43,10 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
 		try {
 			await fn(req, res);
 		} catch (error) {
+			if (error instanceof PluginApiError) {
+				res.status(error.status).json({ success: false, error: error.code, message: error.message });
+				return;
+			}
 			if (error instanceof PluginDataError) {
 				res.status(400).json({ success: false, error: error.message });
 				return;
@@ -50,8 +62,36 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
  * @param service - Store to use; defaults to ~/.crewly/plugin-data
  * @returns Express router
  */
-export function createCrewlyPluginRouter(service: PluginSettingsService = getSharedPluginSettingsService()): Router {
+export function createCrewlyPluginRouter(
+	service: PluginSettingsService = getSharedPluginSettingsService(),
+	apiFactory: () => PluginApiService = getSharedPluginApiService,
+): Router {
 	const router = Router();
+
+	router.get('/', handle(async (_req, res) => {
+		res.json({ success: true, data: await apiFactory().list() });
+	}));
+
+	// Registered before /:id so "jobs" is never read as a plugin id.
+	router.get('/jobs/:jobId', handle(async (req, res) => {
+		res.json({ success: true, data: apiFactory().getJob(req.params.jobId) });
+	}));
+
+	router.get('/:id', handle(async (req, res) => {
+		res.json({ success: true, data: await apiFactory().get(req.params.id) });
+	}));
+
+	router.post('/:id/install', ownerOnly(OWNER_ONLY), handle(async (req, res) => {
+		res.status(202).json({ success: true, data: await apiFactory().startInstall(req.params.id, req.body ?? {}) });
+	}));
+
+	router.post('/:id/uninstall', ownerOnly(OWNER_ONLY), handle(async (req, res) => {
+		res.status(202).json({ success: true, data: await apiFactory().startUninstall(req.params.id, req.body ?? {}) });
+	}));
+
+	router.put('/:id/owner', ownerOnly(OWNER_ONLY), handle(async (req, res) => {
+		res.json({ success: true, data: await apiFactory().setOwner(req.params.id, req.body ?? {}) });
+	}));
 
 	router.get('/:id/settings', handle(async (req, res) => {
 		res.json({ success: true, data: await service.getSettings(req.params.id) });
