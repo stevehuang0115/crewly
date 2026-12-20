@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "lastUpdated": "2026-12-20T01:39:10.663Z",
+  "lastUpdated": "2026-12-20T02:01:48.673Z",
   "cdnBaseUrl": "https://raw.githubusercontent.com/stevehuang0115/crewly/main",
   "source": "github",
   "items": [
@@ -462,12 +462,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-10-17T12:34:09.391Z",
-      "updatedAt": "2026-12-20T01:39:10.663Z",
+      "updatedAt": "2026-12-20T02:01:48.673Z",
       "source": "config/skills/agent/marketplace/flow-generate-video",
       "assets": {
         "archive": "config/skills/agent/marketplace/flow-generate-video",
         "checksum": "",
-        "sizeBytes": 8858
+        "sizeBytes": 11191
       },
       "metadata": {
         "skillType": "claude-skill",

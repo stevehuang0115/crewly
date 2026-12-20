@@ -10,4 +10,8 @@ It adds to three video skills you may already have (`flow-generate-video`, `vide
 
 The three skills still work without this plugin. They use their built-in defaults.
 
+## Clip board data
+
+The board reads two app collections that the agent writes (the exact fields are listed in the plugin section of the `flow-generate-video` skill): `films` (`name`, `creditBudget`, `creditsUsed`, plus a reserved doc `handler`) and `clips` (`filmId`, `index`, `title`, `seconds`, `credits`, `verdict`, `note`, `draw`, `maxDraws`, `redoRequested`, optional `fileId`, `videoUrl`).
+
 Needs the `remote-browser` skill, `ffmpeg` and `python3`. Tested on macOS only.

@@ -68,7 +68,7 @@ A plugin with `skills` only (no `ui`, no `settings`) is valid.
 
 `flow-generate-video` needs Crewly in Chrome (its SKILL.md calls `config/skills/agent/remote-browser/execute.sh`), so it is Crewly-only. `video-clip-judge` (`SKILL.md`, `clipkit.py`) and `video-seamless-stitch` (`SKILL.md`, ffmpeg) are portable tools. The three form one pipeline (stated in the flow-generate-video SKILL.md) and would share one clip board, so they are **one plugin**. The two portable skills remain plain skills in the library; the plugin references them.
 
-`platforms` is `darwin` and `linux`: Crewly in Chrome and the three skills were run on macOS; nobody has run the pipeline on Windows, so `win32` is dropped until someone does.
+`platforms` is `darwin` only for video-studio: the pipeline has been run on macOS only, so `linux` and `win32` are added when someone runs it there.
 
 ```json
 {
