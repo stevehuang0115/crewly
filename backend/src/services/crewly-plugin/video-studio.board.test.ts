@@ -193,6 +193,40 @@ describe('clip board page', () => {
     expect(text(doc, '.sent')).not.toContain('Comment sent');
   });
 
+  it('shows the saved comment bubble, the sent line and Comment again, and keeps them after a reload', async () => {
+    const handler = { id: 'handler', data: { handledBy: 'Sam (team leader)' } };
+    const { m, doc } = await boot({ clips: [clip('a', 1)], films: [film('f1', 'Harbor', 1), handler] });
+    click(button(doc, /Comment/)); await flush();
+    type(doc.querySelector('textarea') as HTMLTextAreaElement, 'Keep two wings only.');
+    click(button(doc, /Send comment/)); await flush();
+    expect(text(doc, '.bubble')).toContain('You \u00b7 just now');
+    expect(text(doc, '.bubble')).toContain('Keep two wings only.');
+    expect(text(doc, '.sent')).toContain('Sent. Sam (team leader) will handle it.');
+    expect(button(doc, /Comment again/)).not.toBeNull();
+    // A new page over the same saved docs still shows it.
+    const again = await boot({ clips: m.clips, films: [film('f1', 'Harbor', 1), handler] });
+    expect(text(again.doc, '.bubble')).toContain('Keep two wings only.');
+    expect(text(again.doc, '.sent')).toContain('Sent. Sam (team leader) will handle it.');
+  });
+
+  it('says a saved comment was not sent when the agent was never told', async () => {
+    const { doc } = await boot({ clips: [clip('a', 1, { lastComment: 'warmer', lastCommentAt: Date.now() })], films: [film('f1', 'Harbor', 1)] });
+    expect(text(doc, '.bubble')).toContain('warmer');
+    expect(text(doc, '.sent')).toContain('has not been told yet');
+  });
+
+  it('shows who handles changes in the empty state and in the error state', async () => {
+    const handler = { id: 'handler', data: { handledBy: 'Sam (team leader)' } };
+    const empty = await boot({ clips: [], films: [handler] });
+    expect(text(empty.doc, '#handler')).toContain('Changes you ask for here are handled by Sam (team leader)');
+    expect(empty.doc.getElementById('empty')?.hidden).toBe(false);
+    const cache = JSON.stringify({ clips: [clip('a', 1)], films: [film('f1', 'Harbor', 1), handler] });
+    const err = await boot({ fail: { list: true, update: false, notify: false } }, cache);
+    expect(text(err.doc, '#handler')).toContain('handled by Sam (team leader)');
+    expect(text(err.doc, '#errorText')).toContain('Showing the clips we saved last time. Nothing was lost.');
+    expect((button(err.doc, /Comment/) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('keeps a playing video element across a live update', async () => {
     const { m, doc } = await boot({ clips: [clip('a', 1, { fileId: 'file-a' })], films: [film('f1', 'Harbor', 1)] });
     click(doc.querySelector('button.play')); await flush();

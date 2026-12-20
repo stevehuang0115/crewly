@@ -64,6 +64,10 @@
   .sent.err { border-color: rgba(255,154,154,.5); color: #ffc9c9; }
   .tag svg.ic { width: 13px; height: 13px; margin-right: 4px; }
   .meta svg.ic { width: 13px; height: 13px; margin-right: 3px; }
+  .bubble { margin-top: 10px; border: 1px solid rgba(143,176,255,.45); border-radius: 12px; padding: 8px 12px; font-size: 14px; color: #eef1ff; overflow-wrap: anywhere; }
+  .bubble .who { display: block; font-size: 12px; font-weight: 700; color: #8fb0ff; margin-bottom: 2px; }
+  .bubble .who svg.ic { width: 13px; height: 13px; margin-right: 5px; }
+  .sent.ok { color: #5fd4a0; }
   .help { margin-top: 10px; font-size: 13px; color: #c9d4f5; }
   [hidden] { display: none !important; }
   @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } .wrap { padding: 18px 14px 36px; } .credits { width: 100%; } }
@@ -149,6 +153,17 @@
     if (typeof value === 'number' && isFinite(value)) return value;
     var t = Date.parse(String(value == null ? '' : value));
     return isFinite(t) ? t : 0;
+  }
+
+  /** Short age of a time stamp: "just now", "5 min ago", "2 h ago" or a date. */
+  function ago(value) {
+    var t = stamp(value);
+    if (!t) return 'earlier';
+    var s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (s < 60) return 'just now';
+    if (s < 3600) return Math.floor(s / 60) + ' min ago';
+    if (s < 86400) return Math.floor(s / 3600) + ' h ago';
+    return new Date(t).toISOString().slice(0, 10);
   }
 
   function num(value, fallback) {
@@ -385,6 +400,18 @@
       cancel.addEventListener('click', function () { state.openComment = null; state.sent[clip.id] = ''; render(); });
       row.appendChild(send); row.appendChild(cancel); body.appendChild(row);
     } else {
+      var said = typeof d.lastComment === 'string' ? clean(d.lastComment, MAX_TEXT) : '';
+      var told = !!d.lastCommentNotifiedAt;
+      if (said) {
+        var bub = el('div', 'bubble');
+        bub.setAttribute('data-crewly-id', 'comment-' + clip.id);
+        var bw = el('span', 'who'); bw.appendChild(icon('comment')); bw.appendChild(document.createTextNode('You \u00b7 ' + ago(d.lastCommentAt)));
+        bub.appendChild(bw); bub.appendChild(document.createTextNode(said));
+        body.appendChild(bub);
+        body.appendChild(el('div', 'sent ' + (told ? 'ok' : 'err'), !told ? 'Saved, but the agent has not been told yet. Comment again to send it.'
+          : v.handler.nobody ? 'Comment saved. It will go to whoever is chosen to handle changes.'
+          : who ? 'Sent. ' + who + ' will handle it.' : 'Sent. Whoever handles changes will handle it.'));
+      }
       var acts = el('div', 'actions');
       var unsent = d.redoRequested === true && !d.notifiedAt;
       var requested = d.redoRequested === true && !unsent;
@@ -395,7 +422,7 @@
       acts.appendChild(redo);
       if (d.verdict !== 'redrawing') {
         var com = el('button', 'pill'); com.type = 'button';
-        withIcon(com, 'comment', 'Comment');
+        withIcon(com, 'comment', said ? 'Comment again' : 'Comment');
         com.disabled = !state.online;
         com.addEventListener('click', function () { state.openComment = clip.id; state.sent[clip.id] = ''; render(); });
         acts.appendChild(com);
@@ -466,14 +493,16 @@
       // The comment fields are not written by anyone else, so no revision check is needed,
       // and a retry with the same text skips the write that already succeeded.
       if (state.saved[clip.id] !== comment) {
-        await crewly.db.update('clips', clip.id, { lastComment: comment, lastCommentAt: Date.now() });
+        await crewly.db.update('clips', clip.id, { lastComment: comment, lastCommentAt: Date.now(), lastCommentNotifiedAt: null });
         state.saved[clip.id] = comment;
       }
       await crewly.notify(msg);
+      state.openComment = null;
+      state.sent[clip.id] = '';
+      // Saved on the doc so a reload still shows the comment and knows the agent was told.
+      await crewly.db.update('clips', clip.id, { lastCommentNotifiedAt: Date.now() });
       delete state.saved[clip.id];
       delete state.drafts[clip.id];
-      state.openComment = null;
-      state.sent[clip.id] = view().handler.nobody ? 'Comment saved. It will go to whoever is chosen to handle changes.' : 'Comment sent.';
     } catch (e) {
       state.sent[clip.id] = 'Could not send the comment: ' + clean(e && e.message, 120) + '. Your text is kept. Try again.';
     }
@@ -504,8 +533,9 @@
       if (same && !force) return;
     } else {
       state.online = false;
-      state.cached = state.clipDocs.length > 0 || state.filmDocs.length > 0;
-      if (!state.cached) state.cached = loadCache();
+      if (state.clipDocs.length === 0 && state.filmDocs.length === 0) loadCache();
+      // Only saved clips count as "saved last time"; a saved handler alone still shows who handles changes.
+      state.cached = state.clipDocs.length > 0;
       state.sig = '';
     }
     state.ready = true;
