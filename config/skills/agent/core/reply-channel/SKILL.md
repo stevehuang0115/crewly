@@ -48,6 +48,17 @@ output behind `| tail -1`: a failure prints `{"success":false,...}`, and
 success prints `{"success":true,...}` -- read that line before you tell
 anyone it was sent.
 
+**Dollar amounts and backticks:** inside `--content "..."` the shell deletes
+`$1,000` down to `,000` and replaces text in backticks with nothing. For text
+with `$` or backticks, send it on stdin with a quoted here-document (leave
+`--content` out):
+
+```bash
+bash config/skills/agent/core/reply-channel/execute.sh --channel <id> --thread <id> <<'EOF'
+The $1,000 goal stays as written, and so does `code`.
+EOF
+```
+
 `--thread` replies inside an existing thread. When the prompt you received
 came from a **Slack team channel** it names the thread id
 (`--thread <id>`); pass it through so your reply shows up in the same Slack

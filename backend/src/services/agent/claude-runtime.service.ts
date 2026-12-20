@@ -5,7 +5,7 @@ import { RuntimeAgentService, type McpConfigResult } from './runtime-agent.servi
 import { SessionCommandHelper } from '../session/index.js';
 import { RUNTIME_TYPES, CLAUDE_FATAL_PATTERNS, CLAUDE_STARTUP_CONSTANTS, RUNTIME_INPUT_READY_PATTERNS, type RuntimeType } from '../../constants.js';
 import { RuntimeStartupBlockedError, detectRuntimeCliMissing } from './runtime-startup-blocked.error.js';
-import { findStartupErrorPattern, readAccountMismatchMenu, readFullscreenRendererMenu, showsBypassConsentMenu, type FullscreenRendererMenuState } from './runtime-startup-screen.js';
+import { findStartupErrorPattern, readAccountMismatchMenu, readCopySessionConfirmMenu, readFullscreenRendererMenu, showsBypassConsentMenu, type FullscreenRendererMenuState } from './runtime-startup-screen.js';
 import { delay } from '../../utils/async.utils.js';
 
 /**
@@ -164,8 +164,8 @@ export class ClaudeRuntimeService extends RuntimeAgentService {
 	/**
 	 * Answer a start-up menu by highlighting one option and confirming it.
 	 *
-	 * The option's position is not assumed: Down is pressed, re-reading the
-	 * screen each time, until the highlight is on the option, and Enter is
+	 * The option's position is not assumed: the arrow key is pressed, re-reading
+	 * the screen each time, until the highlight is on the option, and Enter is
 	 * pressed only then. When the highlight cannot be brought there, Esc
 	 * cancels the menu instead. Enter is never pressed on another option. A
 	 * menu that goes away on its own is left alone.
@@ -173,8 +173,9 @@ export class ClaudeRuntimeService extends RuntimeAgentService {
 	 * @param sessionName - Session showing the menu
 	 * @param screen - The captured screen the menu was seen on
 	 * @param read - Reads the menu's state off a screen
-	 * @param limits - Down presses allowed and the repaint wait after a key
+	 * @param limits - Arrow presses allowed and the repaint wait after a key
 	 * @param label - The option's label, for logs
+	 * @param key - The arrow that moves toward the option (Down unless the option is above the opening highlight)
 	 */
 	private async chooseStartupMenuOption(
 		sessionName: string,
@@ -182,10 +183,11 @@ export class ClaudeRuntimeService extends RuntimeAgentService {
 		read: (output: string) => FullscreenRendererMenuState,
 		limits: { MAX_DOWN_PRESSES: number; KEY_SETTLE_MS: number },
 		label: string,
+		key: 'Down' | 'Up' = 'Down',
 	): Promise<void> {
 		let state = read(screen);
 		for (let presses = 0; state === 'other_selected' && presses < limits.MAX_DOWN_PRESSES; presses++) {
-			await this.sessionHelper.sendKey(sessionName, 'Down');
+			await this.sessionHelper.sendKey(sessionName, key);
 			await delay(limits.KEY_SETTLE_MS);
 			state = read(this.sessionHelper.capturePane(sessionName));
 		}
@@ -219,6 +221,7 @@ export class ClaudeRuntimeService extends RuntimeAgentService {
 		let trustPromptAttempts = 0;
 		let fullscreenMenuAttempts = 0;
 		let accountMenuAttempts = 0;
+		let copyConfirmAttempts = 0;
 
 		this.logger.info('Waiting for Claude Code to be ready (with trust prompt detection)', {
 			sessionName,
@@ -272,6 +275,25 @@ export class ClaudeRuntimeService extends RuntimeAgentService {
 						readAccountMismatchMenu,
 						CLAUDE_STARTUP_CONSTANTS.ACCOUNT_MISMATCH_MENU,
 						'Copy to … and continue',
+					);
+					await delay(checkInterval);
+					continue;
+				}
+
+				// The confirmation that follows the copy option: it opens on
+				// "Go Back", and "Continue" is the line above.
+				if (
+					copyConfirmAttempts < CLAUDE_STARTUP_CONSTANTS.COPY_SESSION_CONFIRM_MENU.MAX_ATTEMPTS &&
+					readCopySessionConfirmMenu(output) !== 'absent'
+				) {
+					copyConfirmAttempts++;
+					await this.chooseStartupMenuOption(
+						sessionName,
+						output,
+						readCopySessionConfirmMenu,
+						CLAUDE_STARTUP_CONSTANTS.COPY_SESSION_CONFIRM_MENU,
+						'Continue (copy this session)',
+						'Up',
 					);
 					await delay(checkInterval);
 					continue;

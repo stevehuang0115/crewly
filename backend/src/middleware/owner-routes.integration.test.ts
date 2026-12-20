@@ -153,6 +153,9 @@ const ROUTES: RouteCase[] = [
   { name: 'signal digest item', method: 'post', path: '/api/signal-digests/SD-404/items/1', body: { choice: 'skip' } },
   // Desktop remote
   { name: 'desktop remote input', method: 'post', path: '/api/desktop/remote/input', body: {}, relay: true },
+  // Computer control setup: opens System Settings on the machine. The body
+  // names no known switch, so the owner case stops at the handler's 400/409.
+  { name: 'desktop permissions open', method: 'post', path: '/api/desktop/permissions/open', body: { permission: 'none' } },
   // Terminal sessions (#1012): opening, typing into, closing one. Bodies are
   // invalid on purpose so the owner case stops at the handler's 400/404.
   { name: 'sessions create', method: 'post', path: '/api/sessions', body: {} },

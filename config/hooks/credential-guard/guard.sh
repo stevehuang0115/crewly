@@ -55,6 +55,22 @@ INPUT="$(cat)"
 SESSION="${CREWLY_SESSION_NAME:-}"
 [ -z "$SESSION" ] && exit 0
 
+# The skill-text guard (config/hooks/skill-text-guard/guard.mjs) rides on this
+# hook for the runtimes that have no hook of their own for it: it refuses a
+# skill call whose text the shell would change ("$1,000" -> ",000", text in
+# backticks -> nothing). Claude Code runs it from its session settings.
+SKILL_TEXT_GUARD="$(dirname "$0")/../skill-text-guard/guard.mjs"
+if [ "$FORMAT" != "claude" ] && [ "${CREWLY_SKILL_TEXT_GUARD:-}" != "0" ] && [ -f "$SKILL_TEXT_GUARD" ] && command -v node >/dev/null 2>&1; then
+	TEXT_OUT="$(printf '%s' "$INPUT" | node "$SKILL_TEXT_GUARD" "$FORMAT" 2>&1)"
+	TEXT_RC=$?
+	if [ "$FORMAT" = "antigravity" ]; then
+		case "$TEXT_OUT" in '{"decision":"deny"'*) printf '%s\n' "$TEXT_OUT"; exit 0 ;; esac
+	elif [ "$TEXT_RC" -eq 2 ]; then
+		echo "$TEXT_OUT" >&2
+		exit 2
+	fi
+fi
+
 if [ -z "$PATHS_FILE" ] || [ ! -f "$PATHS_FILE" ]; then
 	echo "$PREFIX NO PATHS CHECKED — paths file missing (${PATHS_FILE:-<none>})" >&2
 	[ "$FORMAT" = "antigravity" ] && exit 0

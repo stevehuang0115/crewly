@@ -80,7 +80,7 @@ export interface MobileRelayIncomingMessage {
  * that path. Keep this tight: reads broadly, mutations only where the mobile
  * UX needs them.
  */
-export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefix: string; suffix?: string; exact?: boolean }> = [
+export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefix: string; suffix?: string; exact?: boolean; pattern?: RegExp }> = [
   // Reads — status surfaces.
   { method: 'GET', prefix: '/teams' },
   { method: 'GET', prefix: '/requests' },
@@ -209,6 +209,13 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/skill-setup/catalog' },
   { method: 'GET', prefix: '/skill-setup/jobs/' },
   { method: 'POST', prefix: '/skill-setup/install' },
+  // Crewly Plugins (portal list, install, uninstall). Each entry pins the whole path with a
+  // pattern, so /crewly-plugins/:id/settings, /prompts and /owner stay off the relay.
+  { method: 'GET', prefix: '/crewly-plugins', exact: true },
+  { method: 'GET', prefix: '/crewly-plugins/jobs/', pattern: /^\/crewly-plugins\/jobs\/[A-Za-z0-9-]+$/ },
+  { method: 'GET', prefix: '/crewly-plugins/', pattern: /^\/crewly-plugins\/[a-z0-9][a-z0-9-]*$/ },
+  { method: 'POST', prefix: '/crewly-plugins/', suffix: '/install', pattern: /^\/crewly-plugins\/[a-z0-9][a-z0-9-]*\/install$/ },
+  { method: 'POST', prefix: '/crewly-plugins/', suffix: '/uninstall', pattern: /^\/crewly-plugins\/[a-z0-9][a-z0-9-]*\/uninstall$/ },
   { method: 'POST', prefix: '/skill-setup/uninstall' },
   // Marketplace app templates (specs/2026-10-08-app-templates.md): the owner
   // taps "Use this template" in the portal and picks this machine; it makes
@@ -286,7 +293,7 @@ export function isAllowedMobileApiCall(method: string, path: string): boolean {
   if (method !== 'GET' && method !== 'POST') return false;
   if (!path.startsWith('/') || path.includes('..') || path.startsWith('//')) return false;
   return MOBILE_API_ALLOWLIST.some(
-    (e) => e.method === method && (e.exact ? path === e.prefix : path.startsWith(e.prefix)) && (e.suffix === undefined || (path.endsWith(e.suffix) && path.length > e.prefix.length + e.suffix.length)),
+    (e) => e.method === method && (e.exact ? path === e.prefix : path.startsWith(e.prefix)) && (e.suffix === undefined || (path.endsWith(e.suffix) && path.length > e.prefix.length + e.suffix.length)) && (e.pattern === undefined || e.pattern.test(path)),
   );
 }
 

@@ -140,6 +140,11 @@ export async function submitSkill(archivePath: string): Promise<MarketplaceOpera
       return { success: false, message: `Invalid skill archive: ${msg}` };
     }
 
+    // Plugins are official-only in the first release (spec 4.2): never queue one for review
+    if (skillManifest.type === 'plugin') {
+      return { success: false, message: 'Submitting a plugin is not supported; only skills can be submitted' };
+    }
+
     // Compute checksum
     const archiveData = await readFile(archivePath);
     const hash = createHash('sha256').update(archiveData).digest('hex');

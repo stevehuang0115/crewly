@@ -247,6 +247,16 @@ describe('cli/utils/marketplace', () => {
       expect(p).toContain(path.join('marketplace', 'models', 'my-model'));
     });
 
+    it('keeps role under roles and maps plugin to plugins', () => {
+      expect(getInstallPath('role', 'my-role')).toContain(path.join('marketplace', 'roles', 'my-role'));
+      expect(getInstallPath('plugin', 'video-studio')).toContain(path.join('marketplace', 'plugins', 'video-studio'));
+    });
+
+    it('refuses an unknown item type instead of falling back to roles', () => {
+      expect(() => getInstallPath('gadget' as never, 'x')).toThrow('Unsupported marketplace item type');
+      expect(() => getInstallPath('constructor' as never, 'x')).toThrow('Unsupported marketplace item type');
+    });
+
     it('throws on path traversal attempt', () => {
       expect(() => getInstallPath('skill', '../etc/passwd')).toThrow('Invalid marketplace item ID');
     });

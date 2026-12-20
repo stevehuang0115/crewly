@@ -192,7 +192,9 @@ the user more.
 | Native macOS apps, system dialogs, anything the above cannot reach | `computer-use` | Last resort: screen coordinates and pixels. Slowest and most fragile. |
 
 `computer-use` refuses destructive key combos, typing into password fields and
-driving credential apps, holds a machine-wide lock while it works, and logs
+driving credential apps, refuses a click on Send / Delete / Pay until the owner
+approves it (`confirmation_required`: stop and wait for the `[DESKTOP]` message,
+then run the same call again), holds a machine-wide lock while it works, and logs
 every action to `~/.crewly/desktop-actions.jsonl`. Run
 `{"action":"check-permissions"}` first — without Screen Recording and
 Accessibility every action fails, and the refusal tells you what to grant.

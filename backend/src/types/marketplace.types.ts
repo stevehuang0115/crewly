@@ -3,7 +3,7 @@
  * marketplace items (skills, roles, 3D models) from the Crewly registry.
  */
 
-export type MarketplaceItemType = 'skill' | 'model' | 'role' | 'mcp_tool';
+export type MarketplaceItemType = 'skill' | 'model' | 'role' | 'mcp_tool' | 'plugin';
 
 export type MarketplaceCategory =
   | 'development'
@@ -93,6 +93,30 @@ export interface InstalledItemRecord {
   installedAt: string;
   installPath: string;
   checksum?: string;
+  /** Crewly Plugin id this record belongs to (set on a plugin record and on skills it installed). */
+  plugin?: string;
+  /** Crewly Apps id of a plugin's sidecar, once it is published. */
+  pluginAppId?: string;
+  /** True while a sidecar publish still has to be retried (offline or signed out). */
+  publishPending?: boolean;
+  /** Why the sidecar is not published (signed out, offline, or the Apps error); cleared on success. */
+  publishError?: string;
+  /** Team that receives the sidecar's changes, as chosen at install (name or id). */
+  ownerTeam?: string;
+  /** Shown on the plugin page, e.g. "owner team removed, changes go to X". */
+  ownerNotice?: string;
+  /** True while no team can receive the sidecar's changes (they stay queued as app data). */
+  nobodyHandlesChanges?: boolean;
+  /** True while the owner step still has to run (a read or setOwner call failed, or no team existed yet). The next sync retries only that step. */
+  ownerPending?: boolean;
+  /** Who installed the item: the user directly, or a plugin install. */
+  installedBy?: 'user' | 'plugin';
+  /** treeHash of the installed folder at install time, used to detect user edits. */
+  contentHash?: string;
+  /** True when the installed folder no longer matches contentHash. */
+  modified?: boolean;
+  /** Why an available plugin update was not applied (e.g. it asks for more permissions). */
+  updateBlockedReason?: string;
 }
 
 export interface InstalledItemsManifest {

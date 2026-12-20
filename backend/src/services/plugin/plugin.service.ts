@@ -15,7 +15,7 @@ import type {
   HookName,
   HookHandler,
   HookPayloadMap,
-  CrewlyPlugin,
+  HookExtension,
 } from './plugin.types.js';
 import { HOOK_NAMES } from './plugin.types.js';
 
@@ -36,18 +36,18 @@ interface RegisteredHandler {
 // =============================================================================
 
 /**
- * PluginService manages the plugin lifecycle and hook dispatch.
+ * HookExtensionService manages the plugin lifecycle and hook dispatch.
  *
  * Plugins register via `registerPlugin()` and the core system
  * calls `executeHook()` at defined extension points. Handlers
  * are executed in registration order and errors in one handler
  * do not prevent others from running.
  */
-export class PluginService {
-  private static instance: PluginService | null = null;
+export class HookExtensionService {
+  private static instance: HookExtensionService | null = null;
 
   /** Registered plugins indexed by ID */
-  private plugins: Map<string, CrewlyPlugin> = new Map();
+  private plugins: Map<string, HookExtension> = new Map();
 
   /** Hook handlers grouped by hook name */
   private hooks: Map<HookName, RegisteredHandler[]> = new Map();
@@ -64,18 +64,18 @@ export class PluginService {
    *
    * @returns The singleton instance
    */
-  static getInstance(): PluginService {
-    if (!PluginService.instance) {
-      PluginService.instance = new PluginService();
+  static getInstance(): HookExtensionService {
+    if (!HookExtensionService.instance) {
+      HookExtensionService.instance = new HookExtensionService();
     }
-    return PluginService.instance;
+    return HookExtensionService.instance;
   }
 
   /**
    * Clear the singleton instance (for testing).
    */
   static clearInstance(): void {
-    PluginService.instance = null;
+    HookExtensionService.instance = null;
   }
 
   // ===========================================================================
@@ -91,7 +91,7 @@ export class PluginService {
    *
    * @param plugin - The plugin to register
    */
-  registerPlugin(plugin: CrewlyPlugin): void {
+  registerPlugin(plugin: HookExtension): void {
     // Unregister existing plugin with same ID if present
     if (this.plugins.has(plugin.id)) {
       this.unregisterPlugin(plugin.id);
@@ -141,7 +141,7 @@ export class PluginService {
    * @param pluginId - The plugin ID
    * @returns The plugin, or undefined if not found
    */
-  getPlugin(pluginId: string): CrewlyPlugin | undefined {
+  getPlugin(pluginId: string): HookExtension | undefined {
     return this.plugins.get(pluginId);
   }
 
@@ -150,7 +150,7 @@ export class PluginService {
    *
    * @returns Array of registered plugins
    */
-  listPlugins(): CrewlyPlugin[] {
+  listPlugins(): HookExtension[] {
     return Array.from(this.plugins.values());
   }
 
@@ -223,3 +223,11 @@ export class PluginService {
     return this.getHandlerCount(hookName) > 0;
   }
 }
+
+/**
+ * @deprecated Renamed to {@link HookExtensionService}. Alias kept for one release.
+ */
+export const PluginService = HookExtensionService;
+
+/** @deprecated Use {@link HookExtensionService}. */
+export type PluginService = HookExtensionService;

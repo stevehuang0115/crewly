@@ -27,6 +27,7 @@ import { updateStatusCommand } from './commands/update-status.js';
 import { pairCommand } from './commands/pair.js';
 import { tokenCommand } from './commands/token.js';
 import { ticketsCommand, type TicketsOptions } from './commands/tickets.js';
+import { workflowCommand, type WorkflowOptions } from './commands/workflow.js';
 import { teamMoveCommand, teamMovesCommand, teamMachinesCommand, teamMoveRollbackCommand, type TeamMoveOptions } from './commands/team-move.js';
 import { teamExportCommand, teamImportCommand, type TeamExportOptions, type TeamImportOptions } from './commands/team-export.js';
 import { loginCommand, statusCommand as cloudStatusCommand, logoutCommand, type LoginOptions } from './commands/cloud.js';
@@ -282,6 +283,17 @@ program
   .option('--json', 'Print JSON')
   .action(async (action: string, projectPath: string | undefined, options: TicketsOptions) => {
     process.exitCode = await ticketsCommand(action, projectPath, options);
+  });
+
+program
+  .command('workflow <action> [target]')
+  .description('Workflows (files that say how several agents work together): list | show <id> | validate <path> | install <path> | fit <id> --team <teamId> | run <id> --team <teamId> --input id=value')
+  .option('--team <teamId>', 'fit, run: the team')
+  .option('--input <id=value...>', 'run: a value for one of the workflow\'s inputs (repeatable)')
+  .option('--port <port>', 'fit, run: backend port')
+  .option('--json', 'Print JSON')
+  .action(async (action: string, target: string | undefined, options: WorkflowOptions) => {
+    process.exitCode = await workflowCommand(action, target, options);
   });
 
 const teamCmd = program
