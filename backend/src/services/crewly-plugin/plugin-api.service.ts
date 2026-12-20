@@ -14,7 +14,7 @@ import { randomUUID } from 'crypto';
 import path from 'path';
 import { homedir } from 'os';
 import { treeHash } from '../../../../config/plugins/tree-hash.js';
-import { MARKETPLACE_CONSTANTS } from '../../constants.js';
+import { CREWLY_APPS_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest, MarketplaceOperationResult } from '../../types/marketplace.types.js';
 import type {
   PluginJobView,
@@ -321,6 +321,10 @@ export class PluginApiService {
       skills,
       sidecar: sidecarView(record, shown, item),
       inRegistry: !!item,
+      license: item?.license ?? shown?.license ?? null,
+      official: !!item,
+      openUrl: record?.pluginAppId ? `${CREWLY_APPS_CONSTANTS.APPS_ORIGIN}/${record.pluginAppId}` : null,
+      manifestError: shown ? null : manifestsUnknown ? 'Crewly could not read this plugin.' : item ? 'Crewly could not download or read the plugin file from the registry.' : record ? 'The installed copy of this plugin could not be read.' : null,
     };
   }
 

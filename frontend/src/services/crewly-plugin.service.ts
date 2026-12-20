@@ -59,7 +59,7 @@ export interface PluginLibraryList {
 export interface PluginSkillView {
   id: string;
   required: boolean;
-  state: 'installed' | 'adoptable' | 'not-installed';
+  state: 'brought' | 'edited' | 'adoptable' | 'not-installed';
   /** The user edited the skill; an update keeps their copy. */
   modified: boolean;
 }
@@ -139,6 +139,11 @@ export interface PluginWireView {
     nobodyHandlesChanges: boolean;
   } | null;
   inRegistry: boolean;
+  /** Added by the API after the first release; older servers do not send them. */
+  license?: string | null;
+  official?: boolean;
+  openUrl?: string | null;
+  manifestError?: string | null;
 }
 
 /** Wire shape of the list call. */
@@ -213,7 +218,7 @@ export interface PluginOperationResult {
  */
 function failure(error: unknown): Error {
   const body = (error as { response?: { data?: { error?: string; message?: string } } })?.response?.data;
-  const text = body?.error ?? body?.message ?? (error instanceof Error ? error.message : String(error));
+  const text = body?.message ?? body?.error ?? (error instanceof Error ? error.message : String(error));
   return new Error(text);
 }
 
@@ -245,8 +250,8 @@ export function toLibraryEntry(p: PluginWireView): PluginLibraryEntry {
     author: p.author,
     version: p.latestVersion,
     category: p.category,
-    license: 'free',
-    official: p.inRegistry,
+    license: p.license ?? 'free',
+    official: p.official ?? p.inRegistry,
     hasUi: p.sidecar !== null,
     spendsMoney: Boolean(p.permissions?.spendsMoney),
     includesSkills: p.skills.map((s) => s.id),
@@ -281,7 +286,7 @@ export function toDetail(p: PluginWireView, signedIn: boolean): PluginDetail {
     skills: p.skills.map((s) => ({
       id: s.id,
       required: s.required,
-      state: s.state === 'not_installed' ? 'not-installed' : s.state === 'yours_already' ? 'adoptable' : 'installed',
+      state: s.state === 'not_installed' ? 'not-installed' : s.state === 'yours_already' ? 'adoptable' : s.state === 'edited_by_you' ? 'edited' : 'brought',
       modified: s.state === 'edited_by_you',
     })),
     owner: {
@@ -291,7 +296,8 @@ export function toDetail(p: PluginWireView, signedIn: boolean): PluginDetail {
       ownerPending: false,
       boardReady: Boolean(sidecar?.appId),
     },
-    ...(sidecar?.appId ? { openUrl: `${APPS_ORIGIN}/${sidecar.appId}` } : {}),
+    ...(p.openUrl ? { openUrl: p.openUrl } : sidecar?.appId ? { openUrl: `${APPS_ORIGIN}/${sidecar.appId}` } : {}),
+    ...(p.manifestError ? { manifestError: p.manifestError } : {}),
     signedIn,
     ...(p.updateBlockedReason ? { updateBlockedReason: p.updateBlockedReason } : {}),
   };
@@ -328,7 +334,11 @@ async function runJob(start: () => Promise<{ data: { data: PluginWireJob } }>): 
   while (job.state === 'running') {
     if (Date.now() > deadline) return { success: false, message: 'This is taking longer than expected. It is still running; reload the page in a minute.' };
     await new Promise((resolve) => setTimeout(resolve, JOB_POLL_INTERVAL_MS));
-    job = await unwrap<PluginWireJob>(() => axios.get(`${API_BASE}/jobs/${encodeURIComponent(job.jobId)}`));
+    try {
+      job = await unwrap<PluginWireJob>(() => axios.get(`${API_BASE}/jobs/${encodeURIComponent(job.jobId)}`));
+    } catch {
+      // One failed poll does not mean the job failed; keep asking until the deadline.
+    }
   }
   return jobResult(job);
 }
@@ -350,13 +360,13 @@ export async function fetchPlugins(): Promise<PluginLibraryList> {
 /**
  * Teams the owner of changes can be chosen from (the dashboard's team list).
  *
- * @returns Teams; no preselected one (the server picks a fallback when none is sent)
+ * @returns Teams, with the first one preselected
  */
 export async function fetchPluginTeams(): Promise<PluginTeamList> {
   const teams = await unwrap<Array<{ id?: string; name?: string }>>(() => axios.get('/api/teams'));
   return {
     teams: teams.filter((t) => t.id || t.name).map((t) => ({ id: (t.id ?? t.name) as string, name: (t.name ?? t.id) as string })),
-    defaultTeam: null,
+    defaultTeam: teams.length > 0 ? ((teams[0].id ?? teams[0].name) as string) : null,
   };
 }
 

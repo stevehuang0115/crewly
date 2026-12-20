@@ -77,6 +77,14 @@ export interface PluginView {
   sidecar: PluginSidecarView | null;
   /** True when the registry lists this plugin (false for an installed plugin the registry dropped). */
   inRegistry: boolean;
+  /** Licence from the registry entry or manifest; null when neither is known. */
+  license: string | null;
+  /** True for plugins listed in Crewly's own registry (the only kind in the first release). */
+  official: boolean;
+  /** Address of the published board, once it exists; null before. */
+  openUrl: string | null;
+  /** Why the manifest could not be read (shown next to "unknown"); null when it was read. */
+  manifestError: string | null;
 }
 
 /** Body of `GET /api/crewly-plugins`. */

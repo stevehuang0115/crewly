@@ -53,7 +53,8 @@ export const PluginList: React.FC = () => {
     );
   }
   if (!list) return <LoadingSpinner />;
-  if (!list.registryReachable) {
+  const offline = !list.registryReachable;
+  if (offline && list.items.length === 0) {
     return (
       <Alert variant="warning" title="Plugins are not reachable right now" data-testid="plugin-list-offline">
         The plugin list could not be read. Check your connection and try again.{' '}
@@ -64,6 +65,12 @@ export const PluginList: React.FC = () => {
 
   return (
     <div data-testid="plugin-list">
+      {offline && (
+        <Alert variant="warning" title="Plugins are not reachable right now" data-testid="plugin-list-offline">
+          Showing the plugins already installed here. Check your connection and try again.{' '}
+          <Button variant="link" onClick={() => void load()}>Try again</Button>
+        </Alert>
+      )}
       <label className="relative mb-3 block">
         <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-text-3" aria-hidden="true" />
         <input

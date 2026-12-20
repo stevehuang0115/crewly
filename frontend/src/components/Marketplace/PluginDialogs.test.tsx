@@ -34,8 +34,8 @@ describe('PluginDialogs', () => {
 
   it('update: when permissions could not be compared, says so and does not offer the plain button', () => {
     render(<UpdatePluginDialog detail={{ ...detailFixture, permissionsAdded: null }} busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
-    expect(screen.getByTestId('plugin-update-unchecked')).toHaveTextContent(/could not check permissions/i);
-    expect(screen.getByTestId('plugin-update-confirm')).toHaveTextContent('I have read it, update');
+    expect(screen.getByTestId('plugin-update-unchecked')).toHaveTextContent(/could not compare/i);
+    expect(screen.getByTestId('plugin-update-confirm')).toBeDisabled();
   });
 
   it('update: lists what the new version adds', () => {

@@ -46,7 +46,7 @@ describe('crewly-plugin.service', () => {
     mocked.get.mockResolvedValue({ data: { data: { plugin: wire(), signedIn: true, registryError: null } } });
     const d = await fetchPluginDetail('a b');
     expect(mocked.get).toHaveBeenCalledWith('/api/crewly-plugins/a%20b');
-    expect(d.skills.map((s) => s.state)).toEqual(['adoptable', 'installed', 'not-installed']);
+    expect(d.skills.map((s) => s.state)).toEqual(['adoptable', 'edited', 'not-installed']);
     expect(d.skills[1].modified).toBe(true);
     expect(d.owner.nobodyHandlesChanges).toBe(true);
     expect(d.openUrl).toBe('https://apps.crewlyai.com/app1');
@@ -67,9 +67,14 @@ describe('crewly-plugin.service', () => {
     expect(e.owner.boardReady).toBe(false);
   });
 
+  it('keeps the real message over the error code in a failure', async () => {
+    mocked.post.mockRejectedValue({ response: { status: 409, data: { error: 'no_board', message: 'Sign in first.' } } });
+    expect(await installPlugin('p', '1')).toEqual({ success: false, message: 'Sign in first.' });
+  });
+
   it('reads teams from /api/teams', async () => {
     mocked.get.mockResolvedValue({ data: { data: [{ id: 't1', name: 'Marketing' }] } });
-    expect(await fetchPluginTeams()).toEqual({ teams: [{ id: 't1', name: 'Marketing' }], defaultTeam: null });
+    expect(await fetchPluginTeams()).toEqual({ teams: [{ id: 't1', name: 'Marketing' }], defaultTeam: 't1' });
     expect(mocked.get).toHaveBeenCalledWith('/api/teams');
   });
 

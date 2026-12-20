@@ -42,6 +42,7 @@ export default function PluginDetail() {
   const [detail, setDetail] = useState<PluginDetailData | null>(null);
   const [teams, setTeams] = useState<PluginTeamList>({ teams: [], defaultTeam: null });
   const [error, setError] = useState<string | null>(null);
+  const [teamsError, setTeamsError] = useState(false);
   const [dialog, setDialog] = useState<Dialog>(null);
   const [busy, setBusy] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -51,11 +52,16 @@ export default function PluginDetail() {
     if (!id) return;
     try {
       setError(null);
-      const [d, t] = await Promise.all([fetchPluginDetail(id), fetchPluginTeams()]);
-      setDetail(d);
-      setTeams(t);
+      setDetail(await fetchPluginDetail(id));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not load this plugin');
+    }
+    // Teams only feed the owner pickers; their failure must not hide the page.
+    try {
+      setTeams(await fetchPluginTeams());
+      setTeamsError(false);
+    } catch {
+      setTeamsError(true);
     }
   }, [id]);
 
@@ -94,18 +100,25 @@ export default function PluginDetail() {
     }
   };
 
-  if (error) {
-    return <Alert variant="error" title="Could not load this plugin" data-testid="plugin-detail-error">{error}</Alert>;
+  if (!detail) {
+    if (error) {
+      return (
+        <Alert variant="error" title="Could not load this plugin" data-testid="plugin-detail-error">
+          {error} <Button variant="link" onClick={() => void load()} data-testid="plugin-detail-retry">Try again</Button>
+        </Alert>
+      );
+    }
+    return <LoadingSpinner />;
   }
-  if (!detail) return <LoadingSpinner />;
 
   const boardTitle = detail.manifest?.ui?.title ?? 'the page';
   const permissions = describePermissions(detail.permissions);
   const requirements = describeRequirements(detail);
   const boardOn = detail.hasUi && detail.signedIn && !detail.publishPending && Boolean(detail.openUrl);
+  const teamName = (value: string): string => teams.teams.find((t) => t.id === value)?.name ?? value;
   const ownerLine = detail.owner.nobodyHandlesChanges || !detail.owner.ownerTeam
     ? 'Nobody is handling changes'
-    : `Changes made in ${boardTitle} are handled by ${detail.owner.ownerTeam}`;
+    : `Changes made in ${boardTitle} are handled by ${teamName(detail.owner.ownerTeam)}`;
 
   return (
     <div className="mx-auto max-w-3xl" data-testid="plugin-detail">
@@ -120,7 +133,7 @@ export default function PluginDetail() {
         actions={
           <div className="flex gap-2">
             {!detail.installed && (
-              <Button variant="primary" onClick={() => setDialog('install')} data-testid="plugin-install">Install</Button>
+              <Button variant="primary" onClick={() => setDialog('install')} disabled={detail.permissionsUnknown} data-testid="plugin-install">Install</Button>
             )}
             {detail.installed && detail.hasUi && (
               <Button
@@ -137,6 +150,17 @@ export default function PluginDetail() {
         }
       />
       <p className="mb-4 text-[14px] text-text-2">{detail.description}</p>
+
+      {error && (
+        <Alert variant="error" title="Could not refresh this page" data-testid="plugin-detail-error">
+          {error} <Button variant="link" onClick={() => void load()} data-testid="plugin-detail-retry">Try again</Button>
+        </Alert>
+      )}
+      {!detail.installed && detail.permissionsUnknown && (
+        <Alert variant="warning" title="Install is turned off" data-testid="plugin-install-blocked">
+          Crewly could not read what this plugin can do, so it cannot ask you to allow it. Try again in a moment.
+        </Alert>
+      )}
 
       {detail.manifestError && (
         <Alert variant="error" title="This plugin's description is damaged" data-testid="plugin-manifest-error">{detail.manifestError}</Alert>
@@ -170,6 +194,9 @@ export default function PluginDetail() {
             <Button variant="link" onClick={() => setPicking((v) => !v)} data-testid="plugin-owner-change">Change</Button>
           )}
           {picking && detail.owner.boardReady && (
+            teamsError ? (
+              <span className="text-attention" data-testid="plugin-teams-error">Could not load your teams. Reload the page to try again.</span>
+            ) : (
             <select
               aria-label="Who handles changes"
               defaultValue={detail.owner.ownerTeam ?? ''}
@@ -180,6 +207,7 @@ export default function PluginDetail() {
               <option value="" disabled>Pick a team</option>
               {teams.teams.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
+            )
           )}
         </div>
       )}
@@ -192,8 +220,8 @@ export default function PluginDetail() {
           {detail.skills.map((s) => (
             <li key={s.id} className="flex items-center gap-2 py-1.5 text-[13px]" data-testid={`plugin-skill-${s.id}`}>
               <span className="flex-1 text-text">{s.id}</span>
-              {s.modified && <StatusLabel tone="attention" size="sm">Edited by you</StatusLabel>}
-              {s.state === 'installed' && <StatusLabel tone="success" size="sm">Installed</StatusLabel>}
+              {s.state === 'edited' && <StatusLabel tone="attention" size="sm">Edited by you</StatusLabel>}
+              {s.state === 'brought' && <StatusLabel tone="success" size="sm">Installed</StatusLabel>}
               {s.state === 'adoptable' && <StatusLabel tone="primary" size="sm">You have it</StatusLabel>}
             </li>
           ))}

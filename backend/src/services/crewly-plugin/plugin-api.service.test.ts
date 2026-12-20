@@ -91,6 +91,23 @@ describe('PluginApiService.list', () => {
   });
 });
 
+describe('PluginApiService.list board fields', () => {
+  it('adds licence, official, openUrl and manifestError without changing the other answers', async () => {
+    const { svc } = make({}, [rec({ id: 'clip-board', type: 'plugin', version: '1.0.0', pluginAppId: 'app1' } as never)]);
+    const res = await svc.list();
+    const p = res.plugins.find((x) => x.id === 'clip-board');
+    expect(p).toMatchObject({ official: true, openUrl: 'https://apps.crewlyai.com/app1', manifestError: null });
+    expect(typeof p?.license === 'string' || p?.license === null).toBe(true);
+  });
+
+  it('says why the manifest could not be read, and has no openUrl before a board exists', async () => {
+    const { svc } = make({ fetchFile: async () => { throw new Error('offline'); } }, []);
+    const res = await svc.list();
+    expect(res.plugins[0].manifestError).toContain('could not');
+    expect(res.plugins[0].openUrl).toBeNull();
+  });
+});
+
 describe('PluginApiService.list with bad data', () => {
   const twoPlugins = (badManifest: string) => {
     const bad = item({ id: 'bad-one', source: 'plugins/bad-one' });

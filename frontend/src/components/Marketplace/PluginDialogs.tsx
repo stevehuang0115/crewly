@@ -16,7 +16,7 @@ const PermissionList: React.FC<{ detail: PluginDetail; heading: string }> = ({ d
   if (detail.permissionsUnknown) {
     return (
       <p className="mb-3 text-[13px] text-text-2" data-testid="plugin-permissions-unknown">
-        Crewly could not read what this plugin can do. Check it before you allow it.
+        Crewly could not read what this plugin can do, so it cannot be allowed right now.
       </p>
     );
   }
@@ -71,6 +71,11 @@ export const InstallPluginDialog: React.FC<InstallPluginDialogProps> = ({ detail
           Crewly Plugin · by {detail.author} · {detail.license === 'free' ? 'Free' : detail.license}
         </p>
         <PermissionList detail={detail} heading="This plugin will be able to:" />
+        {detail.permissionsUnknown && (
+          <p className="mb-3 text-[13px] font-semibold text-attention" data-testid="plugin-install-blocked-reason">
+            Install is turned off until Crewly can read what this plugin can do.
+          </p>
+        )}
         <div className="mb-3 rounded-md bg-surface-2 px-3 py-2 text-[13px] text-text-2" data-testid="plugin-adds-skills">
           It adds {detail.includesSkills.length} skill{detail.includesSkills.length === 1 ? '' : 's'}:{' '}
           {joinNames(detail.includesSkills)}.
@@ -98,7 +103,7 @@ export const InstallPluginDialog: React.FC<InstallPluginDialogProps> = ({ detail
       </ModalBody>
       <ModalFooter>
         <Button variant="outline" onClick={onCancel} disabled={busy} data-testid="plugin-install-cancel">Cancel</Button>
-        <Button variant="primary" onClick={() => onConfirm(team)} loading={busy} data-testid="plugin-install-confirm">
+        <Button variant="primary" onClick={() => onConfirm(team)} loading={busy} disabled={detail.permissionsUnknown} data-testid="plugin-install-confirm">
           Install and allow
         </Button>
       </ModalFooter>
@@ -129,7 +134,7 @@ export const UpdatePluginDialog: React.FC<UpdatePluginDialogProps> = ({ detail, 
     <ModalBody>
       {detail.permissionsAdded === null && (
         <p className="mb-3 rounded-md bg-attention-soft px-3 py-2 text-[13px] text-text" data-testid="plugin-update-unchecked">
-          Could not check permissions: Crewly could not compare this version with the one you have. Read the list below before you update.
+          Update is turned off: Crewly could not compare this version with the one you have, so it cannot show what is new. Try again in a moment.
         </p>
       )}
       {detail.permissionsAdded !== null && detail.permissionsAdded.length > 0 && (
@@ -144,8 +149,8 @@ export const UpdatePluginDialog: React.FC<UpdatePluginDialogProps> = ({ detail, 
     </ModalBody>
     <ModalFooter>
       <Button variant="outline" onClick={onCancel} disabled={busy} data-testid="plugin-update-cancel">Not now</Button>
-      <Button variant="primary" onClick={onConfirm} loading={busy} data-testid="plugin-update-confirm">
-        {detail.permissionsAdded === null ? 'I have read it, update' : 'Update and allow'}
+      <Button variant="primary" onClick={onConfirm} loading={busy} disabled={detail.permissionsAdded === null} data-testid="plugin-update-confirm">
+        Update and allow
       </Button>
     </ModalFooter>
   </Modal>
@@ -165,21 +170,33 @@ export interface UninstallPluginDialogProps {
 
 /**
  * Uninstall dialog. The only choice is whether to delete settings and edited
- * prompts, off by default; skills that were adopted stay and are shown as information.
+ * prompts, off by default; skills the person already had stay; brought and edited ones are named without a promise.
  *
  * @param props - {@link UninstallPluginDialogProps}
  * @returns The dialog
  */
 export const UninstallPluginDialog: React.FC<UninstallPluginDialogProps> = ({ detail, busy, onCancel, onConfirm }) => {
   const [deleteData, setDeleteData] = useState(false);
-  const kept = detail.skills.filter((s) => s.state !== 'not-installed').map((s) => s.id);
+  const kept = detail.skills.filter((s) => s.state === 'adoptable').map((s) => s.id);
+  const brought = detail.skills.filter((s) => s.state === 'brought').map((s) => s.id);
+  const edited = detail.skills.filter((s) => s.state === 'edited').map((s) => s.id);
   return (
     <Modal isOpen onClose={onCancel} title={`Uninstall ${detail.name}?`} size="md" data-testid="plugin-uninstall-dialog">
       <ModalBody>
         {kept.length > 0 && (
           <div className="mb-3 rounded-md bg-surface-2 px-3 py-2 text-[13px] text-text-2" data-testid="plugin-uninstall-kept">
             <span className="font-semibold text-text">Your {kept.length} skill{kept.length === 1 ? '' : 's'} stay.</span>{' '}
-            {joinNames(kept)} stay with your changes.
+            {joinNames(kept)} {kept.length === 1 ? 'was' : 'were'} yours before the plugin.
+          </div>
+        )}
+        {brought.length > 0 && (
+          <div className="mb-3 rounded-md bg-surface-2 px-3 py-2 text-[13px] text-text-2" data-testid="plugin-uninstall-brought">
+            It brought {joinNames(brought)}; {brought.length === 1 ? 'it goes' : 'they go'} with the plugin.
+          </div>
+        )}
+        {edited.length > 0 && (
+          <div className="mb-3 rounded-md bg-attention-soft px-3 py-2 text-[13px] text-text" data-testid="plugin-uninstall-edited">
+            You edited {joinNames(edited)}. Crewly does not promise to keep {edited.length === 1 ? 'that copy' : 'those copies'}; save a copy first if you need {edited.length === 1 ? 'it' : 'them'}.
           </div>
         )}
         <label className="flex items-start gap-2 text-[13px]">
