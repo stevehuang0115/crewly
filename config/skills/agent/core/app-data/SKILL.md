@@ -1,7 +1,7 @@
 ---
 name: App Data
 description: Read and write the data of a Crewly App you published (the same collections the app's page sees through crewly.db) — list, get, set, update, add, delete. Use it to fill an app with content, act on what the owner entered, or answer an [APP CHANGES] message.
-version: 1.6.0
+version: 1.7.0
 category: productivity
 skillType: claude-skill
 assignableRoles:
@@ -76,6 +76,30 @@ Output:
   ```bash
   bash execute.sh --app <appId> --upload ./cover.png
   bash execute.sh --app <appId> --update posts <docId> --data '{"images":[{"src":"<url from the upload>"}]}'
+  ```
+- Storage clean-up (the account has a 1000 MB limit). Needs the Apps Cloud
+  service version 0.9.0 or later; an older service answers `not_found`.
+  - `--usage` prints what one app uses: `versions`, `records` and `files`, each
+    with bytes and count, plus `totalBytes` and `examined` (how many versions,
+    records and files were counted). It refuses to print a total when nothing
+    was examined. The account-wide report is `publish-app --usage`.
+  - `--files` lists the files uploaded into the app: `fileId`, `name`, `size`,
+    `contentType`, `uploadedAt`, `uploadedBy` (owner, visitor or agent),
+    `referenced` (true when a data record of the app still mentions the fileId;
+    check it before deleting) and `expiresAt` (null = never).
+  - `--delete-file <fileId>` deletes one file and frees its bytes from the
+    account's storage (prints `freedBytes`). It cannot be undone and a page that
+    still shows the file will break: check `referenced` first. Same rule as app
+    delete: only the owning team's agents; a PUBLIC app refuses agents with
+    `forbidden`, so run `publish-app --private` first or ask the owner.
+  - `--expire-file <fileId> --in <days>` makes the file expire in 1 to 3650
+    days; the server removes it on a schedule once the time has passed.
+    `--in never` clears the expiry. `--upload ... --expires-in <days>` sets it
+    at upload. Files never expire by default and existing files keep no expiry.
+  ```bash
+  bash execute.sh --app <appId> --files
+  bash execute.sh --app <appId> --delete-file <fileId>
+  bash execute.sh --app <appId> --expire-file <fileId> --in 30
   ```
 - `--download <fileId|file url> [--out <path>]` fetches a file stored in the app
   (for example a screenshot the owner uploaded in the app: the data holds its

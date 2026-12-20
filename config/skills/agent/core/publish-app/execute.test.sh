@@ -93,6 +93,13 @@ class H(BaseHTTPRequestHandler):
             return send(200, {'success': True, 'data': dict({'appId': '28au74d9cj', 'currentVersion': data['version']}, **paused)})
         if self.path.endswith('/versions'):
             return send(200, {'success': True, 'data': [{'version': 2, 'current': True, 'note': None, 'files': 1, 'totalBytes': 9, 'createdAt': 't', 'entry': 'index.html'}]})
+        if self.path == '/api/apps/usage':
+            if self.headers.get('X-Agent-Session') == 'dev-empty':
+                return send(200, {'success': True, 'data': {'apps': [], 'examined': {'apps': 0, 'versions': 0, 'records': 0, 'files': 0}, 'appsBytes': 0, 'otherBytes': 0, 'totalBytes': 0, 'limitBytes': 1000}})
+            return send(200, {'success': True, 'data': {'apps': [
+                {'appId': 'a', 'name': 'Small', 'team': 'Alpha', 'status': 'live', 'visibility': 'private', 'versions': {'bytes': 5, 'count': 1}, 'records': {'bytes': 0, 'count': 0}, 'files': {'bytes': 0, 'count': 0}, 'totalBytes': 5},
+                {'appId': 'b', 'name': 'Big', 'team': None, 'status': 'live', 'visibility': 'public', 'versions': {'bytes': 10, 'count': 2}, 'records': {'bytes': 5, 'count': 1}, 'files': {'bytes': 700, 'count': 3}, 'totalBytes': 715}],
+                'examined': {'apps': 2, 'versions': 3, 'records': 1, 'files': 3}, 'appsBytes': 720, 'otherBytes': 30, 'totalBytes': 750, 'limitBytes': 1000}})
         if self.path == '/api/apps':
             return send(200, {'success': True, 'data': [{'appId': 'a', 'name': 'A', 'url': 'u', 'agentSession': 's', 'team': 'Alpha', 'currentVersion': 1, 'source': '/x'},
                 {'appId': 'b', 'name': 'B', 'deleted': True}]})
@@ -286,6 +293,14 @@ check "my-templates" "$OUT" '{"success":true,"templates":[{"templateId":"tpl-abc
 OUT=$(run --unlist-template tpl-abcdefghij)
 check "unlist-template" "$OUT" '{"success":true,"templateId":"tpl-abcdefghij","status":"unlisted"}'
 check "unlist-template: bad id refused" "$(run_err --unlist-template ../x | grep -c 'template id')" "1"
+
+# --usage: largest first, the owning team shown, the examined counts and the account total printed.
+OUT=$(run --usage)
+check "usage: sorted largest first with team and examined" "$(printf '%s' "$OUT" | jq -c '{names: [.apps[].name], team: .apps[1].team, ex: .examined.apps, t: .totalBytes, o: .otherBytes}')" '{"names":["Big","Small"],"team":"Alpha","ex":2,"t":750,"o":30}'
+check "usage: path" "$(jq -r .path "$STUB_LOG")" "/api/apps/usage"
+OUT=$(env "${ENVS[@]}" CREWLY_SESSION_NAME=dev-empty bash "$EXEC" --usage 2>&1; true)
+check "usage: nothing examined is refused, never 0 MB" "$(printf '%s' "$OUT" | grep -c 'examined no apps')" "1"
+check "usage: refusal prints no total" "$(printf '%s' "$OUT" | grep -c 'totalBytes')" "0"
 
 echo "publish-app: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
