@@ -44,11 +44,12 @@ const FIT_STATUS: Record<WorkflowAgentFit['status'], { tone: StatusTone; label: 
  * @param agent - A workflow position
  * @returns e.g. ["skill content-judge", "strong model"]
  */
-export function needsOf(agent: WorkflowDefinition['agents'][number]): string[] {
+export function needsOf(agent: WorkflowDefinition['agents'][number], bundled: readonly string[] = []): string[] {
 	const needs = agent.needs;
 	if (!needs) return [];
+	const own = (id: string): string => (bundled.includes(id) ? ' (comes with this workflow)' : '');
 	return [
-		...(needs.skills ?? []).map((s) => (typeof s === 'string' ? `skill ${s}` : `skill ${s.id}${s.minVersion ? ` ${s.minVersion} or newer` : ''}`)),
+		...(needs.skills ?? []).map((s) => (typeof s === 'string' ? `skill ${s}${own(s)}` : `skill ${s.id}${s.minVersion ? ` ${s.minVersion} or newer` : ''}${own(s.id)}`)),
 		...(needs.connectors ?? []).map((c) => `${c} connection`),
 		...(needs.tools ?? []).map((t) => `${t.name} tool`),
 		needs.model ? `${needs.model.tier} model` : '',
@@ -67,12 +68,12 @@ const Tag: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 );
 
 /** The positions of the workflow, with who breaks the job down and who accepts it. */
-const Agents: React.FC<{ def: WorkflowDefinition }> = ({ def }) => (
+const Agents: React.FC<{ def: WorkflowDefinition; bundled: readonly string[] }> = ({ def, bundled }) => (
 	<section aria-labelledby="workflow-agents-heading">
 		<SectionHeading id="workflow-agents-heading">Who does what</SectionHeading>
 		<ul className="flex flex-col divide-y divide-border-soft rounded-lg border border-border-soft bg-surface" data-testid="workflow-agents">
 			{def.agents.map((agent) => {
-				const needs = needsOf(agent);
+				const needs = needsOf(agent, bundled);
 				return (
 					<li key={agent.id} className="flex flex-col gap-1 px-4 py-3" data-testid={`workflow-agent-${agent.id}`}>
 						<span className="flex flex-wrap items-center gap-2">
@@ -451,7 +452,7 @@ export const WorkflowDetail: React.FC = () => {
 
 			{def && (
 				<>
-					<Agents def={def} />
+					<Agents def={def} bundled={(workflow.bundledSkills ?? []).map((s) => s.id)} />
 					<Steps def={def} />
 					<Rules rules={workflow.rules} />
 					<RunOnTeam def={def} />

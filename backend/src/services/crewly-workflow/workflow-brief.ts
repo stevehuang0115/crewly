@@ -9,7 +9,7 @@
  * @module services/crewly-workflow/workflow-brief
  */
 
-import type { WorkflowDefinition, WorkflowFit, WorkflowRule, WorkflowTier } from './workflow.types.js';
+import { skillRefOf, type WorkflowBundledSkill, type WorkflowDefinition, type WorkflowFit, type WorkflowRule, type WorkflowTier } from './workflow.types.js';
 
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -120,6 +120,8 @@ export interface WorkflowBriefContext {
   fit: WorkflowFit;
   /** Id of the request the run is tracked under. */
   requestId?: string;
+  /** Skills the workflow comes with. */
+  bundledSkills?: readonly WorkflowBundledSkill[];
   /** When the run's time is up (ISO). */
   deadline?: string;
 }
@@ -158,6 +160,16 @@ export function renderWorkflowBrief(def: WorkflowDefinition, ctx: WorkflowBriefC
     const fit = ctx.fit.agents.find((a) => a.agentId === agent.id);
     const members = fit?.members.map((m) => `${m.name} (\`${m.sessionName}\`)`).join(', ') || '(nobody matched)';
     lines.push(`- **${agent.id}**: ${members}${agent.description ? `. ${agent.description}` : ''}`);
+  }
+
+  const bundled = ctx.bundledSkills ?? [];
+  if (bundled.length > 0) {
+    lines.push('', '## Skills that come with this workflow');
+    lines.push('Use these copies for this run, also when the team has a skill with the same name. Tell each member you delegate to which folder to read.');
+    for (const skill of bundled) {
+      const users = def.agents.filter((a) => (a.needs?.skills ?? []).some((r) => skillRefOf(r).id === skill.id) || (def.verifier.skill === skill.id && def.verifier.agent === a.id)).map((a) => a.id);
+      lines.push(`- **${skill.id}**${skill.version ? ` (version ${skill.version})` : ''}: \`${skill.path}\`${users.length ? `, used by ${users.join(', ')}` : ''}. Start with its \`SKILL.md\`.`);
+    }
   }
 
   lines.push('', '## Steps');

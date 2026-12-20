@@ -22,7 +22,7 @@ import type { CreateRequestInput, Request as CrewlyRequest } from '../../types/v
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { renderWorkflowBrief } from './workflow-brief.js';
 import { checkWorkflowFit, type WorkflowFitDeps } from './workflow-fit.js';
-import type { WorkflowDefinition, WorkflowFit } from './workflow.types.js';
+import type { WorkflowBundledSkill, WorkflowDefinition, WorkflowFit } from './workflow.types.js';
 
 /** File under the Crewly home that lists workflow runs. */
 export const WORKFLOW_RUNS_FILE = 'workflow-runs.json';
@@ -154,13 +154,14 @@ export class WorkflowRunService {
    *
    * @param def - A valid workflow
    * @param teamId - The team
+   * @param bundled - Skills the workflow comes with
    * @returns The fit
    * @throws WorkflowRunError when the team does not exist
    */
-  async fit(def: WorkflowDefinition, teamId: string): Promise<WorkflowFit> {
+  async fit(def: WorkflowDefinition, teamId: string, bundled: readonly WorkflowBundledSkill[] = []): Promise<WorkflowFit> {
     const team = await this.deps.getTeam(teamId);
     if (!team) throw new WorkflowRunError('team-not-found', `There is no team "${teamId}"`);
-    return checkWorkflowFit(def, team, this.deps.fit);
+    return checkWorkflowFit(def, team, this.deps.fit, bundled);
   }
 
   /**
@@ -169,14 +170,15 @@ export class WorkflowRunService {
    * @param def - A valid workflow
    * @param teamId - The team that runs it
    * @param rawInputs - Values the person filled in
+   * @param bundled - Skills the workflow comes with; the brief names their folders
    * @returns The run and the brief that was sent
    * @throws WorkflowRunError when the team is missing, does not fit, or an input is wrong
    */
-  async start(def: WorkflowDefinition, teamId: string, rawInputs: unknown): Promise<{ run: WorkflowRun; brief: string; fit: WorkflowFit }> {
+  async start(def: WorkflowDefinition, teamId: string, rawInputs: unknown, bundled: readonly WorkflowBundledSkill[] = []): Promise<{ run: WorkflowRun; brief: string; fit: WorkflowFit }> {
     const inputs = checkWorkflowInputs(def, rawInputs);
     const team = await this.deps.getTeam(teamId);
     if (!team) throw new WorkflowRunError('team-not-found', `There is no team "${teamId}"`);
-    const fit = await checkWorkflowFit(def, team, this.deps.fit);
+    const fit = await checkWorkflowFit(def, team, this.deps.fit, bundled);
     if (!fit.ready) throw new WorkflowRunError('not-ready', `The team "${team.name}" is not ready for this workflow`, fit);
 
     const decomposerFit = fit.agents.find((a) => a.agentId === def.decomposer);
@@ -193,14 +195,14 @@ export class WorkflowRunService {
     const request = await this.deps.createRequest({
       sourceConversationItemId: `workflow-run:${runId}`,
       title: `${def.name}${subject ? `: ${subject}` : ''}`,
-      description: renderWorkflowBrief(def, { inputs, fit, deadline }),
+      description: renderWorkflowBrief(def, { inputs, fit, deadline, bundledSkills: bundled }),
       assignee: decomposer.sessionName,
       // The decomposer breaks the job down; this keeps the automatic planner off it.
       intentLevel: 'L1',
       intentCategory: 'planning',
       tags: ['workflow', `workflow:${def.id}`],
     });
-    const brief = renderWorkflowBrief(def, { inputs, fit, deadline, requestId: request.id });
+    const brief = renderWorkflowBrief(def, { inputs, fit, deadline, requestId: request.id, bundledSkills: bundled });
     const sent = await this.deps.sendToAgent(decomposer.sessionName, brief).catch((error: Error) => ({ success: false, error: error.message }));
 
     const run: WorkflowRun = {

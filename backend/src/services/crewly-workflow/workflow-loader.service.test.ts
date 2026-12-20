@@ -97,6 +97,43 @@ describe('workflow loader', () => {
     expect(read.validation.errors).toEqual([{ field: 'id', message: 'must equal its folder name ("alpha")' }]);
   });
 
+  /** Puts a skill folder into a workflow's own `skills` folder. */
+  async function bundle(workflowFile: string, id: string, version?: string): Promise<string> {
+    const dir = path.join(path.dirname(workflowFile), 'skills', id);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${id}\n${version ? `version: "${version}"\n` : ''}---\n\n# ${id}\n`);
+    return dir;
+  }
+
+  it('reads the skills a workflow comes with, and warns about one nobody uses', async () => {
+    const file = await put(dirs.localDir, 'bundled');
+    const judge = await bundle(file, 'content-judge', '1.1');
+    await bundle(file, 'unused-skill');
+    await mkdir(path.join(path.dirname(file), 'skills', 'notes'), { recursive: true }); // not a skill
+    const workflow = await getWorkflow('bundled', dirs);
+    expect(workflow?.bundledSkills).toEqual([
+      { id: 'content-judge', path: judge, version: '1.1' },
+      { id: 'unused-skill', path: path.join(path.dirname(file), 'skills', 'unused-skill') },
+    ]);
+    expect(workflow?.validation.valid).toBe(true);
+    expect(workflow?.validation.warnings).toContainEqual({ field: 'skills/unused-skill', message: 'comes with the workflow but no position needs it and the verifier does not use it' });
+    expect((await getWorkflow('bundled', dirs))?.validation.warnings.some((w) => w.field === 'skills/content-judge')).toBe(false);
+  });
+
+  it('has no bundled skills when the workflow has no skills folder', async () => {
+    await put(dirs.localDir, 'plain');
+    expect((await getWorkflow('plain', dirs))?.bundledSkills).toBeUndefined();
+  });
+
+  it('installs a workflow together with the skills it comes with', async () => {
+    const source = await put(path.join(root, 'incoming'), 'with-skill');
+    await bundle(source, 'content-judge', '1.1');
+    const installed = await installWorkflow(path.dirname(source), dirs);
+    const target = path.join(dirs.localDir, 'with-skill', 'skills', 'content-judge');
+    expect(installed.bundledSkills).toEqual([{ id: 'content-judge', path: target, version: '1.1' }]);
+    expect(await readFile(path.join(target, 'SKILL.md'), 'utf8')).toContain('name: content-judge');
+  });
+
   it('installs a valid folder into the local place, and nothing else', async () => {
     const source = path.join(root, 'download', 'my-flow');
     await put(path.join(root, 'download'), 'my-flow');

@@ -49,6 +49,8 @@ export interface WorkflowSummary {
 	tags: string[];
 	agents: WorkflowAgentSummary[];
 	stepCount: number;
+	/** Ids of the skills the workflow comes with. */
+	bundledSkillIds?: string[];
 }
 
 /** One validation finding. */
@@ -82,7 +84,7 @@ export interface WorkflowSkillStatus {
 	/** have: usable. outdated: too old. installable: in the Crewly library. missing: nowhere (a private skill that is not here). */
 	state: 'have' | 'outdated' | 'installable' | 'missing';
 	version?: string;
-	where?: 'team-project' | 'crewly-home' | 'crewly' | 'installed' | 'assigned' | 'library';
+	where?: 'workflow' | 'team-project' | 'crewly-home' | 'crewly' | 'installed' | 'assigned' | 'library';
 	path?: string;
 	privatePlaces?: string[];
 }
@@ -114,6 +116,8 @@ export interface WorkflowDetail extends WorkflowSummary {
 	definition: WorkflowDefinition | null;
 	rules: WorkflowRule[];
 	readme: string | null;
+	/** Skills in the workflow's own `skills` folder; a run uses these copies. */
+	bundledSkills?: Array<{ id: string; version?: string; path: string }>;
 }
 
 /** Fit of one position against a team. */

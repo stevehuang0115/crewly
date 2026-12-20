@@ -102,6 +102,29 @@ describe('checkWorkflowFit', () => {
     const fit = await checkWorkflowFit(wf, contentTeam(), allSkills);
     expect(fit.agents[1].gaps).toEqual(['needs 2 member(s) on the codex-cli runtime, 0 are']);
   });
+
+  it('uses the copy a workflow comes with, without looking anywhere else', async () => {
+    const asked: string[] = [];
+    const deps: WorkflowFitDeps = {
+      skillStatus: async (ref) => {
+        asked.push(ref.id);
+        return { ...ref, state: 'missing' };
+      },
+    };
+    const wf = contentWorkflow();
+    wf.agents[0].needs = {};
+    const fit = await checkWorkflowFit(wf, contentTeam(), deps, [{ id: 'content-judge', path: '/wf/skills/content-judge', version: '1.1' }]);
+    expect(asked).not.toContain('content-judge');
+    expect(fit.agents[2].status).toBe('ready');
+    expect(fit.agents[2].skills).toEqual([{ id: 'content-judge', state: 'have', where: 'workflow', path: '/wf/skills/content-judge', version: '1.1' }]);
+  });
+
+  it('refuses a bundled copy that is older than the workflow itself asks for', async () => {
+    const wf = contentWorkflow();
+    wf.agents[2].needs = { skills: [{ id: 'content-judge', minVersion: '2.0' }] };
+    const fit = await checkWorkflowFit(wf, contentTeam(), allSkills, [{ id: 'content-judge', path: '/wf/skills/content-judge', version: '1.1' }]);
+    expect(fit.agents[2].gaps).toEqual(['skill "content-judge" is version 1.1; this workflow needs 2.0 or newer']);
+  });
 });
 
 describe('compareVersions', () => {

@@ -9,7 +9,7 @@
  */
 
 import type { Team, TeamMember } from '../../types/index.js';
-import { skillRefOf, type WorkflowAgent, type WorkflowAgentFit, type WorkflowDefinition, type WorkflowFit, type WorkflowModelTier, type WorkflowSkillStatus } from './workflow.types.js';
+import { skillRefOf, type WorkflowAgent, type WorkflowAgentFit, type WorkflowDefinition, type WorkflowFit, type WorkflowModelTier, type WorkflowBundledSkill, type WorkflowSkillStatus } from './workflow.types.js';
 
 /** Workflow tier name to the tier name stored on a member. */
 const MEMBER_TIER: Record<WorkflowModelTier, string> = { fast: 'weak', standard: 'mid', strong: 'strong' };
@@ -64,9 +64,10 @@ function isLeader(member: TeamMember, team: Team): boolean {
  * @param def - A valid workflow
  * @param team - The team that would run it
  * @param deps - Machine lookups
+ * @param bundled - Skills the workflow comes with; a run uses these copies
  * @returns Fit per position; `ready` when every position is ready
  */
-export async function checkWorkflowFit(def: WorkflowDefinition, team: Team, deps: WorkflowFitDeps): Promise<WorkflowFit> {
+export async function checkWorkflowFit(def: WorkflowDefinition, team: Team, deps: WorkflowFitDeps, bundled: readonly WorkflowBundledSkill[] = []): Promise<WorkflowFit> {
   const agents: WorkflowAgentFit[] = [];
   const members = team.members ?? [];
 
@@ -93,7 +94,7 @@ export async function checkWorkflowFit(def: WorkflowDefinition, team: Team, deps
     if (pool.length < count) fit.gaps.push(`needs ${count} members with the role "${agent.role}", the team has ${pool.length}`);
     if (agent.canDelegate && !pool.some((m) => isLeader(m, team))) fit.gaps.push(`no "${agent.role}" member is allowed to delegate`);
 
-    await checkNeeds(agent, pool, team, deps, fit);
+    await checkNeeds(agent, pool, team, deps, fit, bundled);
     if (fit.gaps.length > 0) fit.status = 'needs';
   }
 
@@ -101,13 +102,22 @@ export async function checkWorkflowFit(def: WorkflowDefinition, team: Team, deps
   return { workflowId: def.id, teamId: team.id, teamName: team.name, ready: agents.every((a) => a.status === 'ready'), agents };
 }
 
-async function checkNeeds(agent: WorkflowAgent, pool: TeamMember[], team: Team, deps: WorkflowFitDeps, fit: WorkflowAgentFit): Promise<void> {
+async function checkNeeds(agent: WorkflowAgent, pool: TeamMember[], team: Team, deps: WorkflowFitDeps, fit: WorkflowAgentFit, bundled: readonly WorkflowBundledSkill[]): Promise<void> {
   const needs = agent.needs;
   if (!needs) return;
   const count = agent.count ?? 1;
 
   for (const raw of needs.skills ?? []) {
     const ref = skillRefOf(raw);
+    // A skill the workflow comes with is the copy a run uses: nothing else on the machine is looked at.
+    const own = bundled.find((b) => b.id === ref.id);
+    if (own) {
+      const newEnough = !ref.minVersion || (own.version !== undefined && compareVersions(own.version, ref.minVersion) >= 0);
+      const status: WorkflowSkillStatus = { ...ref, state: newEnough ? 'have' : 'outdated', where: 'workflow', path: own.path, ...(own.version ? { version: own.version } : {}) };
+      fit.skills.push(status);
+      if (!newEnough) fit.gaps.push(skillGap(status, agent.role));
+      continue;
+    }
     const statuses: WorkflowSkillStatus[] = [];
     for (const member of pool) statuses.push(await deps.skillStatus(ref, member, team));
     const have = pool.filter((_, i) => statuses[i].state === 'have');
