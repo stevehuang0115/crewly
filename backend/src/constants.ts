@@ -3877,6 +3877,32 @@ export const CLAUDE_STARTUP_CONSTANTS = {
 		KEY_SETTLE_MS: 300,
 		MAX_ATTEMPTS: 3,
 	},
+	/**
+	 * "Copy this session to <account>?" (Claude Code 2.1.35x), the
+	 * confirmation that follows "Copy to <account> and continue" on the
+	 * account-mismatch menu. It opens on "Go Back"; Crewly moves up to
+	 * "Continue". Both accounts are ones the owner signed in to Crewly, and
+	 * the failover that leads here is Crewly's own. Left unanswered every
+	 * agent that failed over sat on it and the owner got a "waiting on a menu
+	 * prompt" notice for each (2026-12-19: Owen, Ella, Atlas, Otto).
+	 */
+	COPY_SESSION_CONFIRM_MENU: {
+		/** Unused: the title carries the account, see TITLE_PATTERN */
+		TITLE: '',
+		/** The whole title line (a regex source: the account varies) */
+		TITLE_PATTERN: 'Copy this session to \\S+\\?',
+		/** The option Crewly confirms */
+		OPTION: 'Continue',
+		/** The key hint below the options (compared case-insensitively) */
+		FOOTER: 'enter to confirm',
+		MAX_OPTION_DISTANCE: 6,
+		MAX_FOOTER_DISTANCE: 4,
+		MAX_LINES_BELOW_FOOTER: 1,
+		/** "Continue" is above the opening highlight, so the presses go up */
+		MAX_DOWN_PRESSES: 3,
+		KEY_SETTLE_MS: 300,
+		MAX_ATTEMPTS: 3,
+	},
 	MESSAGES: {
 		BYPASS_CONSENT: 'Claude Code is asking you to accept Bypass Permissions mode, which Crewly agents run in. Crewly does not accept it without you. If Slack is connected, Crewly has asked you there: reply `accept bypass`. Otherwise, in a terminal on this machine run `claude --dangerously-skip-permissions` once, choose "Yes, I accept", exit, then start the team again.',
 		UNANSWERED_PROMPT: 'Claude Code is waiting on a prompt that Crewly does not answer for you, so the agent cannot start. In a terminal on this machine run `claude --dangerously-skip-permissions` once in the agent\'s folder, answer what it asks, exit, then start the team again. The screen it is showing:',
