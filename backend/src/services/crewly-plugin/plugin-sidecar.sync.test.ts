@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { syncSidecars, withPluginLock, publishSidecar } from './plugin-sidecar.service.js';
+import { uninstallPlugin } from './plugin-installer.service.js';
 const M = { id: 'v', name: 'V', version: '1.0.0', ui: { entry: 'ui/index.html', title: 'B', icon: 'film', placement: ['dashboard'] } };
 async function dir() { const d = await mkdtemp(path.join(tmpdir(), 'zz-')); await mkdir(path.join(d, 'ui')); await writeFile(path.join(d, 'plugin.json'), JSON.stringify(M)); await writeFile(path.join(d, 'ui/index.html'), '<html></html>'); return d; }
 function setup(rec: any, teams: any[]) {
@@ -85,4 +86,39 @@ describe('publishSidecar: app deleted in Cloud', () => {
     expect(calls).toEqual(['gone']);
     expect(JSON.stringify(r)).not.toContain('new1');
   });
+});
+
+const UM = { id: 'v', name: 'V', version: '1.0.0', ui: { entry: 'ui/index.html', title: 'B', icon: 'film', placement: ['dashboard'] } };
+it('uninstall while the first publish is running leaves no app online and no record', async () => {
+  const d = await mkdtemp(path.join(tmpdir(), 'zz-')); await mkdir(path.join(d, 'ui')); await writeFile(path.join(d, 'plugin.json'), JSON.stringify(UM)); await writeFile(path.join(d, 'ui/index.html'), '<html></html>');
+  let items: any[] = [{ id: 'v', type: 'plugin', name: 'V', version: '1.0.0', installedAt: 'n', installPath: d, publishPending: true }];
+  const online = new Set<string>();
+  const loadManifest = async () => ({ schemaVersion: 1, items: items.map((r) => ({ ...r })) }) as any;
+  const saveManifest = async (m: any) => { items = m.items; };
+  let started!: () => void; const begun = new Promise<void>((r) => { started = r; });
+  let go!: () => void; const gate = new Promise<void>((r) => { go = r; });
+  const apps: any = { publish: async () => { started(); await gate; online.add('a1'); return { appId: 'a1' }; }, setOwner: async () => {}, deleteApp: async (a: string) => { online.delete(a); } };
+  const deps: any = { apps, listTeams: async () => [{ name: 'T' }], fallbackTeam: async () => 'T', isSignedIn: () => true };
+  const s = syncSidecars(deps, { loadManifest, saveManifest } as any);
+  await begun;
+  const u = uninstallPlugin('v', { loadManifest, saveManifest, dataDir: d, refresh: async () => {}, uninstallSkill: async () => ({ success: true }), unpublishSidecar: async (a: string) => { await apps.deleteApp(a); return { ok: true }; } } as any);
+  await new Promise((r) => setTimeout(r, 100)); go();
+  const synced = await s; const res = await u;
+  // The lock makes uninstall wait for the publish, so the app id is recorded and uninstall itself takes the app down.
+  expect({ published: synced.published, errors: synced.errors }).toEqual({ published: ['v'], errors: [] });
+  expect({ ok: res.success, left: items.length, online: [...online] }).toEqual({ ok: true, left: 0, online: [] });
+});
+
+it('when the plugin vanished mid-publish and the app cannot be taken down, the sync reports the app that is still online', async () => {
+  const d = await mkdtemp(path.join(tmpdir(), 'gone-')); await mkdir(path.join(d, 'ui')); await writeFile(path.join(d, 'plugin.json'), JSON.stringify(UM)); await writeFile(path.join(d, 'ui/index.html'), '<html></html>');
+  let items: any[] = [{ id: 'v', type: 'plugin', name: 'V', version: '1.0.0', installedAt: 'n', installPath: d, publishPending: true }];
+  const loadManifest = async () => ({ schemaVersion: 1, items: items.map((r) => ({ ...r })) }) as any;
+  const saveManifest = async (m: any) => { items = m.items; };
+  const apps: any = { publish: async () => { items = []; return { appId: 'a9' }; }, setOwner: async () => {}, deleteApp: async () => { throw new Error('boom'); } };
+  const deps: any = { apps, listTeams: async () => [{ name: 'T' }], fallbackTeam: async () => 'T', isSignedIn: () => true };
+  const res = await syncSidecars(deps, { loadManifest, saveManifest } as any);
+  expect(res.published).toEqual([]);
+  expect(res.errors.join('\n')).toContain('the plugin was removed while it was publishing');
+  expect(res.errors.join('\n')).toContain('the board app a9 is still online');
+  expect(res.errors.join('\n')).toContain('boom');
 });

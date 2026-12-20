@@ -84,8 +84,29 @@ describe('unreadable uses of crewly are refused', () => {
   ])('%s', (_n, code) => {
     expect(JSON.stringify(run(code))).toContain('cannot');
   });
-  it('does not refuse ordinary uses, comments or paths', () => {
-    const r = run(`// crewly is great\ncrewly.db.list('clips'); crewly.notify('x'); <img src="/crewly/logo.png"> crewly-video @crewly`);
-    expect(JSON.stringify(r)).not.toContain('cannot be checked');
+  it('does not refuse ordinary uses or paths', () => {
+    const r = run(`crewly.db.list('clips'); crewly.notify('x'); <img src="/crewly/logo.png"> crewly-video @crewly`);
+    expect(r.problems).toEqual([]);
+  });
+  it('refuses a commented-out use, because comments are not skipped, and says so', () => {
+    const r = run(`// crewly is great\ncrewly.db.list('clips');`);
+    expect(r.ok).toBe(false);
+    expect(r.problems[0]).toContain('comments are not skipped');
+  });
+});
+
+describe('code after comment-like text is still scanned', () => {
+  const m = manifest(['clips']);
+  const run = (code: string) => scanSidecarCollections(files({ 'ui/index.html': '<html></html>', 'ui/app.js': code }), m);
+  it.each([
+    ['control', `crewly.db.list('secret')`],
+    ['protocol-relative url', `const u="//cdn.x.com/a.js";crewly.db.list('secret')`],
+    ['block opener in string', `const a="image/*";crewly.db.list('secret');const b="*/*"`],
+    ['html comment in string', `const a="<!--";crewly.db.list('secret');const b="-->"`],
+    ['regex', `const r=/a[//]b/;crewly.db.list('secret')`],
+  ])('%s', (_n, code) => {
+    const r = run(code);
+    expect(r.examined).toBeGreaterThan(0);
+    expect(r.problems.join('\n')).toContain('collection "secret" is not declared in permissions.ui.appData');
   });
 });

@@ -395,7 +395,13 @@ async function syncPublish(deps: SidecarDeps, store: SidecarStore, id: string, r
       else result.errors.push(`${id}: ${outcome.reason}`);
       return;
     }
-    if (stored && (stored.version !== record.version || stored.installPath !== record.installPath)) {
+    if (!stored) {
+      // The plugin was uninstalled while it was publishing: the app just went online with no record, so take it down.
+      const down = await unpublishSidecar(deps, outcome.appId);
+      if (!down.ok) result.errors.push(`${id}: the plugin was removed while it was publishing, and ${down.error ?? 'its board app could not be taken down'}`);
+      return;
+    }
+    if ((stored.version !== record.version || stored.installPath !== record.installPath)) {
       // Updated while publishing: the app id is saved, the newer files still have to go up as a new version of it.
       stored.publishPending = true;
       await saveSidecarFields(store, stored);

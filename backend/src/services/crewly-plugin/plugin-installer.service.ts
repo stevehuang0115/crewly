@@ -460,7 +460,7 @@ export async function installPlugin(
           record.nobodyHandlesChanges = undefined;
           record.ownerNotice = undefined;
         } else {
-          record.publishError = `This version has no board, but the old one ${removed.error ?? 'could not be removed'}`;
+          record.publishError = `This version has no board, and the old board could not be taken down: ${removed.error ?? 'it could not be removed'}`;
           result.publishError = record.publishError;
         }
       }
@@ -571,6 +571,16 @@ export async function uninstallPlugin(
   id: string,
   deps: PluginInstallerDeps,
   options: UninstallPluginOptions = {},
+): Promise<MarketplaceOperationResult> {
+  // Same per-plugin lock as publish/sync, so a publish in flight finishes (and its app id is recorded) before we read the record.
+  return withPluginLock(id, () => uninstallPluginLocked(id, deps, options));
+}
+
+/** Body of `uninstallPlugin`; runs inside the per-plugin lock and reads the record afresh. */
+async function uninstallPluginLocked(
+  id: string,
+  deps: PluginInstallerDeps,
+  options: UninstallPluginOptions,
 ): Promise<MarketplaceOperationResult> {
   const manifest = await deps.loadManifest();
   const record = manifest.items.find((r) => r.id === id && r.type === 'plugin');

@@ -784,7 +784,7 @@ describe('installPlugin: sidecar publish (T4)', () => {
     expect(res.success).toBe(true);
     const rec = w.records.find((r) => r.type === 'plugin');
     expect(rec?.pluginAppId).toBe('app-7');
-    expect(rec?.publishError).toContain('This version has no board, but the old one the board app app-7 is still online');
+    expect(rec?.publishError).toContain('This version has no board, and the old board could not be taken down: the board app app-7 is still online');
     expect(res.publishError).toContain('still online');
   });
 });

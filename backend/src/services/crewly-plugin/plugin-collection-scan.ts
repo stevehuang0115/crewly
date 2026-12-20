@@ -29,22 +29,6 @@ const CREWLY_IDENT = /(?<![\w$\-/@])crewly(?![\w$\-])/g;
 const DB_METHOD_CALL = /^\s*\.\s*db\s*\.\s*([A-Za-z_$][\w$]*)\s*\(\s*/;
 const OTHER_PROPERTY = /^\s*\.\s*(?!db(?![\w$]))[A-Za-z_$][\w$]*/;
 const LITERAL_ARG = /^(['"`])([^'"`$\\\n]*)\1\s*[,)]/;
-const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g;
-const HTML_COMMENT = /<!--[\s\S]*?-->/g;
-const LINE_COMMENT = /(?<![:\\])\/\/[^\n]*/g;
-
-/**
- * Blanks out comments so prose in them is not mistaken for code. Text in strings
- * and HTML prose is NOT stripped: a lowercase word `crewly` there is refused as
- * unreadable (the safe direction).
- *
- * @param text - File text
- * @returns The text with comments replaced by spaces
- */
-function stripComments(text: string): string {
-  const blank = (m: string): string => m.replace(/[^\n]/g, ' ');
-  return text.replace(BLOCK_COMMENT, blank).replace(HTML_COMMENT, blank).replace(LINE_COMMENT, blank);
-}
 
 /**
  * Scans the sidecar files of a plugin download for app-data collection names.
@@ -76,7 +60,9 @@ export function scanSidecarCollections(entries: Map<string, Buffer>, manifest: P
     if (!rel.startsWith(`${root}/`)) continue;
     if (!CREWLY_PLUGIN_CONSTANTS.SIDECAR.SCAN_EXTENSIONS.includes(path.posix.extname(rel).toLowerCase() as never)) continue;
     result.examined += 1;
-    const text = stripComments(data.toString('utf8'));
+    // Comments are NOT stripped: without a tokenizer, text that looks like a comment may be code (a string such as "//cdn", a regex).
+    // So a commented-out use of `crewly` is refused too; remove it or reword it.
+    const text = data.toString('utf8');
 
     // Inverse rule: every use of `crewly` must be a known-safe form, else it cannot be checked.
     for (const m of text.matchAll(CREWLY_IDENT)) {
@@ -99,7 +85,7 @@ export function scanSidecarCollections(entries: Map<string, Buffer>, manifest: P
         }
       } else if (!OTHER_PROPERTY.test(rest)) {
         const line = text.slice(0, m.index ?? 0).split('\n').length;
-        result.problems.push(`${rel}:${line}: \`crewly\` is used in a way the scan cannot follow (alias, optional chaining, indexing, destructuring or no direct crewly.db call), so it cannot be checked`);
+        result.problems.push(`${rel}:${line}: \`crewly\` is used in a way the scan cannot follow (alias, optional chaining, indexing, destructuring or no direct crewly.db call), so it cannot be checked (comments are not skipped: remove or reword a commented-out use)`);
       }
     }
   }
