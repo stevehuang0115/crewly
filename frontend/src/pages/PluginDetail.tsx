@@ -217,7 +217,7 @@ export default function PluginDetail() {
             onClick={() => detail.openUrl && window.open(detail.openUrl, '_blank', 'noopener')}
             data-testid="plugin-open"
           >
-            <ExternalLink className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />Open {boardTitle}
+            <span className="inline-flex items-center gap-1.5"><ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />Open {boardTitle}</span>
           </Button>
         )}
         {detail.installed && <Button variant="outline" onClick={() => setDialog('uninstall')} data-testid="plugin-uninstall">Uninstall…</Button>}
@@ -313,8 +313,6 @@ export default function PluginDetail() {
         </section>
       ))}
 
-      {detail.installed && id && <PluginSettingsPanel pluginId={id} reloadKey={detail.installedVersion} onNotice={notice} />}
-
       <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-skills">
         <h2 className="mb-2 text-[15px] font-semibold text-text">Skills it brings</h2>
         <ul className="divide-y divide-border-soft">
@@ -331,6 +329,8 @@ export default function PluginDetail() {
           ))}
         </ul>
       </section>
+
+      {detail.installed && id && <PluginSettingsPanel pluginId={id} reloadKey={detail.installedVersion} onNotice={notice} />}
 
       {detail.requirementsUnknown && (
         <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-requirements-unknown">
