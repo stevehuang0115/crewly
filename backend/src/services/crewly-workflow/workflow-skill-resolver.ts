@@ -1,9 +1,9 @@
 /**
  * Where a skill a workflow needs stands on this machine
- * (specs/2026-12-20-crewly-workflow-v1.md, "Skills: named, never contained").
+ * (specs/2026-12-20-crewly-workflow-v1.md, "Skills: bundled or named").
  *
- * A workflow names its skills; it never contains them. Each skill has one
- * home, and this resolver looks in them in this order:
+ * For a skill the workflow names but does not come with (a bundled skill
+ * never reaches this resolver), the places looked in, in this order:
  *
  * 1. the team's own projects (`skills/`, `.claude/skills/`, `.crewly/skills/`)
  *    and `~/.crewly/skills/`: private skills, which stay where their owner
@@ -16,15 +16,16 @@
  * @module services/crewly-workflow/workflow-skill-resolver
  */
 
-import { existsSync } from 'fs';
 import { readdir, readFile } from 'fs/promises';
 import path from 'path';
 import type { Team, TeamMember } from '../../types/index.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { findPackageRoot } from '../../utils/package-root.js';
-import { parseSkillMd } from '../../utils/skill-md-parser.js';
 import { getSkillDiscoveryService, SkillDiscoveryService } from '../skill-setup/skill-discovery.service.js';
 import { compareVersions, type WorkflowFitDeps } from './workflow-fit.js';
+import { isSkillDir, readSkillVersion } from './workflow-skill-folder.js';
+
+export { readSkillVersion };
 import type { WorkflowSkillStatus } from './workflow.types.js';
 
 /** Folders of a project that can hold skills. */
@@ -56,32 +57,6 @@ export interface SkillResolverDeps {
   library(id: string): Promise<KnownSkill | null>;
   /** The Crewly home (default: this machine's). */
   home?: string;
-}
-
-function isSkillDir(dir: string): boolean {
-  return existsSync(path.join(dir, 'SKILL.md')) || existsSync(path.join(dir, 'execute.sh')) || existsSync(path.join(dir, 'skill.json'));
-}
-
-/**
- * The version a skill folder states, in its `SKILL.md` front matter or `skill.json`.
- *
- * @param dir - Skill folder
- * @returns The version as text, or undefined when none is stated
- */
-export async function readSkillVersion(dir: string): Promise<string | undefined> {
-  const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : typeof v === 'number' ? String(v) : undefined);
-  try {
-    const parsed = parseSkillMd(await readFile(path.join(dir, 'SKILL.md'), 'utf8'));
-    const version = text((parsed.frontmatter as Record<string, unknown>).version);
-    if (version) return version;
-  } catch {
-    // No SKILL.md, or no front matter: try skill.json.
-  }
-  try {
-    return text((JSON.parse(await readFile(path.join(dir, 'skill.json'), 'utf8')) as { version?: unknown }).version);
-  } catch {
-    return undefined;
-  }
 }
 
 async function findSkillDir(root: string, id: string, depth: number): Promise<string | null> {

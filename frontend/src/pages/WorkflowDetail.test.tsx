@@ -287,6 +287,11 @@ describe('workflow helpers', () => {
 			'codex-cli runtime',
 		]);
 		expect(needsOf({ id: 'a', role: 'r', needs: { runtime: 'any' } })).toEqual([]);
+		expect(needsOf({ id: 'a', role: 'r', needs: { skills: ['mine', { id: 'theirs', minVersion: '2.0' }, 'other'] } }, ['mine', 'theirs'])).toEqual([
+			'skill mine (comes with this workflow)',
+			'skill theirs 2.0 or newer (comes with this workflow)',
+			'skill other',
+		]);
 		expect(needsOf({ id: 'a', role: 'r', needs: { skills: [{ id: 's1', minVersion: '1.1' }, { id: 's2' }] } })).toEqual(['skill s1 1.1 or newer', 'skill s2']);
 	});
 });

@@ -196,6 +196,18 @@ export interface WorkflowValidationResult {
 export type WorkflowSource = 'builtin' | 'project' | 'local' | 'plugin';
 
 /** A workflow file found on this machine. */
+/**
+ * A skill that comes with a workflow: a skill folder in the workflow's own
+ * `skills/` folder. A run of the workflow uses this copy.
+ */
+export interface WorkflowBundledSkill {
+  id: string;
+  /** Version the skill states, when it states one. */
+  version?: string;
+  /** Absolute path of the skill folder. */
+  path: string;
+}
+
 export interface LoadedWorkflow {
   /** Folder name; equals `definition.id` when the file is valid. */
   id: string;
@@ -211,6 +223,8 @@ export interface LoadedWorkflow {
   validation: WorkflowValidationResult;
   /** `README.md` next to the file, when there is one. */
   readme?: string;
+  /** Skills in the workflow's own `skills/` folder. */
+  bundledSkills?: WorkflowBundledSkill[];
 }
 
 /**
@@ -240,7 +254,7 @@ export interface WorkflowSkillStatus {
   /** Version found (this machine's copy, or the library's for `installable`). */
   version?: string;
   /** Where the copy that counts was found. */
-  where?: 'team-project' | 'crewly-home' | 'crewly' | 'installed' | 'assigned' | 'library';
+  where?: 'workflow' | 'team-project' | 'crewly-home' | 'crewly' | 'installed' | 'assigned' | 'library';
   /** Folder of the copy on this machine. */
   path?: string;
   /** Where a private skill would be found, when `missing`. */

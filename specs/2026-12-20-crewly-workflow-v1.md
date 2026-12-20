@@ -171,20 +171,47 @@ Before a run, each position is compared with the chosen team:
 - when authors and reviewers come from the same role, enough members for
   every piece to get `reviewers` people who did not write it;
 - the decomposer can delegate;
-- each needed skill is usable (see "Skills: named, never contained");
+- each needed skill is usable (see "Skills: bundled or named");
 - the runtime, when the position names one.
 
 Model tier, connectors and tools are shown as notes and do not block a run.
 The check reads only. It installs nothing and adds nobody.
 
-## Skills: named, never contained
+## Skills: bundled or named
 
-A workflow names the skills it needs by id. It never contains a skill folder:
-a skill has one home, so there is one copy to update and no second copy to
-drift. This is the rule the plugin spec already follows
-(`specs/2026-12-19-crewly-plugin.md`).
+A workflow gets its skills in one of two ways. Both can be used in one file.
 
-The fit check looks for each skill in this order and reports one state:
+**Bundled.** A skill folder inside the workflow's own folder:
+
+```
+content-production/
+  workflow.yaml
+  README.md
+  skills/
+    content-judge/        a skill folder: SKILL.md, execute.sh or skill.json
+      SKILL.md
+      samples.md
+```
+
+Installing the workflow copies the whole folder, so the workflow works as
+installed with nothing else to fetch. A run uses the bundled copy, also when
+the machine has a skill with the same id: the workflow keeps the version it
+was written against, and two workflows can carry different versions of one
+skill without touching each other. The brief names each bundled skill's
+folder and which positions use it. In the fit check a bundled skill is
+`have` (found in: the workflow), or `outdated` when the file asks for a
+newer `minVersion` than the copy states. A bundled skill no position needs
+and the verifier does not use is a warning.
+
+This is the way for a private workflow: the skill travels with the workflow
+folder and is never uploaded or listed in the library. The cost is one copy
+per workflow that carries it. A skill several workflows share and that
+should change in all of them at once is better named than bundled.
+
+**Named.** A skill that is not in the workflow's `skills/` folder is looked
+for on the machine by id.
+
+The fit check looks for each named skill in this order and reports one state:
 
 1. The team's own projects (`skills/<id>`, `.claude/skills/<id>`,
    `.crewly/skills/<id>`), then `~/.crewly/skills/<id>`. Private skills live
@@ -236,6 +263,4 @@ deadline. The request carries the tags `workflow` and `workflow:<id>`.
 - Checking connectors and tools in the fit check.
 - A run page with per-step progress. A run is followed on its request.
 - Publishing workflows to the marketplace registry.
-- Packing a private workflow with its skills into one file for another
-  machine (`export` / `import`).
 - Workflow ids with a plugin prefix.

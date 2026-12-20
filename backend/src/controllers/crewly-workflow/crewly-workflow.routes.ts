@@ -41,6 +41,7 @@ function summary(workflow: LoadedWorkflow): Record<string, unknown> {
     tags: def?.tags ?? [],
     agents: (def?.agents ?? []).map((a) => ({ id: a.id, role: a.role, count: a.count ?? 1 })),
     stepCount: def?.steps.length ?? 0,
+    bundledSkillIds: (workflow.bundledSkills ?? []).map((s) => s.id),
   };
 }
 
@@ -106,6 +107,7 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
           definition: workflow.definition ?? null,
           rules: workflow.definition ? describeWorkflowRules(workflow.definition) : [],
           readme: workflow.readme ?? null,
+          bundledSkills: workflow.bundledSkills ?? [],
         },
       });
     } catch (error) {
@@ -122,7 +124,7 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
       }
       const workflow = await runnable(req, res);
       if (!workflow?.definition) return;
-      res.json({ success: true, data: await deps.runs.fit(workflow.definition, teamId) });
+      res.json({ success: true, data: await deps.runs.fit(workflow.definition, teamId, workflow.bundledSkills) });
     } catch (error) {
       const status = error instanceof WorkflowRunError && error.code === 'team-not-found' ? 404 : 500;
       res.status(status).json({ success: false, error: (error as Error).message });
@@ -138,7 +140,7 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
       }
       const workflow = await runnable(req, res);
       if (!workflow?.definition) return;
-      const { run, fit } = await deps.runs.start(workflow.definition, teamId, (req.body as { inputs?: unknown }).inputs);
+      const { run, fit } = await deps.runs.start(workflow.definition, teamId, (req.body as { inputs?: unknown }).inputs, workflow.bundledSkills);
       res.status(201).json({ success: true, data: { run, fit } });
     } catch (error) {
       if (error instanceof WorkflowRunError) {

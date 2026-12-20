@@ -54,6 +54,16 @@ describe('renderWorkflowBrief', () => {
     expect(brief).toContain("Nothing goes out without the owner's explicit yes.");
   });
 
+  it('names the folder of each skill the workflow comes with, and who uses it', async () => {
+    const def = contentWorkflow();
+    const fit = await checkWorkflowFit(def, contentTeam(), { skillStatus: async (ref) => ({ ...ref, state: 'have' }) });
+    const brief = renderWorkflowBrief(def, { inputs: {}, fit, deadline: '2026-12-20T16:00:00.000Z', bundledSkills: [{ id: 'content-judge', path: '/wf/skills/content-judge', version: '1.1' }] });
+    expect(brief).toContain('## Skills that come with this workflow');
+    expect(brief).toContain('- **content-judge** (version 1.1): `/wf/skills/content-judge`, used by judge. Start with its `SKILL.md`.');
+    expect(brief).toContain('Use these copies for this run, also when the team has a skill with the same name.');
+    expect(renderWorkflowBrief(def, { inputs: {}, fit, deadline: '2026-12-20T16:00:00.000Z' })).not.toContain('Skills that come with');
+  });
+
   it('marks an input that was not given', async () => {
     const def = contentWorkflow();
     const fit = await checkWorkflowFit(def, contentTeam(), { skillStatus: async (ref) => ({ ...ref, state: 'have' }) });

@@ -21,7 +21,8 @@ import { CREWLY_PLUGIN_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { findPackageRoot } from '../../utils/package-root.js';
 import { asWorkflowDefinition, validateWorkflow } from './workflow-validator.js';
-import type { LoadedWorkflow, WorkflowSource, WorkflowValidationResult } from './workflow.types.js';
+import { isSkillDir, readSkillVersion } from './workflow-skill-folder.js';
+import { skillRefOf, type LoadedWorkflow, type WorkflowBundledSkill, type WorkflowDefinition, type WorkflowSource, type WorkflowValidationResult } from './workflow.types.js';
 
 /** File name of a workflow inside its folder. */
 export const WORKFLOW_FILE_NAME = 'workflow.yaml';
@@ -81,6 +82,47 @@ function failed(message: string): WorkflowValidationResult {
  * @param projectPath - The project it belongs to, when any
  * @returns The workflow with its validation result; never throws
  */
+/** Folder of a workflow that holds the skills it comes with. */
+export const WORKFLOW_SKILLS_DIR_NAME = 'skills';
+
+/**
+ * The skills a workflow comes with: each folder of `<workflow>/skills/` that
+ * is a skill (it has `SKILL.md`, `execute.sh` or `skill.json`).
+ *
+ * @param workflowDir - The workflow's folder
+ * @returns Bundled skills sorted by id; empty when there is no `skills` folder
+ */
+export async function readBundledSkills(workflowDir: string): Promise<WorkflowBundledSkill[]> {
+  const root = path.join(workflowDir, WORKFLOW_SKILLS_DIR_NAME);
+  const out: WorkflowBundledSkill[] = [];
+  for (const name of await subfolders(root)) {
+    const dir = path.join(root, name);
+    if (!isSkillDir(dir)) continue;
+    const version = await readSkillVersion(dir);
+    out.push({ id: name, path: dir, ...(version ? { version } : {}) });
+  }
+  return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** Every skill id a workflow uses: what its positions need and what its verifier scores with. */
+function usedSkillIds(def: WorkflowDefinition): Set<string> {
+  const ids = new Set<string>();
+  for (const agent of def.agents) for (const ref of agent.needs?.skills ?? []) ids.add(skillRefOf(ref).id);
+  if (def.verifier.skill) ids.add(def.verifier.skill);
+  return ids;
+}
+
+/** A bundled skill nobody uses is dead weight that looks like a dependency: warn. */
+function checkBundledSkills(bundled: WorkflowBundledSkill[], def: WorkflowDefinition | undefined, validation: WorkflowValidationResult): void {
+  if (!def) return;
+  const used = usedSkillIds(def);
+  for (const skill of bundled) {
+    if (!used.has(skill.id)) {
+      validation.warnings.push({ field: `skills/${skill.id}`, message: 'comes with the workflow but no position needs it and the verifier does not use it' });
+    }
+  }
+}
+
 export async function readWorkflowFile(file: string, source: WorkflowSource, pluginId?: string, projectPath?: string): Promise<LoadedWorkflow> {
   const folderId = path.basename(path.dirname(file));
   const base: Pick<LoadedWorkflow, 'id' | 'source' | 'file' | 'pluginId' | 'projectPath'> = {
@@ -111,12 +153,15 @@ export async function readWorkflowFile(file: string, source: WorkflowSource, plu
     validation.errors.push({ field: 'id', message: `must equal its folder name ("${folderId}")` });
   }
   const readme = await readFile(path.join(path.dirname(file), 'README.md'), 'utf8').catch(() => undefined);
+  const bundledSkills = await readBundledSkills(path.dirname(file));
+  checkBundledSkills(bundledSkills, definition, validation);
   return {
     ...base,
     id: validation.valid && definition ? definition.id : folderId,
     ...(validation.valid && definition ? { definition } : {}),
     validation,
     ...(readme ? { readme } : {}),
+    ...(bundledSkills.length ? { bundledSkills } : {}),
   };
 }
 

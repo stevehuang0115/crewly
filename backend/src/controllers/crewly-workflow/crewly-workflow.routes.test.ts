@@ -75,7 +75,7 @@ describe('workflow routes', () => {
   it('checks the fit against a team', async () => {
     const res = await request(app).post('/api/workflows/content-production/fit').send({ teamId: 't1' }).expect(200);
     expect(res.body.data).toEqual(fit);
-    expect(runs.fit).toHaveBeenCalledWith(expect.objectContaining({ id: 'content-production' }), 't1');
+    expect(runs.fit).toHaveBeenCalledWith(expect.objectContaining({ id: 'content-production' }), 't1', undefined);
     await request(app).post('/api/workflows/content-production/fit').send({}).expect(400);
     await request(app).post('/api/workflows/broken/fit').send({ teamId: 't1' }).expect(422);
     runs.fit.mockRejectedValue(new WorkflowRunError('team-not-found', 'There is no team "t9"'));
@@ -85,7 +85,7 @@ describe('workflow routes', () => {
   it('starts a run', async () => {
     const res = await request(app).post('/api/workflows/content-production/run').send({ teamId: 't1', inputs: { topic: 'T' } }).expect(201);
     expect(res.body.data.run).toEqual({ runId: 'r1', requestId: 'req-1' });
-    expect(runs.start).toHaveBeenCalledWith(expect.objectContaining({ id: 'content-production' }), 't1', { topic: 'T' });
+    expect(runs.start).toHaveBeenCalledWith(expect.objectContaining({ id: 'content-production' }), 't1', { topic: 'T' }, undefined);
   });
 
   it('answers why a run did not start', async () => {

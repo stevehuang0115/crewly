@@ -175,6 +175,11 @@ export async function workflowCommand(
         const needs = [...(agent.needs?.skills ?? []).map(skillRefOf).map((s) => `skill ${s.id}${s.minVersion ? ` ${s.minVersion} or newer` : ''}`), agent.needs?.model ? `${agent.needs.model.tier} model` : ''].filter(Boolean);
         print(`  ${agent.id}: ${agent.role} x${agent.count ?? 1}${tags.length ? ` (${tags.join(', ')})` : ''}${needs.length ? `; needs ${needs.join(', ')}` : ''}`);
       }
+      if (workflow.bundledSkills?.length) {
+        print('');
+        print('Comes with');
+        for (const skill of workflow.bundledSkills) print(`  skill ${skill.id}${skill.version ? ` v${skill.version}` : ''}  ${chalk.gray(skill.path)}`);
+      }
       print('');
       print('Steps');
       def.steps.forEach((step, i) => print(`  ${i + 1}. ${step.id} (${step.agent})${step.forEach ? ` for each of ${step.forEach}` : ''}${step.next?.length ? ` -> ${step.next.join(', ')}` : ''}`));
