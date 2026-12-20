@@ -810,6 +810,10 @@ export function pickTTLExpiryTarget(current: WorkItemStatus): WorkItemStatus | n
 export interface DecisionHoldLink {
   workItemId?: string;
   ticket?: { projectPath: string; id: string };
+  /** The card's id (D-501), for log lines */
+  id?: string;
+  /** The agent that asked (unset for a card the harness asked itself) */
+  asker?: string;
 }
 
 /**
@@ -845,6 +849,54 @@ export function decisionHoldPredicate(holds: readonly DecisionHoldLink[]): (wi: 
     if (link) return tickets.has(`${link.projectPath}#${link.id}`);
     return !!wi.projectTaskId && bareTicketIds.has(wi.projectTaskId);
   };
+}
+
+/**
+ * Running WorkItems whose holder is waiting for the owner's answer to an open
+ * decision card. A holder that asked the owner and has nothing else to do is
+ * quiet on purpose: its claim is kept, so the item is not taken back,
+ * re-sent to it and reported to its lead as "went quiet" (2026-12-20, INNO-21:
+ * the ask was the whole task; 13 minutes after the card went up the item was
+ * requeued, re-sent four times and reported to the lead, each a model turn).
+ *
+ * A card counts for an item when it is linked to the item or its ticket
+ * ({@link decisionHoldPredicate}), or when the holder asked it and it names
+ * no work item and no ticket. A card the holder asked about something else
+ * does not count. Once the card closes the wait is gone and the claim
+ * expires as usual.
+ *
+ * @param workItems - The pass's WorkItems
+ * @param claims - The pass's claims
+ * @param holds - Open decision cards
+ * @param now - Current time (epoch ms)
+ * @returns WorkItem id → its wait
+ *
+ * @example
+ * ```typescript
+ * collectOwnerWaits([wi], [claim], [{ id: 'D-501', asker: 'zoe' }]).get(wi.id)?.reason;
+ * // "waiting for the owner's answer to D-501"
+ * ```
+ */
+export function collectOwnerWaits(
+  workItems: ReadonlyArray<WorkItem>,
+  claims: ReadonlyArray<Pick<TaskClaim, 'workItemId' | 'agentId' | 'status'>>,
+  holds: readonly DecisionHoldLink[],
+  now: number = Date.now(),
+): Map<string, TimedWait> {
+  const out = new Map<string, TimedWait>();
+  if (holds.length === 0) return out;
+  const byId = new Map(workItems.map((wi) => [wi.id, wi]));
+  for (const claim of claims) {
+    if (claim.status !== 'active' && claim.status !== 'expiring') continue;
+    const wi = byId.get(claim.workItemId);
+    if (!wi || wi.status !== 'running') continue;
+    const card =
+      holds.find((h) => decisionHoldPredicate([h])(wi)) ??
+      holds.find((h) => !!h.asker && h.asker === claim.agentId && !h.workItemId && !h.ticket);
+    if (!card) continue;
+    out.set(wi.id, { untilMs: now + 1, reason: `waiting for the owner's answer to ${card.id ?? 'an open decision card'}` });
+  }
+  return out;
 }
 
 /**

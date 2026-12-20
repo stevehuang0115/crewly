@@ -50,6 +50,7 @@ import {
   REVIEW_OWNER_ESCALATED_AT_KEY,
   runPruningPass,
   decisionHoldPredicate,
+  collectOwnerWaits,
 } from './reconcile-rules.js';
 import type { AgentHealth, DecisionHoldLink } from './reconcile-rules.js';
 import { surfaceIdleHolders, type IdleHolderSurfacerDeps } from './idle-holder-surfacer.js';
@@ -374,7 +375,7 @@ export class ReconcilerService {
 
       // 2. Detect expired claims (a holder that is visibly working, or whose
       // item waits for a known time, is renewed)
-      const timedWaits = await this.timedWaitsOf(workItems);
+      const timedWaits = await this.timedWaitsOf(workItems, claims);
       const expired = detectExpiredClaims(claims, undefined, agentHealthMap, undefined, timedWaits);
       result.corrections.push(...expired.corrections);
       // 2a. A quiet holder whose session is up stopped without reporting: tell its lead (#842).
@@ -568,7 +569,7 @@ export class ReconcilerService {
 
       // 1. Check lease expiry (a holder that is visibly working, or whose item
       // waits for a known time, is renewed)
-      const expired = detectExpiredClaims(claims, undefined, agentHealthMap, undefined, await this.timedWaitsOf(workItems));
+      const expired = detectExpiredClaims(claims, undefined, agentHealthMap, undefined, await this.timedWaitsOf(workItems, claims));
       result.corrections.push(...expired.corrections);
       // 1a. A quiet holder whose session is up stopped without reporting: tell its lead (#842).
       await this.reportIdleHolders(claims, expired.revokedIds, workItems, agentHealthMap);
@@ -841,15 +842,23 @@ export class ReconcilerService {
   }
 
   /**
-   * The running items that wait for a future time of their own (due date or
-   * scheduled recheck), by id.
+   * The running items that are quiet on purpose, by id: they wait for a future
+   * time of their own (due date or scheduled recheck), or their holder waits
+   * for the owner's answer to an open decision card.
    *
    * @param workItems - The pass's WorkItems
+   * @param claims - The pass's claims (to know who holds each item)
    * @returns WorkItem id → its wait
    */
-  private async timedWaitsOf(workItems: WorkItem[]): Promise<Map<string, TimedWait>> {
+  private async timedWaitsOf(workItems: WorkItem[], claims: TaskClaim[] = []): Promise<Map<string, TimedWait>> {
     const triggers = (await this.dataProvider.getPendingTriggers?.().catch(() => [] as Trigger[])) ?? [];
-    return collectTimedWaits(workItems, triggers);
+    const waits = collectTimedWaits(workItems, triggers);
+    if (claims.length === 0) return waits;
+    const holds = (await this.dataProvider.getOpenDecisionHolds?.().catch(() => [] as DecisionHoldLink[])) ?? [];
+    for (const [id, wait] of collectOwnerWaits(workItems, claims, holds)) {
+      if (!waits.has(id)) waits.set(id, wait);
+    }
+    return waits;
   }
 
   /**

@@ -866,10 +866,13 @@ export class LiveReconcilerDataProvider implements ReconcilerDataProvider {
       return open
         .filter((d) => d.status === 'open')
         .map((d) => ({
+          id: d.id,
           ...(d.workItemId ? { workItemId: d.workItemId } : {}),
           ...(d.ticket ? { ticket: { projectPath: d.ticket.projectPath, id: d.ticket.id } } : {}),
+          // Who is waiting for it; a card the harness asked itself has no waiting agent.
+          ...(d.asker && !d.system ? { asker: d.asker } : {}),
         }))
-        .filter((h) => h.workItemId || h.ticket);
+        .filter((h) => h.workItemId || h.ticket || h.asker);
     } catch (err) {
       this.logger.debug('Could not read open decision cards for the TTL hold', { error: err instanceof Error ? err.message : String(err) });
       return [];

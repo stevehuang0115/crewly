@@ -44,6 +44,13 @@ const WAITING = /\b(?:wait(?:ing)? (?:for|on)|once you|after you|when you (?:con
 const STATED_DEFAULT = /\b(?:otherwise|if not|if (?:you|there)(?:'re| are)? no(?:t)?|by default|else i'?ll)\b|(?:否则|不然|没有的话|没回复的话|默认(?:我)?)/i;
 
 /** A report of finished work, however it starts. */
+/**
+ * Talking about whether to start, not saying it has started: "this decides
+ * whether we start these two" / 「这是在决定要不要开始做这两件事」 (2026-12-20, an
+ * answer to the owner's question under a decision card became a "Follow
+ * through" task that was re-sent nine times).
+ */
+const DELIBERATING = /\b(?:whether|if)\s+(?:to|we|i)\s+(?:should\s+)?(?:start|begin|build|make|do|launch|go ahead)\b|\b(?:decid(?:e|es|ing)|decision)\b[^.!?\n]{0,40}\b(?:whether|if)\b|(?:要不要|是否|该不该|应不应该|能不能|可不可以|是不是要)[^，。\n]{0,6}(?:开始|做|去|来|写|改|弄|拆|搭|录|剪)/i;
 const DONE_REPORT = /^\s*(?:done\b|finished\b|all done|已(?:经)?(?:完成|发|做好|搞定)|完成了|做好了|搞定了)/i;
 
 /**
@@ -75,6 +82,7 @@ export function detectStatedIntent(text: string): StatedIntent | null {
 	for (const s of sentences) {
 		if (/[?？]\s*$/.test(s)) continue;
 		if (WAITING.test(s) && !hasDefault) continue;
+		if (DELIBERATING.test(s)) continue;
 		if (EN_NOW.some((re) => re.test(s)) || ZH_NOW.test(s)) {
 			// A sentence that is itself a past-tense report ("I've started …") never matches the patterns above.
 			return { sentence: s.length > 200 ? `${s.slice(0, 199)}…` : s };
