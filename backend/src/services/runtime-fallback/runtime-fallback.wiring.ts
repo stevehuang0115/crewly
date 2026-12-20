@@ -349,6 +349,9 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 		probeMissesBilling: async (runtime) => {
 			const { runtime: base, account } = parseRuntimeTarget(runtime);
 			if (base !== RUNTIME_TYPES.CLAUDE_CODE || !account) return false;
+			// Over stream-json the agents run in print mode, like the probe: it sees what they see.
+			const { isClaudeStreamTransportEnabled } = await import('../agent/claude-stream-runtime.service.js');
+			if (isClaudeStreamTransportEnabled()) return false;
 			const { getHarnessCredentialsStore } = await import('../harness/harness-credentials.store.js');
 			return getHarnessCredentialsStore().listClaudeApiKeyAccounts().includes(account);
 		},
