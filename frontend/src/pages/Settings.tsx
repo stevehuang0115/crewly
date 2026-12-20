@@ -2,7 +2,7 @@
  * Settings Page
  *
  * Tabs (specs/2026-10-02-ui-redesign.md §Settings): General · Runtimes ·
- * Roles · API Keys · Credentials · Cloud & devices · Security · System,
+ * Computer control · Roles · API Keys · Credentials · Cloud & devices · Security · System,
  * kept in `?tab=` (the default General tab is left out of the URL).
  *
  * Moved out of Settings, with redirects so old links keep working:
@@ -27,6 +27,7 @@ import { ApiKeysTab } from '../components/Settings/ApiKeysTab';
 import { CredentialsTab } from '../components/Settings/CredentialsTab';
 import { SystemTab } from '../components/Settings/SystemTab';
 import { RuntimesTab } from '../components/Settings/RuntimesTab';
+import { ComputerControlTab } from '../components/Settings/ComputerControlTab';
 import { CloudDevicesTab } from '../components/Settings/CloudDevicesTab';
 import { SecurityTab } from '../components/Settings/SecurityTab';
 import { PeopleTab } from '../components/Settings/PeopleTab';
@@ -43,6 +44,7 @@ import {
 export const SETTINGS_TAB_LABELS: Record<SettingsTabId, string> = {
   general: 'General',
   runtimes: 'Runtimes',
+  computer: 'Computer control',
   roles: 'Roles',
   people: 'People',
   'api-keys': 'API Keys',
@@ -70,6 +72,8 @@ function renderTabContent(tab: SettingsTabId): React.ReactNode {
       );
     case 'runtimes':
       return <RuntimesTab />;
+    case 'computer':
+      return <ComputerControlTab />;
     case 'roles':
       return <RolesTab />;
     case 'people':

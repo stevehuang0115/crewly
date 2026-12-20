@@ -4664,6 +4664,26 @@ export const DESKTOP_APPROVAL_CONSTANTS = {
 	MAX_FIELD_CHARS: 200,
 } as const;
 
+/** Setting up computer control on macOS (Settings › Computer control). */
+export const DESKTOP_PERMISSION_CONSTANTS = {
+	/** Remembers the app macOS gives the switches to, under CREWLY_HOME */
+	TARGET_FILENAME: 'desktop-grant-target.json',
+	/** How far up the parents of this process to look for that app */
+	MAX_ANCESTORS: 12,
+	/** The test moves the pointer this far, then back (px) */
+	POINTER_NUDGE_PX: 24,
+	/** The owner is told about a switch that is off at most this often (ms) */
+	NOTICE_EVERY_MS: 30 * 60 * 1000,
+	/** While an agent waits on a switch, it is re-checked this often (ms) */
+	WATCH_EVERY_MS: 10 * 1000,
+	/** An agent stops being waited for after this long (ms) */
+	WAIT_MAX_MS: 2 * 60 * 60 * 1000,
+	/** The task line of a blocked agent is cut to this length */
+	MAX_TASK_CHARS: 160,
+	/** Settings tab of the setup page */
+	SETTINGS_TAB: 'computer',
+} as const;
+
 export const BROWSER_SESSION_CONSTANTS = {
 	/** How long a writing action waits to read its tab's current URL (ms) */
 	TAB_URL_LOOKUP_TIMEOUT_MS: 3000,

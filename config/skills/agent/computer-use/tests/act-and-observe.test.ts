@@ -139,6 +139,8 @@ function run(input: Record<string, unknown>, env: Record<string, string> = {}) {
       PATH: `${stubBin}:${process.env.PATH}`,
       CREWLY_HOME: crewlyHome,
       CREWLY_SESSION_NAME: 'computer-use-test-agent',
+      // Nothing listens here: a refusal must not reach a real Crewly on this machine.
+      CREWLY_API_URL: 'http://127.0.0.1:9',
       CREWLY_DESKTOP_AUDIT_SHOTS: '0',
       CREWLY_DESKTOP_NO_BANNER: '1',
       CREWLY_DESKTOP_DRY_RUN: '0',
