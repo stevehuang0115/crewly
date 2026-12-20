@@ -1,4 +1,5 @@
-/// <reference lib="dom" />
+// @ts-nocheck -- DOM types are deliberately not loaded: a `lib="dom"` reference here leaks into the shared ts-jest
+// program and breaks fetch/Buffer typings of unrelated backend suites (CI shard 1). The page runs in jsdom.
 /**
  * Behaviour tests for the clip board page (ui/index.html), run in jsdom with a mock `window.crewly`.
  * They cover live updates, failed sends, mixed films, redo state, error text and the documented data contract.
