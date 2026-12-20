@@ -47,8 +47,14 @@ export interface TeamStatsPeriod {
   tasksPerDay: number;
   /** Decision cards the owner answered */
   ownerAnswers: number;
-  /** Owner answers per finished task (two decimals); null with no finished task or when card records do not cover the whole period */
+  /**
+   * Owner answers per finished task (two decimals), both counted from
+   * `ratioFrom`. Null with no finished task, or when card records cover less
+   * than half of the period.
+   */
   ownerAnswersPerTask: number | null;
+  /** First day the ratio counts from: the period's first day, or the first day with card records when that is later. Null with no ratio */
+  ratioFrom: string | null;
 }
 
 /** The answer of {@link buildTeamStats}. */
@@ -105,7 +111,12 @@ function period(fromMs: number, endMs: number, done: number[], answers: number[]
   const days = Math.max(1, Math.round((endMs - fromMs) / DAY_MS));
   const tasksFinished = done.filter((t) => t >= fromMs && t < endMs).length;
   const ownerAnswers = answers.filter((t) => t >= fromMs && t < endMs).length;
-  const covered = answersFromMs !== null && startOfDay(answersFromMs) <= fromMs;
+  // Cards are dropped after about 30 days, so the ratio is taken over the
+  // part of the period that card records cover, when that is at least half.
+  const ratioFromMs = answersFromMs === null ? null : Math.max(fromMs, startOfDay(answersFromMs));
+  const covered = ratioFromMs !== null && endMs - ratioFromMs >= (endMs - fromMs) / 2;
+  const ratioTasks = covered ? done.filter((t) => t >= ratioFromMs && t < endMs).length : 0;
+  const ratioAnswers = covered ? answers.filter((t) => t >= ratioFromMs && t < endMs).length : 0;
   return {
     from: dayOf(fromMs),
     to: dayOf(endMs - 1),
@@ -113,7 +124,8 @@ function period(fromMs: number, endMs: number, done: number[], answers: number[]
     tasksFinished,
     tasksPerDay: round(tasksFinished / days, 1),
     ownerAnswers,
-    ownerAnswersPerTask: tasksFinished > 0 && covered ? round(ownerAnswers / tasksFinished, 2) : null,
+    ownerAnswersPerTask: ratioTasks > 0 ? round(ratioAnswers / ratioTasks, 2) : null,
+    ratioFrom: ratioTasks > 0 && ratioFromMs !== null ? dayOf(ratioFromMs) : null,
   };
 }
 
@@ -172,7 +184,7 @@ export function buildTeamStats(input: { team: StatsTeam; workItems: StatsWorkIte
     notes.push(`Task records start on ${dayOf(tasksFromMs)}; the team was created on ${dayOf(Date.parse(team.createdAt))}. Older tasks are no longer on record.`);
   }
   if (answersFromMs !== null && tasksFromMs !== null && startOfDay(answersFromMs) > startOfDay(tasksFromMs)) {
-    notes.push(`Decision cards are kept about 30 days: records start on ${dayOf(answersFromMs)}. ownerAnswersPerTask is null for a period that starts earlier.`);
+    notes.push(`Decision cards are kept about 30 days: records start on ${dayOf(answersFromMs)}. ownerAnswersPerTask counts from ratioFrom, and is null when cards cover less than half of a period.`);
   }
 
   return {

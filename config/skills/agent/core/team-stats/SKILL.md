@@ -61,8 +61,8 @@ Output:
   "success": true,
   "stats": {
     "team": { "id": "t1", "name": "Marketing", "createdAt": "2026-09-01T17:00:00.000Z" },
-    "recent": { "from": "2026-11-21", "to": "2026-12-20", "days": 30, "tasksFinished": 212, "tasksPerDay": 7.1, "ownerAnswers": 41, "ownerAnswersPerTask": 0.19 },
-    "before": { "from": "2026-10-10", "to": "2026-11-20", "days": 42, "tasksFinished": 96, "tasksPerDay": 2.3, "ownerAnswers": 0, "ownerAnswersPerTask": null },
+    "recent": { "from": "2026-11-21", "to": "2026-12-20", "days": 30, "tasksFinished": 212, "tasksPerDay": 7.1, "ownerAnswers": 41, "ownerAnswersPerTask": 0.21, "ratioFrom": "2026-11-23" },
+    "before": { "from": "2026-10-10", "to": "2026-11-20", "days": 42, "tasksFinished": 96, "tasksPerDay": 2.3, "ownerAnswers": 0, "ownerAnswersPerTask": null, "ratioFrom": null },
     "byMonth": [{ "month": "2026-10", "tasksFinished": 40, "ownerAnswers": 0 }],
     "records": { "tasksFrom": "2026-10-10", "ownerAnswersFrom": "2026-11-20" },
     "notes": ["…"]
@@ -73,8 +73,9 @@ Output:
 How to use the numbers:
 
 - **Read `notes` and `records` first.** They say what is counted and since when. Old records are
-  dropped (decision cards after about 30 days), so `before` can be thin; `ownerAnswersPerTask` is
-  `null` for a period the card records do not cover. Do not fill a `null` with a guess.
+  dropped (decision cards after about 30 days), so `before` can be thin. `ownerAnswersPerTask` counts
+  from `ratioFrom` (the first day with card records, when that is later than the period's first day)
+  and is `null` when cards cover less than half of a period. Do not fill a `null` with a guess.
 - `ownerAnswers` counts answered decision cards only. The owner's chat messages are not in it, so say
   "at least".
 - Crewly does not record the owner's hours. Never turn these counts into "2 hours down to 20 minutes".

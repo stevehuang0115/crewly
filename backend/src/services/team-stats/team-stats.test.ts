@@ -32,8 +32,8 @@ describe('buildTeamStats', () => {
     ];
     const decisions = [card(at(12, 2)), card(at(12, 3), { answeredVia: 'reply' }), card(at(10, 10)), card(at(11, 1)), card(at(11, 2)), card(at(11, 3))];
     const stats = buildTeamStats({ team, workItems, decisions, now: NOW });
-    expect(stats.recent).toEqual({ from: '2026-11-21', to: '2026-12-20', days: 30, tasksFinished: 6, tasksPerDay: 0.2, ownerAnswers: 2, ownerAnswersPerTask: 0.33 });
-    expect(stats.before).toEqual({ from: '2026-10-10', to: '2026-11-20', days: 42, tasksFinished: 3, tasksPerDay: 0.1, ownerAnswers: 4, ownerAnswersPerTask: 1.33 });
+    expect(stats.recent).toEqual({ from: '2026-11-21', to: '2026-12-20', days: 30, tasksFinished: 6, tasksPerDay: 0.2, ownerAnswers: 2, ownerAnswersPerTask: 0.33, ratioFrom: '2026-11-21' });
+    expect(stats.before).toEqual({ from: '2026-10-10', to: '2026-11-20', days: 42, tasksFinished: 3, tasksPerDay: 0.1, ownerAnswers: 4, ownerAnswersPerTask: 1.33, ratioFrom: '2026-10-10' });
     expect(stats.byMonth).toEqual([
       { month: '2026-10', tasksFinished: 1, ownerAnswers: 1 },
       { month: '2026-11', tasksFinished: 2, ownerAnswers: 3 },
@@ -64,13 +64,15 @@ describe('buildTeamStats', () => {
     expect(recent.ownerAnswers).toBe(2);
   });
 
-  it('gives no per-task ratio where card records do not reach back, and says so', () => {
-    const workItems = [task(at(10, 10)), task(at(12, 10))];
+  it('takes the per-task ratio over the days card records cover, and gives none where they cover under half', () => {
+    const workItems = [task(at(10, 10)), task(at(11, 22)), task(at(12, 10))];
     const decisions = [card(at(11, 25)), card(at(12, 10))];
     const stats = buildTeamStats({ team, workItems, decisions, now: NOW, days: 30 });
-    expect(stats.before?.ownerAnswersPerTask).toBeNull();
-    expect(stats.recent.ownerAnswersPerTask).toBeNull(); // cards start Nov 25, the period Nov 21
-    expect(buildTeamStats({ team, workItems, decisions, now: NOW, days: 20 }).recent.ownerAnswersPerTask).toBe(1);
+    expect(stats.before).toMatchObject({ ownerAnswersPerTask: null, ratioFrom: null });
+    // Cards start Nov 25, the period Nov 21: the Nov 22 task is left out of the ratio, not of the count.
+    expect(stats.recent).toMatchObject({ tasksFinished: 2, ownerAnswers: 2, ownerAnswersPerTask: 2, ratioFrom: '2026-11-25' });
+    // 60 days back, cards cover 26 of them: no ratio.
+    expect(buildTeamStats({ team, workItems, decisions, now: NOW, days: 60 }).recent).toMatchObject({ ownerAnswersPerTask: null, ratioFrom: null });
     expect(stats.notes.join('\n')).toMatch(/Task records start on 2026-10-10; the team was created on 2026-09-01/);
     expect(stats.notes.join('\n')).toMatch(/Decision cards are kept about 30 days: records start on 2026-11-25/);
     expect(stats.notes.join('\n')).toMatch(/Hours spent by the owner are not recorded/);
@@ -78,7 +80,7 @@ describe('buildTeamStats', () => {
 
   it('a team with nothing on record has zeros and no earlier period', () => {
     const stats = buildTeamStats({ team: { ...team, createdAt: undefined }, workItems: [], decisions: [], now: NOW, days: 7 });
-    expect(stats.recent).toEqual({ from: '2026-12-14', to: '2026-12-20', days: 7, tasksFinished: 0, tasksPerDay: 0, ownerAnswers: 0, ownerAnswersPerTask: null });
+    expect(stats.recent).toEqual({ from: '2026-12-14', to: '2026-12-20', days: 7, tasksFinished: 0, tasksPerDay: 0, ownerAnswers: 0, ownerAnswersPerTask: null, ratioFrom: null });
     expect(stats.before).toBeNull();
     expect(stats.records).toEqual({ tasksFrom: null, ownerAnswersFrom: null });
     expect(stats.team.createdAt).toBeNull();
