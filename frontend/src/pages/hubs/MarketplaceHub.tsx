@@ -19,6 +19,9 @@ import { MARKETPLACE_TABS, MARKETPLACE_TAB_ALIASES, type MarketplaceTab } from '
 
 const LABELS: Record<MarketplaceTab, string> = { official: 'Crewly official', community: 'Team & community', plugins: 'Crewly Plugins', installed: 'Installed', submissions: 'Submissions' };
 
+/** Tabs under Skills; Crewly Plugins is its own top-level tab (plugin board NOTE row 1). */
+const SKILL_TABS = MARKETPLACE_TABS.filter((id) => id !== 'plugins');
+
 /** Marketplace page with its three tabs. */
 export const MarketplaceHub: React.FC = () => {
 	const [tab, setTab] = useTabParam(MARKETPLACE_TABS, MARKETPLACE_TAB_ALIASES);
@@ -52,13 +55,27 @@ export const MarketplaceHub: React.FC = () => {
 				title="Marketplace"
 				subtitle="Browse and install skills, roles, tools and models, and manage the ones you have"
 				tabs={
-					<UnderlineTabs
-						aria-label="Marketplace views"
-						idPrefix="marketplace"
-						value={tab}
-						onChange={(v) => setTab(v as MarketplaceTab)}
-						tabs={MARKETPLACE_TABS.map((id) => ({ value: id, label: LABELS[id], ...count(id) }))}
-					/>
+					<div className="flex flex-col gap-2">
+						<UnderlineTabs
+							aria-label="Marketplace libraries"
+							idPrefix="marketplace-lib"
+							value={tab === 'plugins' ? 'plugins' : 'skills'}
+							onChange={(v) => setTab(v === 'plugins' ? 'plugins' : 'official')}
+							tabs={[
+								{ value: 'skills', label: 'Skills' },
+								{ value: 'plugins', label: 'Crewly Plugins' },
+							]}
+						/>
+						{tab !== 'plugins' && (
+							<UnderlineTabs
+								aria-label="Marketplace views"
+								idPrefix="marketplace"
+								value={tab}
+								onChange={(v) => setTab(v as MarketplaceTab)}
+								tabs={SKILL_TABS.map((id) => ({ value: id, label: LABELS[id], ...count(id) }))}
+							/>
+						)}
+					</div>
 				}
 			/>
 			<div role="tabpanel" id={`marketplace-panel-${tab}`} aria-labelledby={`marketplace-tab-${tab}`} data-testid={`marketplace-panel-${tab}`}>

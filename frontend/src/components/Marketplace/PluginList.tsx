@@ -8,7 +8,7 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Search } from 'lucide-react';
 import { Alert, Button, EmptyState, LoadingSpinner, StatusLabel } from '@crewly/ui';
 import { fetchPlugins, type PluginLibraryList } from '../../services/crewly-plugin.service';
@@ -21,6 +21,7 @@ import { joinNames } from './plugin-format';
  * @returns The tab panel
  */
 export const PluginList: React.FC = () => {
+  const navigate = useNavigate();
   const [list, setList] = useState<PluginLibraryList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -108,11 +109,13 @@ export const PluginList: React.FC = () => {
                   </p>
                 )}
               </div>
-              <Link to={LINKS.plugin(p.id)}>
-                <Button variant={p.installed ? 'outline' : 'primary'} data-testid={`plugin-open-${p.id}`}>
-                  {p.installed ? 'Open' : 'Install'}
-                </Button>
-              </Link>
+              <Button
+                variant={p.installed ? 'outline' : 'primary'}
+                data-testid={`plugin-open-${p.id}`}
+                onClick={() => navigate(LINKS.plugin(p.id))}
+              >
+                {p.installed ? 'Open' : 'Install'}
+              </Button>
             </li>
           ))}
         </ul>

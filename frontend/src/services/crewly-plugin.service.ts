@@ -407,7 +407,7 @@ export function updatePlugin(id: string, version: string): Promise<PluginOperati
 }
 
 /**
- * Remove a plugin. Its skills stay; settings stay unless `deleteData` is true.
+ * Remove a plugin. Settings stay unless `deleteData` is true.
  *
  * @param id - Plugin id
  * @param deleteData - Also delete settings and edited prompts

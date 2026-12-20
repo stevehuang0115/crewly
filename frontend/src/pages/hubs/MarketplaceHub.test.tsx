@@ -77,6 +77,14 @@ describe('MarketplaceHub', () => {
 		expect(screen.getByRole('tab', { name: 'Crewly Plugins' })).toHaveAttribute('aria-selected', 'true');
 	});
 
+	it('has Skills and Crewly Plugins on top and the skill tabs only under Skills', () => {
+		renderAt('/marketplace?tab=plugins');
+		expect(screen.getByRole('tab', { name: 'Skills' })).toHaveAttribute('aria-selected', 'false');
+		expect(screen.queryByRole('tab', { name: 'Installed' })).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole('tab', { name: 'Skills' }));
+		expect(screen.getByRole('tab', { name: 'Crewly official' })).toHaveAttribute('aria-selected', 'true');
+	});
+
 	it('maps the saved tab=browse parameter to Crewly official', () => {
 		renderAt('/marketplace?tab=browse');
 		expect(screen.getByText('Browse panel (official)')).toBeInTheDocument();
