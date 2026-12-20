@@ -376,8 +376,8 @@ const RunOnTeam: React.FC<{ def: WorkflowDefinition }> = ({ def }) => {
 				{run && (
 					<Alert variant={run.briefDelivered ? 'success' : 'warning'} title="Run started" data-testid="workflow-run-started">
 						{run.briefDelivered
-							? `The brief went to ${run.decomposerSession}.`
-							: `The request was created, but the brief could not be delivered to ${run.decomposerSession} right now. It is in the request.`}{' '}
+							? `The brief went to ${run.decomposerName || run.decomposerSession || 'the decomposer'}.`
+							: `The request was created, but the brief could not be delivered to ${run.decomposerName || run.decomposerSession || 'the decomposer'} right now. It is in the request.`}{' '}
 						Time limit: {new Date(run.deadline).toLocaleString()}.{' '}
 						<Link to={LINKS.workflowRun(def.id, run.runId)} className="font-semibold underline" data-testid="workflow-run-watch">
 							Watch the run

@@ -151,6 +151,8 @@ export interface WorkflowRun {
 	teamName?: string;
 	requestId: string;
 	decomposerSession: string;
+	/** The decomposer's name; absent on runs started before it was recorded. */
+	decomposerName?: string;
 	startedAt: string;
 	deadline: string;
 	briefDelivered: boolean;

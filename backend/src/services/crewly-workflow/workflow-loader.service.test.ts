@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { existsSync } from 'fs';
 import path from 'path';
-import { getWorkflow, installWorkflow, listWorkflows, readWorkflowFile, type WorkflowLoaderDirs } from './workflow-loader.service.js';
+import { defaultWorkflowDirs, getWorkflow, installWorkflow, listWorkflows, readWorkflowFile, type WorkflowLoaderDirs } from './workflow-loader.service.js';
 import { BUILTIN_WORKFLOWS_DIR, FIXTURE_WORKFLOWS_DIR } from './workflow-test-fixtures.js';
 
 describe('workflow loader', () => {
@@ -169,5 +169,24 @@ describe('workflow loader', () => {
     const clash = await put(path.join(root, 'download'), 'alpha');
     await expect(installWorkflow(clash, dirs)).rejects.toThrow('built-in workflow');
     expect(await listWorkflows({ ...dirs, builtinDir: path.join(root, 'none') })).toEqual([]);
+  });
+});
+
+describe('defaultWorkflowDirs', () => {
+  it('uses the install folder it is given, wherever the command is run from', () => {
+    expect(defaultWorkflowDirs('/opt/crewly').builtinDir).toBe(path.join('/opt/crewly', 'config', 'workflows'));
+  });
+
+  it('finds the install on its own, and outside one has no built-in folder instead of failing', async () => {
+    expect(defaultWorkflowDirs().builtinDir).toBe(BUILTIN_WORKFLOWS_DIR);
+    const cwd = jest.spyOn(process, 'cwd').mockReturnValue(tmpdir());
+    try {
+      // Found from this file, so the working directory does not matter.
+      expect(defaultWorkflowDirs().builtinDir).toBe(BUILTIN_WORKFLOWS_DIR);
+    } finally {
+      cwd.mockRestore();
+    }
+    const dirs = { ...defaultWorkflowDirs(), builtinDir: '' };
+    await expect(listWorkflows(dirs)).resolves.toEqual(expect.any(Array));
   });
 });

@@ -58,8 +58,10 @@ export interface WorkflowRun {
   /** Step ids after which the run waits for the owner. */
   ownerGates?: string[];
   requestId: string;
-  /** Session of the decomposer's agent. */
+  /** Session of the decomposer's agent; empty when that member has never been started. */
   decomposerSession: string;
+  /** The decomposer's name, for people (runs started before this was recorded have none). */
+  decomposerName?: string;
   startedAt: string;
   /** When `stop.maxMinutes` is over. */
   deadline: string;
@@ -236,6 +238,7 @@ export class WorkflowRunService {
       ownerGates: (def.humanGates ?? []).map((gate) => gate.after),
       requestId: request.id,
       decomposerSession: decomposer.sessionName,
+      decomposerName: decomposer.name,
       startedAt: started.toISOString(),
       deadline,
       briefDelivered: sent.success,

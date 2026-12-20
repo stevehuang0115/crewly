@@ -30,6 +30,7 @@ import {
 } from '../../../backend/src/services/crewly-workflow/workflow-loader.service.js';
 import { skillRefOf, type LoadedWorkflow, type WorkflowFit, type WorkflowValidationResult } from '../../../backend/src/services/crewly-workflow/workflow.types.js';
 import { DEFAULT_WEB_PORT } from '../constants.js';
+import { resolvePackageRoot } from '../utils/package-root.js';
 
 /** Options accepted by `crewly workflow`. */
 export interface WorkflowOptions {
@@ -63,7 +64,7 @@ async function machineDirs(): Promise<WorkflowLoaderDirs> {
   } catch {
     // No readable project list: the built-in, local and plugin workflows are still listed.
   }
-  return { ...defaultWorkflowDirs(), projectDirs };
+  return { ...defaultWorkflowDirs(resolvePackageRoot()), projectDirs };
 }
 
 const defaultDeps: WorkflowCommandDeps = {
@@ -71,7 +72,7 @@ const defaultDeps: WorkflowCommandDeps = {
   list: async () => listWorkflows(await machineDirs()),
   get: async (id) => getWorkflow(id, await machineDirs()),
   read: (file) => readWorkflowFile(file, 'local'),
-  install: (sourcePath) => installWorkflow(sourcePath),
+  install: (sourcePath) => installWorkflow(sourcePath, defaultWorkflowDirs(resolvePackageRoot())),
   post: async (urlPath, body, port) => {
     const res = await fetch(`http://localhost:${port}${urlPath}`, {
       method: 'POST',
@@ -247,7 +248,7 @@ export async function workflowCommand(
       if (fit) printFit(fit, print);
       if (action === 'fit') return fit?.ready ? 0 : 1;
       const run = res.body.data.run;
-      print(chalk.green(`Run started. Request ${run.requestId}, handed to ${run.decomposerSession}.`));
+      print(chalk.green(`Run started. Request ${run.requestId}, handed to ${run.decomposerName || run.decomposerSession || 'the decomposer'}.`));
       if (!run.briefDelivered) print(chalk.yellow('The brief could not be delivered to the agent right now; it is in the request.'));
       print(`Time limit: ${run.deadline}`);
       return 0;
