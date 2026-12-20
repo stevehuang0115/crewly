@@ -11,12 +11,13 @@
 import React, { useEffect, useState } from 'react';
 import { PageHeader, UnderlineTabs } from '@crewly/ui';
 import Marketplace from '../Marketplace';
+import { PluginList } from '../../components/Marketplace/PluginList';
 import { InstalledSkills } from '../../components/Marketplace/InstalledSkills';
 import { useTabParam } from '../../hooks/useTabParam';
 import { fetchSubmissions } from '../../services/marketplace.service';
 import { MARKETPLACE_TABS, MARKETPLACE_TAB_ALIASES, type MarketplaceTab } from '../../constants/routes.constants';
 
-const LABELS: Record<MarketplaceTab, string> = { official: 'Crewly official', community: 'Team & community', installed: 'Installed', submissions: 'Submissions' };
+const LABELS: Record<MarketplaceTab, string> = { official: 'Crewly official', community: 'Team & community', plugins: 'Crewly Plugins', installed: 'Installed', submissions: 'Submissions' };
 
 /** Marketplace page with its three tabs. */
 export const MarketplaceHub: React.FC = () => {
@@ -63,6 +64,7 @@ export const MarketplaceHub: React.FC = () => {
 			<div role="tabpanel" id={`marketplace-panel-${tab}`} aria-labelledby={`marketplace-tab-${tab}`} data-testid={`marketplace-panel-${tab}`}>
 				{tab === 'official' && <Marketplace view="browse" library="official" />}
 				{tab === 'community' && <Marketplace view="browse" library="community" />}
+				{tab === 'plugins' && <PluginList />}
 				{tab === 'installed' && <InstalledSkills onCountChange={setInstalledCount} />}
 				{tab === 'submissions' && <Marketplace view="submissions" onPendingCount={setPendingCount} />}
 			</div>

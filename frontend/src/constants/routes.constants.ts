@@ -61,8 +61,8 @@ export function projectTabFromHash(hash: string): ProjectTab | null {
 	return (PROJECT_TABS as readonly string[]).includes(h) ? (h as ProjectTab) : null;
 }
 
-/** Marketplace: two libraries (Crewly official, Team & community), what is installed (former Settings › Skills), and skills submitted for review. */
-export const MARKETPLACE_TABS = ['official', 'community', 'installed', 'submissions'] as const;
+/** Marketplace: two libraries (Crewly official, Team & community), Crewly Plugins, what is installed (former Settings › Skills), and skills submitted for review. */
+export const MARKETPLACE_TABS = ['official', 'community', 'plugins', 'installed', 'submissions'] as const;
 export type MarketplaceTab = (typeof MARKETPLACE_TABS)[number];
 
 /** Old `?tab=` values a Marketplace URL may still carry, mapped to the current id (the former single Browse tab is the official library). */
@@ -116,6 +116,8 @@ export const LINKS = {
 	goals: () => withTab(ROUTES.teams, 'goals'),
 	/** Goal detail (former `/missions/:id`). */
 	goal: (id: string) => `${ROUTES.teams}/goals/${encodeURIComponent(id)}`,
+	/** A Crewly Plugin's page. */
+	plugin: (id: string) => `${ROUTES.marketplace}/plugins/${encodeURIComponent(id)}`,
 	installedSkills: () => withTab(ROUTES.marketplace, 'installed'),
 	settingsTab: (tab: SettingsTabId) => withTab(ROUTES.settings, tab, SETTINGS_TABS[0]),
 } as const;

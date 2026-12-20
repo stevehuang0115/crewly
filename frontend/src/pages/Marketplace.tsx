@@ -47,6 +47,7 @@ import { useToast } from '../hooks/useToast';
 import ToastContainer from '../components/Toast';
 import { ROUTES } from '../constants/routes.constants';
 import { formatRelative } from '../components/Triggers/schedule.utils';
+import { fetchPlugins } from '../services/crewly-plugin.service';
 import { ITEM_TYPE_LABEL } from '../components/Marketplace/marketplace-format';
 
 export { ITEM_TYPE_LABEL, formatDownloads } from '../components/Marketplace/marketplace-format';
@@ -138,9 +139,13 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
   const [filters, setFilters] = useState<FilterValue>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [operatingOn, setOperatingOn] = useState<string | null>(null);
+  // Skills that belong to a plugin are shown under the plugin, not in this list.
+  const [pluginSkillIds, setPluginSkillIds] = useState<Set<string>>(new Set());
 
   const typeOptions = library === 'official' ? TYPE_OPTIONS : TYPE_OPTIONS.filter((o) => o.value !== CONNECTORS_TYPE);
-  const visibleItems = items.filter((item) => isOfficialItem(item) === (library === 'official'));
+  const visibleItems = items.filter(
+    (item) => !pluginSkillIds.has(item.id) && isOfficialItem(item) === (library === 'official'),
+  );
   const otherLibraryCount = items.length - visibleItems.length;
   const otherLibraryName = library === 'official' ? 'Team & community' : 'Crewly official';
   const activeType: TypeFilter = (filters.type?.[0] as TypeFilter | undefined) ?? 'all';
@@ -177,6 +182,18 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
   useEffect(() => {
     void loadItems();
   }, [loadItems]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchPlugins()
+      .then((res) => {
+        if (!cancelled) setPluginSkillIds(new Set(res.items.flatMap((p) => p.includesSkills)));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   /** Run one install-state action and reload. */
   const operate = async (
