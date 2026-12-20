@@ -7,6 +7,7 @@
 import { MemoryRuntimeFallbackStore } from './runtime-fallback.store.js';
 import { RuntimeFallbackService, revertBackoffMs, sameRuntimeFirstOrder, type FallbackAgentInfo, type ProbeResult, type RuntimeFallbackDeps } from './runtime-fallback.service.js';
 import type { RuntimeAvailability } from './runtime-fallback.types.js';
+import { markUsageLimited, usageLimitOf, resetUsageLimitState } from './usage-limit-state.js';
 import { computeRuntimeAvailability } from './runtime-availability.js';
 
 const CLAUDE_LIMIT = "  ⎿  You've hit your limit · resets 3pm (UTC)\r\n";
@@ -398,6 +399,38 @@ describe('RuntimeFallbackService — switch back', () => {
 		expect(h.relaunched).toEqual(['dev-1', 'dev-2']);
 		expect(h.service.overrideFor('dev-2')).toBeNull();
 		expect(h.conversations.get('dev-2')).toBe('claude-convo-2');
+	});
+
+	it('switches an agent back even when its busy flag never clears (CREW-1697 d)', async () => {
+		const h = await switched();
+		h.busy.add('dev-1');
+		h.busy.add('dev-2');
+		await h.service.recover('claude-code');
+		expect(h.relaunched).toEqual([]);
+		expect(h.service.overrideFor('dev-1')).toBe('crewly-agent');
+		// Still "busy" ten minutes later: the revert goes ahead.
+		h.clock.now += 11 * 60_000;
+		await h.service.tick();
+		expect(h.relaunched.sort()).toEqual(['dev-1', 'dev-2']);
+		expect(h.service.overrideFor('dev-1')).toBeNull();
+		expect(h.service.overrideFor('dev-2')).toBeNull();
+	});
+
+	it('one slow relaunch does not hold up the other switch-backs (CREW-1697 d)', async () => {
+		const h = await switched();
+		let release: () => void = () => undefined;
+		const gate = new Promise<void>((r) => (release = r));
+		const orig = h.deps.relaunch;
+		h.deps.relaunch = async (agent) => {
+			if (agent.sessionName === 'dev-1') await gate;
+			return orig(agent);
+		};
+		const recovering = h.service.recover('claude-code');
+		await settle();
+		expect(h.relaunched).toEqual(['dev-2']);
+		release();
+		await recovering;
+		expect(h.relaunched.sort()).toEqual(['dev-1', 'dev-2']);
 	});
 
 	it('clears the override of a stopped agent without starting it', async () => {
@@ -865,6 +898,46 @@ describe('RuntimeFallbackService — the CLI "Credit balance too low" notice (CR
 		h.clock.now += 60_000;
 		await h.service.flushNotices();
 		expect(h.dms.length).toBeGreaterThan(0);
+	});
+
+	it('a passing probe cannot mute a genuine billing notice (CREW-1697 b)', async () => {
+		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } }, probe: 'available' });
+		expect(h.service.reportOutput('dev-1', 'claude-code', NOTICE, 'output')).toBe(true);
+		await settle();
+		expect(h.store.load().exhausted['claude-code']).toMatchObject({ kind: 'billing' });
+		expect(h.service.accountFor('dev-1')).toBe('key');
+	});
+
+	it('a billing hit inside a mute window still switches (CREW-1697 b)', async () => {
+		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } }, probe: 'available' });
+		// A window-limit text the probe disproves mutes the runtime.
+		h.service.reportOutput('dev-1', 'claude-code', "You've hit your limit \u00b7 resets 3pm (UTC)\r\n", 'output');
+		await settle();
+		expect(h.store.load().exhausted).toEqual({});
+		expect(h.service.reportOutput('dev-2', 'claude-code', NOTICE, 'output')).toBe(true);
+		await settle();
+		expect(h.store.load().exhausted['claude-code']).toMatchObject({ kind: 'billing' });
+	});
+
+	it('a muted usage-limit hit lifts the re-login monitor block instead of leaving it stuck (CREW-1697 c)', async () => {
+		resetUsageLimitState();
+		const h = make({ availability: AVAILABILITY, initial: { settings: { chain: CHAIN } }, probe: 'available' });
+		const LIMIT = "You've hit your limit \u00b7 resets 3pm (UTC)\r\n";
+		h.service.reportOutput('dev-1', 'claude-code', LIMIT, 'output');
+		await settle();
+		markUsageLimited({ sessionName: 'dev-2', runtime: 'claude-code', ruleId: 'claude.hit_your_limit', resetAt: null, source: 'output' });
+		expect(usageLimitOf('dev-2')).not.toBeNull();
+		expect(h.service.reportOutput('dev-2', 'claude-code', LIMIT, 'output')).toBe(false);
+		expect(usageLimitOf('dev-2')).toBeNull();
+	});
+
+	it('replays the 06:42Z sequence: a billing notice with a passing probe ends with agents on antigravity-cli (CREW-1697)', async () => {
+		const h = make({ availability: AVAILABILITY.filter((a) => a.runtime !== 'claude-code@key'), initial: { settings: { chain: ['claude-code', 'antigravity-cli'] } }, probe: 'available' });
+		for (const name of ['dev-1', 'dev-2']) h.service.reportOutput(name, 'claude-code', NOTICE, 'output');
+		await settle();
+		const state = h.store.load();
+		expect(state.exhausted['claude-code']).toMatchObject({ kind: 'billing' });
+		expect(state.overrides['dev-1']).toMatchObject({ runtime: 'antigravity-cli', primary: 'claude-code' });
 	});
 
 	it('is not retried on a timer: a billing mark has no reset time', async () => {

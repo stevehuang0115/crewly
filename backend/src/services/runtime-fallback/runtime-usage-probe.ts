@@ -121,9 +121,19 @@ export function classifyClaudeUsageProbe(result: { code: number | null; stdout: 
 	const output = `${result.stdout}\n${result.stderr}`;
 	const match = detectUsageLimit(output, RUNTIME_TYPES.CLAUDE_CODE);
 	if (match && isExhaustingKind(match.kind)) return 'limited';
-	if (result.code === 0) return 'available';
+	// Print mode (`claude -p`) prints the billing error without the TUI marker the
+	// rules need, and may exit 0 or 1. Any such text means the account cannot run.
+	if (PRINT_MODE_BILLING_RE.test(output)) return 'limited';
+	// Exit 0 alone is not an answer: only the expected short reply counts.
+	if (result.code === 0 && PROBE_OK_REPLY_RE.test(result.stdout.trim())) return 'available';
 	return 'unknown';
 }
+
+/** Print-mode billing failure text, with or without the "· Add funds" tail. */
+const PRINT_MODE_BILLING_RE = /credit\s*balance\s*(?:is\s*)?too\s*low/i;
+
+/** A probe answer that looks like the model replied (short, contains "ok"). */
+const PROBE_OK_REPLY_RE = /^(?=[\s\S]{0,120}$)[\s\S]*\bok\b/i;
 
 /**
  * Classify a provider's answer to a one-token request.
