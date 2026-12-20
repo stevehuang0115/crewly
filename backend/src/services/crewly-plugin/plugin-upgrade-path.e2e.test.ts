@@ -188,7 +188,7 @@ function skillLines(catalog: string): string[] {
 }
 
 /** The module object itself: `import * as os` is a getter-only copy, assigning on it would not reach the catalog service. */
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+// eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
 const osModule = require('node:os') as { homedir: () => string };
 
 describe('upgrade path: the three video skills survive installing and removing video-studio', () => {
