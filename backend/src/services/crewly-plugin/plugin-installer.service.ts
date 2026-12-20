@@ -30,6 +30,14 @@ import type { PluginManifest, PluginRegistryItem } from './plugin-manifest.types
 import type { PluginSettingsManifest } from './plugin-settings.types.js';
 import { permissionGrowth } from './plugin-permissions.js';
 import { checkPluginChecksum, validatePluginManifest } from './plugin-manifest.validator.js';
+import { describeScanFailure, scanSidecarCollections } from './plugin-collection-scan.js';
+import {
+  applySidecarOutcome,
+  publishSidecar as publishSidecarWith,
+  unpublishSidecar as unpublishSidecarWith,
+  type SidecarOutcome,
+  type SidecarPublishContext,
+} from './plugin-sidecar.service.js';
 
 /** A registry skill as far as the plugin installer needs it. */
 export interface PluginSkillItem {
@@ -63,10 +71,10 @@ export interface PluginInstallerDeps {
     manifest: PluginSettingsManifest,
     defaultPrompts: Record<string, string>,
   ): Promise<unknown>;
-  /** Publishes the sidecar and returns its app id; may throw when offline or signed out. */
-  publishSidecar?(pluginId: string, manifest: PluginManifest, installDir: string): Promise<string>;
-  /** Unpublishes a sidecar. */
-  unpublishSidecar?(appId: string): Promise<void>;
+  /** Publishes (or republishes) the sidecar; reports signed-out and failures in its outcome. */
+  publishSidecar?(pluginId: string, manifest: PluginManifest, installDir: string, ctx: SidecarPublishContext): Promise<SidecarOutcome>;
+  /** Unpublishes a sidecar; reports a failure instead of throwing. */
+  unpublishSidecar?(appId: string): Promise<{ ok: boolean; error?: string }>;
   /** Folder plugins install into (`~/.crewly/marketplace/plugins`). */
   pluginsDir: string;
   /** Folder holding user data per plugin (`~/.crewly/plugin-data`). */
@@ -94,6 +102,12 @@ export interface PluginInstallResult extends MarketplaceOperationResult {
   settingsApplied?: boolean;
   /** True while the sidecar still has to be published (offline, signed out). */
   publishPending?: boolean;
+  /** Why the sidecar is not published, when it is not. */
+  publishError?: string;
+  /** True when no team can receive the sidecar's changes. */
+  nobodyHandlesChanges?: boolean;
+  /** Owner fallback notice for the plugin page. */
+  ownerNotice?: string;
   /** Optional skills that could not be installed or updated (the install went on). */
   failedOptionalSkills?: string[];
   /** True when an update was not applied on purpose (see `message`). */
@@ -104,6 +118,8 @@ export interface PluginInstallResult extends MarketplaceOperationResult {
 export interface InstallPluginOptions {
   /** Auto-update: do not install a version that asks for more permissions (spec 6.2). */
   blockPermissionGrowth?: boolean;
+  /** Team that receives the sidecar's changes (name or id); see spec 2.4. */
+  ownerTeam?: string;
 }
 
 /**
@@ -259,6 +275,12 @@ export async function installPlugin(
     return { success: false, message: `plugin ${item.id} does not run on ${deps.platform}` };
   }
 
+  // Spec 2.3: a sidecar that touches an undeclared (or unreadable) collection is not installed.
+  if (manifest.ui) {
+    const scan = scanSidecarCollections(entries, manifest);
+    if (!scan.ok) return { success: false, message: describeScanFailure(item.id, scan) };
+  }
+
   let schema: PluginSettingsManifest['schema'] | null = null;
   if (manifest.settings) {
     const buf = entries.get(manifest.settings.schema);
@@ -399,17 +421,26 @@ export async function installPlugin(
       installPath: finalDir,
       checksum: item.assets.checksum,
       pluginAppId: previousPluginRecord?.pluginAppId,
+      ownerTeam: options.ownerTeam ?? previousPluginRecord?.ownerTeam,
     };
     if (manifest.ui) {
+      let outcome: SidecarOutcome;
       if (deps.publishSidecar) {
         try {
-          record.pluginAppId = await deps.publishSidecar(item.id, manifest, finalDir);
-        } catch {
-          record.publishPending = true;
+          outcome = await deps.publishSidecar(item.id, manifest, finalDir, {
+            existingAppId: previousPluginRecord?.pluginAppId,
+            ownerTeam: record.ownerTeam,
+          });
+        } catch (error) {
+          outcome = { status: 'pending', reason: error instanceof Error ? error.message : String(error), appId: previousPluginRecord?.pluginAppId };
         }
       } else {
-        record.publishPending = true;
+        outcome = { status: 'pending', reason: 'no sidecar publisher is wired', appId: previousPluginRecord?.pluginAppId };
       }
+      applySidecarOutcome(record, outcome);
+      result.publishError = record.publishError;
+      result.nobodyHandlesChanges = record.nobodyHandlesChanges;
+      result.ownerNotice = record.ownerNotice;
     }
     result.publishPending = record.publishPending;
     const now = await deps.loadManifest();
@@ -533,8 +564,12 @@ export async function uninstallPlugin(
   }
   if (errors.length > 0) return { success: false, message: `Could not remove skills of ${id}: ${errors.join('; ')}` };
 
-  if (record.pluginAppId && deps.unpublishSidecar) {
-    await deps.unpublishSidecar(record.pluginAppId).catch(() => {});
+  let sidecarWarning = '';
+  if (record.pluginAppId) {
+    const removed = deps.unpublishSidecar
+      ? await deps.unpublishSidecar(record.pluginAppId).catch((error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+      : { ok: false, error: `the app ${record.pluginAppId} could not be removed: no sidecar publisher is wired` };
+    if (!removed.ok) sidecarWarning = ` (${removed.error ?? 'the sidecar app could not be removed'})`;
   }
   await rm(record.installPath, { recursive: true, force: true });
   const after = await deps.loadManifest();
@@ -542,7 +577,7 @@ export async function uninstallPlugin(
   await deps.saveManifest(after);
   if (options.deleteData) await rm(path.join(deps.dataDir, id), { recursive: true, force: true });
   await deps.refresh();
-  return { success: true, message: `Uninstalled plugin ${record.name}${options.deleteData ? ' and its settings' : ''}` };
+  return { success: true, message: `Uninstalled plugin ${record.name}${options.deleteData ? ' and its settings' : ''}${sidecarWarning}` };
 }
 
 /**
@@ -598,6 +633,22 @@ export async function createDefaultDeps(): Promise<PluginInstallerDeps> {
       const { getSharedPluginSettingsService } = await import('./plugin-settings.service.js');
       return getSharedPluginSettingsService().applyManifest(id, m, prompts);
     },
+    ...(await createSidecarDeps()),
     platform: process.platform,
+  };
+}
+
+/**
+ * Real sidecar wiring: the shared Apps service, the machine's teams and the Cloud connection.
+ * Imports are lazy so unit tests never load the Apps stack.
+ *
+ * @returns `publishSidecar` and `unpublishSidecar` for `PluginInstallerDeps`
+ */
+export async function createSidecarDeps(): Promise<Pick<PluginInstallerDeps, 'publishSidecar' | 'unpublishSidecar'>> {
+  const { getDefaultSidecarDeps } = await import('./plugin-sidecar.wiring.js');
+  const sidecar = await getDefaultSidecarDeps();
+  return {
+    publishSidecar: (_id, manifest, installDir, ctx) => publishSidecarWith(sidecar, manifest, installDir, ctx),
+    unpublishSidecar: (appId) => unpublishSidecarWith(sidecar, appId),
   };
 }

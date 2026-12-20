@@ -5126,6 +5126,16 @@ void (async () => {
 				});
 			});
 
+			// Plugin sidecars waiting for sign-in are published on start and after every sign-in
+			try {
+				const { startSidecarSync } = await import('./services/crewly-plugin/plugin-sidecar.wiring.js');
+				startSidecarSync(this.logger);
+			} catch (err) {
+				this.logger.warn('Plugin sidecar sync hook failed (non-fatal)', {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+
 			// Start NOTIFY reconciliation service (retries failed Slack deliveries)
 			this.notifyReconciliationService = new NotifyReconciliationService();
 			this.notifyReconciliationService.start();

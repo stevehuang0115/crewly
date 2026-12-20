@@ -340,7 +340,8 @@ describe('installPlugin', () => {
 
     expect(result.success).toBe(true);
     expect(result.publishPending).toBe(true);
-    expect(w.records.find((r) => r.type === 'plugin')).toMatchObject({ publishPending: true });
+    expect(result.publishError).toBe('offline');
+    expect(w.records.find((r) => r.type === 'plugin')).toMatchObject({ publishPending: true, publishError: 'offline' });
     expect(w.records.find((r) => r.type === 'plugin')?.pluginAppId).toBeUndefined();
   });
 
@@ -348,7 +349,7 @@ describe('installPlugin', () => {
     const w = await makeWorld([]);
     const entries = pluginEntries([], { ui: { entry: 'ui/index.html', title: 'Board', icon: 'film', placement: ['dashboard'] } });
     entries.set('ui/index.html', Buffer.from('<html></html>'));
-    w.deps.publishSidecar = async () => 'app-123';
+    w.deps.publishSidecar = async () => ({ status: 'published', appId: 'app-123', owner: { nobodyHandlesChanges: false } });
     const result = await installPlugin(serve(w, entries), w.deps);
 
     expect(result.publishPending).toBeFalsy();
@@ -404,6 +405,7 @@ describe('uninstallPlugin', () => {
     const unpublished: string[] = [];
     w.deps.unpublishSidecar = async (appId) => {
       unpublished.push(appId);
+      return { ok: true };
     };
     w.records.find((r) => r.type === 'plugin')!.pluginAppId = 'app-9';
 
@@ -629,5 +631,135 @@ describe('installPlugin: retry-1 fixes', () => {
     expect(skill(w, 'video-brief').modified).toBe(true);
     expect((await uninstallPlugin('video-studio', w.deps)).success).toBe(true);
     expect(skill(w, 'video-brief').modified).toBeUndefined();
+  });
+});
+
+describe('installPlugin: sidecar publish (T4)', () => {
+  const ui = { entry: 'ui/index.html', title: 'Board', icon: 'film', placement: ['dashboard'] } as PluginManifest['ui'];
+  const sidecarEntries = (html: string, appData?: string[]): Map<string, Buffer> => {
+    const entries = pluginEntries([], { ui, ...(appData ? { permissions: { ui: { appData } } } : {}) } as Partial<PluginManifest>);
+    entries.set('ui/index.html', Buffer.from('<html></html>'));
+    entries.set('ui/app.js', Buffer.from(html));
+    return entries;
+  };
+
+  it('refuses an undeclared collection with the file and name, installing nothing', async () => {
+    const w = await makeWorld([]);
+    const result = await installPlugin(serve(w, sidecarEntries("crewly.db.list('secrets')", ['clips'])), w.deps);
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('ui/app.js: collection "secrets" is not declared in permissions.ui.appData');
+    expect(existsSync(path.join(w.pluginsDir, 'video-studio'))).toBe(false);
+    expect(w.records).toEqual([]);
+  });
+
+  it('refuses a collection name it cannot read statically', async () => {
+    const w = await makeWorld([]);
+    const result = await installPlugin(serve(w, sidecarEntries('crewly.db.list(name)', ['clips'])), w.deps);
+    expect(result.success).toBe(false);
+    expect(result.message).toMatch(/ui\/app\.js/);
+    expect(w.records).toEqual([]);
+  });
+
+  it('accepts a declared collection', async () => {
+    const w = await makeWorld([]);
+    w.deps.publishSidecar = async () => ({ status: 'published', appId: 'a1', owner: { ownerTeam: 'Product', nobodyHandlesChanges: false } });
+    const result = await installPlugin(serve(w, sidecarEntries("crewly.db.list('clips')", ['clips'])), w.deps);
+    expect(result.success).toBe(true);
+  });
+
+  it('succeeds when publishing fails and says why in the result and the record', async () => {
+    const w = await makeWorld([]);
+    w.deps.publishSidecar = async () => ({ status: 'failed', reason: 'bundle too big' });
+    const result = await installPlugin(serve(w, sidecarEntries("crewly.db.list('clips')", ['clips'])), w.deps);
+    expect(result.success).toBe(true);
+    expect(result.publishError).toBe('bundle too big');
+    expect(w.records.find((r) => r.type === 'plugin')).toMatchObject({ publishError: 'bundle too big' });
+  });
+
+  it('signed out: pending with the sign-in message, nothing published', async () => {
+    const w = await makeWorld([]);
+    w.deps.publishSidecar = async () => ({ status: 'pending', reason: 'Sign in to turn on the board' });
+    const result = await installPlugin(serve(w, sidecarEntries("crewly.db.list('clips')", ['clips'])), w.deps);
+    expect(result.success).toBe(true);
+    expect(result.publishPending).toBe(true);
+    expect(w.records.find((r) => r.type === 'plugin')).toMatchObject({ publishPending: true, publishError: 'Sign in to turn on the board' });
+  });
+
+  it('with no publisher wired it is pending with a stated reason, not silently published', async () => {
+    const w = await makeWorld([]);
+    delete w.deps.publishSidecar;
+    const result = await installPlugin(serve(w, sidecarEntries("crewly.db.list('clips')", ['clips'])), w.deps);
+    expect(result.publishPending).toBe(true);
+    expect(result.publishError).toBe('no sidecar publisher is wired');
+  });
+
+  it('stores the owner team, reports nobody-handles-changes, and republishes with the existing app id', async () => {
+    const w = await makeWorld([]);
+    const seen: Array<{ existingAppId?: string | null; ownerTeam?: string | null }> = [];
+    w.deps.publishSidecar = async (_id, _m, _d, ctx) => {
+      seen.push({ existingAppId: ctx.existingAppId, ownerTeam: ctx.ownerTeam });
+      return { status: 'published', appId: ctx.existingAppId ?? 'app-1', owner: { ownerTeam: ctx.ownerTeam, nobodyHandlesChanges: !ctx.ownerTeam, ...(ctx.ownerTeam ? {} : { ownerNotice: 'Nobody is handling changes here' }) } };
+    };
+    const entries = sidecarEntries("crewly.db.list('clips')", ['clips']);
+    const first = await installPlugin(serve(w, entries), w.deps);
+    expect(first.nobodyHandlesChanges).toBe(true);
+    expect(first.ownerNotice).toBe('Nobody is handling changes here');
+
+    const second = await installPlugin(serve(w, entries), w.deps, { ownerTeam: 'Product' });
+    expect(second.nobodyHandlesChanges).toBe(false);
+    expect(seen).toEqual([{ existingAppId: undefined, ownerTeam: undefined }, { existingAppId: 'app-1', ownerTeam: 'Product' }]);
+    expect(w.records.find((r) => r.type === 'plugin')).toMatchObject({ pluginAppId: 'app-1', ownerTeam: 'Product' });
+  });
+
+  it('a throwing publisher is recorded as pending with its message', async () => {
+    const w = await makeWorld([]);
+    w.deps.publishSidecar = async () => {
+      throw new Error('apps exploded');
+    };
+    const result = await installPlugin(serve(w, sidecarEntries("crewly.db.list('clips')", ['clips'])), w.deps);
+    expect(result.success).toBe(true);
+    expect(result.publishError).toBe('apps exploded');
+  });
+
+  it('createDefaultDeps wires publish and unpublish to the Apps service', async () => {
+    const wiring = await import('./plugin-sidecar.wiring.js');
+    const calls: string[] = [];
+    const spy = jest.spyOn(wiring, 'getDefaultSidecarDeps').mockReturnValue({
+      apps: {
+        publish: async () => {
+          calls.push('publish');
+          return { appId: 'x' };
+        },
+        setOwner: async () => ({}),
+        deleteApp: async (id: string) => {
+          calls.push(`delete:${id}`);
+          return {};
+        },
+      },
+      listTeams: async () => [],
+      fallbackTeam: async () => null,
+      isSignedIn: () => true,
+    } as never);
+    const { createDefaultDeps } = await import('./plugin-installer.service.js');
+    const deps = await createDefaultDeps();
+    expect(typeof deps.publishSidecar).toBe('function');
+    expect(typeof deps.unpublishSidecar).toBe('function');
+    expect(await deps.unpublishSidecar!('app-5')).toEqual({ ok: true });
+    expect(calls).toEqual(['delete:app-5']);
+    spy.mockRestore();
+  });
+
+  it('uninstall tells the owner when the sidecar app could not be removed', async () => {
+    const w = await makeWorld([]);
+    w.deps.publishSidecar = async () => ({ status: 'published', appId: 'app-9', owner: { nobodyHandlesChanges: false } });
+    await installPlugin(serve(w, sidecarEntries("crewly.db.list('clips')", ['clips'])), w.deps);
+    w.deps.unpublishSidecar = async () => ({ ok: false, error: 'the app app-9 could not be removed: 500' });
+    const result = await uninstallPlugin('video-studio', w.deps);
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('(the app app-9 could not be removed: 500)');
+    delete w.deps.unpublishSidecar;
+    w.records.push({ id: 'video-studio', type: 'plugin', name: 'Video Studio', version: '1', installedAt: 'n', installPath: path.join(w.pluginsDir, 'video-studio'), pluginAppId: 'app-9' } as InstalledItemRecord);
+    const again = await uninstallPlugin('video-studio', w.deps);
+    expect(again.message).toContain('no sidecar publisher is wired');
   });
 });
