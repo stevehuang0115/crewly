@@ -1,7 +1,7 @@
-import { checkWorkflowFit, type WorkflowFitDeps } from './workflow-fit.js';
+import { checkWorkflowFit, compareVersions, type WorkflowFitDeps } from './workflow-fit.js';
 import { contentTeam, contentWorkflow, member } from './workflow-test-fixtures.js';
 
-const allSkills: WorkflowFitDeps = { hasSkill: async () => true };
+const allSkills: WorkflowFitDeps = { skillStatus: async (ref) => ({ ...ref, state: 'have', where: 'crewly' }) };
 
 describe('checkWorkflowFit', () => {
   it('is ready when every position has members and what they need', async () => {
@@ -21,17 +21,50 @@ describe('checkWorkflowFit', () => {
     expect(fit.agents[1]).toMatchObject({ status: 'no-member', gaps: ['no member with the role "content-strategist"'] });
   });
 
-  it('lists a missing skill and never treats it as installed', async () => {
-    const deps: WorkflowFitDeps = { hasSkill: async (skill) => skill !== 'content-judge' };
+  it('lists a skill that is nowhere, and says where a private skill goes', async () => {
+    const deps: WorkflowFitDeps = {
+      skillStatus: async (ref) => (ref.id === 'content-judge' ? { ...ref, state: 'missing', privatePlaces: ['/work/marketing/skills/content-judge', '/home/.crewly/skills/content-judge'] } : { ...ref, state: 'have' }),
+    };
     const fit = await checkWorkflowFit(contentWorkflow(), contentTeam(), deps);
     expect(fit.ready).toBe(false);
-    expect(fit.agents[2]).toMatchObject({ status: 'needs', gaps: ['skill "content-judge" is not installed for any "content-strategist" member'] });
+    expect(fit.agents[2].status).toBe('needs');
+    expect(fit.agents[2].gaps).toEqual([
+      'skill "content-judge" was not found for any "content-strategist" member, on this machine or in the Crewly library. If it is your own skill, put its folder at /work/marketing/skills/content-judge or /home/.crewly/skills/content-judge',
+    ]);
+    expect(fit.agents[2].skills).toEqual([expect.objectContaining({ id: 'content-judge', state: 'missing' })]);
     expect(fit.agents[1].status).toBe('ready');
   });
 
-  it('counts how many members have a skill', async () => {
-    const deps: WorkflowFitDeps = { hasSkill: async (skill, m) => skill !== 'content-judge' || m.name === 'Luna' };
+  it('says a skill in the library can be installed, and still does not run without it', async () => {
+    const deps: WorkflowFitDeps = { skillStatus: async (ref) => (ref.id === 'content-judge' ? { ...ref, state: 'installable', where: 'library', version: '1.2' } : { ...ref, state: 'have' }) };
     const fit = await checkWorkflowFit(contentWorkflow(), contentTeam(), deps);
+    expect(fit.ready).toBe(false);
+    expect(fit.agents[2].gaps).toEqual(['skill "content-judge" is not installed. It is in the Crewly library (version 1.2) and can be installed']);
+    expect(fit.agents[2].skills[0]).toMatchObject({ state: 'installable', version: '1.2' });
+  });
+
+  it('refuses a copy older than the workflow asks for, and one that states no version', async () => {
+    const wf = contentWorkflow();
+    wf.agents[2].needs = { skills: [{ id: 'content-judge', minVersion: '1.1' }] };
+    const old: WorkflowFitDeps = { skillStatus: async (ref) => (ref.minVersion ? { ...ref, state: 'outdated', version: '1.0' } : { ...ref, state: 'have' }) };
+    expect((await checkWorkflowFit(wf, contentTeam(), old)).agents[2].gaps).toEqual(['skill "content-judge" is version 1.0; this workflow needs 1.1 or newer']);
+    const unstated: WorkflowFitDeps = { skillStatus: async (ref) => (ref.minVersion ? { ...ref, state: 'outdated' } : { ...ref, state: 'have' }) };
+    expect((await checkWorkflowFit(wf, contentTeam(), unstated)).agents[2].gaps).toEqual(['skill "content-judge" does not state its version; this workflow needs 1.1 or newer']);
+  });
+
+  it('passes the version floor to the lookup and shows the usable copy when one member has it', async () => {
+    const wf = contentWorkflow();
+    wf.agents[2].needs = { skills: [{ id: 'content-judge', minVersion: '1.1' }] };
+    const seen: Array<string | undefined> = [];
+    const deps: WorkflowFitDeps = {
+      skillStatus: async (ref, m) => {
+        if (ref.id === 'content-judge') seen.push(ref.minVersion);
+        return ref.id === 'content-judge' && m.name !== 'Luna' ? { ...ref, state: 'missing' } : { ...ref, state: 'have', version: '1.1' };
+      },
+    };
+    const fit = await checkWorkflowFit(wf, contentTeam(), deps);
+    expect(seen).toEqual(['1.1', '1.1', '1.1']);
+    expect(fit.agents[2].skills[0]).toMatchObject({ state: 'have', version: '1.1' });
     expect(fit.agents[2].gaps).toEqual(['skill "content-judge": 1 of the 2 members needed have it (Luna)']);
   });
 
@@ -68,5 +101,15 @@ describe('checkWorkflowFit', () => {
     wf.agents[1].needs = { runtime: 'codex-cli' };
     const fit = await checkWorkflowFit(wf, contentTeam(), allSkills);
     expect(fit.agents[1].gaps).toEqual(['needs 2 member(s) on the codex-cli runtime, 0 are']);
+  });
+});
+
+describe('compareVersions', () => {
+  it('compares dotted versions by number, not as text', () => {
+    expect(compareVersions('1.1', '1.1')).toBe(0);
+    expect(compareVersions('1.10', '1.9')).toBeGreaterThan(0);
+    expect(compareVersions('1.0.3', '1.1')).toBeLessThan(0);
+    expect(compareVersions('2', '1.9.9')).toBeGreaterThan(0);
+    expect(compareVersions('1.1', '1.1.0')).toBe(0);
   });
 });

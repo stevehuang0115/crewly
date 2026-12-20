@@ -48,6 +48,32 @@ describe('workflow loader', () => {
     expect(await getWorkflow('nope', dirs)).toBeUndefined();
   });
 
+  it("lists a project's private workflows, after built-in and before local", async () => {
+    const project = path.join(root, 'marketing');
+    await put(dirs.builtinDir, 'alpha');
+    await put(path.join(project, 'workflows'), 'alpha');
+    await put(path.join(project, 'workflows'), 'private-one');
+    await put(path.join(project, '.crewly', 'workflows'), 'private-two');
+    await put(dirs.localDir, 'private-one', (y) => y.replace('version: 1.0.0', 'version: 9.9.9'));
+    const found = await listWorkflows({ ...dirs, projectDirs: [project, project] });
+    expect(found.map((w) => [w.id, w.source, w.projectPath, w.definition?.version])).toEqual([
+      ['alpha', 'builtin', undefined, '1.0.0'],
+      ['private-one', 'project', project, '1.0.0'],
+      ['private-two', 'project', project, '1.0.0'],
+    ]);
+    // Without the project they are not found: nothing was copied anywhere.
+    expect((await listWorkflows(dirs)).map((w) => [w.id, w.source])).toEqual([['alpha', 'builtin'], ['private-one', 'local']]);
+  });
+
+  it("leaves out another tool's workflow.yaml in a project, and lists ours when it is broken", async () => {
+    const project = path.join(root, 'app');
+    await mkdir(path.join(project, 'workflows', 'ci'), { recursive: true });
+    await writeFile(path.join(project, 'workflows', 'ci', 'workflow.yaml'), 'name: CI\non: push\njobs: {}\n');
+    await put(path.join(project, 'workflows'), 'no-stop', (y) => y.replace(/\nstop:\n( {2}.*\n)+/, '\n'));
+    const found = await listWorkflows({ ...dirs, projectDirs: [project] });
+    expect(found.map((w) => [w.id, w.validation.valid])).toEqual([['no-stop', false]]);
+  });
+
   it('is empty when no folder exists', async () => {
     expect(await listWorkflows(dirs)).toEqual([]);
   });

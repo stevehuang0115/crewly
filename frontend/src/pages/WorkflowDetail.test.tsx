@@ -12,10 +12,10 @@ import type { WorkflowDetail as WorkflowDetailData, WorkflowFit, WorkflowSummary
 
 vi.mock('../services/workflows.service', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('../services/workflows.service')>();
-	return { ...actual, fetchWorkflows: vi.fn(), fetchWorkflow: vi.fn(), fetchWorkflowFit: vi.fn(), startWorkflowRun: vi.fn() };
+	return { ...actual, fetchWorkflows: vi.fn(), fetchWorkflow: vi.fn(), fetchWorkflowFit: vi.fn(), startWorkflowRun: vi.fn(), installLibrarySkill: vi.fn() };
 });
 vi.mock('../services/api.service', () => ({ apiService: { getTeams: vi.fn() } }));
-import { fetchWorkflow, fetchWorkflowFit, fetchWorkflows, startWorkflowRun, WorkflowsApiError } from '../services/workflows.service';
+import { fetchWorkflow, fetchWorkflowFit, fetchWorkflows, installLibrarySkill, startWorkflowRun, WorkflowsApiError } from '../services/workflows.service';
 import { apiService } from '../services/api.service';
 
 const AGENTS = [
@@ -134,6 +134,40 @@ describe('WorkflowDetail', () => {
 		expect(fetchWorkflowFit).toHaveBeenCalledWith('content-production', 't1');
 	});
 
+	it('installs a library skill on a tap, then checks the team again', async () => {
+		const lacking = fit(false);
+		lacking.agents[lacking.agents.length - 1].skills = [{ id: 'content-judge', state: 'installable', where: 'library', version: '1.2' }];
+		vi.mocked(fetchWorkflowFit).mockResolvedValueOnce(lacking).mockResolvedValueOnce(fit(true));
+		vi.mocked(installLibrarySkill).mockResolvedValue(undefined);
+		renderPage();
+		fireEvent.change(await screen.findByLabelText('Team'), { target: { value: 't1' } });
+		fireEvent.click(await screen.findByTestId('workflow-install-skill-judge-content-judge'));
+		expect(await screen.findByText('Marketing is ready for this workflow')).toBeTruthy();
+		expect(installLibrarySkill).toHaveBeenCalledWith('content-judge');
+		expect(fetchWorkflowFit).toHaveBeenCalledTimes(2);
+		expect(screen.queryByTestId('workflow-install-skill-judge-content-judge')).toBeNull();
+	});
+
+	it('offers no install for a skill that is not in the library, and shows a failed install', async () => {
+		const priv = fit(false);
+		priv.agents[priv.agents.length - 1].skills = [{ id: 'content-judge', state: 'missing', privatePlaces: ['/work/skills/content-judge'] }];
+		vi.mocked(fetchWorkflowFit).mockResolvedValueOnce(priv);
+		renderPage();
+		fireEvent.change(await screen.findByLabelText('Team'), { target: { value: 't1' } });
+		await screen.findByText('Marketing is not ready yet');
+		expect(screen.queryByText('Install content-judge')).toBeNull();
+
+		const lacking = fit(false);
+		lacking.agents[lacking.agents.length - 1].skills = [{ id: 'content-judge', state: 'installable' }];
+		vi.mocked(fetchWorkflowFit).mockResolvedValue(lacking);
+		vi.mocked(installLibrarySkill).mockRejectedValue(new Error('Only the owner can install this skill'));
+		fireEvent.change(screen.getByLabelText('Team'), { target: { value: '' } });
+		fireEvent.change(screen.getByLabelText('Team'), { target: { value: 't1' } });
+		fireEvent.click(await screen.findByText('Install content-judge'));
+		expect(within(await screen.findByTestId('workflow-install-error')).getByText('Only the owner can install this skill')).toBeTruthy();
+		expect(screen.getByText('Marketing is not ready yet')).toBeTruthy();
+	});
+
 	it('runs on a ready team once the required inputs are filled in', async () => {
 		vi.mocked(fetchWorkflowFit).mockResolvedValue(fit(true));
 		vi.mocked(startWorkflowRun).mockResolvedValue({
@@ -236,6 +270,7 @@ describe('workflow helpers', () => {
 	it('names where a workflow comes from', () => {
 		expect(workflowSourceLabel({ source: 'builtin' })).toBe('Built in');
 		expect(workflowSourceLabel({ source: 'local' })).toBe('On this machine');
+		expect(workflowSourceLabel({ source: 'project', projectPath: '/work/marketing' })).toBe('Private to a project');
 		expect(workflowSourceLabel({ source: 'plugin', pluginId: 'video-studio' })).toBe('From the video-studio plugin');
 	});
 
@@ -252,5 +287,6 @@ describe('workflow helpers', () => {
 			'codex-cli runtime',
 		]);
 		expect(needsOf({ id: 'a', role: 'r', needs: { runtime: 'any' } })).toEqual([]);
+		expect(needsOf({ id: 'a', role: 'r', needs: { skills: [{ id: 's1', minVersion: '1.1' }, { id: 's2' }] } })).toEqual(['skill s1 1.1 or newer', 'skill s2']);
 	});
 });

@@ -21,6 +21,19 @@ describe('validateWorkflow', () => {
     expect(result.examined).toEqual({ agents: 3, steps: 3, tiers: 3, skills: 2, humanGates: 1 });
   });
 
+  it('accepts a skill by id or with the oldest version that will do, and refuses other shapes', () => {
+    const ok = changed((wf) => (wf.agents[2].needs.skills = ['content-judge', { id: 'video-clip-judge', minVersion: '1.1' }]));
+    expect(validateWorkflow(ok).errors).toEqual([]);
+    expect(validateWorkflow(ok).examined.skills).toBe(3);
+    expect(errorsAt(changed((wf) => (wf.agents[2].needs.skills = [{ minVersion: '1.1' }])), 'agents[2].needs.skills[0]')).toEqual(['must be a skill id, or { id, minVersion }']);
+    expect(errorsAt(changed((wf) => (wf.agents[2].needs.skills = [{ id: 'x', minVersion: 'latest' }])), 'agents[2].needs.skills[0].minVersion')).toEqual([
+      'must be a version such as "1.1" or "2.0.3" (write it in quotes)',
+    ]);
+    expect(errorsAt(changed((wf) => (wf.agents[2].needs.skills = [{ id: 'x', path: './skills/x' }])), 'agents[2].needs.skills[0].path')).toEqual(['unknown field']);
+    // YAML reads an unquoted 1.1 as a number: it is still a version.
+    expect(validateWorkflow(changed((wf) => (wf.agents[2].needs.skills = [{ id: 'x', minVersion: 1.1 }]))).errors).toEqual([]);
+  });
+
   it('refuses a file that is not a mapping, and one with nothing to examine', () => {
     expect(validateWorkflow('hello').valid).toBe(false);
     expect(validateWorkflow([]).valid).toBe(false);

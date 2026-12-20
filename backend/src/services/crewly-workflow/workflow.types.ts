@@ -29,9 +29,23 @@ export interface WorkflowOutput {
   kind: 'file' | 'url' | 'pr' | 'text';
 }
 
+/** A skill a position needs: its id, or its id with the oldest version that will do. */
+export type WorkflowSkillRef = string | { id: string; minVersion?: string };
+
+/**
+ * A skill reference in its long form.
+ *
+ * @param ref - `content-judge` or `{ id: content-judge, minVersion: "1.1" }`
+ * @returns Id and, when given, the oldest version that will do
+ */
+export function skillRefOf(ref: WorkflowSkillRef): { id: string; minVersion?: string } {
+  return typeof ref === 'string' ? { id: ref } : { id: ref.id, ...(ref.minVersion ? { minVersion: String(ref.minVersion) } : {}) };
+}
+
 /** What a role needs. A requirement, never an assignment. */
 export interface WorkflowAgentNeeds {
-  skills?: string[];
+  /** Skills by id. A workflow never contains a skill; it names it. */
+  skills?: WorkflowSkillRef[];
   /** CLI tools that must exist, each with a command that proves it. */
   tools?: Array<{ name: string; check: string }>;
   connectors?: string[];
@@ -179,7 +193,7 @@ export interface WorkflowValidationResult {
 }
 
 /** Where a workflow file was read from. */
-export type WorkflowSource = 'builtin' | 'local' | 'plugin';
+export type WorkflowSource = 'builtin' | 'project' | 'local' | 'plugin';
 
 /** A workflow file found on this machine. */
 export interface LoadedWorkflow {
@@ -188,6 +202,8 @@ export interface LoadedWorkflow {
   source: WorkflowSource;
   /** Plugin id when `source` is `plugin`. */
   pluginId?: string;
+  /** Project folder when `source` is `project`. */
+  projectPath?: string;
   /** Absolute path of `workflow.yaml`. */
   file: string;
   /** Present when the file parsed into an object with a valid shape. */
@@ -210,6 +226,27 @@ export interface WorkflowRule {
   keptBy: WorkflowRuleKeeper;
 }
 
+/**
+ * Where a needed skill stands for one position.
+ * - `have`: on this machine (or assigned to the members) and new enough
+ * - `outdated`: found, but older than the workflow asks for (or its version is not stated)
+ * - `installable`: not on this machine, listed in the Crewly library
+ * - `missing`: not on this machine and not in the library (a private skill that is not here)
+ */
+export interface WorkflowSkillStatus {
+  id: string;
+  minVersion?: string;
+  state: 'have' | 'outdated' | 'installable' | 'missing';
+  /** Version found (this machine's copy, or the library's for `installable`). */
+  version?: string;
+  /** Where the copy that counts was found. */
+  where?: 'team-project' | 'crewly-home' | 'crewly' | 'installed' | 'assigned' | 'library';
+  /** Folder of the copy on this machine. */
+  path?: string;
+  /** Where a private skill would be found, when `missing`. */
+  privatePlaces?: string[];
+}
+
 /** Fit of one workflow position against a team. */
 export interface WorkflowAgentFit {
   agentId: string;
@@ -222,6 +259,8 @@ export interface WorkflowAgentFit {
   gaps: string[];
   /** Things worth knowing that do not block a run. */
   notes: string[];
+  /** Each skill the position needs and where it stands. */
+  skills: WorkflowSkillStatus[];
 }
 
 /** Fit of a workflow against a team. */

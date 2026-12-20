@@ -86,6 +86,25 @@ export function validateWorkflow(raw: unknown): WorkflowValidationResult {
       err(at ? `${at}.${key}` : key, moved ? `this field was removed: ${moved}` : 'unknown field');
     }
   };
+  /** Skill references: an id, or `{ id, minVersion }`. Returns the ids. */
+  const skillList = (value: unknown, at: string): string[] => {
+    if (value === undefined) return [];
+    if (!Array.isArray(value)) {
+      err(at, 'must be a list');
+      return [];
+    }
+    const out: string[] = [];
+    value.forEach((item, i) => {
+      if (isText(item)) return void out.push(item);
+      if (!isObj(item) || !isText(item.id)) return err(`${at}[${i}]`, 'must be a skill id, or { id, minVersion }');
+      for (const key of Object.keys(item)) if (key !== 'id' && key !== 'minVersion') err(`${at}[${i}].${key}`, 'unknown field');
+      if (item.minVersion !== undefined && !/^\d+(\.\d+){0,3}$/.test(String(item.minVersion))) {
+        err(`${at}[${i}].minVersion`, 'must be a version such as "1.1" or "2.0.3" (write it in quotes)');
+      }
+      out.push(item.id);
+    });
+    return out;
+  };
   const textList = (value: unknown, at: string, pattern?: RegExp): string[] => {
     if (value === undefined) return [];
     if (!Array.isArray(value)) {
@@ -148,7 +167,7 @@ export function validateWorkflow(raw: unknown): WorkflowValidationResult {
     if (agent.needs === undefined) return;
     if (!isObj(agent.needs)) return err(`${at}.needs`, 'must be a mapping');
     unknownKeys(agent.needs, NEEDS_KEYS, `${at}.needs`);
-    for (const skill of textList(agent.needs.skills, `${at}.needs.skills`)) skills.add(skill);
+    for (const skill of skillList(agent.needs.skills, `${at}.needs.skills`)) skills.add(skill);
     textList(agent.needs.connectors, `${at}.needs.connectors`);
     if (agent.needs.runtime !== undefined && !isText(agent.needs.runtime)) err(`${at}.needs.runtime`, 'must be "any" or a runtime type');
     if (agent.needs.model !== undefined) {

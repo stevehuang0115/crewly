@@ -21,6 +21,7 @@ import { workflowSourceLabel } from '../components/Marketplace/WorkflowList';
 import {
 	fetchWorkflow,
 	fetchWorkflowFit,
+	installLibrarySkill,
 	startWorkflowRun,
 	WorkflowsApiError,
 	type WorkflowAgentFit,
@@ -47,7 +48,7 @@ export function needsOf(agent: WorkflowDefinition['agents'][number]): string[] {
 	const needs = agent.needs;
 	if (!needs) return [];
 	return [
-		...(needs.skills ?? []).map((s) => `skill ${s}`),
+		...(needs.skills ?? []).map((s) => (typeof s === 'string' ? `skill ${s}` : `skill ${s.id}${s.minVersion ? ` ${s.minVersion} or newer` : ''}`)),
 		...(needs.connectors ?? []).map((c) => `${c} connection`),
 		...(needs.tools ?? []).map((t) => `${t.name} tool`),
 		needs.model ? `${needs.model.tier} model` : '',
@@ -159,7 +160,7 @@ const Rules: React.FC<{ rules: WorkflowRule[] }> = ({ rules }) => {
 };
 
 /** Fit of each position against the chosen team. */
-const FitList: React.FC<{ fit: WorkflowFit }> = ({ fit }) => (
+const FitList: React.FC<{ fit: WorkflowFit; installing: string | null; onInstall: (skillId: string) => void }> = ({ fit, installing, onInstall }) => (
 	<ul className="flex flex-col divide-y divide-border-soft rounded-lg border border-border-soft bg-surface" data-testid="workflow-fit">
 		{fit.agents.map((agent) => (
 			<li key={agent.agentId} className="flex flex-col gap-1 px-4 py-3" data-testid={`workflow-fit-${agent.agentId}`}>
@@ -177,6 +178,22 @@ const FitList: React.FC<{ fit: WorkflowFit }> = ({ fit }) => (
 						Missing: {gap}
 					</span>
 				))}
+				{(agent.skills ?? [])
+					.filter((skill) => skill.state === 'installable')
+					.map((skill) => (
+						<span key={skill.id}>
+							<Button
+								variant="secondary"
+								size="sm"
+								onClick={() => onInstall(skill.id)}
+								loading={installing === skill.id}
+								disabled={installing !== null && installing !== skill.id}
+								data-testid={`workflow-install-skill-${agent.agentId}-${skill.id}`}
+							>
+								Install {skill.id}
+							</Button>
+						</span>
+					))}
 				{agent.notes.map((note) => (
 					<span key={note} className="text-xs text-text-3">
 						Note: {note}
@@ -198,6 +215,8 @@ const RunOnTeam: React.FC<{ def: WorkflowDefinition }> = ({ def }) => {
 	const [starting, setStarting] = useState(false);
 	const [runError, setRunError] = useState<string | null>(null);
 	const [run, setRun] = useState<WorkflowRun | null>(null);
+	const [installing, setInstalling] = useState<string | null>(null);
+	const [installError, setInstallError] = useState<string | null>(null);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -219,6 +238,7 @@ const RunOnTeam: React.FC<{ def: WorkflowDefinition }> = ({ def }) => {
 		setFitError(null);
 		setRun(null);
 		setRunError(null);
+		setInstallError(null);
 		if (!teamId) return;
 		let cancelled = false;
 		setChecking(true);
@@ -239,6 +259,20 @@ const RunOnTeam: React.FC<{ def: WorkflowDefinition }> = ({ def }) => {
 
 	const inputs = def.inputs ?? [];
 	const missing = inputs.filter((input) => input.required && !(values[input.id] ?? '').trim());
+
+	/** Installs a library skill the owner tapped, then checks the fit again. */
+	const install = async (skillId: string): Promise<void> => {
+		setInstalling(skillId);
+		setInstallError(null);
+		try {
+			await installLibrarySkill(skillId);
+			setFit(await fetchWorkflowFit(def.id, teamId));
+		} catch (e) {
+			setInstallError((e as Error).message);
+		} finally {
+			setInstalling(null);
+		}
+	};
 
 	const start = async (): Promise<void> => {
 		setStarting(true);
@@ -279,7 +313,14 @@ const RunOnTeam: React.FC<{ def: WorkflowDefinition }> = ({ def }) => {
 						<StatusLabel tone={fit.ready ? 'success' : 'attention'}>
 							{fit.ready ? `${fit.teamName} is ready for this workflow` : `${fit.teamName} is not ready yet`}
 						</StatusLabel>
-						<FitList fit={fit} />
+						<FitList fit={fit} installing={installing} onInstall={(skillId) => void install(skillId)} />
+						{installError && (
+							<div data-testid="workflow-install-error">
+								<Alert variant="error" title="The skill was not installed">
+									{installError}
+								</Alert>
+							</div>
+						)}
 					</div>
 				)}
 

@@ -14,9 +14,10 @@ import { LINKS } from '../../constants/routes.constants';
 import { fetchWorkflows, type WorkflowSummary } from '../../services/workflows.service';
 
 /** Where a workflow file comes from, in words. */
-export function workflowSourceLabel(workflow: Pick<WorkflowSummary, 'source' | 'pluginId'>): string {
+export function workflowSourceLabel(workflow: Pick<WorkflowSummary, 'source' | 'pluginId' | 'projectPath'>): string {
 	if (workflow.source === 'builtin') return 'Built in';
 	if (workflow.source === 'plugin') return `From the ${workflow.pluginId ?? 'a'} plugin`;
+	if (workflow.source === 'project') return 'Private to a project';
 	return 'On this machine';
 }
 

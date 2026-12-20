@@ -31,7 +31,7 @@ describe('describeWorkflowRules', () => {
 describe('renderWorkflowBrief', () => {
   it('gives the decomposer the inputs, the people, the steps, the bar and the limits', async () => {
     const def = contentWorkflow();
-    const fit = await checkWorkflowFit(def, contentTeam(), { hasSkill: async () => true });
+    const fit = await checkWorkflowFit(def, contentTeam(), { skillStatus: async (ref) => ({ ...ref, state: 'have' }) });
     const brief = renderWorkflowBrief(def, {
       inputs: { topic: 'Why small teams ship faster', platform: 'x-short-post' },
       fit,
@@ -56,7 +56,7 @@ describe('renderWorkflowBrief', () => {
 
   it('marks an input that was not given', async () => {
     const def = contentWorkflow();
-    const fit = await checkWorkflowFit(def, contentTeam(), { hasSkill: async () => true });
+    const fit = await checkWorkflowFit(def, contentTeam(), { skillStatus: async (ref) => ({ ...ref, state: 'have' }) });
     expect(renderWorkflowBrief(def, { inputs: { topic: 'T' }, fit })).toContain('(`platform`): (not given)');
   });
 });

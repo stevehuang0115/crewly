@@ -1,10 +1,12 @@
 /**
  * Reads Crewly Workflow files from this machine.
  *
- * Three places, first one wins on an id clash:
+ * Four places, first one wins on an id clash:
  * 1. built in: `<package>/config/workflows/<id>/workflow.yaml`
- * 2. local: `~/.crewly/workflows/<id>/workflow.yaml` (installed or made here)
- * 3. plugins: `~/.crewly/marketplace/plugins/<plugin>/workflows/<id>/workflow.yaml`
+ * 2. a project (private): `<project>/workflows/<id>/workflow.yaml` or
+ *    `<project>/.crewly/workflows/<id>/workflow.yaml`
+ * 3. local: `~/.crewly/workflows/<id>/workflow.yaml` (installed or made here)
+ * 4. plugins: `~/.crewly/marketplace/plugins/<plugin>/workflows/<id>/workflow.yaml`
  *
  * A file that does not parse or validate is still listed, with its errors,
  * so a person can see why it cannot run.
@@ -33,6 +35,12 @@ export interface WorkflowLoaderDirs {
   builtinDir: string;
   localDir: string;
   pluginsDir: string;
+  /**
+   * Project folders. Each may hold private workflows in `workflows/` or
+   * `.crewly/workflows/`: they stay in the project's own repository and are
+   * never published.
+   */
+  projectDirs?: string[];
 }
 
 /**
@@ -70,11 +78,18 @@ function failed(message: string): WorkflowValidationResult {
  * @param file - Absolute path of a `workflow.yaml`
  * @param source - Where it was found
  * @param pluginId - The plugin it belongs to, when any
+ * @param projectPath - The project it belongs to, when any
  * @returns The workflow with its validation result; never throws
  */
-export async function readWorkflowFile(file: string, source: WorkflowSource, pluginId?: string): Promise<LoadedWorkflow> {
+export async function readWorkflowFile(file: string, source: WorkflowSource, pluginId?: string, projectPath?: string): Promise<LoadedWorkflow> {
   const folderId = path.basename(path.dirname(file));
-  const base: Pick<LoadedWorkflow, 'id' | 'source' | 'file' | 'pluginId'> = { id: folderId, source, file, ...(pluginId ? { pluginId } : {}) };
+  const base: Pick<LoadedWorkflow, 'id' | 'source' | 'file' | 'pluginId' | 'projectPath'> = {
+    id: folderId,
+    source,
+    file,
+    ...(pluginId ? { pluginId } : {}),
+    ...(projectPath ? { projectPath } : {}),
+  };
   let text: string;
   try {
     const info = await stat(file);
@@ -114,12 +129,30 @@ async function subfolders(dir: string): Promise<string[]> {
   }
 }
 
-async function readFolder(dir: string, source: WorkflowSource, pluginId?: string): Promise<LoadedWorkflow[]> {
+async function readFolder(dir: string, source: WorkflowSource, pluginId?: string, projectPath?: string): Promise<LoadedWorkflow[]> {
   const out: LoadedWorkflow[] = [];
   for (const name of await subfolders(dir)) {
     const file = path.join(dir, name, WORKFLOW_FILE_NAME);
     if (!(await stat(file).then((s) => s.isFile(), () => false))) continue;
-    out.push(await readWorkflowFile(file, source, pluginId));
+    out.push(await readWorkflowFile(file, source, pluginId, projectPath));
+  }
+  return out;
+}
+
+/**
+ * Private workflows of the given projects. A project's `workflows/` folder can
+ * belong to another tool, so a `workflow.yaml` there that does not declare
+ * `schemaVersion` is not ours and is left out instead of listed as broken.
+ */
+async function readProjects(projectDirs: readonly string[]): Promise<LoadedWorkflow[]> {
+  const out: LoadedWorkflow[] = [];
+  for (const project of [...new Set(projectDirs.map((p) => path.resolve(p)))]) {
+    for (const sub of [WORKFLOWS_DIR_NAME, path.join('.crewly', WORKFLOWS_DIR_NAME)]) {
+      for (const workflow of await readFolder(path.join(project, sub), 'project', undefined, project)) {
+        const foreign = !workflow.definition && workflow.validation.errors.some((e) => e.field === 'schemaVersion' || e.field === '');
+        if (!foreign) out.push(workflow);
+      }
+    }
   }
   return out;
 }
@@ -128,11 +161,12 @@ async function readFolder(dir: string, source: WorkflowSource, pluginId?: string
  * Lists every workflow on this machine.
  *
  * @param dirs - Folders to read (default: the running install's)
- * @returns Workflows sorted by id; on an id clash built-in wins over local, local over plugin
+ * @returns Workflows sorted by id; on an id clash built-in wins over a project's, a project's over local, local over plugin
  */
 export async function listWorkflows(dirs: WorkflowLoaderDirs = defaultWorkflowDirs()): Promise<LoadedWorkflow[]> {
   const found: LoadedWorkflow[] = [
     ...(await readFolder(dirs.builtinDir, 'builtin')),
+    ...(await readProjects(dirs.projectDirs ?? [])),
     ...(await readFolder(dirs.localDir, 'local')),
   ];
   for (const pluginId of await subfolders(dirs.pluginsDir)) {

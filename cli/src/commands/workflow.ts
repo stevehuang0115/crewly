@@ -20,13 +20,15 @@ import * as path from 'path';
 import { stat } from 'fs/promises';
 import { describeWorkflowRules } from '../../../backend/src/services/crewly-workflow/workflow-brief.js';
 import {
+  defaultWorkflowDirs,
   getWorkflow,
   installWorkflow,
   listWorkflows,
   readWorkflowFile,
   WORKFLOW_FILE_NAME,
+  type WorkflowLoaderDirs,
 } from '../../../backend/src/services/crewly-workflow/workflow-loader.service.js';
-import type { LoadedWorkflow, WorkflowFit, WorkflowValidationResult } from '../../../backend/src/services/crewly-workflow/workflow.types.js';
+import { skillRefOf, type LoadedWorkflow, type WorkflowFit, type WorkflowValidationResult } from '../../../backend/src/services/crewly-workflow/workflow.types.js';
 import { DEFAULT_WEB_PORT } from '../constants.js';
 
 /** Options accepted by `crewly workflow`. */
@@ -52,10 +54,22 @@ export interface WorkflowCommandDeps {
   post: (urlPath: string, body: unknown, port: string) => Promise<{ status: number; body: any }>;
 }
 
+/** The install's folders plus every project's, where private workflows live. */
+async function machineDirs(): Promise<WorkflowLoaderDirs> {
+  let projectDirs: string[] = [];
+  try {
+    const { StorageService } = await import('../../../backend/src/services/core/storage.service.js');
+    projectDirs = (await StorageService.getInstance().getProjects()).map((p) => p.path);
+  } catch {
+    // No readable project list: the built-in, local and plugin workflows are still listed.
+  }
+  return { ...defaultWorkflowDirs(), projectDirs };
+}
+
 const defaultDeps: WorkflowCommandDeps = {
   print: (line) => console.log(line),
-  list: () => listWorkflows(),
-  get: (id) => getWorkflow(id),
+  list: async () => listWorkflows(await machineDirs()),
+  get: async (id) => getWorkflow(id, await machineDirs()),
   read: (file) => readWorkflowFile(file, 'local'),
   install: (sourcePath) => installWorkflow(sourcePath),
   post: async (urlPath, body, port) => {
@@ -129,7 +143,7 @@ export async function workflowCommand(
       if (workflows.length === 0) print('No workflows on this machine.');
       for (const w of workflows) {
         const state = w.validation.valid ? '' : chalk.red(` (not valid: ${w.validation.errors.length} problem(s))`);
-        print(`${chalk.bold(w.id)}${w.definition ? ` v${w.definition.version}` : ''}  [${w.source}${w.pluginId ? `: ${w.pluginId}` : ''}]${state}`);
+        print(`${chalk.bold(w.id)}${w.definition ? ` v${w.definition.version}` : ''}  [${w.source}${w.pluginId ? `: ${w.pluginId}` : ''}${w.projectPath ? `: ${w.projectPath}` : ''}]${state}`);
         if (w.definition) print(chalk.gray(`  ${w.definition.description}`));
       }
       return 0;
@@ -158,7 +172,7 @@ export async function workflowCommand(
       print('Agents');
       for (const agent of def.agents) {
         const tags = [agent.id === def.decomposer ? 'breaks the job down' : '', agent.id === def.verifier.agent ? 'accepts the work' : ''].filter(Boolean);
-        const needs = [...(agent.needs?.skills ?? []).map((s) => `skill ${s}`), agent.needs?.model ? `${agent.needs.model.tier} model` : ''].filter(Boolean);
+        const needs = [...(agent.needs?.skills ?? []).map(skillRefOf).map((s) => `skill ${s.id}${s.minVersion ? ` ${s.minVersion} or newer` : ''}`), agent.needs?.model ? `${agent.needs.model.tier} model` : ''].filter(Boolean);
         print(`  ${agent.id}: ${agent.role} x${agent.count ?? 1}${tags.length ? ` (${tags.join(', ')})` : ''}${needs.length ? `; needs ${needs.join(', ')}` : ''}`);
       }
       print('');
