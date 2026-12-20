@@ -10,6 +10,7 @@ import {
   detectStuckWorkItems,
   detectRetryableFailedWorkItems,
   detectExpiredClaims,
+  detectIdleHoldersOfRunningWork,
   isAgentVisiblyWorking,
   reconcileRequestStatus,
   detectOrphanWorkItems,
@@ -32,6 +33,7 @@ import {
   computeAgentScore,
   runPruningPass,
   decisionHoldPredicate,
+  collectOwnerWaits,
   detectUndisposedStrandedWorkItems,
   hasUnresolvedDependencies,
   UNCLAIMED_THRESHOLD_MS,
@@ -2899,6 +2901,60 @@ describe('detectStuckWorkItems — live claim lease (CE-232)', () => {
     const agentMap = makeAgentMap([['agent-dead', { status: 'inactive' }]]);
     const { corrections } = detectStuckWorkItems([wi], agentMap, 600_000, undefined, [claimFor(wi.id, -60_000)]);
     expect(corrections[0].newState).toBe('blocked');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A holder waiting for the owner's answer is quiet on purpose (2026-12-20, INNO-21)
+// ---------------------------------------------------------------------------
+describe('collectOwnerWaits', () => {
+  const running = (extra: Record<string, unknown> = {}) => makeWorkItem({ status: 'running', target: 'zoe', ...extra });
+  const claimOf = (wi: WorkItem, agentId = 'zoe'): TaskClaim => createTaskClaim({ workItemId: wi.id, agentId });
+
+  it('holds the item whose holder asked a card that names no item and no ticket', () => {
+    const wi = running();
+    const waits = collectOwnerWaits([wi], [claimOf(wi)], [{ id: 'D-501', asker: 'zoe' }]);
+    expect(waits.get(wi.id)?.reason).toBe("waiting for the owner's answer to D-501");
+  });
+
+  it('holds work on the open card\'s ticket, whoever asked', () => {
+    const wi = running({ metadata: { projectTicket: { projectPath: '/proj', id: 'INNO-21' } } });
+    const waits = collectOwnerWaits([wi], [claimOf(wi)], [{ id: 'D-503', asker: 'nora', ticket: { projectPath: '/proj', id: 'INNO-21' } }]);
+    expect(waits.has(wi.id)).toBe(true);
+  });
+
+  it('does not hold on a card about another ticket or work item, or one somebody else asked', () => {
+    const wi = running({ metadata: { projectTicket: { projectPath: '/proj', id: 'INNO-22' } } });
+    const holds = [
+      { id: 'D-1', asker: 'zoe', ticket: { projectPath: '/proj', id: 'INNO-21' } },
+      { id: 'D-2', asker: 'zoe', workItemId: 'another-item' },
+      { id: 'D-3', asker: 'finn' },
+    ];
+    expect(collectOwnerWaits([wi], [claimOf(wi)], holds).size).toBe(0);
+  });
+
+  it('only running items with a live claim, and nothing without open cards', () => {
+    const queued = makeWorkItem({ status: 'queued', target: 'zoe' });
+    const wi = running();
+    const revoked: TaskClaim = { ...claimOf(wi), status: 'revoked' };
+    const holds = [{ id: 'D-501', asker: 'zoe' }];
+    expect(collectOwnerWaits([queued], [claimOf(queued)], holds).size).toBe(0);
+    expect(collectOwnerWaits([wi], [revoked], holds).size).toBe(0);
+    expect(collectOwnerWaits([wi], [claimOf(wi)], []).size).toBe(0);
+  });
+
+  it('the wait keeps a quiet holder\'s lapsed claim, so the item is not requeued or reported as gone quiet', () => {
+    const wi = running();
+    const lapsed: TaskClaim = { ...claimOf(wi), status: 'expiring', leaseExpiresAt: new Date(Date.now() - 200_000).toISOString() };
+    const health = new Map([['zoe', { sessionName: 'zoe', status: 'active' } as AgentHealth]]);
+    const waits = collectOwnerWaits([wi], [lapsed], [{ id: 'D-501', asker: 'zoe' }]);
+    const out = detectExpiredClaims([lapsed], 180_000, health, Date.now(), waits);
+    expect(out.revokedIds).toEqual([]);
+    expect(out.corrections[0]).toMatchObject({ newState: 'active', claimRenewal: 'timed_wait' });
+    expect(out.corrections[0].reason).toContain("waiting for the owner's answer to D-501");
+    expect(detectIdleHoldersOfRunningWork([lapsed], out.revokedIds, [wi], health)).toEqual([]);
+    // Without the card the claim is revoked as before.
+    expect(detectExpiredClaims([lapsed], 180_000, health, Date.now(), new Map()).revokedIds).toEqual([lapsed.id]);
   });
 });
 
