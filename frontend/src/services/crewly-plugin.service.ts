@@ -178,6 +178,8 @@ export interface PluginTeamList {
 /** One setting in the schema. */
 export interface PluginSettingProperty {
   type: 'string' | 'number' | 'boolean';
+  /** Friendly label when the schema has one (JSON-schema title) */
+  title?: string;
   description?: string;
   enum?: Array<string | number | boolean>;
   minimum?: number;

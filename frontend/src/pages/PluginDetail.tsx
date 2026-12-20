@@ -212,7 +212,7 @@ export default function PluginDetail() {
         </div>
       )}
 
-      {detail.installed && id && <PluginSettingsPanel pluginId={id} onNotice={notice} />}
+      {detail.installed && id && <PluginSettingsPanel pluginId={id} reloadKey={detail.installedVersion} onNotice={notice} />}
 
       <section className="mb-4 rounded-lg border border-border-soft p-4" data-testid="plugin-skills">
         <h2 className="mb-2 text-[15px] font-semibold text-text">Skills it brings</h2>

@@ -172,6 +172,25 @@ describe('Marketplace Page: two libraries', () => {
     await waitFor(() => expect(screen.queryByText('Plugin Owned')).not.toBeInTheDocument());
   });
 
+  it('does not count plugin-owned skills as matches in the other tab', async () => {
+    mockFetchPlugins.mockResolvedValue({ items: [{ id: 'video-studio', includesSkills: ['o1'] }], registryReachable: true });
+    mockFetchItems.mockResolvedValue([
+      createMockItem({ id: 'o1', name: 'Plugin Owned', official: true }),
+      createMockItem({ id: 'o2', name: 'Plain Official', official: true }),
+    ]);
+    render(<TestWrapper><Marketplace view="browse" library="community" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByText('Nothing from your team or other authors yet.')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('Search marketplace'), { target: { value: 'official' } });
+    await waitFor(() => expect(screen.getByText('1 match is in the Crewly official tab.')).toBeInTheDocument());
+  });
+
+  it('says so when the plugin list could not be read', async () => {
+    mockFetchPlugins.mockRejectedValue(new Error('down'));
+    mockFetchItems.mockResolvedValue([createMockItem({ id: 'o2', name: 'Plain Official', official: true })]);
+    render(<TestWrapper><Marketplace view="browse" library="official" /></TestWrapper>);
+    await waitFor(() => expect(screen.getByTestId('marketplace-plugins-unknown')).toBeInTheDocument());
+  });
+
   it('isOfficialItem trusts only the backend flag', () => {
     expect(isOfficialItem(createMockItem({ official: true }))).toBe(true);
     expect(isOfficialItem(createMockItem({ author: 'Crewly Team', official: false }))).toBe(false);

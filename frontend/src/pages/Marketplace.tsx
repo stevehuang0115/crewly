@@ -141,12 +141,17 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
   const [operatingOn, setOperatingOn] = useState<string | null>(null);
   // Skills that belong to a plugin are shown under the plugin, not in this list.
   const [pluginSkillIds, setPluginSkillIds] = useState<Set<string>>(new Set());
+  const [pluginsUnknown, setPluginsUnknown] = useState(false);
 
   const typeOptions = library === 'official' ? TYPE_OPTIONS : TYPE_OPTIONS.filter((o) => o.value !== CONNECTORS_TYPE);
+  const ownedByPlugin = (item: { id: string; type: string }) => item.type === 'skill' && pluginSkillIds.has(item.id);
   const visibleItems = items.filter(
-    (item) => !pluginSkillIds.has(item.id) && isOfficialItem(item) === (library === 'official'),
+    (item) => !ownedByPlugin(item) && isOfficialItem(item) === (library === 'official'),
   );
-  const otherLibraryCount = items.length - visibleItems.length;
+  // Only items that would show in the other tab count; skills a plugin owns are in neither.
+  const otherLibraryCount = items.filter(
+    (item) => !ownedByPlugin(item) && isOfficialItem(item) !== (library === 'official'),
+  ).length;
   const otherLibraryName = library === 'official' ? 'Team & community' : 'Crewly official';
   const activeType: TypeFilter = (filters.type?.[0] as TypeFilter | undefined) ?? 'all';
   const sortBy: SortOption = (filters.sort?.[0] as SortOption | undefined) ?? 'popular';
@@ -187,9 +192,13 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
     let cancelled = false;
     fetchPlugins()
       .then((res) => {
-        if (!cancelled) setPluginSkillIds(new Set(res.items.flatMap((p) => p.includesSkills)));
+        if (cancelled) return;
+        setPluginsUnknown(false);
+        setPluginSkillIds(new Set(res.items.flatMap((p) => p.includesSkills)));
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setPluginsUnknown(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -265,6 +274,12 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
           title="Refresh marketplace"
         />
       </div>
+
+      {pluginsUnknown && (
+        <Alert variant="warning" data-testid="marketplace-plugins-unknown">
+          Could not check which skills belong to a plugin, so some may appear here twice. Refresh to try again.
+        </Alert>
+      )}
 
       {activeType === CONNECTORS_TYPE && library === 'official' ? (
         <div className="space-y-6" data-testid="marketplace-connectors">

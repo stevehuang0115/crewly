@@ -8,7 +8,7 @@
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, LoadingSpinner, StatusLabel } from '@crewly/ui';
+import { Alert, Button, LoadingSpinner, StatusLabel } from '@crewly/ui';
 import { ConfirmDialog } from '@crewly/ui/ConfirmDialog';
 import {
   fetchPluginPrompts,
@@ -25,6 +25,8 @@ import {
 export interface PluginSettingsPanelProps {
   /** Plugin id */
   pluginId: string;
+  /** Changes when the plugin was updated, so settings and prompts are read again */
+  reloadKey?: string;
   /** Called with a message when something saved or failed */
   onNotice: (message: string, kind: 'success' | 'error') => void;
 }
@@ -35,7 +37,20 @@ export interface PluginSettingsPanelProps {
  * @param props - {@link PluginSettingsPanelProps}
  * @returns The two cards
  */
-export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ pluginId, onNotice }) => {
+/**
+ * A readable label for a setting: the schema title when there is one, otherwise the key split into words.
+ *
+ * @param key - Setting key such as maxRedrawsPerClip
+ * @param title - Optional schema title
+ * @returns Label such as "Max redraws per clip"
+ */
+export function settingLabel(key: string, title?: string): string {
+  if (title) return title;
+  const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ pluginId, reloadKey, onNotice }) => {
   const [settings, setSettings] = useState<PluginSettingsView | null>(null);
   const [draft, setDraft] = useState<Record<string, PluginSettingValue>>({});
   const [prompts, setPrompts] = useState<PluginPromptStatus[]>([]);
@@ -43,22 +58,34 @@ export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ plugin
   const [editText, setEditText] = useState('');
   const [resetting, setResetting] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [promptBusy, setPromptBusy] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [confirmDefaults, setConfirmDefaults] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const [s, p] = await Promise.all([fetchPluginSettings(pluginId), fetchPluginPrompts(pluginId)]);
+      setLoadError(null);
       setSettings(s);
       setDraft(s.values);
       setPrompts(p);
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : 'Could not load settings', 'error');
+      setLoadError(err instanceof Error ? err.message : 'Could not load settings');
     }
-  }, [pluginId, onNotice]);
+  }, [pluginId]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, reloadKey]);
 
+  if (loadError && !settings) {
+    return (
+      <Alert variant="warning" title="Settings could not be loaded" data-testid="plugin-settings-error">
+        {loadError}{' '}
+        <Button variant="link" onClick={() => void load()} data-testid="plugin-settings-retry">Try again</Button>
+      </Alert>
+    );
+  }
   if (!settings) return <LoadingSpinner />;
   const props = settings.schema?.properties ?? {};
   const keys = Object.keys(props);
@@ -78,6 +105,7 @@ export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ plugin
   };
 
   const savePrompt = async (name: string) => {
+    setPromptBusy(true);
     try {
       const out = await savePluginPrompt(pluginId, name, editText);
       setPrompts((all) => all.map((p) => (p.name === name ? out : p)));
@@ -85,11 +113,14 @@ export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ plugin
       onNotice('Prompt saved', 'success');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not save the prompt', 'error');
+    } finally {
+      setPromptBusy(false);
     }
   };
 
   const resetPrompt = async (name: string) => {
     setResetting(null);
+    setPromptBusy(true);
     try {
       const out = await resetPluginPrompt(pluginId, name);
       setPrompts((all) => all.map((p) => (p.name === name ? out : p)));
@@ -97,8 +128,20 @@ export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ plugin
       onNotice('Prompt back to the default', 'success');
     } catch (err) {
       onNotice(err instanceof Error ? err.message : 'Could not reset the prompt', 'error');
+    } finally {
+      setPromptBusy(false);
     }
   };
+
+  const numberBad = (key: string): boolean => {
+    const prop = props[key];
+    const v = draft[key];
+    if (prop?.type !== 'number') return false;
+    return typeof v !== 'number' || Number.isNaN(v)
+      || (prop.minimum !== undefined && v < prop.minimum)
+      || (prop.maximum !== undefined && v > prop.maximum);
+  };
+  const anyBad = keys.some(numberBad);
 
   return (
     <>
@@ -112,7 +155,7 @@ export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ plugin
               const set = (v: PluginSettingValue) => setDraft((d) => ({ ...d, [key]: v }));
               return (
                 <label key={key} className="block text-[13px]">
-                  <span className="mb-1 block font-medium text-text">{key}</span>
+                  <span className="mb-1 block font-medium text-text">{settingLabel(key, prop.title)}</span>
                   {prop.type === 'boolean' ? (
                     <input type="checkbox" checked={Boolean(value)} onChange={(e) => set(e.target.checked)} data-testid={`plugin-setting-${key}`} />
                   ) : prop.enum ? (
@@ -130,21 +173,26 @@ export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ plugin
                       type={prop.type === 'number' ? 'number' : 'text'}
                       min={prop.minimum}
                       max={prop.maximum}
-                      value={String(value ?? '')}
-                      onChange={(e) => set(prop.type === 'number' ? Number(e.target.value) : e.target.value)}
+                      value={typeof value === 'number' && Number.isNaN(value) ? '' : String(value ?? '')}
+                      onChange={(e) => set(prop.type === 'number' ? (e.target.value === '' ? NaN : Number(e.target.value)) : e.target.value)}
                       data-testid={`plugin-setting-${key}`}
                     />
                   )}
                   {prop.description && <span className="mt-1 block text-[12px] text-text-3">{prop.description}</span>}
+                  {numberBad(key) && (
+                    <span className="mt-1 block text-[12px] text-danger" data-testid={`plugin-setting-bad-${key}`}>
+                      Enter a number{prop.minimum !== undefined ? ` from ${prop.minimum}` : ''}{prop.maximum !== undefined ? ` to ${prop.maximum}` : ''}.
+                    </span>
+                  )}
                 </label>
               );
             })}
           </div>
           <div className="mt-3 flex gap-2">
-            <Button variant="primary" loading={saving} onClick={() => void save(draft)} data-testid="plugin-settings-save">
+            <Button variant="primary" loading={saving} disabled={anyBad} onClick={() => void save(draft)} data-testid="plugin-settings-save">
               Save settings
             </Button>
-            <Button variant="outline" disabled={saving} onClick={() => void save(settings.defaults)} data-testid="plugin-settings-reset">
+            <Button variant="outline" disabled={saving} onClick={() => setConfirmDefaults(true)} data-testid="plugin-settings-reset">
               Reset to defaults
             </Button>
           </div>
@@ -180,8 +228,8 @@ export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ plugin
                       data-testid="plugin-prompt-text"
                     />
                     <div className="mt-2 flex gap-2">
-                      <Button variant="primary" onClick={() => void savePrompt(p.name)} data-testid="plugin-prompt-save">Save prompt</Button>
-                      <Button variant="outline" onClick={() => setEditing(null)}>Cancel</Button>
+                      <Button variant="primary" loading={promptBusy} onClick={() => void savePrompt(p.name)} data-testid="plugin-prompt-save">Save prompt</Button>
+                      <Button variant="outline" disabled={promptBusy} onClick={() => setEditing(null)}>Cancel</Button>
                       {p.overridden && (
                         <Button variant="link" onClick={() => setResetting(p.name)} data-testid="plugin-prompt-reset">Back to default</Button>
                       )}
@@ -193,6 +241,15 @@ export const PluginSettingsPanel: React.FC<PluginSettingsPanelProps> = ({ plugin
           </ul>
         </section>
       )}
+      <ConfirmDialog
+        isOpen={confirmDefaults}
+        onCancel={() => setConfirmDefaults(false)}
+        onConfirm={() => { setConfirmDefaults(false); void save(settings.defaults); }}
+        title="Put every setting back to its default?"
+        message="Your saved values are replaced by the plugin's defaults."
+        confirmLabel="Reset to defaults"
+        confirmVariant="warning"
+      />
       <ConfirmDialog
         isOpen={resetting !== null}
         onCancel={() => setResetting(null)}
