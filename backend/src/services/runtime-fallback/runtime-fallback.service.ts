@@ -190,6 +190,12 @@ export interface RuntimeFallbackDeps {
 	getAvailability: (settings: RuntimeFallbackSettings) => Promise<RuntimeAvailability[]>;
 	/** Does the runtime (target: `claude-code@work` probes that account) have usage again? */
 	probe: (runtime: string) => Promise<ProbeResult>;
+	/**
+	 * True when a passing probe says nothing about credit on this target: a Claude
+	 * API-key account, whose probe runs in print mode while agents run interactive
+	 * sessions — the API bills (and refuses) the two separately.
+	 */
+	probeMissesBilling?: (runtime: string) => Promise<boolean>;
 	/** Write the handover file; returns its path */
 	writeHandover: (req: HandoverRequest) => Promise<string | null>;
 	/** WorkItem the agent is on */
@@ -265,7 +271,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	/** Runtimes whose detection is being confirmed by a probe */
 	private readonly confirming = new Map<string, Promise<boolean>>();
 	/** A probe said the runtime is fine: ignore matches until then */
-	private readonly mutedUntil = new Map<string, number>();
+	/** Runtimes whose last detection the probe called a false positive: until when, and for which kind of limit. */
+	private readonly mutedUntil = new Map<string, { until: number; billing: boolean }>();
 	/** Recent transient rate limits per session */
 	private readonly transients = new Map<string, number[]>();
 	/** Owner notice due time per exhausted runtime */
@@ -633,10 +640,14 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		const target = this.targetOf(sessionName, runtime);
 		let match = detectUsageLimit(text, runtime, this.now(), this.deps.timeZone);
 		if (!match) return false;
-		if ((this.mutedUntil.get(target) ?? 0) > this.now() && match.kind !== 'billing') {
-			// A passing probe muted this runtime's usage-limit text. The re-login monitor may
-			// already have blocked the session for this hit; nothing will switch it, so lift
-			// the block rather than leave it stuck. A billing hit is never muted.
+		// A false positive mutes only its own kind: "out of credit" on an API-key
+		// account is not the usage-limit text an earlier probe dismissed (a resumed
+		// conversation re-renders the old account's limit notice). A billing hit is
+		// never muted by a probe.
+		const muted = this.mutedUntil.get(target);
+		if (muted && muted.until > this.now() && match.kind !== 'billing' && !muted.billing) {
+			// The re-login monitor may already have blocked the session for this hit;
+			// nothing will switch it, so lift the block rather than leave it stuck.
 			if (match.kind !== 'transient') clearUsageLimit(sessionName);
 			return false;
 		}
@@ -866,7 +877,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		} else {
 			// Out of credit is not muted by a probe: a haiku call can pass while the account the
 			// agents use is empty, and the strict rule only matches the CLI's own notice.
-			const confirmed = billing ? true : await this.confirm(runtime);
+			const confirmed = billing ? true : await this.confirm(runtime, false);
 			if (!confirmed) {
 				// The probe answered normally: the session is not out of usage either.
 				clearUsageLimit(sessionName);
@@ -914,15 +925,18 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * Confirm a detection with the runtime's probe (one probe per runtime at a time).
 	 *
 	 * @param runtime - Runtime
+	 * @param billing - Whether the detection was "out of credit" (the mute covers only that kind)
 	 * @returns False when the probe shows the runtime works (a false positive)
 	 */
-	private confirm(runtime: string): Promise<boolean> {
+	private confirm(runtime: string, billing: boolean): Promise<boolean> {
 		const running = this.confirming.get(runtime);
 		if (running) return running;
 		const run = (async () => {
+			// The agent's own session was refused for credit, and this probe cannot contradict that.
+			if (billing && (await this.probeMissesBilling(runtime))) return true;
 			const result = await this.deps.probe(runtime).catch((): ProbeResult => 'unknown');
 			if (result === 'available') {
-				this.mutedUntil.set(runtime, this.now() + C.FALSE_POSITIVE_MUTE_MS);
+				this.mutedUntil.set(runtime, { until: this.now() + C.FALSE_POSITIVE_MUTE_MS, billing });
 				this.logger.info('Usage-limit text seen but the runtime answers normally — ignoring it', { runtime });
 				return false;
 			}
@@ -931,6 +945,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		this.confirming.set(runtime, run);
 		void run.finally(() => this.confirming.delete(runtime));
 		return run;
+	}
+
+	/**
+	 * Whether a passing probe says nothing about credit on a runtime target.
+	 *
+	 * @param runtime - Runtime target
+	 * @returns True for a target whose probe is billed apart from its agents' sessions
+	 */
+	private async probeMissesBilling(runtime: string): Promise<boolean> {
+		if (!this.deps.probeMissesBilling) return false;
+		return this.deps.probeMissesBilling(runtime).catch(() => false);
 	}
 
 	// ------------------------------------------------------------------ switch
@@ -1227,6 +1252,13 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			const available = (await this.getAvailability(true)).find((a) => a.runtime === runtime);
 			if (available?.selectable) await this.recover(runtime);
 			else this.save();
+			return;
+		}
+		if (entry.kind === 'billing' && (await this.probeMissesBilling(runtime))) {
+			// Its probe cannot see credit, so nothing here can show it was topped up:
+			// it comes back when the owner saves the key again (recheckAfterLogin).
+			entry.lastProbeAt = new Date(now).toISOString();
+			this.save();
 			return;
 		}
 		const result = await this.deps.probe(runtime).catch((): ProbeResult => 'unknown');
@@ -1647,7 +1679,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private async billingNoticeText(entry: ExhaustedRuntime): Promise<string> {
 		const label = this.label(entry.runtime);
 		const url = this.topUpUrl(entry);
-		const head = `${label} is out of credit — ${url ? `top up at ${url}` : 'top up its account'}.`;
+		const manual = await this.probeMissesBilling(entry.runtime);
+		const head = `${label} is out of credit — ${url ? `top up at ${url}` : 'top up its account'}${manual ? ', then save its key again in Settings → Runtimes to switch back' : ''}.`;
 		if (entry.switched.length === 0) {
 			return `${head} Its agents wait until it is topped up: no fallback runtime is available (set one in Settings → Runtimes).`;
 		}
