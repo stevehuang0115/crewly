@@ -129,7 +129,7 @@
   };
   var state = {
     clipDocs: [], filmDocs: [], online: true, ready: false, cached: false,
-    openComment: null, drafts: {}, sent: {}, saved: {}, unsent: {}, busy: {}, video: {},
+    openComment: null, drafts: {}, sent: {}, saved: {}, busy: {}, video: {},
     helpOpen: false, sig: ''
   };
   var loadSeq = 0;
@@ -142,6 +142,13 @@
     s = s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ');
     s = s.replace(/\s+/g, ' ').trim();
     return s.length > max ? s.slice(0, max) + '...' : s;
+  }
+
+  /** Time of a doc as milliseconds: accepts a number or an ISO string, 0 when unreadable. */
+  function stamp(value) {
+    if (typeof value === 'number' && isFinite(value)) return value;
+    var t = Date.parse(String(value == null ? '' : value));
+    return isFinite(t) ? t : 0;
   }
 
   function num(value, fallback) {
@@ -208,7 +215,7 @@
         films.push(doc);
       }
     });
-    films.sort(function (a, b) { return num(b.updatedAt, 0) - num(a.updatedAt, 0); });
+    films.sort(function (a, b) { return stamp(b.updatedAt) - stamp(a.updatedAt); });
     var film = films.length ? films[0] : null;
     var clips = state.clipDocs.filter(function (c) {
       var fid = c.data && c.data.filmId;
@@ -284,13 +291,31 @@
       var maxDraws = num(redoing[0].data.maxDraws, DEFAULT_MAX_DRAWS);
       var names = redoing.map(function (c) { return 'Clip ' + num(c.data.index, '?'); }).join(', ');
       rb.appendChild(el('h2', null, 'Redoing ' + redoing.length + (redoing.length === 1 ? ' clip' : ' clips')));
-      rb.appendChild(el('div', null, names + (redoing.length === 1 ? ' is' : ' are') + " being redrawn because it didn't pass review. You have "
+      rb.appendChild(el('div', null, names + (redoing.length === 1 ? ' is' : ' are') + ' being redrawn. You have '
         + maxDraws + ' redraws per clip.'));
     }
 
     var grid = $('grid');
-    grid.textContent = '';
-    clips.forEach(function (clip, i) { grid.appendChild(card(clip, i, v)); });
+    // A card whose video is playing keeps its picture area, so a live reload does not restart the video.
+    var old = {};
+    Array.prototype.forEach.call(grid.children, function (n) { old[n.getAttribute('data-crewly-id')] = n; });
+    var next = clips.map(function (clip, i) {
+      var fresh = card(clip, i, v);
+      var prev = old['clip-' + clip.id];
+      var pv = prev && prev.querySelector('video');
+      if (pv && state.video[clip.id] && pv.getAttribute('src') === state.video[clip.id]) {
+        var th = prev.querySelector('.thumb');
+        var nth = fresh.querySelector('.thumb');
+        Array.prototype.forEach.call(th.querySelectorAll('.pill'), function (p) { th.removeChild(p); });
+        Array.prototype.forEach.call(nth.querySelectorAll('.pill'), function (p) { th.appendChild(p); });
+        prev.replaceChild(fresh.querySelector('.body'), prev.querySelector('.body'));
+        return prev;
+      }
+      return fresh;
+    });
+    // Only touch nodes that are not already in the right place: moving a node pauses its video.
+    Array.prototype.slice.call(grid.children).forEach(function (n) { if (next.indexOf(n) < 0) grid.removeChild(n); });
+    next.forEach(function (n, i) { if (grid.children[i] !== n) grid.insertBefore(n, grid.children[i] || null); });
     if (keep) {
       var ta = grid.querySelector('textarea[data-clip="' + keep.id.replace(/"/g, '') + '"]');
       if (ta) { ta.focus(); try { ta.setSelectionRange(keep.start, keep.end); } catch (e) { /* not selectable */ } }
@@ -307,6 +332,11 @@
     if (src) {
       var vid = document.createElement('video');
       vid.src = src; vid.controls = true; vid.autoplay = true; vid.setAttribute('playsinline', '');
+      vid.addEventListener('error', function () {
+        delete state.video[clip.id];
+        state.sent[clip.id] = 'Could not play this clip. The video did not load. Try again.';
+        render();
+      });
       thumb.appendChild(vid);
     } else {
       var hasVideo = !!(d.fileId || (typeof d.videoUrl === 'string' && /^https:\/\//.test(d.videoUrl)));
@@ -332,7 +362,7 @@
       var mini = el('div', 'mini'); var fill = el('i');
       fill.style.width = Math.min(100, Math.round(num(d.draw, 1) / Math.max(1, num(d.maxDraws, DEFAULT_MAX_DRAWS)) * 100)) + '%';
       mini.appendChild(fill); body.appendChild(mini);
-      body.appendChild(el('div', 'note', 'Making a new version now. This can take a few minutes and uses up to ' + num(d.credits, 0) + ' more credits.'));
+      body.appendChild(el('div', 'note', 'Making a new version now. This can take a few minutes.'));
     } else if (d.note) {
       body.appendChild(el('div', 'note', clean(d.note, 200)));
     }
@@ -356,9 +386,10 @@
       row.appendChild(send); row.appendChild(cancel); body.appendChild(row);
     } else {
       var acts = el('div', 'actions');
-      var requested = d.redoRequested === true && !state.unsent[clip.id];
+      var unsent = d.redoRequested === true && !d.notifiedAt;
+      var requested = d.redoRequested === true && !unsent;
       var redo = el('button', 'pill'); redo.type = 'button';
-      withIcon(redo, 'redo', state.unsent[clip.id] ? 'Send again' : requested ? 'Redo requested' : 'Redo this clip');
+      withIcon(redo, 'redo', unsent ? 'Send again' : requested ? 'Redo requested' : 'Redo this clip');
       redo.disabled = !state.online || d.verdict === 'redrawing' || requested || !!state.busy[clip.id];
       redo.addEventListener('click', function () { redoClip(clip); });
       acts.appendChild(redo);
@@ -371,11 +402,13 @@
       }
       body.appendChild(acts);
       var msg = state.sent[clip.id];
-      if (!msg && d.redoRequested === true) {
+      if (!msg && unsent) {
+        msg = 'The request is saved, but the agent has not been told yet. Send it again.';
+      } else if (!msg && d.redoRequested === true) {
         msg = v.handler.nobody ? 'Request saved. It will be handled once someone is chosen.'
           : who ? 'Redo requested. ' + who + ' will see it.' : 'Redo requested. It will be handled by whoever handles changes.';
       }
-      if (msg) body.appendChild(el('div', 'sent' + (state.unsent[clip.id] || /^Could not/.test(msg) ? ' err' : ''), msg));
+      if (msg) body.appendChild(el('div', 'sent' + (unsent || /^Could not/.test(msg) ? ' err' : ''), msg));
     }
     c.appendChild(body);
     return c;
@@ -408,17 +441,15 @@
     var msg = 'Redo requested for clip ' + num(d.index, '?') + ' ("' + clean(d.title, MAX_TITLE) + '") of film "' + filmName() + '". Clip id: ' + clean(clip.id, 64) + '.';
     try {
       // The flag is the lasting record. A retry after a failed notify must not write it again.
-      if (!state.unsent[clip.id]) {
-        await crewly.db.update('clips', clip.id, { redoRequested: true, redoRequestedAt: Date.now() });
-        state.unsent[clip.id] = true;
+      if (d.redoRequested !== true) {
+        await crewly.db.update('clips', clip.id, { redoRequested: true, redoRequestedAt: Date.now(), notifiedAt: null });
       }
       await crewly.notify(msg);
-      delete state.unsent[clip.id];
       state.sent[clip.id] = '';
+      // Saved on the doc so a reload still knows the agent was told.
+      await crewly.db.update('clips', clip.id, { notifiedAt: Date.now() });
     } catch (e) {
-      state.sent[clip.id] = (state.unsent[clip.id] ? 'The request is saved, but the agent was not told: ' : 'Could not send the redo request: ')
-        + clean(e && e.message, 120) + '. Try again.';
-      if (!state.unsent[clip.id]) state.sent[clip.id] = 'Could not send the redo request: ' + clean(e && e.message, 120) + '. Try again.';
+      state.sent[clip.id] = 'Could not send the redo request: ' + clean(e && e.message, 120) + '. Try again.';
     }
     state.busy[clip.id] = false;
     await load(true);
@@ -442,7 +473,7 @@
       delete state.saved[clip.id];
       delete state.drafts[clip.id];
       state.openComment = null;
-      state.sent[clip.id] = 'Comment sent.';
+      state.sent[clip.id] = view().handler.nobody ? 'Comment saved. It will go to whoever is chosen to handle changes.' : 'Comment sent.';
     } catch (e) {
       state.sent[clip.id] = 'Could not send the comment: ' + clean(e && e.message, 120) + '. Your text is kept. Try again.';
     }

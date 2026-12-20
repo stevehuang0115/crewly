@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-20T02:02:18.018Z",
+  "lastUpdated": "2026-12-20T05:22:06.062Z",
   "cdnBaseUrl": "https://raw.githubusercontent.com/stevehuang0115/crewly/main",
   "source": "github",
   "items": [
@@ -23,8 +23,8 @@
       "source": "config/plugins/video-studio",
       "assets": {
         "archive": "config/plugins/video-studio",
-        "checksum": "sha256:c24c128832bbd0a716e92fbfef426c83bf41bfc7dc6043e3a1289435d64116da",
-        "sizeBytes": 32373
+        "checksum": "sha256:f390c4fd86d3e45a77950c857d1f8476455e3bfebe0cb98abab9dc2a0c82db64",
+        "sizeBytes": 34045
       },
       "metadata": {
         "platforms": [

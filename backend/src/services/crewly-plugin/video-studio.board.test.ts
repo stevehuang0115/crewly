@@ -142,7 +142,7 @@ describe('clip board page', () => {
   });
 
   it('shows a saved redo request from the doc, disables Redo, and survives a reload', async () => {
-    const seed = { clips: [clip('a', 1, { verdict: 'redo', redoRequested: true })], films: [film('f1', 'Harbor', 1)] };
+    const seed = { clips: [clip('a', 1, { verdict: 'redo', redoRequested: true, notifiedAt: 5 })], films: [film('f1', 'Harbor', 1)] };
     const { doc } = await boot(seed);
     expect(text(doc, '.tag')).toContain('Redo requested');
     expect(text(doc, '.tag')).not.toContain('Needs a redo');
@@ -163,11 +163,56 @@ describe('clip board page', () => {
     const { m, doc } = await boot({ clips: [clip('a', 1, { verdict: 'redo' })], films: [film('f1', 'Harbor', 1)] });
     m.fail.notify = true;
     click(button(doc, /Redo this clip/)); await flush();
-    expect(text(doc, '.sent')).toContain('The request is saved, but the agent was not told');
+    expect(text(doc, '.sent')).toContain('Could not send the redo request: agent unreachable');
     m.fail.notify = false;
     click(button(doc, /Send again/)); await flush();
     expect(m.updates.filter((u) => 'redoRequested' in u.patch)).toHaveLength(1);
     expect(m.notified).toHaveLength(1);
+    expect(m.updates.some((u) => typeof u.patch.notifiedAt === 'number')).toBe(true);
+  });
+
+  it('still offers Send again after a reload when the agent was never told', async () => {
+    const { doc } = await boot({ clips: [clip('a', 1, { verdict: 'redo', redoRequested: true })], films: [film('f1', 'Harbor', 1)] });
+    const again = button(doc, /Send again/);
+    expect(again.disabled).toBe(false);
+    expect(text(doc, '.sent')).toContain('has not been told yet');
+  });
+
+  it('orders films by an ISO updatedAt string', async () => {
+    const f = (id: string, name: string, at: string): Doc => ({ id, updatedAt: at as unknown as number, data: { name } });
+    const { doc } = await boot({ clips: [clip('a', 1, { filmId: 'new' })], films: [f('old', 'Old film', '2026-12-01T10:00:00Z'), f('new', 'New film', '2026-12-19T10:00:00Z')] });
+    expect(text(doc, '#sub')).toContain('New film');
+  });
+
+  it('says a comment is saved, not sent, when nobody handles changes', async () => {
+    const { doc } = await boot({ clips: [clip('a', 1)], films: [film('f1', 'Harbor', 1), { id: 'handler', data: { nobodyHandles: true } }] });
+    click(button(doc, /Comment/)); await flush();
+    type(doc.querySelector('textarea') as HTMLTextAreaElement, 'warmer sky');
+    click(button(doc, /Send comment/)); await flush();
+    expect(text(doc, '.sent')).toContain('Comment saved');
+    expect(text(doc, '.sent')).not.toContain('Comment sent');
+  });
+
+  it('keeps a playing video element across a live update', async () => {
+    const { m, doc } = await boot({ clips: [clip('a', 1, { fileId: 'file-a' })], films: [film('f1', 'Harbor', 1)] });
+    click(doc.querySelector('button.play')); await flush();
+    const vid = doc.querySelector('video');
+    expect(vid).not.toBeNull();
+    m.clips[0].data = { ...m.clips[0].data, note: 'new note' };
+    m.subs.forEach((cb) => cb()); await flush();
+    expect(doc.querySelector('video')).toBe(vid);
+    expect(doc.body.textContent).toContain('new note');
+  });
+
+  it('shows an error and the play button again when a video fails to load', async () => {
+    const { dom, doc } = await boot({ clips: [clip('a', 1, { fileId: 'file-a' })], films: [film('f1', 'Harbor', 1)] });
+    click(doc.querySelector('button.play')); await flush();
+    const vid = doc.querySelector('video') as HTMLVideoElement;
+    vid.dispatchEvent(new (dom.window as unknown as { Event: typeof Event }).Event('error'));
+    await flush();
+    expect(doc.querySelector('video')).toBeNull();
+    expect(doc.querySelector('button.play')).not.toBeNull();
+    expect(text(doc, '.sent')).toContain('Could not play this clip');
   });
 
   it('says "saved last time" only when cached clips are shown', async () => {
@@ -195,6 +240,8 @@ describe('clip board page', () => {
     expect(text(doc, '#redoBanner')).toContain('Redoing 1 clip');
     expect(text(doc, '#redoBanner')).toContain('You have 2 redraws per clip');
     expect(doc.body.textContent).toContain('This can take a few minutes');
+    expect(doc.body.textContent).not.toContain('more credits');
+    expect(text(doc, '#redoBanner')).not.toContain("didn't pass review");
   });
 
   it('plays a clip through its file id, and opens a link only for https', async () => {
