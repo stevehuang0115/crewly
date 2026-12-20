@@ -775,6 +775,8 @@ export const CONTROL_PLANE_GUARD_CONSTANTS = {
 		'config/hooks/live-checkout-guard',
 		// The destructive-git guard: an agent must not be able to switch it off.
 		'config/hooks/destructive-git-guard',
+		// The skill-text guard: an agent must not be able to switch it off.
+		'config/hooks/skill-text-guard',
 		'dist',
 	],
 	/** Write-protected files under the install root. */
@@ -813,6 +815,22 @@ export const DESTRUCTIVE_GIT_GUARD_CONSTANTS = {
 	KILL_SWITCH_OFF_VALUE: '0',
 	/** The hook script (node), relative to the install root. */
 	HOOK_SCRIPT: 'config/hooks/destructive-git-guard/guard.mjs',
+	/** Claude Code tool the hook is attached to. */
+	CLAUDE_MATCHER: 'Bash',
+} as const;
+
+/**
+ * Skill-text guard: blocks a skill call whose text the shell would change
+ * (`$1,000` inside double quotes is sent as `,000`), and tells the agent to
+ * send the text on stdin instead.
+ */
+export const SKILL_TEXT_GUARD_CONSTANTS = {
+	/** Backend env var; `0` turns the guard off for sessions launched by this backend. */
+	KILL_SWITCH_ENV: 'CREWLY_SKILL_TEXT_GUARD',
+	/** Value of KILL_SWITCH_ENV that disables the guard. */
+	KILL_SWITCH_OFF_VALUE: '0',
+	/** The hook script (node), relative to the install root. */
+	HOOK_SCRIPT: 'config/hooks/skill-text-guard/guard.mjs',
 	/** Claude Code tool the hook is attached to. */
 	CLAUDE_MATCHER: 'Bash',
 } as const;
