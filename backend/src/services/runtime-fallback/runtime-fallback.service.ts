@@ -258,6 +258,10 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private readonly sleep: (ms: number) => Promise<void>;
 	/** Sessions being switched (messages for them are queued) */
 	private readonly switching = new Set<string>();
+	/** When each agent started waiting for its idle boundary to switch back (epoch ms). */
+	private readonly revertWaitingSince = new Map<string, number>();
+	/** Agents whose switch-back goes ahead although they look busy. */
+	private readonly forceRevert = new Set<string>();
 	/** Runtimes whose detection is being confirmed by a probe */
 	private readonly confirming = new Map<string, Promise<boolean>>();
 	/** A probe said the runtime is fine: ignore matches until then */
@@ -627,9 +631,15 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		if (!this.state.settings.enabled || source === 'screen' || this.isExempt(sessionName)) return false;
 		// On another Claude Code account the account is what ran out, not the default login.
 		const target = this.targetOf(sessionName, runtime);
-		if ((this.mutedUntil.get(target) ?? 0) > this.now()) return false;
 		let match = detectUsageLimit(text, runtime, this.now(), this.deps.timeZone);
 		if (!match) return false;
+		if ((this.mutedUntil.get(target) ?? 0) > this.now() && match.kind !== 'billing') {
+			// A passing probe muted this runtime's usage-limit text. The re-login monitor may
+			// already have blocked the session for this hit; nothing will switch it, so lift
+			// the block rather than leave it stuck. A billing hit is never muted.
+			if (match.kind !== 'transient') clearUsageLimit(sessionName);
+			return false;
+		}
 		if (match.kind === 'transient') {
 			match = this.escalateTransient(sessionName, match);
 			if (!match) return false;
@@ -854,7 +864,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				this.save();
 			}
 		} else {
-			const confirmed = await this.confirm(runtime);
+			// Out of credit is not muted by a probe: a haiku call can pass while the account the
+			// agents use is empty, and the strict rule only matches the CLI's own notice.
+			const confirmed = billing ? true : await this.confirm(runtime);
 			if (!confirmed) {
 				// The probe answered normally: the session is not out of usage either.
 				clearUsageLimit(sessionName);
@@ -1366,8 +1378,10 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	private async revertIdle(): Promise<void> {
 		await this.runTrials();
+		const due: string[] = [];
 		for (const [sessionName, override] of Object.entries(this.state.overrides)) {
 			if (this.state.exhausted[override.primary]) {
+				this.revertWaitingSince.delete(sessionName);
 				await this.upgradeIfBetter(sessionName, override);
 				continue;
 			}
@@ -1380,11 +1394,33 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			}
 			if (this.switching.has(sessionName)) continue;
 			if (!this.deps.isLive(sessionName)) {
+				this.revertWaitingSince.delete(sessionName);
 				await this.finishRevertOffline(sessionName, override);
 				continue;
 			}
-			if (await this.deps.isBusy(sessionName).catch(() => true)) continue;
-			await this.revertSession(sessionName);
+			const since = this.revertWaitingSince.get(sessionName) ?? this.now();
+			this.revertWaitingSince.set(sessionName, since);
+			const stuck = this.now() - since >= C.REVERT_FORCE_AFTER_MS;
+			if (stuck) {
+				this.logger.warn('Agent never looked idle — switching it back anyway', { sessionName, waitedMs: this.now() - since });
+				this.forceRevert.add(sessionName);
+			} else if (await this.deps.isBusy(sessionName).catch(() => true)) {
+				continue;
+			}
+			due.push(sessionName);
+		}
+		// A relaunch can take ~100 s: run a few at once so one slow agent does not hold up the rest.
+		for (let i = 0; i < due.length; i += C.REVERT_CONCURRENCY) {
+			await Promise.all(
+				due.slice(i, i + C.REVERT_CONCURRENCY).map(async (name) => {
+					this.revertWaitingSince.delete(name);
+					try {
+						await this.revertSession(name);
+					} finally {
+						this.forceRevert.delete(name);
+					}
+				}),
+			);
 		}
 	}
 
@@ -1492,7 +1528,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		if (!override) return 'skipped';
 		{
 			// Last look right before: anything that started since means "not now".
-			if (await this.deps.isBusy(sessionName).catch(() => true)) return 'skipped';
+			if (!this.forceRevert.has(sessionName) && (await this.deps.isBusy(sessionName).catch(() => true))) return 'skipped';
 			const agent = (await this.deps.getAgent(sessionName)) ?? null;
 			if (!agent) return 'skipped';
 			const workItem = await this.deps.getActiveWorkItem(sessionName).catch(() => null);

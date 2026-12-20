@@ -9975,6 +9975,10 @@ export const RUNTIME_FALLBACK_CONSTANTS = {
 	MAX_PROBE_INTERVAL_MINUTES: 240,
 	/** Main tick (switch-back checks, idle-boundary reverts) */
 	TICK_MS: 30_000,
+	/** How many switch-backs run at once (a relaunch can take ~100 s; one slow agent must not hold up the rest). */
+	REVERT_CONCURRENCY: 3,
+	/** A switch-back that waited this long for its agent to look idle goes ahead anyway (a busy flag that never clears must not strand it on the fallback). */
+	REVERT_FORCE_AFTER_MS: 10 * 60_000,
 	/** Poll while waiting for an agent's safe point */
 	SAFE_POINT_POLL_MS: 5_000,
 	/** Longest wait for a safe point before switching anyway (a limit ends the turn) */
