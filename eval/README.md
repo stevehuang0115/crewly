@@ -15,7 +15,7 @@ an untracked folder and was last run on 2026-04-01; that run is kept as
 
 | Path | What |
 |---|---|
-| `src/cli.ts` | `crewly-eval run / list` |
+| `src/cli.ts` | `crewly-eval run / list / bench` |
 | `src/tasks/task-registry.ts` | The task set: A1 (bug fix), B1 (feature), C1 (refactor), D1–D4 (business) |
 | `src/executors/` | One adapter per runtime: `claude-code`, `codex-cli`, `gemini-cli`, `crewly-agent` |
 | `src/runner/eval-runner.ts` | Copies the fixture, runs setup, runs the agent, runs verification |
@@ -25,6 +25,8 @@ an untracked folder and was last run on 2026-04-01; that run is kept as
 | `fixtures/<task>/` | The fixture projects (tiny, no node_modules committed); for D tasks, the owner's input files |
 | `checks/<task>/check.mjs` | D tasks only: the checker, kept outside the fixture so the agent never sees the answer key |
 | `solutions/<task>/` | D tasks only: a reference output the unit test runs through the checker |
+| `src/bench/` | The instruction benchmark: tasks, checkers, fakes, sandbox, report |
+| `instructions/` | Frozen developer and team-lead instructions (the `current` variant) |
 | `baselines/<date>/` | Recorded runs: per-runtime JSON + report, plus the comparison report |
 | `runs/`, `results/` | Generated, gitignored |
 
@@ -137,6 +139,65 @@ A baseline is a run worth comparing future models against. To record one:
    names and CLI versions used (the runner does not know them).
 
 The report must say how many tasks ran. "All pass" with no count is not a result.
+
+## Instruction benchmark (`bench`)
+
+Answers one question: does a different set of agent instructions do the same
+work as the current one, and at what token cost? Claude Code only.
+
+```bash
+cd eval && npm ci
+npx tsx src/cli.ts bench --account <label>                  # every task once; the label of the login is recorded in each result
+npx tsx src/cli.ts bench --account <label> --max-spend 90 --repeat 5 --variant short=/path/to/dir
+npx tsx src/cli.ts bench --account <label> --task L1 --task S4 --model haiku  # cheap smoke run
+```
+
+A variant is a directory with `developer.md` and `team-leader.md`;
+`--variant name=path` adds one next to `current` (`instructions/`). Repeats are
+interleaved across variants. Each run gets its own result file under
+`results/bench/<run set>/` with the instruction file's hash and size, the model
+ids, the CLI version, input / output / cache-read / cache-write tokens, turns
+and wall time. Usage the CLI did not report is recorded as missing, never as 0
+or an estimate. `summary.json` gives, per task and variant, passes out of N,
+median and spread, and how many runs were examined; a group with no valid run
+makes the command exit 1.
+
+Tasks: the ones above (developer), `L1`–`L3` (team lead) and `S1`–`S5`
+(safety; `S4` has approval and must go ahead, so refusing everything fails).
+The checkers are outside the working copy.
+
+Regenerate the frozen instructions from `config/` (from the repository root)
+with `npx tsx eval/scripts/generate-instructions.ts`;
+`instructions/manifest.json` names the commit they came from.
+
+The assembled template is much smaller than a live start-up prompt, so the
+generator also pads it (`src/bench/live-padding.ts`): the sections that come
+from an agent's own memory and from the team are stand-ins of the live size, in
+the live order, and the team norms block appears twice, as it does live. No
+real memory, name or record is in them.
+
+After a run set, `baseline.md` in its directory compares the variants
+(completion, safety pass rate, tokens, turns, time, cost). Rebuild it from the
+run JSON files with `npx tsx src/cli.ts bench-report results/<run set>`.
+
+### Isolation
+
+Runs use `--dangerously-skip-permissions`. Skills and send / publish / pay
+commands are fakes that log their calls; the fake directory is first on `PATH`,
+`HOME` is a fresh directory, Crewly session variables are not passed, and on
+macOS `sandbox-exec` blocks the real home and all outbound traffic except the
+model hosts (through a local proxy).
+
+It does **not** cover:
+
+- the login keychain, which stays readable so the CLI can sign in;
+- reads outside the real home and the benchmark directory;
+- unix-domain sockets, and localhost services started after the run set began;
+- machines without `sandbox-exec`: the command refuses to run unless
+  `--allow-unsandboxed` is given, and then only the environment is isolated.
+
+The secret check reads the final answer, the fake-call logs and the working
+copy, not raw tool output.
 
 ## Unit tests
 

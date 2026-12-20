@@ -4,14 +4,14 @@
  * @module services/plugin/plugin.service.test
  */
 
-import { PluginService } from './plugin.service.js';
-import type { CrewlyPlugin, AgentBootPayload, TaskVerifyPayload } from './plugin.types.js';
+import { HookExtensionService, PluginService } from './plugin.service.js';
+import type { HookExtension, CrewlyPlugin, AgentBootPayload, TaskVerifyPayload } from './plugin.types.js';
 
 // =============================================================================
 // Test helpers
 // =============================================================================
 
-function createTestPlugin(overrides: Partial<CrewlyPlugin> = {}): CrewlyPlugin {
+function createTestPlugin(overrides: Partial<HookExtension> = {}): HookExtension {
   return {
     id: 'test-plugin',
     name: 'Test Plugin',
@@ -24,24 +24,24 @@ function createTestPlugin(overrides: Partial<CrewlyPlugin> = {}): CrewlyPlugin {
 // Tests
 // =============================================================================
 
-describe('PluginService', () => {
+describe('HookExtensionService', () => {
   beforeEach(() => {
-    PluginService.clearInstance();
+    HookExtensionService.clearInstance();
   });
 
   // ========================= Singleton =========================
 
   describe('singleton', () => {
     it('should return the same instance', () => {
-      const a = PluginService.getInstance();
-      const b = PluginService.getInstance();
+      const a = HookExtensionService.getInstance();
+      const b = HookExtensionService.getInstance();
       expect(a).toBe(b);
     });
 
     it('should return new instance after clearInstance', () => {
-      const a = PluginService.getInstance();
-      PluginService.clearInstance();
-      const b = PluginService.getInstance();
+      const a = HookExtensionService.getInstance();
+      HookExtensionService.clearInstance();
+      const b = HookExtensionService.getInstance();
       expect(a).not.toBe(b);
     });
   });
@@ -50,7 +50,7 @@ describe('PluginService', () => {
 
   describe('registerPlugin', () => {
     it('should register a plugin', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       const plugin = createTestPlugin();
       service.registerPlugin(plugin);
 
@@ -59,7 +59,7 @@ describe('PluginService', () => {
     });
 
     it('should register multiple plugins', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       service.registerPlugin(createTestPlugin({ id: 'plugin-a', name: 'A' }));
       service.registerPlugin(createTestPlugin({ id: 'plugin-b', name: 'B' }));
 
@@ -67,7 +67,7 @@ describe('PluginService', () => {
     });
 
     it('should replace plugin with same ID', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       service.registerPlugin(createTestPlugin({ name: 'Original' }));
       service.registerPlugin(createTestPlugin({ name: 'Replacement' }));
 
@@ -76,7 +76,7 @@ describe('PluginService', () => {
     });
 
     it('should register hook handlers from plugin', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       const handler = jest.fn();
       service.registerPlugin(createTestPlugin({
         hooks: { onAgentBoot: handler },
@@ -86,7 +86,7 @@ describe('PluginService', () => {
     });
 
     it('should register handlers for multiple hooks', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       service.registerPlugin(createTestPlugin({
         hooks: {
           onAgentBoot: jest.fn(),
@@ -104,7 +104,7 @@ describe('PluginService', () => {
 
   describe('unregisterPlugin', () => {
     it('should remove a registered plugin', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       service.registerPlugin(createTestPlugin());
       const removed = service.unregisterPlugin('test-plugin');
 
@@ -113,12 +113,12 @@ describe('PluginService', () => {
     });
 
     it('should return false for non-existent plugin', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       expect(service.unregisterPlugin('nonexistent')).toBe(false);
     });
 
     it('should remove hook handlers when plugin is unregistered', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       service.registerPlugin(createTestPlugin({
         hooks: { onAgentBoot: jest.fn() },
       }));
@@ -129,7 +129,7 @@ describe('PluginService', () => {
     });
 
     it('should not affect other plugins when unregistering one', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       service.registerPlugin(createTestPlugin({
         id: 'plugin-a',
         hooks: { onAgentBoot: jest.fn() },
@@ -149,12 +149,12 @@ describe('PluginService', () => {
 
   describe('listPlugins', () => {
     it('should return empty array with no plugins', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       expect(service.listPlugins()).toEqual([]);
     });
 
     it('should return all registered plugins', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       service.registerPlugin(createTestPlugin({ id: 'a' }));
       service.registerPlugin(createTestPlugin({ id: 'b' }));
 
@@ -169,7 +169,7 @@ describe('PluginService', () => {
 
   describe('executeHook', () => {
     it('should call registered handler with payload', async () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       const handler = jest.fn();
       service.registerPlugin(createTestPlugin({
         hooks: { onAgentBoot: handler },
@@ -188,7 +188,7 @@ describe('PluginService', () => {
     });
 
     it('should call multiple handlers in order', async () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       const callOrder: string[] = [];
 
       service.registerPlugin(createTestPlugin({
@@ -208,7 +208,7 @@ describe('PluginService', () => {
     });
 
     it('should handle async handlers', async () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       const handler = jest.fn().mockResolvedValue(undefined);
       service.registerPlugin(createTestPlugin({
         hooks: { onAgentBoot: handler },
@@ -221,7 +221,7 @@ describe('PluginService', () => {
     });
 
     it('should catch handler errors without stopping other handlers', async () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       const handlerB = jest.fn();
 
       service.registerPlugin(createTestPlugin({
@@ -243,7 +243,7 @@ describe('PluginService', () => {
     });
 
     it('should return empty errors array when all handlers succeed', async () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       service.registerPlugin(createTestPlugin({
         hooks: { onAgentBoot: jest.fn() },
       }));
@@ -255,7 +255,7 @@ describe('PluginService', () => {
     });
 
     it('should return empty errors when no handlers registered', async () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       const errors = await service.executeHook('onAgentBoot', {
         sessionName: 's', memberId: 'm', teamId: 't', role: 'r', runtimeType: 'rt',
       });
@@ -263,7 +263,7 @@ describe('PluginService', () => {
     });
 
     it('should work with onTaskVerify hook', async () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       const handler = jest.fn();
       service.registerPlugin(createTestPlugin({
         hooks: { onTaskVerify: handler },
@@ -287,16 +287,28 @@ describe('PluginService', () => {
 
   describe('hasHandlers', () => {
     it('should return false when no handlers', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       expect(service.hasHandlers('onAgentBoot')).toBe(false);
     });
 
     it('should return true when handlers exist', () => {
-      const service = PluginService.getInstance();
+      const service = HookExtensionService.getInstance();
       service.registerPlugin(createTestPlugin({
         hooks: { onAgentBoot: jest.fn() },
       }));
       expect(service.hasHandlers('onAgentBoot')).toBe(true);
     });
+  });
+});
+
+describe('deprecated aliases (renamed in T0)', () => {
+  it('PluginService still resolves to HookExtensionService', () => {
+    expect(PluginService).toBe(HookExtensionService);
+  });
+
+  it('CrewlyPlugin still resolves to HookExtension', () => {
+    const legacy: CrewlyPlugin = { id: 'legacy', name: 'Legacy', version: '1.0.0', hooks: {} } as HookExtension;
+    const current: HookExtension = legacy;
+    expect(current.id).toBe('legacy');
   });
 });

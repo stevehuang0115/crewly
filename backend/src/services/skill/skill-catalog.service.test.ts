@@ -877,6 +877,22 @@ describe('SkillCatalogService', () => {
       expect(content).not.toContain('weekly-report-123/execute.sh');
     });
 
+    it('tells which plugin a marketplace skill belongs to and where its settings are', async () => {
+      await writeHomeSkill('marketplace/skills/video-brief', 'name: Video Brief\ndescription: Write a brief');
+      await writeHomeSkill('marketplace/skills/pdf-tools', 'name: PDF Tools\ndescription: Work with PDF files');
+      await fs.writeFile(
+        path.join(fakeHomeDir, '.crewly', 'marketplace', 'manifest.json'),
+        JSON.stringify({ schemaVersion: 1, items: [{ id: 'video-brief', type: 'skill', plugin: 'video-studio' }, { id: 'pdf-tools', type: 'skill' }] }),
+      );
+
+      const result = await service.generateAgentCatalog();
+      const content = await fs.readFile(result.catalogPath, 'utf-8');
+
+      const settings = path.join(fakeHomeDir, '.crewly', 'plugin-data', 'video-studio', 'settings.json');
+      expect(content).toContain(`Part of plugin video-studio; settings at ${settings}`);
+      expect(content.match(/Part of plugin/g)).toHaveLength(1);
+    });
+
     it('lists a skill whose SKILL.md has only name and description (no category)', async () => {
       await writeHomeSkill('marketplace/skills/pdf-tools', 'name: PDF Tools\ndescription: Work with PDF files');
 

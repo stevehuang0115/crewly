@@ -182,6 +182,43 @@ export interface OwnerLoginOptions {
 	requestedBy: 'owner_dm' | 'orchestrator' | 'dashboard';
 	/** One of the owner's other Claude Code accounts to sign in (issue #942); absent = the default login */
 	account?: string;
+	/**
+	 * Started from the dashboard, where the owner is looking: the link and code
+	 * are shown there ({@link HarnessReloginService.ownerLoginStatus}), so
+	 * nothing about this sign-in is sent to Slack.
+	 */
+	quiet?: boolean;
+}
+
+/** What the dashboard shows of a sign-in it started (the link, the code, how it is going). */
+export interface OwnerLoginView {
+	/** `none`: no sign-in for this login is running or has just ended */
+	state: LoginSession['state'] | 'none';
+	/** The page to open, once the sign-in shows it */
+	url: string | null;
+	/** The code to enter on that page (device sign-in), or null */
+	userCode: string | null;
+	/** The sign-in waits for a code pasted back (Claude-style) */
+	needsInput: boolean;
+	/** What the sign-in said last (a rejected code, why it failed) */
+	message: string | null;
+	/** The sign-in's screen (secrets redacted) while it shows no link yet; null otherwise */
+	screen: string | null;
+}
+
+/** Why a code could not be typed into a dashboard sign-in. */
+export class OwnerLoginInputError extends Error {
+	/**
+	 * @param code - `no_login`: nothing to type into; `not_active`: it already finished
+	 * @param message - Human-readable reason
+	 */
+	constructor(
+		readonly code: 'no_login' | 'not_active',
+		message: string,
+	) {
+		super(message);
+		this.name = 'OwnerLoginInputError';
+	}
 }
 
 /** An owner-requested login that was started. */
@@ -325,6 +362,8 @@ interface ReloginFlow {
 	remind: boolean;
 	/** On success restart every live session of the harness (false: only the stuck ones) */
 	restartAll: boolean;
+	/** Started from the dashboard: nothing is sent to Slack; the page shows it */
+	quiet: boolean;
 }
 
 /** Options a flow is started with. */
@@ -334,6 +373,10 @@ interface FlowOptions {
 	replyTarget: ReloginReplyTarget | null;
 	/** One of the owner's other Claude Code accounts; absent/null = the default login */
 	account?: string | null;
+	/** Started from the dashboard: nothing is sent to Slack */
+	quiet?: boolean;
+	/** On success restart every live session of the harness (default true; false: only the stuck ones) */
+	restartAll?: boolean;
 }
 
 /**
@@ -890,6 +933,8 @@ export class HarnessReloginService {
 	private readonly logger: HarnessLogger;
 	/** Flows by {@link flowKey} (harness, or harness@account) */
 	private readonly flows = new Map<string, ReloginFlow>();
+	/** How each login's last sign-in ended, for the dashboard (by flow key) */
+	private readonly outcomes = new Map<string, { state: LoginSession['state']; message: string | null }>();
 	/** Harnesses currently being installed via Slack DM `install <harness>` */
 	private readonly activeInstalls = new Set<HarnessId>();
 	/** Pending login requests blocked on `not_installed`, keyed by harnessId */
@@ -1672,14 +1717,94 @@ export class HarnessReloginService {
 			restarted,
 			answersInThread: Boolean(options.replyTarget),
 		});
+		// The main sign-in, started on the dashboard while the harness still
+		// works (the owner is switching accounts, or checking): agents in the
+		// middle of a turn are not restarted on success, only stuck ones. When
+		// the harness is signed out, every agent on it is waiting, so all restart.
+		const dashboardMain = options.requestedBy === 'dashboard' && !account;
 		this.replaceAndStart(harnessId, existing ?? null, {
 			trigger: 'owner',
 			switchAccount: options.switchAccount === true,
 			replyTarget: options.replyTarget ?? existing?.replyTarget ?? null,
 			account,
+			quiet: options.quiet === true,
+			...(dashboardMain ? { restartAll: this.isSignedOut(harnessId) } : {}),
 		});
 		const dmAvailable = this.notifier ? (this.notifier.isAvailable?.() ?? true) : false;
 		return { status: restarted ? 'restarted' : 'started', harnessId, ...(account ? { account } : {}), dmAvailable };
+	}
+
+	/**
+	 * What the dashboard shows of a sign-in: the live session's link and code,
+	 * or how the last one ended.
+	 *
+	 * @param harnessId - Harness
+	 * @param account - Account, or absent for the default login
+	 * @returns The view (`state: 'none'` when there is nothing to show)
+	 */
+	ownerLoginStatus(harnessId: HarnessId, account?: string | null): OwnerLoginView {
+		const key = flowKey(harnessId, account ?? null);
+		const flow = this.flows.get(key);
+		if (flow && flow.phase === 'running' && flow.sessionId) {
+			const session = this.readSession(flow.sessionId);
+			if (session) {
+				return {
+					state: session.state,
+					url: session.url,
+					userCode: session.userCode,
+					needsInput: session.needsInput,
+					message: session.message,
+					screen: session.url ? null : session.screen || null,
+				};
+			}
+		}
+		const ended = this.outcomes.get(key);
+		if (ended) return { state: ended.state, url: null, userCode: null, needsInput: false, message: ended.message, screen: null };
+		return { state: 'none', url: null, userCode: null, needsInput: false, message: null, screen: null };
+	}
+
+	/**
+	 * Type the code the owner pasted on the dashboard into the sign-in.
+	 *
+	 * @param harnessId - Harness
+	 * @param account - Account, or absent for the default login
+	 * @param code - What the owner pasted
+	 * @returns The view after typing it
+	 * @throws {OwnerLoginInputError} When no sign-in is running for that login
+	 */
+	submitOwnerLoginCode(harnessId: HarnessId, account: string | null | undefined, code: string): OwnerLoginView {
+		const flow = this.flows.get(flowKey(harnessId, account ?? null));
+		if (!flow || flow.phase !== 'running' || !flow.sessionId) {
+			throw new OwnerLoginInputError('no_login', 'No sign-in is running for this login. Start it again.');
+		}
+		try {
+			this.broker.input(flow.sessionId, unwrapReply(code));
+		} catch {
+			throw new OwnerLoginInputError('not_active', 'This sign-in has already finished. Start it again.');
+		}
+		flow.replied = true;
+		flow.lastRejection = null;
+		this.logger.info('Dashboard code typed into the login', { harnessId, sessionId: flow.sessionId });
+		return this.ownerLoginStatus(harnessId, account);
+	}
+
+	/**
+	 * Stop a sign-in the owner started (the dashboard's Cancel).
+	 *
+	 * @param harnessId - Harness
+	 * @param account - Account, or absent for the default login
+	 * @returns The view afterwards
+	 */
+	cancelOwnerLogin(harnessId: HarnessId, account?: string | null): OwnerLoginView {
+		const key = flowKey(harnessId, account ?? null);
+		const flow = this.flows.get(key);
+		if (flow) {
+			this.clearScreenTimer(flow);
+			this.cancelOwnSession(flow);
+			this.flows.delete(key);
+			this.outcomes.set(key, { state: 'cancelled', message: null });
+		}
+		return this.ownerLoginStatus(harnessId, account);
 	}
 
 	/**
@@ -2171,6 +2296,7 @@ export class HarnessReloginService {
 		if (!options.account) this.quietUntil.delete(harnessId);
 		const flow = this.newFlow(harnessId, new Set(previous?.stuck ?? []), options, 'running');
 		flow.remind = previous?.remind ?? false;
+		this.outcomes.delete(key);
 		this.flows.set(key, flow);
 		this.startBrokerSession(flow);
 	}
@@ -2204,7 +2330,8 @@ export class HarnessReloginService {
 			linkChannelId: null,
 			lastOutcome: null,
 			remind: false,
-			restartAll: true,
+			restartAll: options.restartAll ?? true,
+			quiet: options.quiet === true,
 		};
 	}
 
@@ -2345,6 +2472,7 @@ export class HarnessReloginService {
 		if (flow.phase !== 'running' || flow.cancelledByUs) return;
 		this.clearScreenTimer(flow);
 		flow.lastOutcome = session.state;
+		if (session.state !== 'succeeded') this.outcomes.set(this.keyOf(flow), { state: session.state, message: session.message });
 
 		if (session.state === 'succeeded') {
 			void this.confirmAndSucceed(flow);
@@ -2437,6 +2565,7 @@ export class HarnessReloginService {
 			return;
 		}
 		if (this.flows.get(this.keyOf(flow)) === flow) this.flows.delete(this.keyOf(flow));
+		this.outcomes.set(this.keyOf(flow), { state: 'succeeded', message: null });
 		this.quietUntil.set(harnessId, this.now() + HARNESS_CONSTANTS.RELOGIN.POST_SUCCESS_QUIET_MS);
 		this.probeCache.set(harnessId, { at: this.now(), state: 'logged_in' });
 		this.undelivered.delete(harnessId);
@@ -2489,6 +2618,7 @@ export class HarnessReloginService {
 	 */
 	private async succeedAccount(flow: ReloginFlow, account: string): Promise<void> {
 		if (this.flows.get(this.keyOf(flow)) === flow) this.flows.delete(this.keyOf(flow));
+		this.outcomes.set(this.keyOf(flow), { state: 'succeeded', message: null });
 		this.logger.info('Account signed in', { harnessId: flow.harnessId, account });
 		await this.tellAccountLogin(account, flow.harnessId);
 		await this.dm(flow, formatAccountSuccessDm(account, this.machineName(), flow.harnessId));
@@ -2651,6 +2781,8 @@ export class HarnessReloginService {
 	 */
 	private async dm(flow: ReloginFlow, text: string): Promise<ReloginDelivery> {
 		flow.lastDmAt = this.now();
+		// Started from the dashboard: the owner is on that page, which shows it.
+		if (flow.quiet) return false;
 		const delivered = await this.notify(text, flow.replyTarget, flow.harnessId);
 		if (typeof delivered === 'object' && delivered && !flow.replyTarget) flow.replyTarget = delivered;
 		return delivered;

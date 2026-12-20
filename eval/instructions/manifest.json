@@ -1,0 +1,49 @@
+{
+  "commit": "832ba8abd08f4bd8e14f9d9fa4afae8bbf72d17d",
+  "generator": "eval/scripts/generate-instructions.ts",
+  "developer.md": {
+    "modules": [
+      "identity",
+      "active-work",
+      "soul",
+      "recovery",
+      "role-boundary",
+      "decision-rights",
+      "request-contract",
+      "lazy-anti-patterns",
+      "default-execution-loop",
+      "memory_references",
+      "skills_references",
+      "project_references",
+      "communication",
+      "user_profile_reference",
+      "learning_references",
+      "sop_norm_distinction",
+      "lifecycle"
+    ],
+    "bytes": 92215
+  },
+  "team-leader.md": {
+    "modules": [
+      "identity",
+      "active-work",
+      "soul",
+      "recovery",
+      "role-boundary",
+      "decision-rights",
+      "request-contract",
+      "lazy-anti-patterns",
+      "default-execution-loop",
+      "memory_references",
+      "skills_references",
+      "team_references",
+      "project_references",
+      "communication",
+      "user_profile_reference",
+      "learning_references",
+      "sop_norm_distinction",
+      "lifecycle"
+    ],
+    "bytes": 112537
+  }
+}

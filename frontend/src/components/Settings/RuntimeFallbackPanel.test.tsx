@@ -30,6 +30,10 @@ vi.mock('../../services/runtime-fallback.service', async (importOriginal) => ({
     addRuntimeAccount: vi.fn(),
     signInRuntimeAccount: vi.fn(),
     removeRuntimeAccount: vi.fn(),
+    loginStatus: vi.fn(),
+    submitLoginCode: vi.fn(),
+    cancelLogin: vi.fn(),
+    startMainSignIn: vi.fn(),
   },
 }));
 
@@ -322,9 +326,11 @@ describe('Logins', () => {
     expect(screen.getByTestId('add-login-opencode-cli-api_key')).toBeDisabled();
   });
 
-  it('adds a Claude account by sign-in and shows where the link went', async () => {
+  it('adds a Claude account by sign-in and shows the sign-in on the page', async () => {
     svc.getState.mockResolvedValue(makeState());
-    svc.addClaudeAccount.mockResolvedValue({ ...withB(), login: { account: 'b', target: 'claude-code@b', status: 'started', dmAvailable: true, next: 'The sign-in link is in your Slack DM.' } });
+    svc.addClaudeAccount.mockResolvedValue({ ...withB(), login: { account: 'b', target: 'claude-code@b', status: 'started', inPage: true, next: 'Open the link below and sign in with that account.' } });
+    svc.loginStatus.mockResolvedValue({ state: 'awaiting_user', url: 'https://claude.ai/oauth/x', userCode: null, needsInput: true, message: null, screen: null });
+    svc.submitLoginCode.mockResolvedValue({ state: 'verifying', url: 'https://claude.ai/oauth/x', userCode: null, needsInput: false, message: null, screen: null });
     render(<RuntimeFallbackPanel />);
     fireEvent.click(await screen.findByTestId('add-login-claude-code'));
     fireEvent.click(screen.getByTestId('add-login-claude-code-subscription'));
@@ -338,8 +344,14 @@ describe('Logins', () => {
     fireEvent.change(input, { target: { value: ' B ' } });
     fireEvent.click(button);
     await waitFor(() => expect(svc.addClaudeAccount).toHaveBeenCalledWith('b'));
-    expect(await screen.findByTestId('login-notice-claude-code')).toHaveTextContent('The sign-in link is in your Slack DM.');
     expect(await screen.findByTestId('login-claude-code@b')).toBeInTheDocument();
+    const panel = await screen.findByTestId('sign-in-claude-code@b');
+    expect(await within(panel).findByTestId('sign-in-link')).toHaveAttribute('href', 'https://claude.ai/oauth/x');
+    expect(svc.loginStatus).toHaveBeenCalledWith('claude-code', 'b');
+    fireEvent.change(within(panel).getByTestId('sign-in-input'), { target: { value: ' code#123 ' } });
+    fireEvent.click(within(panel).getByTestId('sign-in-submit'));
+    await waitFor(() => expect(svc.submitLoginCode).toHaveBeenCalledWith('claude-code', 'b', 'code#123'));
+    expect(await within(panel).findByText('Checking the sign-in…')).toBeInTheDocument();
   });
 
   it('adds a Claude account on an API key: no sign-in button', async () => {
@@ -361,15 +373,58 @@ describe('Logins', () => {
 
   it('signs a Claude account in again and removes it', async () => {
     svc.getState.mockResolvedValue(withB({ claudeAccounts: [{ name: 'b', target: 'claude-code@b', signedIn: false }] }));
-    svc.signInClaudeAccount.mockResolvedValue({ ...withB(), login: { account: 'b', target: 'claude-code@b', status: 'started', dmAvailable: false, next: 'Slack is not connected.' } });
+    svc.signInClaudeAccount.mockResolvedValue({ ...withB(), login: { account: 'b', target: 'claude-code@b', status: 'started', inPage: true, next: 'Open the link below.' } });
+    svc.loginStatus.mockResolvedValue({ state: 'starting', url: null, userCode: null, needsInput: false, message: null, screen: null });
+    svc.cancelLogin.mockResolvedValue({ state: 'cancelled', url: null, userCode: null, needsInput: false, message: null, screen: null });
     svc.removeClaudeAccount.mockResolvedValue(makeState({ claudeAccounts: [] }));
     render(<RuntimeFallbackPanel />);
     expect(await screen.findByTestId('login-claude-code@b')).toHaveTextContent('Not signed in');
     fireEvent.click(screen.getByRole('button', { name: 'Sign in Claude Code · b again' }));
-    expect(await screen.findByTestId('login-notice-claude-code')).toHaveTextContent('Slack is not connected.');
+    const panel = await screen.findByTestId('sign-in-claude-code@b');
+    expect(await within(panel).findByText('Starting the sign-in…')).toBeInTheDocument();
+    fireEvent.click(within(panel).getByTestId('sign-in-cancel'));
+    await waitFor(() => expect(svc.cancelLogin).toHaveBeenCalledWith('claude-code', 'b'));
+    await waitFor(() => expect(screen.queryByTestId('sign-in-claude-code@b')).not.toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Remove Claude Code · b' }));
     await waitFor(() => expect(screen.queryByTestId('login-claude-code@b')).not.toBeInTheDocument());
     expect(svc.removeClaudeAccount).toHaveBeenCalledWith('b');
+  });
+
+  it('signs a runtime\'s main login in on the page', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.startMainSignIn.mockResolvedValue({ status: 'started', progress: { state: 'starting', url: null, userCode: null, needsInput: false, message: null, screen: null } });
+    svc.loginStatus.mockResolvedValue({ state: 'awaiting_user', url: 'https://accounts.google.com/o/oauth2/x', userCode: null, needsInput: false, message: null, screen: null });
+    svc.cancelLogin.mockResolvedValue({ state: 'cancelled', url: null, userCode: null, needsInput: false, message: null, screen: null });
+    render(<RuntimeFallbackPanel />);
+    expect(await screen.findByTestId('login-antigravity-cli')).toHaveTextContent('Main sign-in');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in Antigravity · Main sign-in again' }));
+    await waitFor(() => expect(svc.startMainSignIn).toHaveBeenCalledWith('antigravity-cli'));
+    const panel = await screen.findByTestId('sign-in-antigravity-cli@_main');
+    expect(panel).toHaveTextContent('Antigravity · Main sign-in');
+    expect(await within(panel).findByTestId('sign-in-link')).toHaveAttribute('href', 'https://accounts.google.com/o/oauth2/x');
+    expect(svc.loginStatus).toHaveBeenCalledWith('antigravity-cli', '_main');
+    fireEvent.click(within(panel).getByTestId('sign-in-cancel'));
+    await waitFor(() => expect(svc.cancelLogin).toHaveBeenCalledWith('antigravity-cli', '_main'));
+  });
+
+  it('keeps the panel closed when the main sign-in could not start', async () => {
+    svc.getState.mockResolvedValue(makeState());
+    svc.startMainSignIn.mockRejectedValue(new Error('Antigravity CLI is not installed'));
+    render(<RuntimeFallbackPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign in Claude Code · Main sign-in again' }));
+    await waitFor(() => expect(svc.startMainSignIn).toHaveBeenCalledWith('claude-code'));
+    expect(await screen.findByText('Antigravity CLI is not installed')).toBeInTheDocument();
+    expect(screen.queryByTestId('sign-in-claude-code@_main')).not.toBeInTheDocument();
+  });
+
+  it('shows why a main login without a page sign-in cannot sign in here', async () => {
+    const state = makeState();
+    state.settings = { ...state.settings, chain: [...state.settings.chain, 'opencode-cli'] };
+    svc.getState.mockResolvedValue(state);
+    render(<RuntimeFallbackPanel />);
+    const button = await screen.findByRole('button', { name: 'Sign in OpenCode · Main sign-in again' });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'OpenCode signs in on this computer, not from this page yet');
   });
 
   it('saves and removes the Gemini API key of Antigravity', async () => {
@@ -392,8 +447,9 @@ describe('Logins', () => {
     svc.getState.mockResolvedValue(makeState());
     svc.addRuntimeAccount.mockResolvedValue({
       ...makeState({ runtimeAccounts: [AGY_B] }),
-      login: { account: 'b', target: 'antigravity-cli@b', status: 'started', dmAvailable: true, next: 'The sign-in link is in your Slack DM.' },
+      login: { account: 'b', target: 'antigravity-cli@b', status: 'started', inPage: true, next: 'Open the link below and sign in with that account.' },
     });
+    svc.loginStatus.mockResolvedValue({ state: 'awaiting_user', url: 'https://accounts.google.com/o/x', userCode: null, needsInput: false, message: null, screen: null });
     svc.signInRuntimeAccount.mockResolvedValue({
       ...makeState({ runtimeAccounts: [AGY_B] }),
       login: { account: 'b', target: 'antigravity-cli@b', status: 'started', dmAvailable: true, next: 'Link sent.' },
@@ -408,7 +464,8 @@ describe('Logins', () => {
     fireEvent.click(screen.getByTestId('add-login-submit-antigravity-cli'));
     await waitFor(() => expect(svc.addRuntimeAccount).toHaveBeenCalledWith({ runtime: 'antigravity-cli', name: 'b' }));
     expect(await screen.findByTestId('login-antigravity-cli@b')).toHaveTextContent('Not signed in');
-    expect(screen.getByTestId('login-notice-antigravity-cli')).toHaveTextContent('Slack DM');
+    const panel = await screen.findByTestId('sign-in-antigravity-cli@b');
+    expect(await within(panel).findByText('Waiting for you to finish on that page…')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Sign in Antigravity · b again' }));
     await waitFor(() => expect(svc.signInRuntimeAccount).toHaveBeenCalledWith('antigravity-cli', 'b'));
     fireEvent.click(screen.getByRole('button', { name: 'Remove Antigravity · b' }));

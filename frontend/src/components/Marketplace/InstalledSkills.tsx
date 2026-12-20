@@ -40,6 +40,7 @@ import type { SkillCategory, SkillNotice, SkillSummary } from '../../types/skill
 import { getSkillCategoryLabel, getSkillTypeLabel } from '../../types/skill.types';
 import type { CreateSkillInput } from '../../services/skills.service';
 import { DeleteSkillConfirm, SkillEditorModal } from './SkillEditorModal';
+import { fetchMarketplaceItems } from '../../services/marketplace.service';
 import { BrowserAutomationSettings } from './BrowserAutomationSettings';
 import { INSTALLED_LIST_LIMIT, SKILL_CATEGORY_OPTIONS } from './skill-ui.constants';
 
@@ -71,6 +72,23 @@ export function skillMeta(skill: SkillSummary): string {
 }
 
 /**
+ * Whether an installed skill is Crewly official. Built-in (bundled) skills
+ * are official; a registry install is official only when the backend flagged
+ * its registry item (`registryOfficial()`); everything else (skills made or
+ * published on this machine, third-party installs) is community. The author
+ * text is never used: a local skill can claim "Crewly Team" in its manifest.
+ *
+ * @param skill - Installed skill
+ * @param officialIds - Ids of installed registry items the backend flagged official
+ * @returns True for Crewly official
+ */
+export function isOfficialSkill(skill: Pick<SkillSummary, 'id' | 'isBuiltin'>, officialIds: ReadonlySet<string>): boolean {
+  if (skill.isBuiltin === true || officialIds.has(skill.id)) return true;
+  // A registry install is listed as `skill-<item id>` when its SKILL.md has no id of its own.
+  return skill.id.startsWith('skill-') && officialIds.has(skill.id.slice('skill-'.length));
+}
+
+/**
  * The installed skills panel.
  *
  * @param props - {@link InstalledSkillsProps}
@@ -85,6 +103,23 @@ export const InstalledSkills: React.FC<InstalledSkillsProps> = ({ onCountChange 
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [toggling, setToggling] = useState<string | null>(null);
   const [toggleError, setToggleError] = useState<string | null>(null);
+
+  const [officialIds, setOfficialIds] = useState<ReadonlySet<string>>(new Set());
+
+  // Which installed registry items the backend calls official (missing flag = not official).
+  useEffect(() => {
+    let cancelled = false;
+    fetchMarketplaceItems({})
+      .then((items) => {
+        if (!cancelled) setOfficialIds(new Set(items.filter((i) => i.official === true && i.installStatus !== 'not_installed').map((i) => i.id)));
+      })
+      .catch(() => {
+        // Without the flag every non-built-in skill is listed as community.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const categoryFilter = (filters.category?.[0] ?? '') as SkillCategory | '';
 
@@ -101,6 +136,8 @@ export const InstalledSkills: React.FC<InstalledSkillsProps> = ({ onCountChange 
     if (!filtered && !loading) onCountChange?.(skills.length);
   }, [filtered, loading, skills.length, onCountChange]);
 
+  const officialSkills = skills.filter((sk) => isOfficialSkill(sk, officialIds));
+  const communitySkills = skills.filter((sk) => !isOfficialSkill(sk, officialIds));
   const disabledCount = skills.filter((s) => !s.isEnabled).length;
 
   const handleCreate = useCallback((): void => {
@@ -201,7 +238,7 @@ export const InstalledSkills: React.FC<InstalledSkillsProps> = ({ onCountChange 
         </Button>
       </div>
 
-      {!loading && skills.length > 0 && (
+      {skills.length > 0 && (
         <p className="-mt-3 px-1 text-[13px] text-text-2" data-testid="installed-summary">
           {skills.length} {filtered ? 'shown' : 'installed'}
           {disabledCount > 0 ? ` · ${disabledCount} disabled` : ' · all enabled'}
@@ -231,7 +268,7 @@ export const InstalledSkills: React.FC<InstalledSkillsProps> = ({ onCountChange 
           <Target className="mx-auto mb-3 h-10 w-10 text-text-3" aria-hidden="true" />
           <h3 className="mb-1 text-[15px] font-semibold text-text">No Skills Found</h3>
           <p className="mb-5 text-sm text-text-2">
-            {filtered ? 'Try adjusting your filters' : 'Create your first skill to get started'}
+            {filtered ? 'Nothing installed matches your search or filter.' : 'Create your first skill to get started'}
           </p>
           {!filtered && (
             <Button onClick={handleCreate} icon={Plus} size="sm">
@@ -242,22 +279,59 @@ export const InstalledSkills: React.FC<InstalledSkillsProps> = ({ onCountChange 
       )}
 
       {skills.length > 0 && (
-        <div className="overflow-hidden rounded-2xl border border-border-soft bg-surface">
-          <ShowAll limit={INSTALLED_LIST_LIMIT}>
-            {skills.map((skill) => (
-              <SkillRow
-                key={skill.id}
-                skill={skill}
-                open={openId === skill.id}
-                busy={toggling === skill.id}
-                onOpen={() => setOpenId((cur) => (cur === skill.id ? null : skill.id))}
-                onEdit={() => void handleEdit(skill)}
-                onDelete={() => setDeleteId(skill.id)}
-                onToggle={(enabled) => void handleToggle(skill, enabled)}
-              />
-            ))}
-          </ShowAll>
-        </div>
+        <>
+          {([
+            {
+              key: 'official',
+              title: 'Crewly official',
+              note: 'from the Crewly library',
+              list: officialSkills,
+              empty: filtered
+                ? `Nothing here matches your search or filter.${communitySkills.length > 0 ? ` ${communitySkills.length} ${communitySkills.length === 1 ? 'match is' : 'matches are'} in Team & community.` : ''}`
+                : 'No Crewly official skills installed.',
+            },
+            {
+              key: 'community',
+              title: 'Team & community',
+              note: 'installed',
+              list: communitySkills,
+              empty: filtered
+                ? `Nothing here matches your search or filter.${officialSkills.length > 0 ? ` ${officialSkills.length} ${officialSkills.length === 1 ? 'match is' : 'matches are'} in Crewly official.` : ''}`
+                : 'Nothing installed from your team or other authors yet. Skills you make here, and skills from other authors, appear in this group.',
+            },
+          ] as const).map((group) => (
+            <section key={group.key} aria-label={group.title} className="space-y-2" data-testid={`installed-group-${group.key}`}>
+              <h2 className="px-1 text-[13px] font-semibold uppercase tracking-wide text-text-2">
+                {group.title}{' '}
+                <span className="font-normal normal-case text-text-3" data-testid={`installed-group-count-${group.key}`}>
+                  {group.note} · {group.list.length}
+                </span>
+              </h2>
+              {group.list.length === 0 ? (
+                <p className="rounded-2xl border border-border-soft bg-surface px-4 py-5 text-sm text-text-2" data-testid={`installed-group-empty-${group.key}`}>
+                  {group.empty}
+                </p>
+              ) : (
+                <div className="overflow-hidden rounded-2xl border border-border-soft bg-surface">
+                  <ShowAll limit={INSTALLED_LIST_LIMIT}>
+                    {group.list.map((skill) => (
+                      <SkillRow
+                        key={skill.id}
+                        skill={skill}
+                        open={openId === skill.id}
+                        busy={toggling === skill.id}
+                        onOpen={() => setOpenId((cur) => (cur === skill.id ? null : skill.id))}
+                        onEdit={() => void handleEdit(skill)}
+                        onDelete={() => setDeleteId(skill.id)}
+                        onToggle={(enabled) => void handleToggle(skill, enabled)}
+                      />
+                    ))}
+                  </ShowAll>
+                </div>
+              )}
+            </section>
+          ))}
+        </>
       )}
 
       <BrowserAutomationSettings />

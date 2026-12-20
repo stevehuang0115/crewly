@@ -18,6 +18,7 @@ import {
   AGENT_HEARTBEAT_MONITOR_CONSTANTS as CONFIG_AGENT_HEARTBEAT_MONITOR_CONSTANTS,
   ORCHESTRATOR_HEARTBEAT_CONSTANTS as CONFIG_ORCHESTRATOR_HEARTBEAT_CONSTANTS,
   MARKETPLACE_CONSTANTS as CONFIG_MARKETPLACE_CONSTANTS,
+  CREWLY_PLUGIN_CONSTANTS as CONFIG_CREWLY_PLUGIN_CONSTANTS,
   TEMPLATE_MARKETPLACE_CONSTANTS as CONFIG_TEMPLATE_MARKETPLACE_CONSTANTS,
   ADDON_CONSTANTS as CONFIG_ADDON_CONSTANTS,
   AUDITOR_CONSTANTS as CONFIG_AUDITOR_CONSTANTS,
@@ -3876,6 +3877,32 @@ export const CLAUDE_STARTUP_CONSTANTS = {
 		KEY_SETTLE_MS: 300,
 		MAX_ATTEMPTS: 3,
 	},
+	/**
+	 * "Copy this session to <account>?" (Claude Code 2.1.35x), the
+	 * confirmation that follows "Copy to <account> and continue" on the
+	 * account-mismatch menu. It opens on "Go Back"; Crewly moves up to
+	 * "Continue". Both accounts are ones the owner signed in to Crewly, and
+	 * the failover that leads here is Crewly's own. Left unanswered every
+	 * agent that failed over sat on it and the owner got a "waiting on a menu
+	 * prompt" notice for each (2026-12-19: Owen, Ella, Atlas, Otto).
+	 */
+	COPY_SESSION_CONFIRM_MENU: {
+		/** Unused: the title carries the account, see TITLE_PATTERN */
+		TITLE: '',
+		/** The whole title line (a regex source: the account varies) */
+		TITLE_PATTERN: 'Copy this session to \\S+\\?',
+		/** The option Crewly confirms */
+		OPTION: 'Continue',
+		/** The key hint below the options (compared case-insensitively) */
+		FOOTER: 'enter to confirm',
+		MAX_OPTION_DISTANCE: 6,
+		MAX_FOOTER_DISTANCE: 4,
+		MAX_LINES_BELOW_FOOTER: 1,
+		/** "Continue" is above the opening highlight, so the presses go up */
+		MAX_DOWN_PRESSES: 3,
+		KEY_SETTLE_MS: 300,
+		MAX_ATTEMPTS: 3,
+	},
 	MESSAGES: {
 		BYPASS_CONSENT: 'Claude Code is asking you to accept Bypass Permissions mode, which Crewly agents run in. Crewly does not accept it without you. If Slack is connected, Crewly has asked you there: reply `accept bypass`. Otherwise, in a terminal on this machine run `claude --dangerously-skip-permissions` once, choose "Yes, I accept", exit, then start the team again.',
 		UNANSWERED_PROMPT: 'Claude Code is waiting on a prompt that Crewly does not answer for you, so the agent cannot start. In a terminal on this machine run `claude --dangerously-skip-permissions` once in the agent\'s folder, answer what it asks, exit, then start the team again. The screen it is showing:',
@@ -4643,6 +4670,44 @@ export const BROWSER_APPROVAL_CONSTANTS = {
 	REJECT_LABEL: 'No',
 	/** What a held agent is told to say — the one place the owner answers is the card */
 	AGENT_SAYS: "I've asked the owner with a card in this thread; wait for their answer.",
+} as const;
+
+/** Owner approval of an irreversible desktop action (computer-use skill). */
+export const DESKTOP_APPROVAL_CONSTANTS = {
+	/** Held desktop actions under CREWLY_HOME */
+	STORE_FILENAME: 'desktop-pending-actions.json',
+	/** Hold ids start with this, so a `browser_action` card can be told apart */
+	ID_PREFIX: 'desktop:',
+	/** The owner has this long to answer; then the answer is No (ms) */
+	DEADLINE_MS: 2 * 60 * 60 * 1000,
+	/** After "Let it", the agent has this long to retry the same action, once (ms) */
+	GRANT_TTL_MS: 15 * 60 * 1000,
+	/** After "No", the same action is refused without a new card for this long (ms) */
+	REFUSAL_MEMORY_MS: 10 * 60 * 1000,
+	/** A pass for the owner's own remote input lives this long (ms) */
+	OWNER_PASS_TTL_MS: 90 * 1000,
+	/** Text fields of a check request are cut to this length */
+	MAX_FIELD_CHARS: 200,
+} as const;
+
+/** Setting up computer control on macOS (Settings › Computer control). */
+export const DESKTOP_PERMISSION_CONSTANTS = {
+	/** Remembers the app macOS gives the switches to, under CREWLY_HOME */
+	TARGET_FILENAME: 'desktop-grant-target.json',
+	/** How far up the parents of this process to look for that app */
+	MAX_ANCESTORS: 12,
+	/** The test moves the pointer this far, then back (px) */
+	POINTER_NUDGE_PX: 24,
+	/** The owner is told about a switch that is off at most this often (ms) */
+	NOTICE_EVERY_MS: 30 * 60 * 1000,
+	/** While an agent waits on a switch, it is re-checked this often (ms) */
+	WATCH_EVERY_MS: 10 * 1000,
+	/** An agent stops being waited for after this long (ms) */
+	WAIT_MAX_MS: 2 * 60 * 60 * 1000,
+	/** The task line of a blocked agent is cut to this length */
+	MAX_TASK_CHARS: 160,
+	/** Settings tab of the setup page */
+	SETTINGS_TAB: 'computer',
 } as const;
 
 export const BROWSER_SESSION_CONSTANTS = {
@@ -5988,6 +6053,7 @@ export const TELEGRAM_CONSTANTS = {
 
 // Re-export marketplace constants from shared config
 export const MARKETPLACE_CONSTANTS = CONFIG_MARKETPLACE_CONSTANTS;
+export const CREWLY_PLUGIN_CONSTANTS = CONFIG_CREWLY_PLUGIN_CONSTANTS;
 export const TEMPLATE_MARKETPLACE_CONSTANTS = CONFIG_TEMPLATE_MARKETPLACE_CONSTANTS;
 
 /** Typed message source value */
@@ -9888,6 +9954,14 @@ export const PLANNED_RELAUNCH_CONSTANTS = {
 } as const;
 
 export const RUNTIME_FALLBACK_CONSTANTS = {
+	/** Longest sign-in code the dashboard types into a login (Claude's is about 100 characters) */
+	MAX_LOGIN_CODE_LENGTH: 512,
+	/**
+	 * Name the dashboard uses for a runtime's main (default) sign-in in the
+	 * `/logins/:runtime/:name` routes. The leading "_" keeps it out of the
+	 * account-name space, so it can never collide with an account.
+	 */
+	MAIN_LOGIN_NAME: '_main',
 	/** State + settings file under CREWLY_HOME */
 	STATE_FILE: 'runtime-fallback.json',
 	/** Default global fallback chain */

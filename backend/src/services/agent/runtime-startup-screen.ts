@@ -190,6 +190,8 @@ export function readFullscreenRendererMenu(output: string): FullscreenRendererMe
 export interface StartupMenuSpec {
 	/** The menu's title, alone on a line */
 	TITLE: string;
+	/** Regex source matching the whole title line, for a title that varies (used in place of TITLE) */
+	TITLE_PATTERN?: string;
 	/** Regex source matching the whole label of the option Crewly confirms */
 	OPTION: string;
 	/** The key hint below the options (compared case-insensitively) */
@@ -223,7 +225,9 @@ export function readStartupMenu(output: string, spec: StartupMenuSpec): Fullscre
 		.split('\n')
 		.map((line) => withoutBoxBorder(line.replace(/\r/g, '')))
 		.filter((line) => line.trim().length > 0);
-	const title = lines.map((line) => line.trim()).lastIndexOf(spec.TITLE);
+	const titleLine = spec.TITLE_PATTERN ? new RegExp(`^${spec.TITLE_PATTERN}$`) : undefined;
+	const trimmed = lines.map((line) => line.trim());
+	const title = titleLine ? trimmed.reduce((found, line, i) => (titleLine.test(line) ? i : found), -1) : trimmed.lastIndexOf(spec.TITLE);
 	if (title === -1) return 'absent';
 	const optionLine = menuOptionLine(spec.OPTION);
 	const option = lines.findIndex((line, i) => i > title && i <= title + spec.MAX_OPTION_DISTANCE && optionLine.test(line));
@@ -249,4 +253,22 @@ export function readStartupMenu(output: string, spec: StartupMenuSpec): Fullscre
  */
 export function readAccountMismatchMenu(output: string): FullscreenRendererMenuState {
 	return readStartupMenu(output, CLAUDE_STARTUP_CONSTANTS.ACCOUNT_MISMATCH_MENU);
+}
+
+/**
+ * Read Claude Code's "Copy this session to <account>?" confirmation, shown
+ * after "Copy to <account> and continue" is chosen on the account-mismatch
+ * menu. It opens with "Go Back" highlighted; the option Crewly confirms is
+ * "Continue", one line above.
+ *
+ * @param output - Captured pane text
+ * @returns 'absent', 'decline_selected' ("Continue" is highlighted) or 'other_selected'
+ *
+ * @example
+ * ```ts
+ * readCopySessionConfirmMenu(' Copy this session to a@b.c?\n   Continue\n ❯ Go Back\n enter to confirm · esc to cancel'); // 'other_selected'
+ * ```
+ */
+export function readCopySessionConfirmMenu(output: string): FullscreenRendererMenuState {
+	return readStartupMenu(output, CLAUDE_STARTUP_CONSTANTS.COPY_SESSION_CONFIRM_MENU);
 }

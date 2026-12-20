@@ -1420,6 +1420,45 @@ export const AUTO_UPDATE_CONSTANTS = {
 	CLI_ENTRY: 'dist/cli/cli/src/index.js',
 } as const;
 
+// ========================= CREWLY PLUGIN DATA CONSTANTS =========================
+
+/**
+ * Crewly Plugin customisation store (specs/2026-12-19-crewly-plugin.md section 3).
+ * Lives outside the plugin's install folder so updates never touch it.
+ */
+export const CREWLY_PLUGIN_DATA_CONSTANTS = {
+	/** Directory under CREWLY_HOME holding one folder per plugin id */
+	DIR_NAME: 'plugin-data',
+	/** The user's current setting values */
+	SETTINGS_FILE: 'settings.json',
+	/** Copy of the plugin's settings schema + defaults, written on install/update */
+	SCHEMA_FILE: 'settings-schema.json',
+	/** Folder of the user's prompt overrides (`<name>.md`) */
+	PROMPTS_DIR: 'prompts',
+	/** Mirror of the plugin's shipped prompts, so helpers and diffs need no install path */
+	DEFAULT_PROMPTS_DIR: 'prompts-default',
+	/** Per-prompt hash of the default the user edited from */
+	PROMPT_META_FILE: 'prompts-meta.json',
+	/** Setting keys already reported as removed, so each is reported once */
+	REPORTED_REMOVED_FILE: 'removed-reported.json',
+	/** Suffix of an unreadable settings file kept aside (followed by a timestamp) */
+	CORRUPT_SUFFIX: '.corrupt-',
+	/** Valid plugin id: lowercase letters, digits, hyphens */
+	ID_PATTERN: /^[a-z0-9][a-z0-9-]{0,63}$/,
+	/** Valid prompt name: lowercase letters, digits, hyphens, underscores */
+	PROMPT_NAME_PATTERN: /^[a-z0-9][a-z0-9_-]{0,63}$/,
+	/** Valid setting key */
+	SETTING_KEY_PATTERN: /^[A-Za-z][A-Za-z0-9_]{0,63}$/,
+	/** Setting keys that look like credentials are refused (spec section 6.5) */
+	SECRET_KEY_PATTERN: /(token|secret|password|passwd|api[-_]?key|credential|private[-_]?key)/i,
+	/** Largest prompt override accepted (bytes) */
+	MAX_PROMPT_BYTES: 100000,
+	/** Longest string setting value */
+	MAX_STRING_LENGTH: 10000,
+	/** Largest number of settings per plugin */
+	MAX_SETTINGS: 200,
+} as const;
+
 // ========================= MARKETPLACE CONSTANTS =========================
 
 /**
@@ -1430,6 +1469,8 @@ export const AUTO_UPDATE_CONSTANTS = {
 export const MARKETPLACE_CONSTANTS = {
 	/** GitHub raw content URL for the public skills registry index */
 	PUBLIC_REGISTRY_URL: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main/config/skills/registry.json',
+	/** GitHub raw URL for the Crewly Plugin registry. Only plugin-aware clients fetch it; registry.json never lists plugins. */
+	PUBLIC_PLUGIN_REGISTRY_URL: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main/config/plugins/registry.json',
 	/** GitHub raw content base URL for downloading public skill files */
 	PUBLIC_CDN_BASE: 'https://raw.githubusercontent.com/stevehuang0115/crewly/main',
 	/** Base URL for the Crewly marketplace webapp (premium/private registry) */
@@ -1878,3 +1919,78 @@ export type OrchestratorCommand =
 export type HTTPStatusCode =
 	(typeof BACKEND_CONSTANTS.NETWORK.HTTP_STATUS_CODES)[keyof typeof BACKEND_CONSTANTS.NETWORK.HTTP_STATUS_CODES];
 export type AgentId = (typeof CREWLY_CONSTANTS.AGENT_IDS)[keyof typeof CREWLY_CONSTANTS.AGENT_IDS];
+
+/**
+ * Constants for Crewly Plugins (specs/2026-12-19-crewly-plugin.md).
+ */
+export const CREWLY_PLUGIN_CONSTANTS = {
+	/** Repo-relative folder holding official plugin sources. */
+	SOURCE_REL_DIR: 'config/plugins',
+	/** Repo-relative path of the plugin registry file. */
+	REGISTRY_REL_PATH: 'config/plugins/registry.json',
+	/** Manifest file name inside a plugin folder. */
+	MANIFEST_FILE: 'plugin.json',
+	/** Current plugin.json schema version. */
+	MANIFEST_SCHEMA_VERSION: 1,
+	/** Plugin registry schema version. */
+	REGISTRY_SCHEMA_VERSION: 1,
+	/** Folder under ~/.crewly/marketplace/ where installed plugins live. */
+	INSTALL_DIR_NAME: 'plugins',
+	/** Folder under ~/.crewly/ for per-plugin user data (settings, prompt edits). */
+	DATA_DIR_NAME: 'plugin-data',
+	/** Plugin and skill id pattern. */
+	ID_PATTERN: /^[a-z0-9][a-z0-9-]*$/,
+	/** Platforms a manifest may declare. */
+	PLATFORMS: ['darwin', 'linux', 'win32'],
+	/** Placements a sidecar page may declare. */
+	UI_PLACEMENTS: ['dashboard', 'portal'],
+	/** Settings keys matching this are refused: secrets never live in settings. */
+	SECRET_KEY_PATTERN: /token|secret|password|api[-_]?key/i,
+	/** Prefix of every checksum string. */
+	CHECKSUM_PREFIX: 'sha256:',
+	/**
+	 * Names ignored by treeHash. Fixed in code because an installed folder has
+	 * no repo .gitignore: the same folder must hash the same everywhere.
+	 */
+	TREE_HASH_EXCLUDED_NAMES: ['.DS_Store', 'Thumbs.db', '.git', 'node_modules'],
+	/** treeHash also ignores files ending with one of these suffixes. */
+	TREE_HASH_EXCLUDED_SUFFIXES: ['.swp', '.tmp', '~'],
+	/** Suffix of the staging folder an install is built in before it replaces the real one. */
+	INSTALL_STAGE_SUFFIX: '-install-tmp',
+	/** Suffix of the backup folder kept while a skill is updated, restored on failure. */
+	BACKUP_SUFFIX: '-backup-tmp',
+	/** Folder inside a plugin holding default prompt files. */
+	PROMPTS_DIR: 'prompts',
+	/** Files fetched for a registry skill that lists none in metadata.files. */
+	DEFAULT_SKILL_FILES: ['SKILL.md', 'execute.sh'],
+	/** Sidecar publishing (spec 2.3, 2.4, 4.5). */
+	SIDECAR: {
+		/** File extensions of sidecar files the collection scan reads as text. */
+		SCAN_EXTENSIONS: ['.html', '.htm', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx'],
+		/** A collection name the Apps data API accepts. */
+		COLLECTION_NAME_PATTERN: /^[A-Za-z0-9_-]{1,64}$/,
+		/** Prefix of an Apps owner spec that names a team. */
+		OWNER_SPEC_PREFIX: 'team:',
+		/** Shown (and stored as publishError) while the board waits for a sign-in. */
+		SIGNED_OUT_MESSAGE: 'Sign in to turn on the board',
+		/** State message when no team can receive the sidecar's changes. */
+		NOBODY_HANDLES_MESSAGE: 'Nobody is handling changes here',
+		/** How often a publish is re-run when the plugin was updated while it was publishing. */
+		MAX_PUBLISH_PASSES: 3,
+		/** Content types by extension for published sidecar files. */
+		CONTENT_TYPES: {
+			'.html': 'text/html',
+			'.htm': 'text/html',
+			'.js': 'text/javascript',
+			'.mjs': 'text/javascript',
+			'.css': 'text/css',
+			'.json': 'application/json',
+			'.svg': 'image/svg+xml',
+			'.png': 'image/png',
+			'.jpg': 'image/jpeg',
+			'.jpeg': 'image/jpeg',
+			'.webp': 'image/webp',
+			'.gif': 'image/gif',
+		},
+	},
+} as const;

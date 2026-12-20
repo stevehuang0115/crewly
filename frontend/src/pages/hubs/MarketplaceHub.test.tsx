@@ -1,5 +1,5 @@
 /**
- * Marketplace hub: Browse / Installed / Submissions in ?tab=, with the
+ * Marketplace hub: Crewly official / Team & community / Installed / Submissions in ?tab=, with the
  * Installed count and pending submissions as tab pills.
  */
 import React, { useEffect } from 'react';
@@ -9,7 +9,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarketplaceHub } from './MarketplaceHub';
 
 vi.mock('../Marketplace', () => ({
-	default: ({ view }: { view: string }) => <div>{view === 'submissions' ? 'Submissions panel' : 'Browse panel'}</div>,
+	default: ({ view, library }: { view: string; library?: string }) => (
+		<div>{view === 'submissions' ? 'Submissions panel' : `Browse panel (${library})`}</div>
+	),
 }));
 const mockFetchSubmissions = vi.fn();
 vi.mock('../../services/marketplace.service', () => ({
@@ -43,8 +45,8 @@ describe('MarketplaceHub', () => {
 		renderAt('/marketplace?tab=installed');
 		expect(screen.getByText('Installed panel')).toBeInTheDocument();
 		expect(screen.getByTestId('tab-count-installed')).toHaveTextContent('123');
-		fireEvent.click(screen.getByRole('tab', { name: 'Browse' }));
-		expect(screen.getByText('Browse panel')).toBeInTheDocument();
+		fireEvent.click(screen.getByRole('tab', { name: 'Crewly official' }));
+		expect(screen.getByText('Browse panel (official)')).toBeInTheDocument();
 		expect(screen.getByTestId('search')).toHaveTextContent(/^$/);
 	});
 
@@ -64,8 +66,20 @@ describe('MarketplaceHub', () => {
 		expect(screen.queryByTestId('tab-count-submissions')).not.toBeInTheDocument();
 	});
 
-	it('falls back to Browse for an unknown tab', () => {
+	it('opens Team & community from ?tab=community and keeps the old ?tab=browse link on Crewly official', () => {
+		renderAt('/marketplace?tab=community');
+		expect(screen.getByText('Browse panel (community)')).toBeInTheDocument();
+		expect(screen.getByRole('tab', { name: 'Team & community' })).toHaveAttribute('aria-selected', 'true');
+	});
+
+	it('maps the saved tab=browse parameter to Crewly official', () => {
+		renderAt('/marketplace?tab=browse');
+		expect(screen.getByText('Browse panel (official)')).toBeInTheDocument();
+		expect(screen.getByRole('tab', { name: 'Crewly official' })).toHaveAttribute('aria-selected', 'true');
+	});
+
+	it('falls back to Crewly official for an unknown tab', () => {
 		renderAt('/marketplace?tab=nope');
-		expect(screen.getByText('Browse panel')).toBeInTheDocument();
+		expect(screen.getByText('Browse panel (official)')).toBeInTheDocument();
 	});
 });

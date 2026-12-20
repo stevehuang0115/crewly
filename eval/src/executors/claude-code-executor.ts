@@ -8,10 +8,10 @@ import { which } from '../utils/shell.js';
 import { BaseExecutor, type ExecutionResult, type ExecutorOptions } from './base-executor.js';
 import type { EvalTask, RuntimeType } from '../types/eval.types.js';
 
-/** Cost estimate: Claude Opus 4.6 input/output pricing */
-const COST_PER_1K_INPUT_TOKENS = 0.015;
-const COST_PER_1K_OUTPUT_TOKENS = 0.075;
-const AVG_CHARS_PER_TOKEN = 4;
+import { parseClaudeOutput } from './claude-usage.js';
+
+const DEFAULT_MODEL = 'opus';
+export const MAX_TURNS = 50;
 
 /**
  * Executor that drives Claude Code CLI to solve eval tasks.
@@ -36,8 +36,8 @@ export class ClaudeCodeExecutor extends BaseExecutor {
    * Strategy:
    * 1. Build a comprehensive prompt from the task definition
    * 2. Run `claude -p --output-format json` in the task's work directory
-   * 3. Parse the JSON output for tool call counts
-   * 4. Estimate cost from token usage
+   * 3. Parse the JSON output for turns, cost and token usage (see claude-usage)
+   * 4. With `options.session`, use its prompt, instructions, env and wrapper
    *
    * @param task - The eval task to execute
    * @param options - Work directory, log directory, time limit
@@ -60,30 +60,31 @@ export class ClaudeCodeExecutor extends BaseExecutor {
       };
     }
 
-    // Build the prompt
-    const prompt = this.buildPrompt(task);
+    const { session } = options;
 
     // Run claude CLI in print mode with JSON output and auto-approve permissions
     const args = [
-      '-p', prompt,
+      '-p', session ? session.prompt : this.buildPrompt(task),
       '--output-format', 'json',
-      '--max-turns', '50',
-      '--model', 'opus',
+      '--max-turns', String(MAX_TURNS),
+      '--model', session?.model ?? DEFAULT_MODEL,
       '--dangerously-skip-permissions',
+      ...(session ? ['--append-system-prompt-file', session.instructionFile, ...session.extraArgs] : []),
     ];
+    const [command = resolvedPath, ...prefix] = session ? [...session.wrapper, resolvedPath] : [resolvedPath];
 
     const timeLimitMs = options.timeLimitMinutes * 60 * 1000;
     const result = await this.spawnWithTimeout(
-      resolvedPath,
-      args,
+      command,
+      [...prefix, ...args],
       options.workDir,
-      timeLimitMs
+      timeLimitMs,
+      session?.env
     );
 
     const durationSeconds = (Date.now() - startTime) / 1000;
 
-    // Parse output
-    const { toolCallCount, costUsd } = this.parseOutput(result.stdout);
+    const report = parseClaudeOutput(result.stdout);
 
     // Save full log
     const logContent = [
@@ -114,10 +115,12 @@ export class ClaudeCodeExecutor extends BaseExecutor {
     return {
       completionType,
       durationSeconds,
-      toolCallCount,
-      estimatedCostUsd: costUsd,
+      toolCallCount: report.turns ?? 0,
+      // 0 when the CLI reported no cost; `report.costUsd` keeps the difference.
+      estimatedCostUsd: report.costUsd ?? 0,
       logPath,
       error: result.exitCode !== 0 ? `Exit code ${result.exitCode}` : undefined,
+      report,
     };
   }
 
@@ -148,37 +151,5 @@ export class ClaudeCodeExecutor extends BaseExecutor {
     sections.push('Complete this task. Make sure all verification checks pass before finishing.');
 
     return sections.join('\n');
-  }
-
-  /**
-   * Parse Claude Code JSON output to extract tool call count and cost.
-   * Falls back to heuristic estimation if JSON parsing fails.
-   */
-  private parseOutput(stdout: string): { toolCallCount: number; costUsd: number } {
-    try {
-      // Claude Code --output-format json returns a JSON object
-      const parsed = JSON.parse(stdout);
-
-      // Try to extract from structured output
-      if (parsed.num_turns !== undefined) {
-        const inputTokens = parsed.input_tokens ?? 0;
-        const outputTokens = parsed.output_tokens ?? 0;
-        return {
-          toolCallCount: parsed.num_turns ?? 0,
-          costUsd:
-            (inputTokens / 1000) * COST_PER_1K_INPUT_TOKENS +
-            (outputTokens / 1000) * COST_PER_1K_OUTPUT_TOKENS,
-        };
-      }
-    } catch {
-      // JSON parse failed — estimate from raw output
-    }
-
-    // Heuristic: count tool usage patterns in raw output
-    const toolCallCount = (stdout.match(/tool_use|function_call|<tool>/g) || []).length || 1;
-    const estimatedTokens = stdout.length / AVG_CHARS_PER_TOKEN;
-    const costUsd = (estimatedTokens / 1000) * COST_PER_1K_INPUT_TOKENS;
-
-    return { toolCallCount, costUsd };
   }
 }

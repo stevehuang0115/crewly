@@ -127,7 +127,7 @@ import { getOwnerMessageWatchdog } from './services/messaging/owner-message-watc
 import { getOwnerThreadSentinel, reportOwnerThreadBlocking } from './services/messaging/owner-thread-sentinel.service.js';
 import { parseInboundOrigin } from './services/orc/orc-reply-route.service.js';
 import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
-import { OWNER_MESSAGE_ROUTING_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
+import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
 import { canvasCapabilities } from './services/board/canvas/canvas-inbound.service.js';
@@ -3116,6 +3116,52 @@ void (async () => {
 					});
 				}
 
+				// Irreversible desktop actions (computer-use skill): the same card,
+				// answered the same way; the skill lets the action through once.
+				try {
+					const { DesktopApprovalService } = await import('./services/desktop/desktop-approval.service.js');
+					const { DecisionService } = await import('./services/decisions/decision.service.js');
+					DesktopApprovalService.setInstance(
+						new DesktopApprovalService({
+							store: DesktopApprovalService.storeInHome(this.config.crewlyHome),
+							decisions: () => DecisionService.getInstance(),
+							agentNameOf: async (sessionName) => {
+								const teams = await this.storageService.getTeams().catch(() => []);
+								return teams.flatMap((t) => t.members ?? []).find((m) => m.sessionName === sessionName)?.name;
+							},
+						}),
+					);
+				} catch (error) {
+					this.logger.warn('Desktop approval cards not started', {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+
+				// Settings › Computer control: the two macOS switches, the test, and
+				// agents refused for a missing switch.
+				try {
+					const { DesktopPermissionsService } = await import('./services/desktop/desktop-permissions.service.js');
+					const { runDesktopAction } = await import('./controllers/desktop/desktop.controller.js');
+					DesktopPermissionsService.setInstance(
+						new DesktopPermissionsService({
+							runSkill: (input) => runDesktopAction(input),
+							crewlyHome: this.config.crewlyHome,
+							notifyOwner: slackOwnerAlertNotifier,
+							tellAgent: (sessionName, message) =>
+								this.apiController.agentRegistrationService.sendMessageToAgent(sessionName, message),
+							agentNameOf: async (sessionName) => {
+								const teams = await this.storageService.getTeams().catch(() => []);
+								return teams.flatMap((t) => t.members ?? []).find((m) => m.sessionName === sessionName)?.name;
+							},
+							setupUrl: () => `http://localhost:${this.config.webPort}/settings?tab=${DESKTOP_PERMISSION_CONSTANTS.SETTINGS_TAB}`,
+						}),
+					);
+				} catch (error) {
+					this.logger.warn('Computer control setup not started', {
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+
 				// Browser scripts: fixed page scripts the owner approved, run on a
 				// schedule in a tab of their own with no agent involved
 				// (specs/2026-12-14-browser-scripts.md).
@@ -5104,6 +5150,16 @@ void (async () => {
 					error: err instanceof Error ? err.message : String(err),
 				});
 			});
+
+			// Plugin sidecars waiting for sign-in are published on start and after every sign-in
+			try {
+				const { startSidecarSync } = await import('./services/crewly-plugin/plugin-sidecar.wiring.js');
+				startSidecarSync(this.logger);
+			} catch (err) {
+				this.logger.warn('Plugin sidecar sync hook failed (non-fatal)', {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
 
 			// Start NOTIFY reconciliation service (retries failed Slack deliveries)
 			this.notifyReconciliationService = new NotifyReconciliationService();

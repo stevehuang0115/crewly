@@ -7,6 +7,7 @@ import express from 'express';
 import request from 'supertest';
 import { registerRuntimeFallbackRoutes, type RuntimeFallbackControllerDeps } from './runtime-fallback.controller.js';
 import { RuntimeFallbackSettingsError } from '../../services/runtime-fallback/runtime-fallback.types.js';
+import { OwnerLoginInputError } from '../../services/harness/harness-relogin.service.js';
 import { ownerUnlessAgentForTests } from '../../middleware/caller-identity.testing.js';
 
 function app(deps: RuntimeFallbackControllerDeps): express.Express {
@@ -192,9 +193,9 @@ describe('runtime-fallback routes', () => {
 				.send({ name: ' B ' });
 			expect(res.status).toBe(201);
 			expect(accounts.ensure).toHaveBeenCalledWith('b');
-			expect(accounts.startLogin).toHaveBeenCalledWith('claude-code', { account: 'b', requestedBy: 'dashboard' });
+			expect(accounts.startLogin).toHaveBeenCalledWith('claude-code', { account: 'b', requestedBy: 'dashboard', quiet: true });
 			expect(invalidateAvailability).toHaveBeenCalled();
-			expect(res.body.data.login).toMatchObject({ account: 'b', target: 'claude-code@b', status: 'started', dmAvailable: true });
+			expect(res.body.data.login).toMatchObject({ account: 'b', target: 'claude-code@b', status: 'started', inPage: true, next: 'Open the link below and sign in with that account.' });
 		});
 
 		it('refuses an invalid or reserved name', async () => {
@@ -212,11 +213,11 @@ describe('runtime-fallback routes', () => {
 			expect((await request(app({ ...deps, accounts: () => accounts })).post('/api/system/runtime-fallback/claude-accounts/nope/login')).status).toBe(404);
 		});
 
-		it('says so when Slack cannot carry the link', async () => {
+		it('shows the sign-in on the page even without Slack', async () => {
 			const accounts = { ...makeAccounts(), startLogin: jest.fn(() => ({ status: 'started' as const, harnessId: 'claude-code' as const, dmAvailable: false })) };
 			const res = await request(app({ ...deps, accounts: () => accounts })).post('/api/system/runtime-fallback/claude-accounts').send({ name: 'b' });
-			expect(res.body.data.login.dmAvailable).toBe(false);
-			expect(res.body.data.login.next).toMatch(/Slack is not connected/);
+			expect(res.body.data.login.inPage).toBe(true);
+			expect(res.body.data.login.next).not.toMatch(/Slack/);
 		});
 
 		it('removes an account and takes it out of every fallback order', async () => {
@@ -244,6 +245,89 @@ describe('runtime-fallback routes', () => {
 			expect(res.status).toBe(409);
 			expect(res.body.error).toContain('dev-1');
 			expect(accounts.remove).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('dashboard sign-ins', () => {
+		const view = { state: 'awaiting_user' as const, url: 'https://auth.openai.com/codex/device', userCode: 'ABCD-1234', needsInput: false, message: null, screen: null };
+		const makeLogins = () => ({
+			status: jest.fn(() => view),
+			submit: jest.fn((_h: string, _a: string | null, code: string) => {
+				if (code === 'late') throw new OwnerLoginInputError('not_active', 'This sign-in has already finished. Start it again.');
+				return { ...view, state: 'verifying' as const };
+			}),
+			cancel: jest.fn(() => ({ ...view, state: 'cancelled' as const, url: null, userCode: null })),
+		});
+
+		it('shows how a sign-in is going, for the account in the route', async () => {
+			const logins = makeLogins();
+			const res = await request(app({ ...deps, logins: () => logins })).get('/api/system/runtime-fallback/logins/codex-cli/work');
+			expect(res.status).toBe(200);
+			expect(res.body.data).toEqual(view);
+			expect(logins.status).toHaveBeenCalledWith('codex-cli', 'work');
+			expect((await request(app({ ...deps, logins: () => logins })).get('/api/system/runtime-fallback/logins/claude-code/b')).status).toBe(200);
+			expect(logins.status).toHaveBeenLastCalledWith('claude-code', 'b');
+		});
+
+		it('refuses other runtimes and bad names', async () => {
+			const logins = makeLogins();
+			const server = app({ ...deps, logins: () => logins });
+			expect((await request(server).get('/api/system/runtime-fallback/logins/crewly-agent/work')).status).toBe(400);
+			expect((await request(server).get('/api/system/runtime-fallback/logins/codex-cli/Bad%20Name')).status).toBe(400);
+			expect(logins.status).not.toHaveBeenCalled();
+			expect((await request(app(deps)).get('/api/system/runtime-fallback/logins/codex-cli/work')).status).toBe(503);
+		});
+
+		it('types a pasted code in, refuses an empty one, and says when the sign-in has ended', async () => {
+			const logins = makeLogins();
+			const server = app({ ...deps, logins: () => logins });
+			const ok = await request(server).post('/api/system/runtime-fallback/logins/claude-code/b/code').send({ code: '  abc#def  ' });
+			expect(ok.status).toBe(200);
+			expect(logins.submit).toHaveBeenCalledWith('claude-code', 'b', 'abc#def');
+			expect(ok.body.data.state).toBe('verifying');
+			expect((await request(server).post('/api/system/runtime-fallback/logins/claude-code/b/code').send({ code: ' ' })).status).toBe(400);
+			const late = await request(server).post('/api/system/runtime-fallback/logins/claude-code/b/code').send({ code: 'late' });
+			expect(late.status).toBe(409);
+			expect(late.body.code).toBe('not_active');
+		});
+
+		it('starts, follows and cancels the main sign-in of a runtime (`_main`)', async () => {
+			const logins = { ...makeLogins(), startMain: jest.fn(() => ({ status: 'started' as const, harnessId: 'codex-cli' as never, dmAvailable: true })) };
+			const server = app({ ...deps, logins: () => logins });
+			const started = await request(server).post('/api/system/runtime-fallback/logins/codex-cli/_main');
+			expect(started.status).toBe(200);
+			expect(logins.startMain).toHaveBeenCalledWith('codex-cli');
+			expect(started.body.data).toEqual({ status: 'started', progress: view });
+			expect(logins.status).toHaveBeenCalledWith('codex-cli', null);
+			expect((await request(server).get('/api/system/runtime-fallback/logins/antigravity-cli/_main')).status).toBe(200);
+			expect(logins.status).toHaveBeenLastCalledWith('antigravity-cli', null);
+			await request(server).post('/api/system/runtime-fallback/logins/claude-code/_main/code').send({ code: 'abc' });
+			expect(logins.submit).toHaveBeenCalledWith('claude-code', null, 'abc');
+			await request(server).delete('/api/system/runtime-fallback/logins/claude-code/_main');
+			expect(logins.cancel).toHaveBeenCalledWith('claude-code', null);
+		});
+
+		it('starts only main sign-ins, only for runtimes that have one', async () => {
+			const logins = {
+				...makeLogins(),
+				startMain: jest.fn(() => ({ status: 'no_broker_login' as const, harnessId: 'claude-code' as never, message: 'Claude Code is not installed here.' })),
+			};
+			const server = app({ ...deps, logins: () => logins });
+			expect((await request(server).post('/api/system/runtime-fallback/logins/codex-cli/work')).status).toBe(400);
+			expect((await request(server).post('/api/system/runtime-fallback/logins/opencode-cli/_main')).status).toBe(400);
+			expect((await request(server).get('/api/system/runtime-fallback/logins/crewly-agent/_main')).status).toBe(400);
+			expect(logins.startMain).not.toHaveBeenCalled();
+			const refused = await request(server).post('/api/system/runtime-fallback/logins/claude-code/_main');
+			expect(refused.status).toBe(400);
+			expect(refused.body.error).toBe('Claude Code is not installed here.');
+		});
+
+		it('cancels a sign-in', async () => {
+			const logins = makeLogins();
+			const res = await request(app({ ...deps, logins: () => logins })).delete('/api/system/runtime-fallback/logins/antigravity-cli/work');
+			expect(res.status).toBe(200);
+			expect(res.body.data.state).toBe('cancelled');
+			expect(logins.cancel).toHaveBeenCalledWith('antigravity-cli', 'work');
 		});
 	});
 
@@ -276,7 +360,7 @@ describe('runtime-fallback routes', () => {
 			addToChains: jest.fn(() => true),
 		});
 
-		it('adds an Antigravity account and sends its sign-in link to Slack', async () => {
+		it('adds an Antigravity account and starts its sign-in on the page', async () => {
 			const accounts = makeAccounts();
 			const fb = makeFallback();
 			const res = await request(app({ ...deps, fallback: () => fb, runtimeAccounts: () => accounts }))
@@ -284,8 +368,8 @@ describe('runtime-fallback routes', () => {
 				.send({ runtime: 'antigravity-cli', name: 'Work' });
 			expect(res.status).toBe(201);
 			expect(accounts.ensure).toHaveBeenCalledWith('antigravity-cli', 'work');
-			expect(accounts.startLogin).toHaveBeenCalledWith('antigravity-cli', { account: 'work', requestedBy: 'dashboard' });
-			expect(res.body.data.login).toMatchObject({ account: 'work', target: 'antigravity-cli@work', dmAvailable: true });
+			expect(accounts.startLogin).toHaveBeenCalledWith('antigravity-cli', { account: 'work', requestedBy: 'dashboard', quiet: true });
+			expect(res.body.data.login).toMatchObject({ account: 'work', target: 'antigravity-cli@work', inPage: true });
 			expect(res.body.data.runtimeAccounts).toEqual([expect.objectContaining({ target: 'antigravity-cli@work' })]);
 			expect(fb.addToChains).not.toHaveBeenCalled();
 		});
