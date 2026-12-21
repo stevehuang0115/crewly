@@ -45,18 +45,25 @@ export function describePath(pattern: string): string {
   return cleaned;
 }
 
+/** Role words that read better in capitals. */
+const ROLE_ACRONYMS: Record<string, string> = { qa: 'QA', pm: 'PM', ux: 'UX' };
+
 /**
  * One agent-role permission in words. "*" means every role; role ids like "team-leader" are
- * shown as plain words, and plurals only add "s" to a word that has no plural form yet.
+ * shown as plain words with no plural ("whose role is team leader"), and short ones like "qa" in capitals.
  *
  * @param role - Role id from the manifest
  * @returns The sentence
  */
 export function describeRole(role: string): string {
   if (role.trim() === '*') return 'Work with anyone on your team';
-  const words = role.trim().replace(/[-_]+/g, ' ');
-  const plural = /(s|x|z|ch|sh)$/i.test(words) ? words : `${words}s`;
-  return `Work with your team members who are ${plural}`;
+  const words = role
+    .trim()
+    .replace(/[-_]+/g, ' ')
+    .split(' ')
+    .map((w) => (ROLE_ACRONYMS[w.toLowerCase()] ?? w))
+    .join(' ');
+  return `Work with team members whose role is ${words}`;
 }
 
 /**

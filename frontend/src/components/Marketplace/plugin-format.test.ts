@@ -19,7 +19,7 @@ describe('describePermissions', () => {
       ui: { comments: true },
     });
     expect(rows.map((r) => r.text)).toEqual([
-      'Work with your team members who are developers',
+      'Work with team members whose role is developer',
       'Open flow.google.com in your browser',
       'Connect to api.example.com',
       "Read and write files in your project's video folder",
@@ -135,9 +135,9 @@ describe('describeRole', () => {
   });
 
   it('reads hyphenated and short role ids as plain words', () => {
-    expect(describeRole('team-leader')).toBe('Work with your team members who are team leaders');
-    expect(describeRole('qa')).toBe('Work with your team members who are qas');
-    expect(describeRole('sales')).toBe('Work with your team members who are sales');
-    expect(describeRole('developer')).toBe('Work with your team members who are developers');
+    expect(describeRole('team-leader')).toBe('Work with team members whose role is team leader');
+    expect(describeRole('qa')).toBe('Work with team members whose role is QA');
+    expect(describeRole('sales')).toBe('Work with team members whose role is sales');
+    expect(describeRole('developer')).toBe('Work with team members whose role is developer');
   });
 });
