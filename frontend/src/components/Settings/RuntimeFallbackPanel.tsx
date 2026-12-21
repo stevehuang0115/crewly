@@ -194,7 +194,9 @@ export const FallbackSaveBar: React.FC<FallbackPieceProps & { onlyWhenDirty?: bo
  */
 export const FallbackStatus: React.FC<FallbackPieceProps> = ({ fb }) => {
   const { state } = fb;
-  if (!state || (state.exhausted.length === 0 && state.overrides.length === 0)) return null;
+  // An agent on a login the order puts first (`priority`) is where it belongs: only fallbacks are listed.
+  const fallbacks = state?.overrides.filter((o) => o.reason !== 'priority') ?? [];
+  if (!state || (state.exhausted.length === 0 && fallbacks.length === 0)) return null;
   return (
     <div className="flex flex-col gap-2">
       {state.exhausted.length > 0 && (
@@ -214,9 +216,9 @@ export const FallbackStatus: React.FC<FallbackPieceProps> = ({ fb }) => {
           })}
         </div>
       )}
-      {state.overrides.length > 0 && (
+      {fallbacks.length > 0 && (
         <ul className="flex flex-col gap-0.5 text-[13px]" data-testid="runtime-fallback-overrides">
-          {state.overrides.map((o) => (
+          {fallbacks.map((o) => (
             <li key={o.sessionName} className="text-text-2">
               <span className="text-text">{o.sessionName}</span> — {o.badge}
               {o.revertPending ? ' · switching back when idle' : ''}
@@ -248,7 +250,7 @@ export const FallbackOrderSection: React.FC<FallbackPieceProps & { onManageAgent
             When a login runs out
           </h2>
           <p className="text-[13px] text-text-2">
-            Crewly tries the agent&apos;s own order, then its runtime&apos;s order, then the default order. Agents move back when the limit resets.
+            An agent runs on the first login of its own runtime in its order, and moves down the order when that login runs out: its own order, then its runtime&apos;s order, then the default order. It moves back up when the limit resets.
           </p>
         </div>
         <Toggle
@@ -262,7 +264,7 @@ export const FallbackOrderSection: React.FC<FallbackPieceProps & { onManageAgent
       <div className="flex flex-col gap-2">
         <div>
           <p className="text-[15px] font-semibold text-text">Default order</p>
-          <p className="text-[13px] text-text-2">For every agent, after its runtime&apos;s own logins.</p>
+          <p className="text-[13px] text-text-2">For every agent, after its runtime&apos;s own order. The first login of an agent&apos;s runtime here is the one it runs on.</p>
         </div>
         <ChainEditor chain={draft.chain} runtimes={state.runtimes} onChange={(chain) => setDraft({ ...draft, chain })} testIdPrefix="fallback-global" skipNoteOf={skipNoteOf} />
       </div>
