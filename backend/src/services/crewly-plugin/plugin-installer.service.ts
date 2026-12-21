@@ -728,6 +728,16 @@ export function shippedSkillExistsInPackage(id: string): boolean {
 }
 
 /**
+ * The folder where marketplace skills (including a plugin's bundled ones) live: `~/.crewly/marketplace/skills`.
+ * One definition shared by the installer and the plugin API so the two cannot drift apart.
+ *
+ * @returns Absolute path of the skills folder (computed from the current home each call)
+ */
+export function getPluginSkillsDir(): string {
+  return path.join(homedir(), '.crewly', MARKETPLACE_CONSTANTS.DIR_NAME, 'skills');
+}
+
+/**
  * Real wiring: CDN fetch, the marketplace installer and the skill registry.
  * Imports are lazy so unit tests of the installer never load the full service graph.
  *
@@ -775,7 +785,7 @@ export async function createDefaultDeps(): Promise<PluginInstallerDeps> {
     refresh: installer.refreshSkillRegistrations,
     pluginsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, CREWLY_PLUGIN_CONSTANTS.INSTALL_DIR_NAME),
     dataDir: path.join(home, CREWLY_PLUGIN_CONSTANTS.DATA_DIR_NAME),
-    skillsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, 'skills'),
+    skillsDir: getPluginSkillsDir(),
     shippedSkillExists: (id) => shippedSkillExistsInPackage(id),
     applySettings: async (id, m, prompts) => {
       const { getSharedPluginSettingsService } = await import('./plugin-settings.service.js');

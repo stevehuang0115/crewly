@@ -12,7 +12,6 @@
 import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import path from 'path';
-import { homedir } from 'os';
 import { existsSync } from 'fs';
 import { treeHash } from '../../../../config/plugins/tree-hash.js';
 import { CREWLY_APPS_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
@@ -34,6 +33,7 @@ import {
   type UninstallPluginOptions,
 } from './plugin-installer.service.js';
 import type { PluginManifest, PluginRegistryItem } from './plugin-manifest.types.js';
+import { getPluginSkillsDir } from './plugin-installer.service.js';
 import { permissionGrowth } from './plugin-permissions.js';
 import type { PluginRegistryResult } from './plugin-registry.service.js';
 import { getDefaultSidecarDeps } from './plugin-sidecar.wiring.js';
@@ -423,6 +423,31 @@ function sidecarView(record: InstalledItemRecord | undefined, manifest: PluginMa
   };
 }
 
+/**
+ * The two folder checks the real service uses to tell what each skill is on this machine.
+ * Both read `getPluginSkillsDir()`, the folder the installer writes to, so they cannot look elsewhere.
+ *
+ * @returns `skillContentHash` (treeHash checksum of the folder, null when unreadable) and `skillFolderExists`
+ */
+export function realSkillFolderHooks(): Pick<PluginApiDeps, 'skillContentHash' | 'skillFolderExists'> {
+  return {
+    skillContentHash: (skillId) => {
+      try {
+        return treeHash(path.join(getPluginSkillsDir(), skillId)).checksum;
+      } catch {
+        return null;
+      }
+    },
+    skillFolderExists: (skillId) => {
+      try {
+        return existsSync(path.join(getPluginSkillsDir(), skillId));
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
 let shared: PluginApiService | null = null;
 
 /**
@@ -458,20 +483,7 @@ export function getSharedPluginApiService(): PluginApiService {
       const hit = registry.items.find((i) => i.type === 'skill' && (i.id === skillId));
       return hit && hit.name ? { name: hit.name, description: hit.description ?? '' } : null;
     },
-    skillContentHash: (skillId) => {
-      try {
-        return treeHash(path.join(homedir(), MARKETPLACE_CONSTANTS.DIR_NAME, 'skills', skillId)).checksum;
-      } catch {
-        return null;
-      }
-    },
-    skillFolderExists: (skillId) => {
-      try {
-        return existsSync(path.join(homedir(), MARKETPLACE_CONSTANTS.DIR_NAME, 'skills', skillId));
-      } catch {
-        return false;
-      }
-    },
+    ...realSkillFolderHooks(),
     install: async (item, options) => {
       const { installPlugin, createDefaultDeps } = await import('./plugin-installer.service.js');
       return installPlugin(item, await createDefaultDeps(), options);

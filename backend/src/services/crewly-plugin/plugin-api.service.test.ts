@@ -2,10 +2,11 @@
  * Tests for the plugin API service: list merge, registry failure, version pin,
  * jobs, owner picker and the requirement check runner.
  */
-import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
+import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync, mkdirSync } from 'fs';
+import { treeHash } from '../../../../config/plugins/tree-hash.js';
+import { tmpdir, homedir } from 'os';
 import path from 'path';
-import { PluginApiService, PluginApiError, defaultRunToolCheck, PLUGIN_JOBS_KEPT, type PluginApiDeps } from './plugin-api.service.js';
+import { PluginApiService, PluginApiError, defaultRunToolCheck, realSkillFolderHooks, PLUGIN_JOBS_KEPT, type PluginApiDeps } from './plugin-api.service.js';
 import type { InstalledItemRecord, InstalledItemsManifest } from '../../types/marketplace.types.js';
 import type { PluginRegistryItem } from './plugin-manifest.types.js';
 
@@ -351,5 +352,38 @@ describe('names, required skills and icon', () => {
     const [p] = (await make({ ...withNames, skillInfo: async () => { throw new Error('x'); } }).svc.list()).plugins;
     expect(p.skills[0].name).toBeNull();
     expect(p.requiresSkills[0].name).toBeNull();
+  });
+});
+
+describe('real folder wiring (temp HOME, no stubs for the folder checks)', () => {
+  let home: string;
+  const skill = (id: string, text: string) => {
+    const d = path.join(home, '.crewly', 'marketplace', 'skills', id);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(path.join(d, 'SKILL.md'), text);
+    return d;
+  };
+  // tests/setup.ts already points os.homedir() at a throwaway home for this file; use that real home.
+  beforeEach(() => { home = homedir(); rmSync(path.join(home, '.crewly', 'marketplace', 'skills'), { recursive: true, force: true }); });
+  afterEach(() => { rmSync(path.join(home, '.crewly', 'marketplace', 'skills'), { recursive: true, force: true }); });
+
+  it('reads edited, brought-by-plugin and the owner\'s own folder from the real skills folder', async () => {
+    const dirA = skill('a', 'original');
+    const hashA = treeHash(dirA).checksum;
+    const dirB = skill('b', 'original b');
+    const hashB = treeHash(dirB).checksum;
+    writeFileSync(path.join(dirA, 'SKILL.md'), 'edited by me');
+    const recs = [
+      rec({ id: 'a', installedBy: 'plugin', plugin: 'clip-board', contentHash: hashA } as never),
+      rec({ id: 'b', installedBy: 'plugin', plugin: 'clip-board', contentHash: hashB } as never),
+    ];
+    const { svc } = make({ ...realSkillFolderHooks() }, recs);
+    expect((await svc.list()).plugins[0].skills.map((s) => s.state)).toEqual(['edited_by_you', 'brought_by_plugin']);
+  });
+
+  it('reads a folder with no record as yours_already and a missing one as not_installed', async () => {
+    skill('a', 'mine');
+    const { svc } = make({ ...realSkillFolderHooks() }, []);
+    expect((await svc.list()).plugins[0].skills.map((s) => s.state)).toEqual(['yours_already', 'not_installed']);
   });
 });
