@@ -3,6 +3,7 @@ import { toShellPath } from '../../utils/shell-path.utils.js';
 import * as path from 'path';
 import { prepareLiveCheckoutGuard, type LiveCheckoutGuard } from './live-checkout-guard.service.js';
 import { prepareDestructiveGitGuard, type DestructiveGitGuard } from './destructive-git-guard.service.js';
+import { prepareSkillTextGuard, type SkillTextGuard } from './skill-text-guard.service.js';
 import { CONTROL_PLANE_GUARD_CONSTANTS, AGENT_STATUS_HOOK_CONSTANTS, SUBAGENT_GUARD_CONSTANTS, RUNTIME_INPUT_SAFETY, claudeAutoCompactWindow, claudeAccountExtrasSettings, AUTORUN_CONSTANTS } from '../../constants.js';
 
 /**
@@ -215,6 +216,8 @@ export function toRuleSpecifier(absPath: string, isDirectory: boolean): string {
  *   Bash); omit to leave it out
  * @param configChangeCommand - Re-check of the project's auto-run config, run
  *   before a mid-session settings/skill/agent change applies; omit to leave it out
+ * @param skillTextGuard - The skill-text guard hook (a PreToolUse group on Bash);
+ *   omit to leave it out
  * @returns Settings object ready to serialise
  */
 export function buildControlPlaneSettings(
@@ -226,6 +229,7 @@ export function buildControlPlaneSettings(
 	liveCheckoutGuard?: Pick<LiveCheckoutGuard, 'hookCommand' | 'matcher'> | null,
 	destructiveGitGuard?: Pick<DestructiveGitGuard, 'hookCommand' | 'matcher'> | null,
 	configChangeCommand?: string,
+	skillTextGuard?: Pick<SkillTextGuard, 'hookCommand' | 'matcher'> | null,
 ): ControlPlaneSettings {
 	const deny: string[] = [];
 	for (const { path: p, isDirectory } of paths.writeDenied) {
@@ -269,6 +273,12 @@ export function buildControlPlaneSettings(
 		settings.hooks.PreToolUse.push({
 			matcher: destructiveGitGuard.matcher,
 			hooks: [{ type: 'command', command: destructiveGitGuard.hookCommand }],
+		});
+	}
+	if (skillTextGuard) {
+		settings.hooks.PreToolUse.push({
+			matcher: skillTextGuard.matcher,
+			hooks: [{ type: 'command', command: skillTextGuard.hookCommand }],
 		});
 	}
 	const append = (event: string, group: HookGroup): void => {
@@ -374,7 +384,7 @@ export async function prepareControlPlaneGuard(
 	await fs.writeFile(pathsPath, pathsBody, 'utf-8');
 	await fs.writeFile(
 		settingsPath,
-		`${JSON.stringify(buildControlPlaneSettings(paths, hookCommand, statusHookCommand, subagentHookCommand, credentialGuard, prepareLiveCheckoutGuard(roots.installRoot, env), prepareDestructiveGitGuard(roots.installRoot, env), configChangeCommand), null, 2)}\n`,
+		`${JSON.stringify(buildControlPlaneSettings(paths, hookCommand, statusHookCommand, subagentHookCommand, credentialGuard, prepareLiveCheckoutGuard(roots.installRoot, env), prepareDestructiveGitGuard(roots.installRoot, env), configChangeCommand, prepareSkillTextGuard(roots.installRoot, env)), null, 2)}\n`,
 		'utf-8',
 	);
 

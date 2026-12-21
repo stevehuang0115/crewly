@@ -2,8 +2,9 @@
  * Types for a Crewly Plugin: the `plugin.json` manifest and its registry entry
  * (specs/2026-12-19-crewly-plugin.md, sections 1.3 and 4.1).
  *
- * A plugin bundles existing skills (referenced by id, never copied), optional
- * settings, prompts and a sidecar UI. A manifest with only `skills` is valid.
+ * A plugin names library skills by id, may come with skills of its own
+ * (`skills/<id>/`, marked `bundled`), and has optional settings, prompts and a
+ * sidecar UI. A manifest with only `skills` is valid.
  *
  * @module services/crewly-plugin/plugin-manifest.types
  */
@@ -16,12 +17,18 @@ export type PluginUiPlacement = 'dashboard' | 'portal';
 
 /** A skill a plugin installs and depends on. */
 export interface PluginSkillRef {
-  /** Marketplace skill id (folder under config/skills/agent/marketplace). */
+  /** Skill id: a library skill (folder under config/skills/agent/marketplace), or the folder name under the plugin's `skills/` when `bundled`. */
   id: string;
   /** Skill version the plugin was tested with. */
   version: string;
   /** When false the plugin still works if the skill is not installed. */
   required: boolean;
+  /**
+   * True when the skill's files come with the plugin, in `skills/<id>/` of the
+   * plugin folder, and are not in the skill library. Installed with the plugin
+   * into the folder installed skills live in.
+   */
+  bundled?: boolean;
 }
 
 /** A tool that must exist on the machine, with a shell command that proves it. */

@@ -223,7 +223,7 @@ export function listClaudeAccounts(location: ClaudeAccountsLocation = {}): strin
  * @param location - Credentials override
  * @returns The key, or null
  */
-function claudeAccountApiKey(account: string, location: ClaudeAccountsLocation = {}): string | null {
+export function claudeAccountApiKey(account: string, location: ClaudeAccountsLocation = {}): string | null {
 	try {
 		return (location.credentials ?? getHarnessCredentialsStore()).getClaudeAccountApiKey?.(account) ?? null;
 	} catch {

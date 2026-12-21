@@ -1,7 +1,8 @@
 ---
-name: SEO Ops
+name: seo-ops
+title: SEO Ops
 description: "Search Console-driven SEO operations for any site: query patterns (low-CTR top-3, near-miss 4-20, rising queries, keyword cannibalization), per-URL report cards, pre-publish SEO/AEO checks, a gated programmatic-page queue, and a live-diff gate that stops agents from removing things from live pages. Use when auditing organic search, deciding what to rewrite, or before changing a live page. For writing posts use seo-blog-writer instead."
-version: 1.2.0
+version: 1.2.2
 category: productivity
 skillType: claude-skill
 author: Crewly
@@ -70,7 +71,7 @@ Copy `seo-ops.config.example.json` next to your project and fill it in:
 
 ## Commands
 
-Run as `bash config/skills/agent/marketplace/seo-ops/execute.sh --config seo-ops.config.json <command> ...`
+Run as `bash <skill-folder>/execute.sh --config seo-ops.config.json <command> ...`
 or with a JSON argument: `execute.sh '{"command":"gsc-report","config":"seo-ops.config.json","days":28}'`.
 
 Exit codes: `0` ok, `1` gate failed / needs human approval, `2` setup or credentials problem, `3` permission problem,
@@ -148,3 +149,11 @@ Exit `0` when all were inspected, `4` when some failed or were skipped, the erro
 - Do not put keys, property ids of other customers, or site data in this skill's folder.
 - Missing/unauthorized credentials produce a one-screen fix message; follow it rather than retrying.
 - Publish through the site's own process (see `publishMethod`); this skill does not publish.
+
+## Use without Crewly
+
+This skill is a self-contained folder. It works in Claude Code, Codex or a plain shell; Crewly is optional.
+
+- **Install:** copy this folder to `~/.claude/skills/seo-ops/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/seo-ops/` (Codex; or `.agents/skills/` in a repo). Full steps: https://github.com/stevehuang0115/crewly/blob/main/config/skills/agent/STANDALONE-SKILLS.md.
+- **Requirements:** Needs `bash`, `python3` (3.8+) and `openssl`. Set `SEO_OPS_GOOGLE_CREDENTIALS=/path/to/service-account.json` (a Google service account with Search Console access) and copy `seo-ops.config.example.json` to `seo-ops.config.json`. Run `bash <skill-folder>/execute.sh --config seo-ops.config.json <command>`.
+- **Inside Crewly** nothing changes. The script uses no Crewly settings or installed tools; it reads `SEO_OPS_GOOGLE_CREDENTIALS` from the environment in both cases.

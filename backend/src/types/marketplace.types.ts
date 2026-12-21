@@ -111,6 +111,8 @@ export interface InstalledItemRecord {
   ownerPending?: boolean;
   /** Who installed the item: the user directly, or a plugin install. */
   installedBy?: 'user' | 'plugin';
+  /** True on a skill whose files came with its plugin (not from the skill library). */
+  bundled?: boolean;
   /** treeHash of the installed folder at install time, used to detect user edits. */
   contentHash?: string;
   /** True when the installed folder no longer matches contentHash. */

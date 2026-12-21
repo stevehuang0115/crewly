@@ -16,8 +16,9 @@
 
 import path from 'path';
 import { homedir, tmpdir } from 'os';
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'fs/promises';
 import { existsSync } from 'fs';
+import { findPackageRoot } from '../../utils/package-root.js';
 import { CREWLY_PLUGIN_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import { isTreeHashExcluded, treeHash, treeHashFromEntries } from '../../../../config/plugins/tree-hash.js';
 import type {
@@ -29,7 +30,7 @@ import type {
 import type { PluginManifest, PluginRegistryItem } from './plugin-manifest.types.js';
 import type { PluginSettingsManifest } from './plugin-settings.types.js';
 import { permissionGrowth } from './plugin-permissions.js';
-import { checkPluginChecksum, validatePluginManifest } from './plugin-manifest.validator.js';
+import { bundledSkillFolders, checkPluginChecksum, validatePluginManifest } from './plugin-manifest.validator.js';
 import { describeScanFailure, scanSidecarCollections } from './plugin-collection-scan.js';
 import {
   applySidecarOutcome,
@@ -66,6 +67,11 @@ export interface PluginInstallerDeps {
   saveManifest(manifest: InstalledItemsManifest): Promise<void>;
   /** Refreshes skill registrations once, after the whole batch. */
   refresh(): Promise<void>;
+  /**
+   * Whether Crewly ships a skill with this id (core or marketplace), for `requires.skills`.
+   * Absent means unknown: a plugin that requires a skill outside its own list is then refused.
+   */
+  shippedSkillExists?(id: string): boolean;
   /** Settings merge (T3). Absent when the settings service is not wired. */
   applySettings?(
     pluginId: string,
@@ -209,8 +215,11 @@ async function readDefaultPrompts(stageDir: string): Promise<Record<string, stri
   const dir = path.join(stageDir, CREWLY_PLUGIN_CONSTANTS.PROMPTS_DIR);
   const out: Record<string, string> = {};
   if (!existsSync(dir)) return out;
-  for (const name of await readdir(dir)) {
-    out[name] = await readFile(path.join(dir, name), 'utf8');
+  for (const file of await readdir(dir)) {
+    // The settings service keys prompts by name without ".md" and rejects a name with a dot, so a key
+    // such as "brief.md" would fail the whole settings step. Other files (for example .DS_Store) are not prompts.
+    if (!file.endsWith('.md')) continue;
+    out[file.slice(0, -3)] = await readFile(path.join(dir, file), 'utf8');
   }
   return out;
 }
@@ -263,11 +272,15 @@ export async function installPlugin(
     return { success: false, message: `plugin ${item.id}: ${CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE} is not valid JSON` };
   }
   const skillItems = new Map<string, PluginSkillItem>();
-  for (const ref of manifest.skills ?? []) {
+  for (const ref of Array.isArray(manifest.skills) ? manifest.skills : []) {
     const s = await deps.getSkillItem(ref.id);
     if (s) skillItems.set(ref.id, s);
   }
-  const validation = validatePluginManifest(manifest, { skillExists: (id) => skillItems.has(id) });
+  const validation = validatePluginManifest(manifest, {
+    skillExists: (id) => skillItems.has(id),
+    bundledSkillFolders: bundledSkillFolders(entries.keys()),
+    ...(deps.shippedSkillExists ? { shippedSkillExists: (id: string) => skillItems.has(id) || deps.shippedSkillExists!(id) } : {}),
+  });
   if (!validation.valid) {
     return { success: false, message: `plugin ${item.id} is invalid: ${validation.errors.map((e) => `${e.field}: ${e.message}`).join('; ')}` };
   }
@@ -346,6 +359,10 @@ export async function installPlugin(
     // 4. Skills, one by one; the edit check comes before any update.
     const migrates = new Map((manifest.migrates?.fromSkills ?? []).map((m) => [m.id, m.minVersion]));
     for (const ref of manifest.skills) {
+      if (ref.bundled) {
+        await installBundledSkill(ref);
+        continue;
+      }
       const skill = skillItems.get(ref.id)!;
       const minVersion = migrates.get(ref.id) ?? ref.version;
       const current = (await deps.loadManifest()).items.find((r) => r.id === ref.id && r.type === 'skill');
@@ -484,6 +501,67 @@ export async function installPlugin(
     };
   }
 
+  /**
+   * Installs a skill the plugin comes with: copies `skills/<id>/` of the staged
+   * plugin into the installed skills folder. A folder already there that this
+   * plugin did not install, or that was edited since, is left as it is.
+   */
+  async function installBundledSkill(ref: PluginManifest['skills'][number]): Promise<void> {
+    const from = path.join(stageDir, CREWLY_PLUGIN_CONSTANTS.BUNDLED_SKILLS_DIR, ref.id);
+    const to = path.join(deps.skillsDir, ref.id);
+    const current = (await deps.loadManifest()).items.find((r) => r.id === ref.id && r.type === 'skill');
+    const record = (): InstalledItemRecord => ({
+      id: ref.id,
+      type: 'skill',
+      name: ref.id,
+      version: ref.version,
+      installedAt: current?.installedAt ?? new Date().toISOString(),
+      installPath: to,
+      plugin: item.id,
+      installedBy: 'plugin',
+      bundled: true,
+      contentHash: hashOrUndefined(deps, ref.id),
+    });
+    const save = async (): Promise<void> => {
+      const now = await deps.loadManifest();
+      now.items = [...now.items.filter((r) => !(r.id === ref.id && r.type === 'skill')), record()];
+      await deps.saveManifest(now);
+    };
+
+    if (!existsSync(to)) {
+      await mkdir(deps.skillsDir, { recursive: true });
+      await cp(from, to, { recursive: true });
+      await makeScriptsExecutable(to);
+      newSkills.push(ref.id);
+      await save();
+      result.installedSkills!.push(ref.id);
+      return;
+    }
+
+    // A folder is already there: keep a copy to restore, then decide.
+    if (!backedUp.has(ref.id)) {
+      if (await copyDir(to, path.join(backupRoot, ref.id))) backedUp.add(ref.id);
+      touchedSkills.push(ref.id);
+    }
+    const ours = current?.plugin === item.id && current.installedBy === 'plugin' && current.bundled === true;
+    if (!ours) {
+      // Somebody else's skill with the same id (the owner's own, or another plugin's): never replaced, never claimed.
+      result.modifiedSkills!.push(ref.id);
+      return;
+    }
+    const unedited = current.contentHash !== undefined && hashOrUndefined(deps, ref.id) === current.contentHash;
+    if (!unedited) {
+      await setSkillFields(deps, ref.id, { modified: true });
+      result.modifiedSkills!.push(ref.id);
+      return;
+    }
+    await rm(to, { recursive: true, force: true });
+    await cp(from, to, { recursive: true });
+    await makeScriptsExecutable(to);
+    await save();
+    result.installedSkills!.push(ref.id);
+  }
+
   /** Puts one skill's folder (from the backup) and its record (from the snapshot) back. */
   async function restoreSkill(id: string): Promise<void> {
     if (backedUp.has(id)) {
@@ -534,6 +612,15 @@ async function grownPermissions(installPath: string, next: PluginManifest): Prom
   } catch {
     return UNREADABLE_PERMISSIONS;
   }
+}
+
+/**
+ * Marks a bundled skill's `execute.sh` runnable (0o755), as the library installer does.
+ * A copy from the staged plugin can lose the exec bit; without it the skill cannot run.
+ */
+async function makeScriptsExecutable(skillDir: string): Promise<void> {
+  const script = path.join(skillDir, 'execute.sh');
+  if (existsSync(script)) await chmod(script, 0o755);
 }
 
 /** Current treeHash of an installed skill folder, or undefined when it cannot be read. */
@@ -587,8 +674,17 @@ async function uninstallPluginLocked(
   if (!record) return { success: false, message: `Plugin ${id} is not installed` };
 
   const errors: string[] = [];
+  const keptEdited: string[] = [];
   for (const skill of manifest.items.filter((r) => r.type === 'skill' && r.plugin === id)) {
-    if (skill.installedBy === 'plugin') {
+    const editedBundled =
+      skill.installedBy === 'plugin' &&
+      skill.bundled === true &&
+      (skill.modified === true || (skill.contentHash !== undefined && hashOrUndefined(deps, skill.id) !== skill.contentHash));
+    if (editedBundled) {
+      // The owner changed this copy: keep it and make it theirs.
+      await setSkillFields(deps, skill.id, { plugin: undefined, installedBy: undefined, bundled: undefined, modified: undefined });
+      keptEdited.push(skill.id);
+    } else if (skill.installedBy === 'plugin') {
       const r = await deps.uninstallSkill(skill.id);
       if (!r.success) errors.push(`${skill.id}: ${r.message}`);
     } else {
@@ -610,7 +706,25 @@ async function uninstallPluginLocked(
   await deps.saveManifest(after);
   if (options.deleteData) await rm(path.join(deps.dataDir, id), { recursive: true, force: true });
   await deps.refresh();
-  return { success: true, message: `Uninstalled plugin ${record.name}${options.deleteData ? ' and its settings' : ''}${sidecarWarning}` };
+  const keptNote = keptEdited.length > 0 ? `. Kept the skill${keptEdited.length > 1 ? 's' : ''} you edited (${keptEdited.join(', ')}); ${keptEdited.length > 1 ? 'they are' : 'it is'} now your own` : '';
+  return { success: true, message: `Uninstalled plugin ${record.name}${options.deleteData ? ' and its settings' : ''}${keptNote}${sidecarWarning}` };
+}
+
+/**
+ * True when the installed Crewly package ships a skill folder with this id.
+ * Anything that cannot be read counts as "no" (the plugin is then refused).
+ *
+ * @param id - Skill id from `requires.skills`
+ * @returns Whether a core or marketplace skill folder of that name exists
+ */
+export function shippedSkillExistsInPackage(id: string): boolean {
+  try {
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) return false;
+    const root = findPackageRoot(__dirname);
+    return CREWLY_PLUGIN_CONSTANTS.SHIPPED_SKILL_REL_DIRS.some((d: string) => existsSync(path.join(root, d, id)));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -662,6 +776,7 @@ export async function createDefaultDeps(): Promise<PluginInstallerDeps> {
     pluginsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, CREWLY_PLUGIN_CONSTANTS.INSTALL_DIR_NAME),
     dataDir: path.join(home, CREWLY_PLUGIN_CONSTANTS.DATA_DIR_NAME),
     skillsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, 'skills'),
+    shippedSkillExists: (id) => shippedSkillExistsInPackage(id),
     applySettings: async (id, m, prompts) => {
       const { getSharedPluginSettingsService } = await import('./plugin-settings.service.js');
       return getSharedPluginSettingsService().applyManifest(id, m, prompts);

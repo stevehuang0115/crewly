@@ -42,7 +42,13 @@ export function isAntigravityApiTarget(target: string | null | undefined): boole
 export type ExhaustedKind = 'usage_limit' | 'billing' | 'login';
 
 /** Why an agent runs on a runtime other than its configured one. */
-export type RuntimeOverrideReason = 'usage_limit';
+/**
+ * Why an agent runs on something other than its configured runtime.
+ * `usage_limit`: its own ran out (or is not available here).
+ * `priority`: its own is fine, but the owner's order puts another login of
+ * the same runtime first, so it runs there.
+ */
+export type RuntimeOverrideReason = 'usage_limit' | 'priority';
 
 /**
  * An agent temporarily running on another runtime. The member's configured

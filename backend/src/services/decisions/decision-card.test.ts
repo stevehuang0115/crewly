@@ -19,6 +19,7 @@ import {
   skipChoice,
   choiceFromReaction,
   choiceFromText,
+  isQuestionBack,
   defaultIsSafe,
   formatWhen,
   noOption,
@@ -166,6 +167,17 @@ describe('answers', () => {
     expect(choiceFromReaction(noNo, 'x')).toBeNull();
     expect(choiceFromReaction(d, 'alarm_clock')).toEqual({ kind: 'remind' });
     expect(choiceFromReaction(d, 'tada')).toBeNull();
+  });
+
+  it('a question back chooses nothing; a reply that opens with a choice is still a choice', () => {
+    const d = decision();
+    expect(isQuestionBack(d, '这是决定要做什么需要开账号？')).toBe(true);
+    expect(isQuestionBack(d, 'what does this cost me?')).toBe(true);
+    expect(isQuestionBack(d, '要先开账号吗')).toBe(true);
+    expect(isQuestionBack(d, 'Hold, and cc Anna on the thread — can you also check the legal date?')).toBe(false);
+    expect(isQuestionBack(d, 'yes, can you send it today?')).toBe(false);
+    expect(isQuestionBack(d, 'do both')).toBe(false);
+    expect(isQuestionBack(d, '')).toBe(false);
   });
 
   it('free text: label, number, go with, yes, no, remind, anything else', () => {

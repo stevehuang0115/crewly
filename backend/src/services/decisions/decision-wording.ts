@@ -153,7 +153,7 @@ export function isMergeAsk(rawQuestion: string, options: ReadonlyArray<Pick<Deci
 /**
  * Parse the optional card context. Each field is one short line.
  *
- * @param raw - `{requestedBy?, ownerLastSaid?, runtimeChanges?, link?}`
+ * @param raw - `{requestedBy?, ownerLastSaid?, runtimeChanges?, link?, checked?}`
  * @returns The context, or undefined when empty
  * @throws Error (message for the agent) when a field is too long or not text
  */
@@ -162,7 +162,7 @@ export function parseDecisionContext(raw: unknown): DecisionContext | undefined 
   if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('context must be an object: {"requestedBy": "...", "ownerLastSaid": "...", "runtimeChanges": "...", "link": "..."}.');
   const o = raw as Record<string, unknown>;
   const out: DecisionContext = {};
-  for (const key of ['requestedBy', 'ownerLastSaid', 'runtimeChanges', 'link'] as const) {
+  for (const key of ['requestedBy', 'ownerLastSaid', 'runtimeChanges', 'link', 'checked'] as const) {
     const v = o[key];
     if (v === undefined || v === null || v === '') continue;
     if (typeof v !== 'string') throw new Error(`context.${key} must be text.`);
@@ -288,6 +288,7 @@ export interface CardText {
   requestedBy: string;
   ownerLastSaid: string;
   runtimeChanges: string;
+  checked: string;
   mergeRuntimeChanges: string;
   remindingAt: (when: string) => string;
   declineDefault: (when: string, label: string) => string;
@@ -325,6 +326,7 @@ const EN: CardText = {
   requestedBy: 'Asked for by',
   ownerLastSaid: 'You said last',
   runtimeChanges: 'What it changes',
+  checked: 'Checked first',
   mergeRuntimeChanges: 'What merging changes',
   remindingAt: (when) => `⏰ Reminding you ${when}.`,
   declineDefault: (when, label) => `Nothing is accepted until you answer. No answer by ${when}: ${label}.`,
@@ -355,6 +357,7 @@ const ZH: CardText = {
   requestedBy: '谁提的',
   ownerLastSaid: '你上次说',
   runtimeChanges: '会带来的变化',
+  checked: '已先查过',
   mergeRuntimeChanges: '合并后会',
   remindingAt: (when) => `⏰ ${when} 再提醒你。`,
   declineDefault: (when, label) => `你回答之前什么都不会生效。${when} 前没回答：${label}。`,
@@ -424,6 +427,7 @@ export function contextSection(context: DecisionContext | undefined, lang: Decis
   if (context.requestedBy) lines.push(`*${t.requestedBy}*${sep}${context.requestedBy}`);
   if (context.ownerLastSaid) lines.push(`*${t.ownerLastSaid}*${sep}“${context.ownerLastSaid.replace(/^[“"「]+|[”"」]+$/gu, '')}”`);
   if (context.runtimeChanges) lines.push(`*${merge ? t.mergeRuntimeChanges : t.runtimeChanges}*${sep}${context.runtimeChanges}`);
+  if (context.checked) lines.push(`*${t.checked}*${sep}${context.checked}`);
   return lines.length ? lines.join('\n') : null;
 }
 

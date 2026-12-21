@@ -57,6 +57,12 @@ beforeEach(() => {
     getComment: jest.fn().mockResolvedValue({ id: 'c1' }),
     replyComment: jest.fn().mockResolvedValue({ id: 'c1', replies: [{}] }),
     setCommentStatus: jest.fn().mockResolvedValue({ id: 'c1', status: 'resolved' }),
+    accountUsage: jest.fn().mockResolvedValue({ apps: [], examined: { apps: 0, versions: 0, records: 0, files: 0 }, totalBytes: 0 }),
+    appUsage: jest.fn().mockResolvedValue({ appId: ID, totalBytes: 5 }),
+    listFiles: jest.fn().mockResolvedValue({ appId: ID, files: [], totalBytes: 0 }),
+    deleteFile: jest.fn().mockResolvedValue({ appId: ID, fileId: 'abcdefghij012345', deleted: true, freedBytes: 5 }),
+    deleteVersion: jest.fn().mockResolvedValue({ appId: ID, version: 4, deleted: true, freedBytes: 9 }),
+    setFileExpiry: jest.fn().mockResolvedValue({ appId: ID, fileId: 'abcdefghij012345', expiresAt: null }),
     downloadFile: jest.fn().mockResolvedValue({ data: Buffer.from([0x89, 0x50, 0x4e, 0x47]), contentType: 'image/png', name: 'subs shot.png' }),
     uploadFile: jest.fn().mockResolvedValue({ fileId: 'f1', name: 'a b.png', size: 4, contentType: 'image/png', url: 'https://apps.crewlyai.com/_f/t/f1' }),
   };
@@ -284,6 +290,55 @@ describe('Crewly Apps controller: delete (crewly#1081)', () => {
     service.deleteApp.mockRejectedValueOnce(new AppsCloudError(403, 'forbidden', 'public'));
     const res = await request(app).delete(`/api/apps/${ID}`).set(agentAuthHeaders('dev-ella')).expect(403);
     expect(res.body.error).toBe('forbidden');
+  });
+});
+
+describe('Crewly Apps controller: file storage', () => {
+  const FID = 'abcdefghij012345';
+
+  it('GET /usage is the account report (not mistaken for an app id)', async () => {
+    const res = await request(app).get('/api/apps/usage').set(agentAuthHeaders('dev-ella')).expect(200);
+    expect(res.body.data.examined).toEqual({ apps: 0, versions: 0, records: 0, files: 0 });
+    expect(service.accountUsage).toHaveBeenCalledWith({ agentSession: 'dev-ella' });
+  });
+
+  it('GET /:appId/usage and /:appId/files pass the verified caller', async () => {
+    await request(app).get(`/api/apps/${ID}/usage`).set(agentAuthHeaders('dev-ella')).expect(200);
+    expect(service.appUsage).toHaveBeenCalledWith(ID, { agentSession: 'dev-ella' });
+    await request(app).get(`/api/apps/${ID}/files`).set(agentAuthHeaders('dev-ella')).expect(200);
+    expect(service.listFiles).toHaveBeenCalledWith(ID, { agentSession: 'dev-ella' });
+  });
+
+  it('DELETE /:appId/files/:fileId deletes as the verified agent and maps a refusal', async () => {
+    const res = await request(app).delete(`/api/apps/${ID}/files/${FID}`).set(agentAuthHeaders('dev-ella')).expect(200);
+    expect(res.body.data).toMatchObject({ deleted: true, freedBytes: 5 });
+    expect(service.deleteFile).toHaveBeenCalledWith(ID, FID, { agentSession: 'dev-ella' });
+    service.deleteFile.mockRejectedValueOnce(new AppsCloudError(403, 'forbidden', 'public'));
+    await request(app).delete(`/api/apps/${ID}/files/${FID}`).set(agentAuthHeaders('dev-ella')).expect(403);
+  });
+
+  it('DELETE /:appId/versions/:version passes the app, the version and the verified agent; a refusal is mapped', async () => {
+    const res = await request(app).delete(`/api/apps/${ID}/versions/4`).set(agentAuthHeaders('dev-ella')).expect(200);
+    expect(res.body.data).toMatchObject({ deleted: true, version: 4, freedBytes: 9 });
+    expect(service.deleteVersion).toHaveBeenCalledWith(ID, '4', { agentSession: 'dev-ella' });
+    service.deleteVersion.mockRejectedValueOnce(new AppsCloudError(409, 'conflict', 'live version'));
+    await request(app).delete(`/api/apps/${ID}/versions/4`).set(agentAuthHeaders('dev-ella')).expect(409);
+    await request(app).delete(`/api/apps/${ID}/versions/4`).set('X-Test-Anonymous', '1').expect(401);
+  });
+
+  it('PUT /:appId/files/:fileId/expiry needs a days field (a number or null)', async () => {
+    await request(app).put(`/api/apps/${ID}/files/${FID}/expiry`).set(agentAuthHeaders('dev-ella')).send({}).expect(400);
+    expect(service.setFileExpiry).not.toHaveBeenCalled();
+    await request(app).put(`/api/apps/${ID}/files/${FID}/expiry`).set(agentAuthHeaders('dev-ella')).send({ days: 30 }).expect(200);
+    expect(service.setFileExpiry).toHaveBeenCalledWith(ID, FID, 30, { agentSession: 'dev-ella' });
+    await request(app).put(`/api/apps/${ID}/files/${FID}/expiry`).set(agentAuthHeaders('dev-ella')).send({ days: null }).expect(200);
+    expect(service.setFileExpiry).toHaveBeenLastCalledWith(ID, FID, null, { agentSession: 'dev-ella' });
+  });
+
+  it('refuses an anonymous caller on every new route', async () => {
+    await request(app).get('/api/apps/usage').set('X-Test-Anonymous', '1').expect(401);
+    await request(app).delete(`/api/apps/${ID}/files/${FID}`).set('X-Test-Anonymous', '1').expect(401);
+    expect(service.deleteFile).not.toHaveBeenCalled();
   });
 });
 

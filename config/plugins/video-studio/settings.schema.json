@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "flowAccountIndex": {
+      "type": "number",
+      "description": "Which signed-in Google account to use in Flow: the number in https://flow.google.com/u/<n>/.",
+      "minimum": 0,
+      "maximum": 20
+    },
+    "model": {
+      "type": "string",
+      "description": "The Veo model to pick in Flow, as Flow names it (for example veo-3.1-fast)."
+    },
+    "clipSeconds": {
+      "type": "number",
+      "description": "Length of each clip in seconds.",
+      "minimum": 4,
+      "maximum": 8
+    },
+    "creditBudgetPerFilm": {
+      "type": "number",
+      "description": "Credit cap for one film. The agent stops and asks before a draw would pass it.",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "maxRedrawsPerClip": {
+      "type": "number",
+      "description": "How many times a clip may be drawn again after it fails review.",
+      "minimum": 0,
+      "maximum": 5
+    }
+  }
+}

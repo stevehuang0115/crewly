@@ -14,7 +14,11 @@
  * - crewly_assign_task — Give a task to a specific agent (creates a WorkItem via the running backend)
  * - crewly_get_status — Get agent/team status
  * - crewly_recall_memory — Search team memory/knowledge
- * - crewly_send_message — Send a message to an agent
+ * - crewly_send_message — Send a message to an agent (or the orchestrator)
+ * - crewly_get_agent_output — Read what an agent's session shows right now
+ *
+ * Tools that need the running backend start it once when it does not answer
+ * (when the caller passes `ensureBackend`, as `crewly mcp-server` does).
  *
  * @module services/mcp-server
  */
@@ -24,11 +28,14 @@ import { MemoryService } from './memory/memory.service.js';
 import type { Team, TeamMember } from '../types/index.js';
 import { v4 as uuidv4 } from 'uuid';
 import { getLocalApiBaseUrl } from '../utils/local-api-url.utils.js';
+import { stripAnsiCodes } from '../utils/terminal-string-ops.js';
+import { ORCHESTRATOR_SESSION_NAME } from '../constants.js';
 import { getCredentialStoreService } from './credential/credential-store.service.js';
 import { GeminiCliWorkspaceHelper } from './credential/helpers/gemini-cli-workspace.helper.js';
 import { getSkillExecutorService } from './skill/skill-executor.service.js';
 import type { SkillExecutionContext } from '../types/skill.types.js';
 import { TOOL_DEFINITIONS } from './mcp-tool-definitions.js';
+import { McpWorkflowTools, type WorkflowToolOutcome } from './mcp-workflow-tools.js';
 
 // ========================= Constants =========================
 
@@ -48,6 +55,14 @@ export const MCP_SERVER_CONSTANTS = {
     TITLE_MAX_CHARS: 120,
     DESCRIPTION_MAX_CHARS: 500,
   },
+  /** crewly_send_message: how the agent sees who wrote */
+  OWNER_MESSAGE_PREFIX: '[From the owner, via their own coding agent]',
+  /** crewly_get_agent_output: lines read by default / at most, and the size returned at most */
+  AGENT_OUTPUT: {
+    DEFAULT_LINES: 80,
+    MAX_LINES: 400,
+    MAX_CHARS: 12_000,
+  },
 } as const;
 
 // ========================= Types =========================
@@ -60,6 +75,19 @@ export interface CrewlyMcpServerConfig {
   crewlyHome?: string;
   /** HTTP client used to reach the local backend (tests inject one) */
   fetchImpl?: typeof fetch;
+  /**
+   * Start the local backend when it does not answer. Called at most once at a
+   * time, and only after a request could not connect. Without it a tool that
+   * needs the backend reports that Crewly is not running.
+   */
+  ensureBackend?: () => Promise<unknown>;
+}
+
+/** An agent a tool call names, resolved to its session. */
+interface ResolvedAgent {
+  sessionName: string;
+  name: string;
+  teamName: string | null;
 }
 
 /**
@@ -108,6 +136,10 @@ export class CrewlyMcpServer {
   private stdioTransportCtor: (new () => any) | null = null;
   /** HTTP client for the local backend API (see {@link CrewlyMcpServerConfig.fetchImpl}) */
   private readonly fetchImpl: typeof fetch;
+  /** Starts the backend when it is down (see {@link CrewlyMcpServerConfig.ensureBackend}) */
+  private readonly ensureBackend: (() => Promise<unknown>) | null;
+  /** The start in progress, shared by the calls that arrive meanwhile */
+  private startingBackend: Promise<unknown> | null = null;
   private geminiCliHelper: GeminiCliWorkspaceHelper | null = null;
 
   private getGeminiCliHelper(): GeminiCliWorkspaceHelper {
@@ -125,6 +157,7 @@ export class CrewlyMcpServer {
   constructor(config?: CrewlyMcpServerConfig) {
     this.storage = StorageService.getInstance(config?.crewlyHome);
     this.fetchImpl = config?.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.ensureBackend = config?.ensureBackend ?? null;
     this.memory = MemoryService.getInstance();
     this.tryInitializeWithRequire();
   }
@@ -251,6 +284,8 @@ export class CrewlyMcpServer {
           return await this.handleRecallMemory(args);
         case 'crewly_send_message':
           return await this.handleSendMessage(args);
+        case 'crewly_get_agent_output':
+          return await this.handleGetAgentOutput(args);
         case 'crewly_credential_list':
           return await this.handleCredentialList(args);
         case 'crewly_credential_add_api_key':
@@ -263,6 +298,14 @@ export class CrewlyMcpServer {
           return await this.handleCredentialDelete(args);
         case 'crewly_execute_skill':
           return await this.handleExecuteSkill(args);
+        case 'crewly_list_workflows':
+          return await this.workflowTool((tools) => tools.listWorkflows());
+        case 'crewly_run_workflow':
+          return await this.workflowTool((tools) => tools.runWorkflow(args));
+        case 'crewly_get_run':
+          return await this.workflowTool((tools) => tools.getRun(args));
+        case 'crewly_stop_run':
+          return await this.workflowTool((tools) => tools.stopRun(args));
         default:
           return this.errorResult(`Unknown tool: ${name}`);
       }
@@ -457,15 +500,13 @@ export class CrewlyMcpServer {
 
     let response: Response;
     try {
-      response = await this.fetchImpl(`${getLocalApiBaseUrl()}/api/task-pool/add`, {
+      response = await this.backendFetch('/api/task-pool/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
     } catch (err) {
-      return this.errorResult(
-        `Crewly backend is not reachable (${err instanceof Error ? err.message : String(err)}). Start Crewly and try again.`,
-      );
+      return this.errorResult(this.notReachable(err));
     }
     const payload = (await response.json().catch(() => ({}))) as {
       success?: boolean;
@@ -586,31 +627,180 @@ export class CrewlyMcpServer {
   }
 
   /**
-   * Handle crewly_send_message: send a message to the orchestrator.
+   * Handle crewly_send_message: deliver a message to an agent's session, or
+   * to the orchestrator when no agent is named.
    *
-   * @param args - { message, conversationId? }
-   * @returns Confirmation with message ID
+   * Until 2026-12-20 this returned "queued" without sending anything. It now
+   * goes through the backend's own delivery (`POST /api/terminal/:session/write`
+   * in message mode), so a busy or stopped agent gets it from its queue.
+   *
+   * @param args - { message, to?, teamId? } — `to` is an agent's name or session name
+   * @returns Whether it was delivered now or queued
    */
   private async handleSendMessage(
     args: Record<string, unknown>,
   ): Promise<ToolResult> {
-    const message = args.message as string;
+    const message = typeof args.message === 'string' ? args.message.trim() : '';
     if (!message) {
       return this.errorResult('message is required');
     }
 
-    const conversationId =
-      (args.conversationId as string) || `mcp-${Date.now()}`;
+    const to = typeof args.to === 'string' ? args.to.trim() : '';
+    const agent = to
+      ? await this.resolveAgent(to, typeof args.teamId === 'string' ? args.teamId : undefined)
+      : { sessionName: ORCHESTRATOR_SESSION_NAME, name: 'the orchestrator', teamName: null };
+    if (typeof agent === 'string') return this.errorResult(agent);
 
-    // Note: The message queue requires a running backend to process messages.
-    // This tool creates a record that can be picked up by the queue processor.
-    // For now, return a confirmation that the message was received.
+    let response: Response;
+    try {
+      response = await this.backendFetch(`/api/terminal/${encodeURIComponent(agent.sessionName)}/write`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data: `${MCP_SERVER_CONSTANTS.OWNER_MESSAGE_PREFIX} ${message}`, mode: 'message' }),
+      });
+    } catch (err) {
+      return this.errorResult(this.notReachable(err));
+    }
+    const payload = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string; queued?: boolean; message?: string };
+    if (!response.ok || payload.success === false) {
+      return this.errorResult(`Could not send the message to ${agent.name}: ${payload.error ?? `HTTP ${response.status}`}`);
+    }
+    const queued = payload.queued === true || response.status === 202;
     return this.successResult({
-      message: 'Message received and queued for processing',
-      conversationId,
-      content: message,
-      timestamp: new Date().toISOString(),
+      delivered: !queued,
+      queued,
+      to: agent.name,
+      team: agent.teamName,
+      agentSessionName: agent.sessionName,
+      note: queued
+        ? payload.message ?? 'The agent is busy or not running. The message is queued and is delivered when the agent can take it.'
+        : 'Delivered. Read the reply with crewly_get_agent_output.',
     });
+  }
+
+  /**
+   * Handle crewly_get_agent_output: the last lines an agent's session shows.
+   *
+   * @param args - { agent, teamId?, lines? } — `agent` is a name or session name
+   * @returns The text, without terminal control codes, capped in size
+   */
+  private async handleGetAgentOutput(
+    args: Record<string, unknown>,
+  ): Promise<ToolResult> {
+    const who = typeof args.agent === 'string' ? args.agent.trim() : '';
+    if (!who) return this.errorResult('agent is required (an agent\'s name or session name)');
+    const agent = await this.resolveAgent(who, typeof args.teamId === 'string' ? args.teamId : undefined);
+    if (typeof agent === 'string') return this.errorResult(agent);
+
+    const { DEFAULT_LINES, MAX_LINES, MAX_CHARS } = MCP_SERVER_CONSTANTS.AGENT_OUTPUT;
+    const asked = Number(args.lines);
+    const lines = Number.isFinite(asked) && asked > 0 ? Math.min(Math.floor(asked), MAX_LINES) : DEFAULT_LINES;
+
+    let response: Response;
+    try {
+      response = await this.backendFetch(`/api/terminal/${encodeURIComponent(agent.sessionName)}/output?lines=${lines}`);
+    } catch (err) {
+      return this.errorResult(this.notReachable(err));
+    }
+    const payload = (await response.json().catch(() => ({}))) as { success?: boolean; error?: string; data?: { output?: string } };
+    if (response.status === 404) {
+      return this.successResult({ agent: agent.name, team: agent.teamName, running: false, output: '', note: `${agent.name} has no running session, so there is nothing to read.` });
+    }
+    if (!response.ok || payload.success === false) {
+      return this.errorResult(`Could not read ${agent.name}'s output: ${payload.error ?? `HTTP ${response.status}`}`);
+    }
+    const clean = stripAnsiCodes(payload.data?.output ?? '').replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trimEnd();
+    const truncated = clean.length > MAX_CHARS;
+    return this.successResult({
+      agent: agent.name,
+      team: agent.teamName,
+      running: true,
+      lines,
+      truncated,
+      output: truncated ? clean.slice(clean.length - MAX_CHARS) : clean,
+    });
+  }
+
+  // ========================= Backend access =========================
+
+  /**
+   * Find the agent a tool call names.
+   *
+   * @param who - Session name, or the agent's name (case does not matter)
+   * @param teamId - Narrows a name to one team
+   * @returns The agent, or a message saying why none was chosen
+   */
+  private async resolveAgent(who: string, teamId?: string): Promise<ResolvedAgent | string> {
+    if (who === ORCHESTRATOR_SESSION_NAME || /^(orc|orchestrator)$/i.test(who)) {
+      return { sessionName: ORCHESTRATOR_SESSION_NAME, name: 'the orchestrator', teamName: null };
+    }
+    const teams = (await this.storage.getTeams()).filter((t) => !teamId || t.id === teamId);
+    if (teamId && teams.length === 0) return `Team not found: ${teamId}`;
+    const all = teams.flatMap((team) => team.members.map((member) => ({ team, member })));
+    const bySession = all.find(({ member }) => member.sessionName === who);
+    if (bySession) return { sessionName: bySession.member.sessionName, name: bySession.member.name, teamName: bySession.team.name };
+
+    const wanted = who.toLowerCase();
+    const byName = all.filter(({ member }) => member.name.toLowerCase() === wanted && member.sessionName);
+    if (byName.length === 1) {
+      return { sessionName: byName[0].member.sessionName, name: byName[0].member.name, teamName: byName[0].team.name };
+    }
+    if (byName.length > 1) {
+      const choices = byName.map(({ team, member }) => `${member.name} in "${team.name}" (${member.sessionName})`).join('; ');
+      return `More than one agent is called "${who}": ${choices}. Pass the session name, or teamId.`;
+    }
+    return `No agent called "${who}". Use crewly_get_teams to see agents and their session names.`;
+  }
+
+  /**
+   * Call the local backend. When nothing answers and this server may start
+   * the backend, it starts it once and asks again.
+   *
+   * @param apiPath - Path from the backend's root, e.g. `/api/task-pool/add`
+   * @param init - Request options
+   * @returns The response
+   * @throws When the backend cannot be reached (also after starting it)
+   */
+  private async backendFetch(apiPath: string, init?: RequestInit): Promise<Response> {
+    const url = `${getLocalApiBaseUrl()}${apiPath}`;
+    try {
+      return await this.fetchImpl(url, init);
+    } catch (firstError) {
+      if (!this.ensureBackend) throw firstError;
+      this.startingBackend ??= this.ensureBackend().finally(() => {
+        this.startingBackend = null;
+      });
+      await this.startingBackend;
+      return this.fetchImpl(url, init);
+    }
+  }
+
+  /**
+   * The message for a backend that could not be reached.
+   *
+   * @param err - What the request (or the start) failed with
+   * @returns Message for the caller
+   */
+  private notReachable(err: unknown): string {
+    const reason = err instanceof Error ? err.message : String(err);
+    return `Crewly backend is not reachable (${reason}). Run \`crewly start\` and try again.`;
+  }
+
+  /**
+   * Runs one of the workflow tools (`mcp-workflow-tools.ts`) against the
+   * local backend and turns its outcome into a tool result.
+   *
+   * @param run - The tool to run
+   * @returns Its data, or its error
+   */
+  private async workflowTool(run: (tools: McpWorkflowTools) => Promise<WorkflowToolOutcome>): Promise<ToolResult> {
+    let outcome: WorkflowToolOutcome;
+    try {
+      outcome = await run(new McpWorkflowTools({ fetch: (apiPath, init) => this.backendFetch(apiPath, init) }));
+    } catch (err) {
+      return this.errorResult(this.notReachable(err));
+    }
+    return outcome.ok ? this.successResult(outcome.data) : this.errorResult(outcome.error);
   }
 
   // ========================= Helpers =========================

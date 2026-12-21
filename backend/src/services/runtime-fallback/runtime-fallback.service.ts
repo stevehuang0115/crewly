@@ -190,6 +190,12 @@ export interface RuntimeFallbackDeps {
 	getAvailability: (settings: RuntimeFallbackSettings) => Promise<RuntimeAvailability[]>;
 	/** Does the runtime (target: `claude-code@work` probes that account) have usage again? */
 	probe: (runtime: string) => Promise<ProbeResult>;
+	/**
+	 * True when a passing probe says nothing about credit on this target: a Claude
+	 * API-key account, whose probe runs in print mode while agents run interactive
+	 * sessions — the API bills (and refuses) the two separately.
+	 */
+	probeMissesBilling?: (runtime: string) => Promise<boolean>;
 	/** Write the handover file; returns its path */
 	writeHandover: (req: HandoverRequest) => Promise<string | null>;
 	/** WorkItem the agent is on */
@@ -258,10 +264,15 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private readonly sleep: (ms: number) => Promise<void>;
 	/** Sessions being switched (messages for them are queued) */
 	private readonly switching = new Set<string>();
+	/** When each agent started waiting for its idle boundary to switch back (epoch ms). */
+	private readonly revertWaitingSince = new Map<string, number>();
+	/** Agents whose switch-back goes ahead although they look busy. */
+	private readonly forceRevert = new Set<string>();
 	/** Runtimes whose detection is being confirmed by a probe */
 	private readonly confirming = new Map<string, Promise<boolean>>();
 	/** A probe said the runtime is fine: ignore matches until then */
-	private readonly mutedUntil = new Map<string, number>();
+	/** Runtimes whose last detection the probe called a false positive: until when, and for which kind of limit. */
+	private readonly mutedUntil = new Map<string, { until: number; billing: boolean }>();
 	/** Recent transient rate limits per session */
 	private readonly transients = new Map<string, number[]>();
 	/** Owner notice due time per exhausted runtime */
@@ -627,9 +638,19 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		if (!this.state.settings.enabled || source === 'screen' || this.isExempt(sessionName)) return false;
 		// On another Claude Code account the account is what ran out, not the default login.
 		const target = this.targetOf(sessionName, runtime);
-		if ((this.mutedUntil.get(target) ?? 0) > this.now()) return false;
 		let match = detectUsageLimit(text, runtime, this.now(), this.deps.timeZone);
 		if (!match) return false;
+		// A false positive mutes only its own kind: "out of credit" on an API-key
+		// account is not the usage-limit text an earlier probe dismissed (a resumed
+		// conversation re-renders the old account's limit notice). A billing hit is
+		// never muted by a probe.
+		const muted = this.mutedUntil.get(target);
+		if (muted && muted.until > this.now() && match.kind !== 'billing' && !muted.billing) {
+			// The re-login monitor may already have blocked the session for this hit;
+			// nothing will switch it, so lift the block rather than leave it stuck.
+			if (match.kind !== 'transient') clearUsageLimit(sessionName);
+			return false;
+		}
 		if (match.kind === 'transient') {
 			match = this.escalateTransient(sessionName, match);
 			if (!match) return false;
@@ -674,6 +695,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				// The owner changed the member's runtime: the override is stale.
 				delete this.state.overrides[input.sessionName];
 				this.save();
+			} else if (existing.reason === 'priority' && !this.state.exhausted[existing.primary]) {
+				// On a login the owner's order puts first: start on the best one now.
+				return this.launchByPriority(input, existing);
 			} else if (!this.state.exhausted[existing.primary] && this.trials.has(existing.primary)) {
 				// Its runtime is being tried by one agent first: stay on the fallback until it works.
 				return this.decision(existing.runtime);
@@ -701,7 +725,16 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			// Not out of usage, but maybe not installed / signed in on this machine
 			// (a team moved here): run the agent on its fallback until it is.
 			if (input.isOrchestrator && !this.state.settings.orcFollows) return configured;
-			if (!(await this.markUnavailableHere(input.configured))) return configured;
+			if (!(await this.markUnavailableHere(input.configured))) {
+				// The owner's order is a priority: a login of the agent's own runtime
+				// that the order puts before its configured one is where it starts.
+				const starting = await this.launchAgent(input);
+				const preferred = await this.preferredTarget(starting);
+				if (!preferred) return configured;
+				await this.recordSwitch(starting, input.configured, preferred, null, 'priority');
+				this.logger.info('Starting an agent on the first login of its order', { sessionName: input.sessionName, primary: input.configured, runtime: preferred });
+				return this.decision(preferred);
+			}
 		}
 		if (input.isOrchestrator && !this.state.settings.orcFollows) return configured;
 
@@ -718,6 +751,24 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			runtime: target,
 		});
 		return this.decision(target);
+	}
+
+	/**
+	 * Start an agent that runs on a login the order puts first
+	 * (`priority`), while its configured runtime is fine: on the best such
+	 * login now, or on its configured runtime when none is available.
+	 *
+	 * @param input - Launch input
+	 * @param existing - Its `priority` override
+	 * @returns The decision
+	 */
+	private async launchByPriority(input: LaunchRuntimeInput, existing: RuntimeOverride): Promise<LaunchRuntimeDecision> {
+		const agent = await this.launchAgent(input);
+		const preferred = await this.preferredTarget(agent);
+		if (preferred === existing.runtime) return this.decision(existing.runtime);
+		await this.recordSwitch(agent, existing.runtime, preferred ?? agent.primary, null, 'priority');
+		this.logger.info('Starting an agent on the best login of its order', { sessionName: input.sessionName, from: existing.runtime, runtime: preferred ?? agent.primary });
+		return preferred ? this.decision(preferred) : { runtime: input.configured, overridden: false };
 	}
 
 	/**
@@ -854,7 +905,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				this.save();
 			}
 		} else {
-			const confirmed = await this.confirm(runtime);
+			// Out of credit is not muted by a probe: a haiku call can pass while the account the
+			// agents use is empty, and the strict rule only matches the CLI's own notice.
+			const confirmed = billing ? true : await this.confirm(runtime, false);
 			if (!confirmed) {
 				// The probe answered normally: the session is not out of usage either.
 				clearUsageLimit(sessionName);
@@ -902,15 +955,18 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * Confirm a detection with the runtime's probe (one probe per runtime at a time).
 	 *
 	 * @param runtime - Runtime
+	 * @param billing - Whether the detection was "out of credit" (the mute covers only that kind)
 	 * @returns False when the probe shows the runtime works (a false positive)
 	 */
-	private confirm(runtime: string): Promise<boolean> {
+	private confirm(runtime: string, billing: boolean): Promise<boolean> {
 		const running = this.confirming.get(runtime);
 		if (running) return running;
 		const run = (async () => {
+			// The agent's own session was refused for credit, and this probe cannot contradict that.
+			if (billing && (await this.probeMissesBilling(runtime))) return true;
 			const result = await this.deps.probe(runtime).catch((): ProbeResult => 'unknown');
 			if (result === 'available') {
-				this.mutedUntil.set(runtime, this.now() + C.FALSE_POSITIVE_MUTE_MS);
+				this.mutedUntil.set(runtime, { until: this.now() + C.FALSE_POSITIVE_MUTE_MS, billing });
 				this.logger.info('Usage-limit text seen but the runtime answers normally — ignoring it', { runtime });
 				return false;
 			}
@@ -919,6 +975,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		this.confirming.set(runtime, run);
 		void run.finally(() => this.confirming.delete(runtime));
 		return run;
+	}
+
+	/**
+	 * Whether a passing probe says nothing about credit on a runtime target.
+	 *
+	 * @param runtime - Runtime target
+	 * @returns True for a target whose probe is billed apart from its agents' sessions
+	 */
+	private async probeMissesBilling(runtime: string): Promise<boolean> {
+		if (!this.deps.probeMissesBilling) return false;
+		return this.deps.probeMissesBilling(runtime).catch(() => false);
 	}
 
 	// ------------------------------------------------------------------ switch
@@ -1007,14 +1074,15 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * @param from - Runtime it leaves (out of usage)
 	 * @param target - Runtime it goes to
 	 * @param handover - Handover file, when written
-	 * @param direction - `switch` (`from` ran out) or `upgrade` (`target` ranks higher in the chain)
+	 * @param direction - `switch` (`from` ran out), `upgrade` (`target` ranks higher in the chain while the
+	 *   configured runtime is out) or `priority` (the configured runtime is fine; the owner's order decides)
 	 */
 	private async recordSwitch(
 		agent: FallbackAgentInfo,
 		from: string,
 		target: string,
 		handover: string | null = null,
-		direction: 'switch' | 'upgrade' = 'switch',
+		direction: 'switch' | 'upgrade' | 'priority' = 'switch',
 	): Promise<void> {
 		const sessionName = agent.sessionName;
 		const existing = this.state.overrides[sessionName];
@@ -1036,7 +1104,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			this.state.overrides[sessionName] = {
 				runtime: target,
 				primary: agent.primary,
-				reason: 'usage_limit',
+				// A login the order puts before the configured one, while that one is fine, is no fallback.
+				reason: !this.state.exhausted[agent.primary] && this.ranksBeforePrimary(agent, target) ? 'priority' : 'usage_limit',
 				since: existing?.since ?? new Date(this.now()).toISOString(),
 				...(this.state.exhausted[agent.primary]?.until ? { until: this.state.exhausted[agent.primary].until } : {}),
 				...(primarySessionId ? { primarySessionId } : {}),
@@ -1050,11 +1119,13 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		const workItem = await this.deps.getActiveWorkItem(sessionName).catch(() => null);
 		this.kickoffNotes.set(
 			sessionName,
-			direction === 'upgrade'
-				? this.upgradeNote(agent.primary, from, target, handover, workItem)
-				: this.switchNote(from, target, exhausted?.until, handover, workItem),
+			direction === 'priority'
+				? this.priorityNote(from, target, handover, workItem)
+				: direction === 'upgrade'
+					? this.upgradeNote(agent.primary, from, target, handover, workItem)
+					: this.switchNote(from, target, exhausted?.until, handover, workItem),
 		);
-		this.scheduleNotice(from);
+		if (direction !== 'priority') this.scheduleNotice(from);
 	}
 
 	/**
@@ -1110,6 +1181,41 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private allChainTargets(): string[] {
 		const { chain, memberChains, runtimeChains } = this.state.settings;
 		return [...chain, ...Object.values(memberChains).flat(), ...Object.values(runtimeChains ?? {}).flat()];
+	}
+
+	/**
+	 * Whether the agent's order puts `target` before its configured runtime,
+	 * as another login of that same runtime. Only such a login is taken by
+	 * priority: an agent never leaves the runtime the owner gave it while
+	 * that runtime works.
+	 *
+	 * @param agent - Member id and configured runtime
+	 * @param target - Runtime target
+	 * @returns True when `target` is preferred over the configured runtime
+	 */
+	private ranksBeforePrimary(agent: Pick<FallbackAgentInfo, 'memberId' | 'primary'>, target: string): boolean {
+		if (target === agent.primary || baseRuntimeOf(target) !== baseRuntimeOf(agent.primary)) return false;
+		const chain = this.chainFor(agent);
+		const at = chain.indexOf(target);
+		const primaryAt = chain.indexOf(agent.primary);
+		return at >= 0 && primaryAt >= 0 && at < primaryAt;
+	}
+
+	/**
+	 * The login an agent whose configured runtime is fine should run on by the
+	 * owner's order: the first login of its own runtime that the order puts
+	 * before its configured one and that is installed, signed in and not out
+	 * of usage.
+	 *
+	 * @param agent - Agent
+	 * @returns Target, or null when its configured runtime is where it belongs
+	 */
+	private async preferredTarget(agent: Pick<FallbackAgentInfo, 'memberId' | 'primary'>): Promise<string | null> {
+		const available = await this.getAvailability();
+		const candidates = this.chainFor(agent).filter((r) => this.ranksBeforePrimary(agent, r) && !this.state.exhausted[r]);
+		if (candidates.length === 0) return null;
+		const selectable = new Set(available.filter((a) => a.selectable).map((a) => a.runtime));
+		return candidates.find((r) => selectable.has(r)) ?? null;
 	}
 
 	/**
@@ -1217,6 +1323,13 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			else this.save();
 			return;
 		}
+		if (entry.kind === 'billing' && (await this.probeMissesBilling(runtime))) {
+			// Its probe cannot see credit, so nothing here can show it was topped up:
+			// it comes back when the owner saves the key again (recheckAfterLogin).
+			entry.lastProbeAt = new Date(now).toISOString();
+			this.save();
+			return;
+		}
 		const result = await this.deps.probe(runtime).catch((): ProbeResult => 'unknown');
 		entry.lastProbeAt = new Date(now).toISOString();
 		const until = entry.until ? Date.parse(entry.until) : null;
@@ -1289,11 +1402,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		this.noticeDue.delete(runtime);
 		this.recentRecoveries.set(runtime, { at: this.now(), failedReverts: entry.failedReverts ?? 0, notified: entry.notified });
 		const reverting: RuntimeOverride[] = [];
-		for (const override of Object.values(this.state.overrides)) {
-			if (override.primary === runtime) {
-				override.revertPending = true;
-				reverting.push(override);
+		for (const [sessionName, override] of Object.entries(this.state.overrides)) {
+			if (override.primary !== runtime || override.reason === 'priority') continue;
+			// On a login the order puts before the one that came back: it stays, now by priority.
+			const agent = (await this.deps.getAgent(sessionName).catch(() => null)) ?? { primary: override.primary };
+			if (agent.primary === override.primary && !this.state.exhausted[override.runtime] && this.ranksBeforePrimary(agent, override.runtime)) {
+				override.reason = 'priority';
+				delete override.until;
+				continue;
 			}
+			override.revertPending = true;
+			reverting.push(override);
 		}
 		const trial = opts.trial === true && reverting.length > 1;
 		if (trial) this.trials.set(runtime, { canary: null, startedAt: this.now() });
@@ -1325,7 +1444,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				this.trials.delete(runtime);
 				continue;
 			}
-			const waiting = Object.entries(this.state.overrides).filter(([, o]) => o.primary === runtime);
+			const waiting = Object.entries(this.state.overrides).filter(([, o]) => o.primary === runtime && o.reason !== 'priority');
 			if (waiting.length === 0) {
 				this.trials.delete(runtime);
 				continue;
@@ -1366,9 +1485,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	private async revertIdle(): Promise<void> {
 		await this.runTrials();
+		const due: string[] = [];
 		for (const [sessionName, override] of Object.entries(this.state.overrides)) {
 			if (this.state.exhausted[override.primary]) {
+				this.revertWaitingSince.delete(sessionName);
 				await this.upgradeIfBetter(sessionName, override);
+				continue;
+			}
+			if (override.reason === 'priority') {
+				// Its own runtime is fine; it is here by the owner's order. Nothing to switch back.
+				this.revertWaitingSince.delete(sessionName);
+				await this.followPriority(sessionName, override);
 				continue;
 			}
 			// Waiting for the canary on this runtime (the canary itself has no override left).
@@ -1380,17 +1507,72 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			}
 			if (this.switching.has(sessionName)) continue;
 			if (!this.deps.isLive(sessionName)) {
+				this.revertWaitingSince.delete(sessionName);
 				await this.finishRevertOffline(sessionName, override);
 				continue;
 			}
-			if (await this.deps.isBusy(sessionName).catch(() => true)) continue;
-			await this.revertSession(sessionName);
+			const since = this.revertWaitingSince.get(sessionName) ?? this.now();
+			this.revertWaitingSince.set(sessionName, since);
+			const stuck = this.now() - since >= C.REVERT_FORCE_AFTER_MS;
+			if (stuck) {
+				this.logger.warn('Agent never looked idle — switching it back anyway', { sessionName, waitedMs: this.now() - since });
+				this.forceRevert.add(sessionName);
+			} else if (await this.deps.isBusy(sessionName).catch(() => true)) {
+				continue;
+			}
+			due.push(sessionName);
+		}
+		// A relaunch can take ~100 s: run a few at once so one slow agent does not hold up the rest.
+		for (let i = 0; i < due.length; i += C.REVERT_CONCURRENCY) {
+			await Promise.all(
+				due.slice(i, i + C.REVERT_CONCURRENCY).map(async (name) => {
+					this.revertWaitingSince.delete(name);
+					try {
+						await this.revertSession(name);
+					} finally {
+						this.forceRevert.delete(name);
+					}
+				}),
+			);
 		}
 	}
 
 	/**
-	 * Move an idle, running agent to a better entry of its chain. A stopped
-	 * agent is left alone: its next start picks the best target.
+	 * Keep an idle, running agent that is on a login by the owner's order
+	 * (`priority`) on the best such login: move it up when a higher one is
+	 * available again, down when its own ran out, and back to its configured
+	 * runtime when none ranks before it any more. A stopped agent is left
+	 * alone: its next start decides.
+	 *
+	 * @param sessionName - Session
+	 * @param override - Its `priority` override (the configured runtime is fine)
+	 */
+	private async followPriority(sessionName: string, override: RuntimeOverride): Promise<void> {
+		if (this.switching.has(sessionName) || this.isExempt(sessionName) || !this.deps.isLive(sessionName)) return;
+		const agent = await this.deps.getAgent(sessionName).catch(() => null);
+		if (!agent || agent.primary !== override.primary) return;
+		if (agent.isOrchestrator && !this.state.settings.orcFollows) return;
+		const wanted = (await this.preferredTarget(agent)) ?? agent.primary;
+		if (wanted === override.runtime) return;
+		if (await this.deps.isBusy(sessionName).catch(() => true)) return;
+		if (this.switching.has(sessionName)) return;
+		this.switching.add(sessionName);
+		let outcome: SwitchOutcome = 'skipped';
+		try {
+			outcome = await this.doUpgrade(agent, override.runtime, wanted, 'priority');
+		} catch (err) {
+			this.logger.warn('Moving an agent to the best login of its order failed', { sessionName, error: err instanceof Error ? err.message : String(err) });
+			outcome = 'failed';
+		} finally {
+			this.switching.delete(sessionName);
+			await this.afterSwitch(sessionName, outcome, false);
+		}
+	}
+
+	/**
+	 * Move an idle, running agent to a better entry of its chain while its
+	 * configured runtime is out. A stopped agent is left alone: its next start
+	 * picks the best target.
 	 *
 	 * @param sessionName - Session
 	 * @param override - Its override (the configured runtime is out)
@@ -1428,7 +1610,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * @param target - Better target
 	 * @returns Outcome
 	 */
-	private async doUpgrade(agent: FallbackAgentInfo, from: string, target: string): Promise<SwitchOutcome> {
+	private async doUpgrade(agent: FallbackAgentInfo, from: string, target: string, direction: 'upgrade' | 'priority' = 'upgrade'): Promise<SwitchOutcome> {
 		const sessionName = agent.sessionName;
 		// Last look right before: anything that started since means "not now".
 		if (await this.deps.isBusy(sessionName).catch(() => true)) return 'skipped';
@@ -1442,8 +1624,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				workItem: await this.deps.getActiveWorkItem(sessionName).catch(() => null),
 			})
 			.catch(() => null);
-		await this.recordSwitch(agent, from, target, handover, 'upgrade');
-		this.logger.info('Moving an idle agent to a better fallback runtime (its own runtime is still out)', { sessionName, from, to: target, primary: agent.primary });
+		await this.recordSwitch(agent, from, target, handover, direction);
+		this.logger.info(
+			direction === 'priority' ? 'Moving an idle agent to the best login of its order' : 'Moving an idle agent to a better fallback runtime (its own runtime is still out)',
+			{ sessionName, from, to: target, primary: agent.primary },
+		);
 		const ok = await this.deps.relaunch(agent).catch(() => false);
 		if (!ok) {
 			this.logger.warn('Relaunch on the better fallback runtime failed (the override stays; the next start uses it)', { sessionName, runtime: target });
@@ -1492,7 +1677,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		if (!override) return 'skipped';
 		{
 			// Last look right before: anything that started since means "not now".
-			if (await this.deps.isBusy(sessionName).catch(() => true)) return 'skipped';
+			if (!this.forceRevert.has(sessionName) && (await this.deps.isBusy(sessionName).catch(() => true))) return 'skipped';
 			const agent = (await this.deps.getAgent(sessionName)) ?? null;
 			if (!agent) return 'skipped';
 			const workItem = await this.deps.getActiveWorkItem(sessionName).catch(() => null);
@@ -1611,7 +1796,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private async billingNoticeText(entry: ExhaustedRuntime): Promise<string> {
 		const label = this.label(entry.runtime);
 		const url = this.topUpUrl(entry);
-		const head = `${label} is out of credit — ${url ? `top up at ${url}` : 'top up its account'}.`;
+		const manual = await this.probeMissesBilling(entry.runtime);
+		const head = `${label} is out of credit — ${url ? `top up at ${url}` : 'top up its account'}${manual ? ', then save its key again in Settings → Runtimes to switch back' : ''}.`;
 		if (entry.switched.length === 0) {
 			return `${head} Its agents wait until it is topped up: no fallback runtime is available (set one in Settings → Runtimes).`;
 		}
@@ -1706,6 +1892,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		return parts.join(' ');
 	}
 
+	private priorityNote(from: string, to: string, handover: string | null, workItem: { id: string; title: string } | null): string {
+		const parts = [`Crewly runs you on ${this.label(to)} instead of ${this.label(from)}: it follows the owner's order of logins.`, this.continuity(handover)];
+		if (workItem) parts.push(`Then continue WorkItem ${workItem.id} ("${workItem.title}") where you left off.`);
+		return parts.join(' ');
+	}
+
 	private revertNote(override: RuntimeOverride, handover: string | null, workItem: { id: string; title: string } | null): string {
 		const parts = [
 			`${this.label(override.primary)} is available again, so Crewly moved you back from ${this.label(override.runtime)}.`,
@@ -1734,7 +1926,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			sessionName,
 			runtimeLabel: label,
 			primaryLabel: this.label(override.primary),
-			badge: `on ${label} (${runtimeShortLabel(override.primary)} limit)`,
+			badge: override.reason === 'priority' ? `on ${label}` : `on ${label} (${runtimeShortLabel(override.primary)} limit)`,
 		};
 	}
 

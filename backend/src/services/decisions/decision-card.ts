@@ -545,6 +545,33 @@ export function choiceFromText(d: Pick<OwnerDecision, 'defaultKey' | 'options' |
 }
 
 /**
+ * Whether the owner's words under a card are a question back to the asker
+ * rather than an answer: they end in a question mark or a Chinese question
+ * particle, and do not open with an option or a yes / no word ("Hold — can
+ * you also check the date?" still chooses Hold).
+ *
+ * @param d - Decision
+ * @param text - The owner's reply
+ * @returns True for a question that chooses nothing
+ *
+ * @example
+ * ```typescript
+ * isQuestionBack(d, '这是决定要做什么需要开账号？'); // true
+ * isQuestionBack(d, 'Hold, can you check the date?'); // false: it chose Hold
+ * ```
+ */
+export function isQuestionBack(d: Pick<OwnerDecision, 'options'>, text: string): boolean {
+  const clean = text.replace(/<@[A-Z0-9]+>/g, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return false;
+  if (!/[?？]\s*$/u.test(clean) && !/(?:吗|呢|么|嘛)[\s。.!！~～]*$/u.test(clean)) return false;
+  const head = (clean.split(/[,，。.;；:：!！—–]|\s[-–—]\s/u)[0] ?? '').trim();
+  if (!head || head === clean) return true;
+  if (matchOption(head, d.options)) return false;
+  const norm = head.toLowerCase();
+  return !(DECISION_CONSTANTS.YES_WORDS as readonly string[]).includes(norm) && !(DECISION_CONSTANTS.NO_WORDS as readonly string[]).includes(norm);
+}
+
+/**
  * Whether a reply (lower-cased, trailing punctuation stripped) means "skip".
  *
  * @param norm - Normalised reply

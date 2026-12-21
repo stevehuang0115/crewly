@@ -32,6 +32,18 @@ describe('classifyClaudeUsageProbe', () => {
 	});
 });
 
+describe('classifyClaudeUsageProbe print-mode billing', () => {
+	it.each([0, 1])('reads "Credit balance too low" as limited at exit %i, with or without "Add funds"', (code) => {
+		expect(classifyClaudeUsageProbe({ code, stdout: 'Credit balance too low · Add funds: https://console.anthropic.com', stderr: '' })).toBe('limited');
+		expect(classifyClaudeUsageProbe({ code, stdout: 'Credit balance too low', stderr: '' })).toBe('limited');
+	});
+
+	it('does not read exit 0 with an unrecognised reply as available', () => {
+		expect(classifyClaudeUsageProbe({ code: 0, stdout: 'Something went wrong', stderr: '' })).toBe('unknown');
+		expect(classifyClaudeUsageProbe({ code: 0, stdout: '', stderr: '' })).toBe('unknown');
+	});
+});
+
 describe('createRuntimeUsageProbe', () => {
 	const credentials = { harnessEnvForAgents: () => ({}) };
 

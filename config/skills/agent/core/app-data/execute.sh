@@ -22,6 +22,11 @@ Usage:
   bash execute.sh --app <appId> --delete <collection> <docId>
   bash execute.sh --app <appId> --upload <path-to-image> [--name <file name>]
   bash execute.sh --app <appId> --download <fileId|file url> [--out <path>]
+  bash execute.sh --app <appId> --usage                 # storage of this app: versions / data records / files (bytes + counts)
+  bash execute.sh --app <appId> --files                 # every uploaded file: id, name, size, who, when, still referenced?, expiry
+  bash execute.sh --app <appId> --delete-file <fileId>  # delete one file and free its storage (owning team's agents only)
+  bash execute.sh --app <appId> --upload <path> --expires-in <days>   # the server deletes the file after <days>
+  bash execute.sh --app <appId> --expire-file <fileId> --in <days|never>   # set or clear a file's expiry
   bash execute.sh --app <appId> --request-access [--scope team|agent] [--reason "why"]
   bash execute.sh --app <appId> --collaborators
   bash execute.sh --app <appId> --owner
@@ -40,6 +45,11 @@ Options:
   --decode     With --get-field: base64-decode the value (a data:...;base64, prefix is dropped) so a photo is written as the real image
   --upload     Put a file (an image for a post) into the app and print its url; works for the owner's agents and for collaborators. Regular, non-symlink file inside your project directory, up to 10 MB (the app's own limit may be smaller)
   --download   Fetch a file stored in the app (a screenshot the owner uploaded: the fileId or /_f/ URL in the app data) into your project, default <project>/inbox/app-files/<appId>/<name>; prints {success, path, name, size, contentType}. Open an image with your file-read tool to see it. Up to 10 MB
+  --usage      Storage this app uses, split into versions, data records and uploaded files (bytes and counts); prints how many items were examined
+  --files      List the app's uploaded files with "referenced" (a data record still holds the fileId) and "expiresAt"; prints how many were examined
+  --delete-file  Delete one uploaded file for good; the bytes stop counting toward the account limit. Only the owning team's agents (a public app is refused: owner only, or --private first). A file a data record still references will show as broken there
+  --expires-in  With --upload: remove the file automatically after this many days (1-3650). Files never expire unless you set it
+  --expire-file / --in  Set (days) or clear (never) the expiry of an existing file
   --name       File name to show for --upload (default: the file's name)
   --request-access  Ask the owner to let your team (default) or only you work in an app another team published; a card goes to the owner, nothing is granted until they tap Allow
   --collaborators   Who the owner let work in the app
@@ -156,6 +166,7 @@ file_id_of() {
   printf '%s' "$v"
 }
 
+EXPIRES_IN=""; DELETE_FILE=""; EXPIRE_FILE=""; IN_DAYS=""
 APP=""; OP=""; DOWNLOAD=""; UPLOAD=""; NAME=""; COLL=""; DOC=""; DATA=""; IF_REV=""; LIMIT=""; AFTER=""; SCOPE=""; REASON=""; SET_OWNER=""; WHO=""; FIELD=""; OUT_FILE=""; DECODE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -180,6 +191,12 @@ while [[ $# -gt 0 ]]; do
     --after)     [ $# -ge 2 ] || error_exit "--after requires a value";     AFTER="$2"; shift 2 ;;
     --upload)    [ $# -ge 2 ] || error_exit "--upload requires a file path"; OP="upload"; UPLOAD="$2"; shift 2 ;;
     --download)  [ $# -ge 2 ] || error_exit "--download requires a file id or file URL"; OP="download"; DOWNLOAD="$2"; shift 2 ;;
+    --usage)     OP="usage"; shift ;;
+    --files)     OP="files"; shift ;;
+    --delete-file) [ $# -ge 2 ] || error_exit "--delete-file requires a file id"; OP="delete-file"; DELETE_FILE="$2"; shift 2 ;;
+    --expire-file) [ $# -ge 2 ] || error_exit "--expire-file requires a file id"; OP="expire-file"; EXPIRE_FILE="$2"; shift 2 ;;
+    --in)        [ $# -ge 2 ] || error_exit "--in requires a number of days or never"; IN_DAYS="$2"; shift 2 ;;
+    --expires-in) [ $# -ge 2 ] || error_exit "--expires-in requires a number of days"; EXPIRES_IN="$2"; shift 2 ;;
     --name)      [ $# -ge 2 ] || error_exit "--name requires a value";      NAME="$2"; shift 2 ;;
     --request-access) OP="request-access"; shift ;;
     --collaborators)  OP="collaborators"; shift ;;
@@ -194,19 +211,51 @@ while [[ $# -gt 0 ]]; do
 done
 
 [ -n "$APP" ] || error_exit "--app is required"
-[ -n "$OP" ] || error_exit "one of --list / --get / --set / --update / --add / --delete / --upload / --download / --request-access / --collaborators / --owner / --add-collaborator is required"
+[ -n "$OP" ] || error_exit "one of --list / --get / --set / --update / --add / --delete / --upload / --download / --usage / --files / --delete-file / --expire-file / --request-access / --collaborators / --owner / --add-collaborator is required"
 [[ "$APP" =~ ^[a-z0-9]{10}$ ]] || error_exit "--app must be a 10-character app id"
 case "$COLL" in .|..) error_exit "collection cannot be . or .." ;; esac
 case "$DOC" in .|..) error_exit "doc id cannot be . or .." ;; esac
 BASE="/apps/${APP}/data/$(uri "$COLL")"
 
+valid_days() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 3650 ]; }
+[ -z "$EXPIRES_IN" ] || [ "$OP" = "upload" ] || error_exit "--expires-in goes with --upload (for an existing file use --expire-file <fileId> --in <days>)"
+[ -z "$IN_DAYS" ] || [ "$OP" = "expire-file" ] || error_exit "--in goes with --expire-file"
+
 case "$OP" in
+  usage)
+    RESPONSE=$(call GET "/apps/${APP}/usage") || { printf '%s\n' "$RESPONSE"; exit 1; }
+    printf '%s' "$RESPONSE" | jq -e '.data.examined.versions != null and .data.totalBytes != null' >/dev/null 2>&1 || error_exit "the usage answer is incomplete; no number is reported"
+    printf '%s' "$RESPONSE" | jq -c '{success: true, appId: .data.appId, name: .data.name, versions: .data.versions, records: .data.records, files: .data.files, totalBytes: .data.totalBytes, examined: .data.examined}'
+    exit 0
+    ;;
+  files)
+    RESPONSE=$(call GET "/apps/${APP}/files") || { printf '%s\n' "$RESPONSE"; exit 1; }
+    printf '%s' "$RESPONSE" | jq -e '.data.files | type == "array"' >/dev/null 2>&1 || error_exit "the file list is incomplete; nothing is reported"
+    printf '%s' "$RESPONSE" | jq -c '{success: true, appId: .data.appId, examined: (.data.files | length), totalBytes: .data.totalBytes, files: [.data.files[] | {fileId, name, size, contentType, uploadedAt, uploadedBy, referenced, expiresAt}]}'
+    exit 0
+    ;;
+  delete-file)
+    FILE_ID="$(file_id_of "$DELETE_FILE")" || error_exit "--delete-file needs the 16-character file id (see --files)"
+    RESPONSE=$(call DELETE "/apps/${APP}/files/${FILE_ID}") || { printf '%s\n' "$RESPONSE"; exit 1; }
+    printf '%s' "$RESPONSE" | jq -e '.data.deleted == true' >/dev/null 2>&1 || error_exit "the server did not confirm the delete"
+    printf '%s' "$RESPONSE" | jq -c '{success: true, deleted: true, fileId: .data.fileId, freedBytes: .data.freedBytes}'
+    exit 0
+    ;;
+  expire-file)
+    FILE_ID="$(file_id_of "$EXPIRE_FILE")" || error_exit "--expire-file needs the 16-character file id (see --files)"
+    [ -n "$IN_DAYS" ] || error_exit "--expire-file needs --in <days> (1-3650) or --in never"
+    if [ "$IN_DAYS" = "never" ]; then DAYS_JSON=null; else valid_days "$IN_DAYS" || error_exit "--in must be a whole number of days from 1 to 3650, or never"; DAYS_JSON="$IN_DAYS"; fi
+    RESPONSE=$(call PUT "/apps/${APP}/files/${FILE_ID}/expiry" "{\"days\":${DAYS_JSON}}") || { printf '%s\n' "$RESPONSE"; exit 1; }
+    printf '%s' "$RESPONSE" | jq -c '{success: true, fileId: .data.fileId, expiresAt: (.data.expiresAt // null)}'
+    exit 0
+    ;;
   upload)
+    if [ -n "$EXPIRES_IN" ]; then valid_days "$EXPIRES_IN" || error_exit "--expires-in must be a whole number of days from 1 to 3650"; fi
     FILE_PATH="$(read_data_file "$UPLOAD" path)" || exit 1
     [ -n "$NAME" ] || NAME="$(basename "$FILE_PATH")"
-    RESPONSE=$(CREWLY_API_UPLOAD_FILE="$FILE_PATH" CREWLY_API_UPLOAD_TYPE="$(content_type_for "$FILE_PATH")" CREWLY_API_UPLOAD_NAME="$(uri "$NAME")" call POST "/apps/${APP}/files") || { printf '%s\n' "$RESPONSE"; exit 1; }
+    RESPONSE=$(CREWLY_API_UPLOAD_FILE="$FILE_PATH" CREWLY_API_UPLOAD_TYPE="$(content_type_for "$FILE_PATH")" CREWLY_API_UPLOAD_NAME="$(uri "$NAME")" CREWLY_API_UPLOAD_EXPIRES_DAYS="$EXPIRES_IN" call POST "/apps/${APP}/files") || { printf '%s\n' "$RESPONSE"; exit 1; }
     printf '%s' "$RESPONSE" | jq -e '.data.url | type == "string" and length > 0' >/dev/null 2>&1 || error_exit "the upload answered without a url; the file may not be stored"
-    printf '%s' "$RESPONSE" | jq -c '{success: true, fileId: .data.fileId, name: .data.name, size: .data.size, contentType: .data.contentType, url: .data.url}'
+    printf '%s' "$RESPONSE" | jq -c '{success: true, fileId: .data.fileId, name: .data.name, size: .data.size, contentType: .data.contentType, url: .data.url} + (if .data.expiresAt then {expiresAt: .data.expiresAt} else {} end)'
     exit 0
     ;;
   download)
