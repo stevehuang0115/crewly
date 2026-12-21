@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'fs';
+import { existsSync, readFileSync, statSync } from 'fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
@@ -399,6 +399,173 @@ describe('installPlugin', () => {
     const result = await installPlugin(serve(w, pluginEntries([{ id: 'ghost', version: '1.0.0' }])), w.deps);
     expect(result.success).toBe(false);
     expect(w.records).toEqual([]);
+  });
+});
+
+describe('installPlugin: skills that come with the plugin', () => {
+  const OWN = { id: 'clip-notes', version: '1.0.0', required: true, bundled: true };
+
+  /** A plugin folder with one library skill and one skill of its own. */
+  function withOwnSkill(version = '1.0.0', body = 'v1'): Map<string, Buffer> {
+    const entries = pluginEntries([{ id: 'video-brief', version: '1.0.0' }], {
+      skills: [{ id: 'video-brief', version: '1.0.0', required: true }, { ...OWN, version }],
+      migrates: undefined,
+    } as Partial<PluginManifest>);
+    entries.set('skills/clip-notes/SKILL.md', Buffer.from(`---\nname: clip-notes\nversion: ${version}\n---\n${body}\n`));
+    entries.set('skills/clip-notes/lib/notes.py', Buffer.from(`print("${body}")\n`));
+    return entries;
+  }
+  const ownFile = (w: World, rel: string): string => readFileSync(path.join(w.skillsDir, 'clip-notes', rel), 'utf8');
+
+  it('installs the plugin\'s own skill from the plugin folder, without asking the library', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    const result = await installPlugin(serve(w, withOwnSkill()), w.deps);
+
+    expect(result.success).toBe(true);
+    expect(result.installedSkills).toEqual(['video-brief', 'clip-notes']);
+    expect(w.installCalls).toEqual(['video-brief']);
+    expect(ownFile(w, 'SKILL.md')).toContain('v1');
+    expect(ownFile(w, 'lib/notes.py')).toBe('print("v1")\n');
+    expect(skill(w, 'clip-notes')).toMatchObject({ type: 'skill', version: '1.0.0', plugin: 'video-studio', installedBy: 'plugin', bundled: true, installPath: path.join(w.skillsDir, 'clip-notes') });
+    expect(skill(w, 'clip-notes').contentHash).toMatch(/^sha256:/);
+    // The shipped copy stays in the plugin folder: the folder's checksum covers it.
+    expect(existsSync(path.join(w.pluginsDir, 'video-studio', 'skills', 'clip-notes', 'SKILL.md'))).toBe(true);
+  });
+
+  it('replaces its own unedited copy on an update, and keeps an edited one', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    expect((await installPlugin(serve(w, withOwnSkill()), w.deps)).success).toBe(true);
+
+    const second = await installPlugin(serve(w, withOwnSkill('1.1.0', 'v2')), w.deps);
+    expect(second.success).toBe(true);
+    expect(second.installedSkills).toContain('clip-notes');
+    expect(ownFile(w, 'lib/notes.py')).toBe('print("v2")\n');
+    expect(skill(w, 'clip-notes')).toMatchObject({ version: '1.1.0', bundled: true });
+
+    await writeFile(path.join(w.skillsDir, 'clip-notes', 'lib', 'notes.py'), 'print("mine")\n');
+    const third = await installPlugin(serve(w, withOwnSkill('1.2.0', 'v3')), w.deps);
+    expect(third.success).toBe(true);
+    expect(third.modifiedSkills).toEqual(['clip-notes']);
+    expect(ownFile(w, 'lib/notes.py')).toBe('print("mine")\n');
+    expect(skill(w, 'clip-notes')).toMatchObject({ version: '1.1.0', modified: true });
+  });
+
+  it('never replaces or claims a skill with the same id that somebody else put there', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    await userHasSkill(w, 'clip-notes', '0.3.0', { 'SKILL.md': '# my own clip notes\n' });
+    const result = await installPlugin(serve(w, withOwnSkill()), w.deps);
+
+    expect(result.success).toBe(true);
+    expect(result.modifiedSkills).toEqual(['clip-notes']);
+    expect(ownFile(w, 'SKILL.md')).toBe('# my own clip notes\n');
+    expect(skill(w, 'clip-notes')).toMatchObject({ version: '0.3.0', installedBy: 'user' });
+    expect(skill(w, 'clip-notes').plugin).toBeUndefined();
+
+    expect((await uninstallPlugin('video-studio', w.deps)).success).toBe(true);
+    expect(ownFile(w, 'SKILL.md')).toBe('# my own clip notes\n');
+  });
+
+  it('keeps a skill the owner edited when the plugin is uninstalled, and hands it to them', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    expect((await installPlugin(serve(w, withOwnSkill()), w.deps)).success).toBe(true);
+    await writeFile(path.join(w.skillsDir, 'clip-notes', 'SKILL.md'), '# my edit\n');
+
+    const result = await uninstallPlugin('video-studio', w.deps);
+    expect(result.success).toBe(true);
+    expect(result.message).toContain('Kept the skill you edited (clip-notes)');
+    expect(ownFile(w, 'SKILL.md')).toBe('# my edit\n');
+    const rec = skill(w, 'clip-notes');
+    expect(rec.plugin).toBeUndefined();
+    expect(rec.installedBy).toBeUndefined();
+    expect(rec.bundled).toBeUndefined();
+  });
+
+  it('also keeps a skill whose record is marked modified', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    expect((await installPlugin(serve(w, withOwnSkill()), w.deps)).success).toBe(true);
+    w.records.find((r) => r.id === 'clip-notes')!.modified = true;
+    expect((await uninstallPlugin('video-studio', w.deps)).success).toBe(true);
+    expect(existsSync(path.join(w.skillsDir, 'clip-notes'))).toBe(true);
+  });
+
+  it('keeps an edited LIBRARY skill (not bundled) on uninstall, and still removes an unedited one', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }, { id: 'video-cut', version: '1.0.0' }]);
+    const entries = pluginEntries([{ id: 'video-brief', version: '1.0.0' }, { id: 'video-cut', version: '1.0.0' }]);
+    expect((await installPlugin(serve(w, entries), w.deps)).success).toBe(true);
+    expect(skill(w, 'video-brief').bundled).toBeUndefined();
+    await writeFile(path.join(w.skillsDir, 'video-brief', 'SKILL.md'), '# my tweak\n');
+
+    expect((await uninstallPlugin('video-studio', w.deps)).success).toBe(true);
+    expect(readFileSync(path.join(w.skillsDir, 'video-brief', 'SKILL.md'), 'utf8')).toBe('# my tweak\n');
+    expect(skill(w, 'video-brief').plugin).toBeUndefined();
+    expect(skill(w, 'video-brief').installedBy).toBeUndefined();
+    expect(skill(w, 'video-brief').contentHash).toBeUndefined();
+    expect(existsSync(path.join(w.skillsDir, 'video-cut'))).toBe(false);
+  });
+
+  it('makes a bundled execute.sh runnable on install and on update', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    const withScript = (version: string, body: string): Map<string, Buffer> => {
+      const e = withOwnSkill(version, body);
+      e.set('skills/clip-notes/execute.sh', Buffer.from('#!/bin/bash\necho hi\n'));
+      return e;
+    };
+    expect((await installPlugin(serve(w, withScript('1.0.0', 'v1')), w.deps)).success).toBe(true);
+    const mode = (): number => statSync(path.join(w.skillsDir, 'clip-notes', 'execute.sh')).mode & 0o777;
+    expect(mode()).toBe(0o755);
+    await chmod(path.join(w.skillsDir, 'clip-notes', 'execute.sh'), 0o644);
+    // unedited per hash only if content is unchanged; chmod does not change the hash
+    expect((await installPlugin(serve(w, withScript('1.1.0', 'v2')), w.deps)).success).toBe(true);
+    expect(mode()).toBe(0o755);
+  });
+
+  it('removes its own skill with the plugin', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    expect((await installPlugin(serve(w, withOwnSkill()), w.deps)).success).toBe(true);
+    expect((await uninstallPlugin('video-studio', w.deps)).success).toBe(true);
+    expect(existsSync(path.join(w.skillsDir, 'clip-notes'))).toBe(false);
+    expect(w.records.find((r) => r.id === 'clip-notes')).toBeUndefined();
+  });
+
+  it('a failure after the copy removes a new skill and puts a replaced one back', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    const settings = { settings: { schema: 'settings.schema.json', defaults: {} } } as Partial<PluginManifest>;
+    const failing = (version: string, body: string): Map<string, Buffer> => {
+      const entries = withOwnSkill(version, body);
+      const manifest = JSON.parse(entries.get('plugin.json')!.toString('utf8'));
+      entries.set('plugin.json', Buffer.from(JSON.stringify({ ...manifest, ...settings })));
+      entries.set('settings.schema.json', Buffer.from('{"type":"object","properties":{}}'));
+      return entries;
+    };
+    w.failSettings = true;
+    const first = await installPlugin(serve(w, failing('1.0.0', 'v1')), w.deps);
+    expect(first.success).toBe(false);
+    expect(existsSync(path.join(w.skillsDir, 'clip-notes'))).toBe(false);
+    expect(w.records).toEqual([]);
+
+    w.failSettings = false;
+    expect((await installPlugin(serve(w, withOwnSkill()), w.deps)).success).toBe(true);
+    w.failSettings = true;
+    const again = await installPlugin(serve(w, failing('1.1.0', 'v2')), w.deps);
+    expect(again.success).toBe(false);
+    expect(ownFile(w, 'lib/notes.py')).toBe('print("v1")\n');
+    expect(skill(w, 'clip-notes')).toMatchObject({ version: '1.0.0', bundled: true });
+  });
+
+  it('refuses a plugin whose manifest marks a skill bundled but ships no folder for it, and a folder it does not list', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
+    const noFolder = withOwnSkill();
+    noFolder.delete('skills/clip-notes/SKILL.md');
+    const a = await installPlugin(serve(w, noFolder), w.deps);
+    expect(a.success).toBe(false);
+    expect(a.message).toContain('marked bundled but the plugin has no skills/clip-notes/ folder');
+
+    const unlisted = pluginEntries([{ id: 'video-brief', version: '1.0.0' }]);
+    unlisted.set('skills/stray/SKILL.md', Buffer.from('# stray\n'));
+    const b = await installPlugin(serve(w, unlisted), w.deps);
+    expect(b.success).toBe(false);
+    expect(b.message).toContain('skills/stray/ folder that skills does not list with bundled: true');
+    expect(existsSync(w.skillsDir)).toBe(false);
   });
 });
 

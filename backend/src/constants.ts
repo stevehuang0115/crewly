@@ -775,6 +775,8 @@ export const CONTROL_PLANE_GUARD_CONSTANTS = {
 		'config/hooks/live-checkout-guard',
 		// The destructive-git guard: an agent must not be able to switch it off.
 		'config/hooks/destructive-git-guard',
+		// The skill-text guard: an agent must not be able to switch it off.
+		'config/hooks/skill-text-guard',
 		'dist',
 	],
 	/** Write-protected files under the install root. */
@@ -813,6 +815,22 @@ export const DESTRUCTIVE_GIT_GUARD_CONSTANTS = {
 	KILL_SWITCH_OFF_VALUE: '0',
 	/** The hook script (node), relative to the install root. */
 	HOOK_SCRIPT: 'config/hooks/destructive-git-guard/guard.mjs',
+	/** Claude Code tool the hook is attached to. */
+	CLAUDE_MATCHER: 'Bash',
+} as const;
+
+/**
+ * Skill-text guard: blocks a skill call whose text the shell would change
+ * (`$1,000` inside double quotes is sent as `,000`), and tells the agent to
+ * send the text on stdin instead.
+ */
+export const SKILL_TEXT_GUARD_CONSTANTS = {
+	/** Backend env var; `0` turns the guard off for sessions launched by this backend. */
+	KILL_SWITCH_ENV: 'CREWLY_SKILL_TEXT_GUARD',
+	/** Value of KILL_SWITCH_ENV that disables the guard. */
+	KILL_SWITCH_OFF_VALUE: '0',
+	/** The hook script (node), relative to the install root. */
+	HOOK_SCRIPT: 'config/hooks/skill-text-guard/guard.mjs',
 	/** Claude Code tool the hook is attached to. */
 	CLAUDE_MATCHER: 'Bash',
 } as const;
@@ -3874,6 +3892,32 @@ export const CLAUDE_STARTUP_CONSTANTS = {
 		MAX_FOOTER_DISTANCE: 8,
 		MAX_LINES_BELOW_FOOTER: 1,
 		MAX_DOWN_PRESSES: 6,
+		KEY_SETTLE_MS: 300,
+		MAX_ATTEMPTS: 3,
+	},
+	/**
+	 * "Copy this session to <account>?" (Claude Code 2.1.35x), the
+	 * confirmation that follows "Copy to <account> and continue" on the
+	 * account-mismatch menu. It opens on "Go Back"; Crewly moves up to
+	 * "Continue". Both accounts are ones the owner signed in to Crewly, and
+	 * the failover that leads here is Crewly's own. Left unanswered every
+	 * agent that failed over sat on it and the owner got a "waiting on a menu
+	 * prompt" notice for each (2026-12-19: Owen, Ella, Atlas, Otto).
+	 */
+	COPY_SESSION_CONFIRM_MENU: {
+		/** Unused: the title carries the account, see TITLE_PATTERN */
+		TITLE: '',
+		/** The whole title line (a regex source: the account varies) */
+		TITLE_PATTERN: 'Copy this session to \\S+\\?',
+		/** The option Crewly confirms */
+		OPTION: 'Continue',
+		/** The key hint below the options (compared case-insensitively) */
+		FOOTER: 'enter to confirm',
+		MAX_OPTION_DISTANCE: 6,
+		MAX_FOOTER_DISTANCE: 4,
+		MAX_LINES_BELOW_FOOTER: 1,
+		/** "Continue" is above the opening highlight, so the presses go up */
+		MAX_DOWN_PRESSES: 3,
 		KEY_SETTLE_MS: 300,
 		MAX_ATTEMPTS: 3,
 	},
@@ -9949,6 +9993,10 @@ export const RUNTIME_FALLBACK_CONSTANTS = {
 	MAX_PROBE_INTERVAL_MINUTES: 240,
 	/** Main tick (switch-back checks, idle-boundary reverts) */
 	TICK_MS: 30_000,
+	/** How many switch-backs run at once (a relaunch can take ~100 s; one slow agent must not hold up the rest). */
+	REVERT_CONCURRENCY: 3,
+	/** A switch-back that waited this long for its agent to look idle goes ahead anyway (a busy flag that never clears must not strand it on the fallback). */
+	REVERT_FORCE_AFTER_MS: 10 * 60_000,
 	/** Poll while waiting for an agent's safe point */
 	SAFE_POINT_POLL_MS: 5_000,
 	/** Longest wait for a safe point before switching anyway (a limit ends the turn) */
@@ -11193,6 +11241,18 @@ export const TEAM_MOVE_CONSTANTS = {
 	WORK_FILE_MAX_MB_ENV: 'CREWLY_TEAM_MOVE_WORK_FILE_MAX_MB',
 	/** Directory names never packaged from a non-git project (dependencies and build output). */
 	WORK_EXCLUDED_DIRS: ['node_modules', '.next', 'dist', 'build', '.cache', '.crewly', '.git'],
+	/**
+	 * The project data folder with the memory stores (gotchas, learnings,
+	 * decisions, patterns). Its files are always named one by one, and a
+	 * secret in one is masked in the package instead of leaving it behind.
+	 */
+	MEMORY_STORE_PREFIX: 'knowledge/',
+	/** Other project data folders with memory; an import names their left-out files up to the cap below. */
+	OTHER_MEMORY_PREFIXES: ['wiki/'],
+	/** How many of those other memory files an import names before it counts the rest. */
+	MEMORY_WARNING_MAX_FILES: 10,
+	/** Followed by the move tag: a masked memory file saved beside the one this machine already had. */
+	MASKED_COPY_SUFFIX: '.moved-masked-',
 	/** A machine counts as live when its Cloud heartbeat is newer than this. */
 	MACHINE_LIVE_WINDOW_MS: 5 * 60 * 1000,
 	/** Cloud instance ids/names that are not machines (virtual instances). */

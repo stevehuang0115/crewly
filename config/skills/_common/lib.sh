@@ -400,6 +400,7 @@ api_call() {
   if [ -n "${CREWLY_API_UPLOAD_FILE:-}" ]; then
     args+=(-H "Content-Type: ${CREWLY_API_UPLOAD_TYPE:-application/octet-stream}")
     [ -n "${CREWLY_API_UPLOAD_NAME:-}" ] && args+=(-H "X-File-Name: ${CREWLY_API_UPLOAD_NAME}")
+    [ -n "${CREWLY_API_UPLOAD_EXPIRES_DAYS:-}" ] && args+=(-H "X-Expires-In-Days: ${CREWLY_API_UPLOAD_EXPIRES_DAYS}")
   else
     args+=(-H "Content-Type: application/json")
   fi

@@ -589,6 +589,8 @@ export async function askOwnerProjectTicket(req: Request, res: Response): Promis
       sensitive: b.sensitive,
       ticket: req.params.id,
       project: req.params.project,
+      ...(typeof b.checked === 'string' && b.checked.trim() ? { context: { checked: b.checked } } : {}),
+      requireChecked: true,
     });
     const ticket = decision.ticket ? await projectTicketWorkflow().get(decision.ticket.projectId, decision.ticket.id).catch(() => null) : null;
     res.json({ success: true, data: { decision, ticket } });

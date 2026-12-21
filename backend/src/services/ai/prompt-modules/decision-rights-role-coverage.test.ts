@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { OWNER_APPROVAL_SECTION_LINES, STOP_RESTART_SECTION_LINES } from './decision-rights.module.js';
+import { LOOK_FIRST_SECTION_LINES, OWNER_APPROVAL_SECTION_LINES, STOP_RESTART_SECTION_LINES } from './decision-rights.module.js';
 
 /**
  * Cross-role contract test for P0-4 Decision Rights + Escalation Chain.
@@ -122,6 +122,14 @@ describe('Decision Rights — role prompt coverage (P0-4 eval criteria)', () => 
 
 		it('contains the section verbatim (identical to DecisionRightsModule output)', () => {
 			expect(content).toContain(OWNER_APPROVAL_SECTION_LINES.join('\n'));
+		});
+	});
+
+	describe.each(['orchestrator', 'team-leader'])('look-first rule: %s', (role) => {
+		const content = fs.readFileSync(path.join(ROLES_DIR, role, 'prompt.md'), 'utf-8');
+
+		it('contains the section verbatim (identical to DecisionRightsModule output)', () => {
+			expect(content).toContain(LOOK_FIRST_SECTION_LINES.join('\n'));
 		});
 	});
 

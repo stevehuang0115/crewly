@@ -69,6 +69,12 @@ import { CREWLY_APPS_CONSTANTS } from '../../constants.js';
 import {
   publishApp,
   listApps,
+  accountUsage,
+  appUsage,
+  listFiles,
+  deleteFile,
+  setFileExpiry,
+  deleteVersion,
   rollbackApp,
   transferApp,
   deleteApp,
@@ -219,6 +225,7 @@ export function createAppsRouter(): Router {
   router.post('/publish', rejectOversizedPublish, express.json({ limit: C.PUBLISH_BODY_LIMIT }), publishApp);
   router.post('/:appId/files', rejectOversizedUpload, express.raw({ type: () => true, limit: C.UPLOAD_BODY_LIMIT }), uploadFile);
   router.get('/', listApps);
+  router.get('/usage', accountUsage);
   // Marketplace templates: registered before the /:appId routes.
   router.get('/templates', findTemplates);
   router.get('/templates/mine', myTemplates);
@@ -257,6 +264,11 @@ export function createAppsRouter(): Router {
   router.post('/:appId/rollback', rollbackApp);
   router.get('/:appId/versions', listVersions);
   router.get('/:appId/files/:fileId', downloadFile);
+  router.get('/:appId/usage', appUsage);
+  router.get('/:appId/files', listFiles);
+  router.delete('/:appId/files/:fileId', deleteFile);
+  router.put('/:appId/files/:fileId/expiry', setFileExpiry);
+  router.delete('/:appId/versions/:version', deleteVersion);
   router.get('/:appId/data/:collection', listDocs);
   router.post('/:appId/data/:collection', addDoc);
   router.get('/:appId/data/:collection/:docId', getDoc);

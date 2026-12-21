@@ -208,6 +208,14 @@ describe('HarnessStatusService', () => {
 			expect(await make({ run }).getStatus('codex-cli')).toMatchObject({ loginState: 'logged_in', loginSource: 'chatgpt' });
 		});
 
+		it('a status command that fails without saying "not logged in" is not a sign-out (the auth file decides)', async () => {
+			const run = fakeRun({ 'codex login status': { code: 1, stderr: 'Error loading configuration: No such file or directory (os error 2)\n' } });
+			expect((await make({ run }).getStatus('codex-cli')).loginState).toBe('unknown');
+			fs.mkdirSync(path.join(home, '.codex'));
+			fs.writeFileSync(path.join(home, '.codex', 'auth.json'), '{}');
+			expect(await make({ run }).getStatus('codex-cli')).toMatchObject({ loginState: 'logged_in', loginSource: 'codex-auth-file' });
+		});
+
 		it('falls back to auth.json when the status command cannot run', async () => {
 			const run = fakeRun({});
 			fs.mkdirSync(path.join(home, '.codex'));

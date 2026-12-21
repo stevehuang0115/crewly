@@ -228,7 +228,7 @@ export const uploadFile = handle(async (req, caller) => {
     name = nameHeader ?? undefined;
   }
   const contentType = (req.get('content-type') ?? 'application/octet-stream').split(';')[0].trim().toLowerCase() || 'application/octet-stream';
-  const result = (await getAppsParts().service.uploadFile(req.params.appId, { data: req.body, contentType, name }, caller)) as { fileId?: string; size?: number };
+  const result = (await getAppsParts().service.uploadFile(req.params.appId, { data: req.body, contentType, name, expiresInDays: req.get('x-expires-in-days') ?? undefined }, caller)) as { fileId?: string; size?: number };
   logger.info('App file uploaded', { appId: req.params.appId, fileId: result.fileId, size: result.size, agent: caller.agentSession ?? 'owner' });
   return result;
 }, 201);
@@ -255,6 +255,36 @@ export async function downloadFile(req: Request, res: Response): Promise<void> {
     sendAppsError(res, err);
   }
 }
+
+/** GET /api/apps/usage — storage per app (versions / data records / files) for the whole account */
+export const accountUsage = handle((_req, caller) => getAppsParts().service.accountUsage(caller));
+
+/** GET /api/apps/:appId/usage — storage of one app, split by kind */
+export const appUsage = handle((req, caller) => getAppsParts().service.appUsage(req.params.appId, caller));
+
+/** GET /api/apps/:appId/files — the files stored in an app (size, uploader, expiry, referenced) */
+export const listFiles = handle((req, caller) => getAppsParts().service.listFiles(req.params.appId, caller));
+
+/** DELETE /api/apps/:appId/files/:fileId — delete one file; the owning team's agents on a private app, or the owner */
+export const deleteFile = handle(async (req, caller) => {
+  const result = await getAppsParts().service.deleteFile(req.params.appId, req.params.fileId, caller);
+  logger.info('App file deleted', { appId: req.params.appId, fileId: req.params.fileId, by: caller.agentSession ?? 'owner' });
+  return result;
+});
+
+/** DELETE /api/apps/:appId/versions/:version — delete one stored version (never the live one); the owning team's agents on a private app, or the owner */
+export const deleteVersion = handle(async (req, caller) => {
+  const result = await getAppsParts().service.deleteVersion(req.params.appId, req.params.version, caller);
+  logger.info('App version deleted', { appId: req.params.appId, version: req.params.version, by: caller.agentSession ?? 'owner' });
+  return result;
+});
+
+/** PUT /api/apps/:appId/files/:fileId/expiry — body `{ days: n | null }` */
+export const setFileExpiry = handle((req, caller) => {
+  const b = body(req);
+  if (!('days' in b)) throw new AppsCloudError(400, 'validation', 'Send {"days": <1-3650>} to set an expiry or {"days": null} to clear it.');
+  return getAppsParts().service.setFileExpiry(req.params.appId, req.params.fileId, b.days, caller);
+});
 
 /** GET /api/apps/:appId/comments?status=open|resolved|all (crewly#1056) */
 export const listComments = handle((req, caller) => getAppsParts().service.listComments(req.params.appId, req.query.status, caller));

@@ -99,7 +99,7 @@ export interface TeamMember {
   runtimeOverride?: {
     runtime: string;
     primary: string;
-    reason: 'usage_limit';
+    reason: 'usage_limit' | 'priority';
     since: string;
     until?: string;
     /** e.g. "on DeepSeek (Claude limit)" */
@@ -232,6 +232,13 @@ export interface Team {
 
   /** Template ID this team was created from (see TeamTemplate system). */
   templateId?: string;
+
+  /**
+   * Id of the workflow this team was made to run, when the owner started a
+   * workflow without a team (`crewly_run_workflow`). Its agents are stopped
+   * when its last run is over.
+   */
+  madeForWorkflow?: string;
 
   /** Parent team ID for team organization/grouping. null/undefined = top-level team. */
   parentTeamId?: string;

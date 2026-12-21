@@ -78,6 +78,14 @@ import { createBriefingRouter } from '../controllers/briefing/briefing.controlle
 import { createCanvaRouter } from '../controllers/canva/canva.routes.js';
 import { createAppsRouter } from '../controllers/apps/apps.routes.js';
 import { createCrewlyPluginRouter } from '../controllers/crewly-plugin/crewly-plugin.routes.js';
+import { createCrewlyWorkflowRouter } from '../controllers/crewly-workflow/crewly-workflow.routes.js';
+import { stopTeamMemberGracefully } from '../controllers/team/team.controller.js';
+import { getHarnessService } from '../services/harness/harness.service.js';
+import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
+import { TaskPoolService } from '../services/task-pool/task-pool.service.js';
+import { createMachineFitDeps } from '../services/crewly-workflow/workflow-skill-resolver.js';
+import { defaultWorkflowDirs, getWorkflow, listWorkflows } from '../services/crewly-workflow/workflow-loader.service.js';
+import { RequestService } from '../services/v3/request.service.js';
 import { createMicrosoftTodoRouter } from '../controllers/microsoft/microsoft-todo.routes.js';
 import { createConnectorRouter } from '../controllers/connector/connector.routes.js';
 import { createAgentSelfImprovementRouter } from '../controllers/agent-self-improvement/agent-self-improvement.controller.js';
@@ -338,6 +346,50 @@ export function createApiRoutes(apiController: ApiController): Router {
   router.use('/apps', createAppsRouter());
   // Crewly Plugin settings and prompt overrides (plugin-data store)
   router.use('/crewly-plugins', createCrewlyPluginRouter());
+
+  // Crewly Workflows (specs/2026-12-20-crewly-workflow-v1.md): files that say how
+  // several agents work together. A run is one Request handed to the decomposer.
+  {
+    const workflowRuns = new WorkflowRunService({
+      getTeam: async (teamId) => (await apiController.storageService.getTeams()).find((t) => t.id === teamId),
+      createRequest: (input) => RequestService.getInstance().create(input),
+      getRequest: (id) => RequestService.getInstance().getById(id),
+      sendToAgent: (sessionName, message) => apiController.agentRegistrationService.sendMessageToAgent(sessionName, message),
+      listTasks: async (requestId) => (await TaskPoolService.getInstance().getAllItems()).filter((item) => item.requestId === requestId),
+      cancelRequest: async (id) => void (await RequestService.getInstance().update(id, { status: 'cancelled' })),
+      // A team made for one run: stop the agents that are still up.
+      stopTeam: async (team) => {
+        for (const member of team.members ?? []) {
+          if (member.agentStatus !== 'inactive') await stopTeamMemberGracefully(context, team, member);
+        }
+      },
+      fit: createMachineFitDeps(async (team) => {
+        const projects = await apiController.storageService.getProjects();
+        return projects.filter((p) => team.projectIds?.includes(p.id) || Boolean(p.teams?.[team.id])).map((p) => p.path);
+      }),
+    });
+    workflowRuns.startDeadlineWatch();
+    // Private workflows live in the projects' own folders, so every read includes them.
+    const workflowDirs = async () => ({
+      ...defaultWorkflowDirs(),
+      projectDirs: (await apiController.storageService.getProjects().catch(() => [])).map((p) => p.path),
+    });
+    router.use(
+      '/workflows',
+      createCrewlyWorkflowRouter({
+        runs: workflowRuns,
+        list: async () => listWorkflows(await workflowDirs()),
+        get: async (id) => getWorkflow(id, await workflowDirs()),
+        teams: () => apiController.storageService.getTeams(),
+        runtimes: async () =>
+          (await getHarnessService().getOverview()).harnesses.map((h) => ({
+            runtime: h.id,
+            label: h.displayName,
+            ready: h.installed && h.loginState === 'logged_in',
+          })),
+      }),
+    );
+  }
 
   // Microsoft To Do on the owner's account — Cloud holds the `microsoft` grant. Backs the todo-* skills.
   router.use('/microsoft-todo', createMicrosoftTodoRouter());

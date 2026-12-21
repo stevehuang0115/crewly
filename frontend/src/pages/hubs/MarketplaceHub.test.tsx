@@ -50,6 +50,14 @@ describe('MarketplaceHub', () => {
 		expect(screen.getByTestId('search')).toHaveTextContent(/^$/);
 	});
 
+	it('keeps the Crewly Plugins panel ids in step with its tab', () => {
+		renderAt('/marketplace?tab=plugins');
+		const tab = screen.getByRole('tab', { name: 'Crewly Plugins' });
+		const panel = screen.getByTestId('marketplace-panel-plugins');
+		expect(panel.getAttribute('aria-labelledby')).toBe(tab.id);
+		expect(tab.getAttribute('aria-controls')).toBe(panel.id);
+	});
+
 	it('shows the pending-review count before Submissions is opened, then opens it', async () => {
 		renderAt('/marketplace');
 		expect(await screen.findByTestId('tab-count-submissions')).toHaveTextContent('2');
@@ -70,6 +78,19 @@ describe('MarketplaceHub', () => {
 		renderAt('/marketplace?tab=community');
 		expect(screen.getByText('Browse panel (community)')).toBeInTheDocument();
 		expect(screen.getByRole('tab', { name: 'Team & community' })).toHaveAttribute('aria-selected', 'true');
+	});
+
+	it('opens the Crewly Plugins tab from ?tab=plugins', () => {
+		renderAt('/marketplace?tab=plugins');
+		expect(screen.getByRole('tab', { name: 'Crewly Plugins' })).toHaveAttribute('aria-selected', 'true');
+	});
+
+	it('has Skills and Crewly Plugins on top and the skill tabs only under Skills', () => {
+		renderAt('/marketplace?tab=plugins');
+		expect(screen.getByRole('tab', { name: 'Skills' })).toHaveAttribute('aria-selected', 'false');
+		expect(screen.queryByRole('tab', { name: 'Installed' })).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole('tab', { name: 'Skills' }));
+		expect(screen.getByRole('tab', { name: 'Crewly official' })).toHaveAttribute('aria-selected', 'true');
 	});
 
 	it('maps the saved tab=browse parameter to Crewly official', () => {

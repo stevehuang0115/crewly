@@ -15,10 +15,11 @@
 #   bash execute.sh '{"audioFile":"/x.wav","engine":"openai"}'
 #
 # Requires: ffmpeg, jq, curl. Local engine also needs whisper-cli + a model file.
-# All of it is declared in skill.json's `setup` block. When something is
-# missing the error JSON carries `"needsSetup": true, "skill": "transcribe-audio"`
-# so an agent can go straight to `install-skill --id transcribe-audio`
-# instead of telling the user "whisper.cpp is not installed".
+# Works on its own (Claude Code, Codex, a plain shell): set OPENAI_API_KEY for
+# the OpenAI engine, or install whisper-cli + a model for the local engine.
+# Crewly is optional: inside Crewly the key is also read from Crewly settings
+# and whisper-cli is also looked up in Crewly's bin directory. When something
+# is missing the error JSON carries `"needsSetup": true` plus a plain hint.
 
 set -euo pipefail
 
@@ -31,8 +32,11 @@ OPENAI_MODEL="whisper-1"
 # The key route, not GET /api/settings: that one masks keys (#1012).
 KEY_URL="${CREWLY_API_URL:-http://localhost:${WEB_PORT:-8787}}/api/settings/api-key/openai"
 SKILL_ID="transcribe-audio"
-# Crewly-managed binaries (the Linux whisper.cpp install lands here).
+# Crewly-managed binaries (optional; the Linux whisper.cpp install lands here).
 CREWLY_BIN_DIR="${CREWLY_HOME:-${HOME}/.crewly}/bin"
+# True only when this runs under Crewly (it sets at least one of these).
+IN_CREWLY=false
+if [ -n "${CREWLY_API_URL:-}" ] || [ -n "${CREWLY_AGENT_BADGE:-}" ] || [ -n "${CREWLY_SESSION_NAME:-}" ]; then IN_CREWLY=true; fi
 
 err_json() { printf '{"success":false,"error":%s}\n' "$(printf '%s' "$1" | jq -Rsa .)"; exit 1; }
 
@@ -43,8 +47,14 @@ needs_setup_json() {
   local missing="" item esc
   for item in "$@"; do missing="${missing:+${missing},}\"${item}\""; done
   esc=$(printf '%s' "$msg" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' ')
-  printf '{"success":false,"error":"%s","needsSetup":true,"skill":"%s","missing":[%s],"hint":"Run install-skill --id %s (it installs the missing pieces in the background and messages you when done), then retry."}\n' \
-    "$esc" "$SKILL_ID" "$missing" "$SKILL_ID"
+  local hint
+  if [ "$IN_CREWLY" = true ]; then
+    hint="Run install-skill --id ${SKILL_ID} (it installs the missing pieces in the background and messages you when done), then retry."
+  else
+    hint="Install what is missing (ffmpeg and jq: brew install ffmpeg jq, or apt install ffmpeg jq; local engine: whisper.cpp whisper-cli on PATH plus the ${MODEL_FILENAME} model in ~/.cache/whisper-models), or set OPENAI_API_KEY to use the OpenAI engine, then retry."
+  fi
+  printf '{"success":false,"error":"%s","needsSetup":true,"skill":"%s","missing":[%s],"hint":"%s"}\n' \
+    "$esc" "$SKILL_ID" "$missing" "$hint"
   exit 1
 }
 
@@ -102,10 +112,12 @@ LOCAL_AVAILABLE=false
 resolve_openai_key() {
   if [ -n "${OPENAI_API_KEY:-}" ]; then echo "${OPENAI_API_KEY}"; return; fi
   local hdr=() key
+  # Crewly settings are only asked when running under Crewly.
+  [ "$IN_CREWLY" = true ] || return 0
   [ -n "${CREWLY_AGENT_BADGE:-}" ] && hdr+=(-H "X-Agent-Badge: ${CREWLY_AGENT_BADGE}")
   [ -n "${CREWLY_SESSION_NAME:-}" ] && hdr+=(-H "X-Agent-Session: ${CREWLY_SESSION_NAME}")
   # ${hdr[@]+…}: an empty array under `set -u` is an error in bash 3.2 (macOS).
-  key=$(curl -sf ${hdr[@]+"${hdr[@]}"} "${KEY_URL}?skill=${SKILL_ID}" 2>/dev/null | jq -r '.data.key // empty' 2>/dev/null || true)
+  key=$(curl -sf --max-time 5 ${hdr[@]+"${hdr[@]}"} "${KEY_URL}?skill=${SKILL_ID}" 2>/dev/null | jq -r '.data.key // empty' 2>/dev/null || true)
   case "$key" in "•"*) key="" ;; esac
   echo "$key"
 }
@@ -172,7 +184,7 @@ run_local() {
 # ── Engine: OpenAI Whisper API ───────────────────────────────────────────────────
 run_openai() {
   local key; key="$(resolve_openai_key)"
-  [ -z "$key" ] && { fail "OpenAI engine selected but no OpenAI API key found. Set OPENAI_API_KEY (Crewly secrets) or configure Settings > API Keys."; : > "${WORK}/no-openai-key"; return 1; }
+  [ -z "$key" ] && { fail "OpenAI engine selected but no OpenAI API key found. Set the OPENAI_API_KEY environment variable (inside Crewly: Settings > API Keys)."; : > "${WORK}/no-openai-key"; return 1; }
   echo "{\"status\":\"transcribing\",\"engine\":\"openai-whisper-1\",\"message\":\"Uploading to OpenAI Whisper API...\"}" >&2
   local resp="${WORK}/openai.json"
   local lang_args=(); [ "$LANGUAGE" != "auto" ] && lang_args=(-F "language=${LANGUAGE}")

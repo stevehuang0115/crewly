@@ -159,7 +159,12 @@ export const TeamMemberLine: React.FC<TeamMemberLineProps> = ({
       ? ` until ~${new Date(member.runtimeOverride.until).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
       : '';
     metaBits.push(
-      <span key="override" className="text-attention" data-testid="runtime-override-badge" title="Running on a fallback runtime while its own is out of usage">
+      <span
+        key="override"
+        className={member.runtimeOverride.reason === 'priority' ? undefined : 'text-attention'}
+        data-testid="runtime-override-badge"
+        title={member.runtimeOverride.reason === 'priority' ? 'Running on the first login of its order' : 'Running on a fallback runtime while its own is out of usage'}
+      >
         {member.runtimeOverride.badge}{until}
       </span>,
     );

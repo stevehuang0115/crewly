@@ -30,8 +30,10 @@ Usage:
   bash execute.sh --app <appId> --versions              # list versions
   bash execute.sh --app <appId> --transfer-to <session> # hand the app to another agent / team (orchestrator or owner only)
   bash execute.sh --app <appId> --delete                # delete (unpublish) an app your team published (private apps)
+  bash execute.sh --app <appId> --delete-version 4,5,6  # delete those stored versions only (never the live one) and free their storage; the app stays
   bash execute.sh --app <appId> --owner 'channel:#daily-brief'   # who gets the owner's comments (also with a publish)
   bash execute.sh --list                                # apps published from this machine
+  bash execute.sh --usage                               # storage per app of the whole account (versions / data / files) and the account total
   bash execute.sh --app <appId> --share [--ttl-days 7]  # fresh one-tap link card to the owner (no publish)
   bash execute.sh --app <appId> --links                 # open-links of the app (no secrets)
   bash execute.sh --app <appId> --revoke-link <linkId>  # revoke one link
@@ -84,12 +86,16 @@ Options:
   --versions   List versions (needs --app)
   --delete     Delete (unpublish) the app: its URL stops working and its versions, files and data are removed. Needs --app.
                Only for a PRIVATE app your team published; a public app is the owner's to delete (use --private first or ask the owner).
+  --delete-version  Delete the listed stored versions (comma-separated numbers, e.g. 4,5,6) to free storage. Needs --app. The app, its live version, data and
+               uploaded files stay. The live version is refused (roll back first); a version rolled back to later fails with a clear error.
+               Prints the bytes freed per version and in total; stops at the first refusal. Same rule as --delete: a public app is the owner's.
   --transfer-to  Hand the app to another agent (its session name; it must be on a team on this machine).
   --owner      Who owns the app's comments: channel:#<name>, team:<name>, agent:<name> or default (the publishing agent).
                With a publish it is set after the publish; alone it needs --app. Only the app's owner agents may change it.
                  Allowed for the orchestrator or the owner only; the transfer is recorded (who, when, from, to).
                  The new publisher publishes with --app <appId> --dir <its directory>; the old team loses access.
   --list       List apps published from this machine, with the owning team
+  --usage      Storage per app across the account (all machines), split into versions, data records and uploaded files, with the owning team; the largest first. Ends with the account total against the limit. Refuses to print a total when it examined no apps
   --help | -h  Show this help
 EOF_USAGE
 }
@@ -107,9 +113,10 @@ call() {
   printf '%s\n' "$out" | tail -n 1
 }
 
-DIR=""; FILE=""; NAME=""; APP=""; ENTRY=""; NOTE=""; NOTIFY=false; ROLLBACK=""; TRANSFER_TO=""; DELETE_APP=false; VERSIONS=false; LIST=false
+DIR=""; FILE=""; NAME=""; APP=""; ENTRY=""; NOTE=""; NOTIFY=false; ROLLBACK=""; TRANSFER_TO=""; DELETE_APP=false; DELETE_VERSIONS=""; DELETE_VERSIONS_SET=false; VERSIONS=false; LIST=false
 SHARE=false; TTL_DAYS=""; LINKS=false; REVOKE_LINK=""; REVOKE_LINKS=false; OWNER_SPEC=""
 CAPABILITY=""; CAPABILITY_NOTE=""; CANCEL_CAPABILITY=false
+USAGE=false
 PUBLIC=false; PUBLIC_READ=""; PUBLIC_SUBMIT=""; PUBLIC_NOTE=""; CANCEL_PUBLIC=false; PRIVATE=false; REFRESH_THUMB=false
 AS_TEMPLATE=false; TPL_DESCRIPTION=""; TPL_CATEGORY=""; TPL_TAGS=""; TPL_AUTHOR=""; TPL_SAMPLE=""; UNLIST_TEMPLATE=""; MY_TEMPLATES=false
 while [[ $# -gt 0 ]]; do
@@ -141,7 +148,9 @@ while [[ $# -gt 0 ]]; do
     --transfer-to) [ $# -ge 2 ] || error_exit "--transfer-to requires a session name"; TRANSFER_TO="$2"; shift 2 ;;
     --owner)    [ $# -ge 2 ] || error_exit "--owner requires channel:#<name>, team:<name>, agent:<name> or default"; OWNER_SPEC="$2"; shift 2 ;;
     --list)     LIST=true; shift ;;
+    --usage)    USAGE=true; shift ;;
     --delete)   DELETE_APP=true; shift ;;
+    --delete-version) [ $# -ge 2 ] || error_exit "--delete-version requires version numbers, e.g. 4,5,6"; DELETE_VERSIONS="$2"; DELETE_VERSIONS_SET=true; shift 2 ;;
     --as-template)   AS_TEMPLATE=true; shift ;;
     --description)   [ $# -ge 2 ] || error_exit "--description requires a value"; TPL_DESCRIPTION="$2"; shift 2 ;;
     --category)      [ $# -ge 2 ] || error_exit "--category requires a value"; TPL_CATEGORY="$2"; shift 2 ;;
@@ -199,6 +208,15 @@ if $AS_TEMPLATE || [ -n "$UNLIST_TEMPLATE" ] || $MY_TEMPLATES; then
       || jq -cn --arg code "$CODE" '{success: false, status: ($code|tonumber? // 0), reason: "http_error"}'
     exit 1
   fi
+  exit 0
+fi
+
+if $USAGE; then
+  RESPONSE=$(call GET "/apps/usage") || { printf '%s\n' "$RESPONSE"; exit 1; }
+  # A report that examined nothing is an unknown, not "0 MB" (norm: a guard reports what it examined).
+  printf '%s' "$RESPONSE" | jq -e '(.data.examined.apps // 0) > 0 and (.data.apps | type == "array") and (.data.apps | length) == .data.examined.apps' >/dev/null 2>&1 \
+    || error_exit "the usage report examined no apps (or its counts do not add up), so no total is reported. Check --list and try again"
+  printf '%s' "$RESPONSE" | jq -c '.data | {success: true, examined, apps: (.apps | sort_by(-.totalBytes) | map({appId, name, team, status, visibility, versions, records, files, totalBytes})), appsBytes, otherBytes, totalBytes, limitBytes, note: "otherBytes is storage that belongs to no app listed here (Marketplace templates). totalBytes is the number the account limit is checked against."}'
   exit 0
 fi
 
@@ -301,6 +319,34 @@ if [ -n "$OWNER_SPEC" ] && [ -z "$DIR" ] && [ -z "$FILE" ]; then
   [ -n "$APP" ] || error_exit "--app is required with --owner (or publish with --dir / --html)"
   RESPONSE=$(call PUT "/apps/${APP}/owner" "$(jq -cn --arg o "$OWNER_SPEC" '{owner: $o}')") || { printf '%s\n' "$RESPONSE"; exit 1; }
   printf '%s' "$RESPONSE" | jq -c '{success: true, appId: .data.appId, owner: '"$OWNER_JQ"'}'
+  exit 0
+fi
+
+if $DELETE_VERSIONS_SET; then
+  [ -n "$APP" ] || error_exit "--app is required with --delete-version"
+  if $DELETE_APP || [ -n "$DIR" ] || [ -n "$FILE" ] || [ -n "$TRANSFER_TO" ] || [ -n "$ROLLBACK" ]; then error_exit "--delete-version cannot be combined with --delete, a publish, --transfer-to or --rollback"; fi
+  [[ "$DELETE_VERSIONS" =~ ^[0-9]+(,[0-9]+)*$ ]] || error_exit "--delete-version needs comma-separated version numbers, e.g. 4,5,6"
+  VERSION_LIST=()
+  IFS=',' read -r -a VERSION_LIST <<< "$DELETE_VERSIONS"
+  SEEN=","; DONE='[]'; TOTAL=0; EXAMINED=0
+  for v in "${VERSION_LIST[@]}"; do
+    n=$((10#$v))
+    [ "$n" -ge 1 ] || error_exit "--delete-version: version $v is not a positive version number"
+    case "$SEEN" in *",$n,"*) error_exit "--delete-version lists version $n twice" ;; esac
+    SEEN="$SEEN$n,"
+  done
+  for v in "${VERSION_LIST[@]}"; do
+    n=$((10#$v)); EXAMINED=$((EXAMINED+1))
+    RESPONSE=$(call DELETE "/apps/${APP}/versions/${n}") || {
+      jq -cn --argjson d "$DONE" --argjson f "$n" --argjson t "$TOTAL" '{success: false, deletedBeforeFailure: $d, failedVersion: $f, freedBytesBeforeFailure: $t}'
+      printf '%s\n' "$RESPONSE"; exit 1; }
+    FREED=$(printf '%s' "$RESPONSE" | jq -r '.data.freedBytes // empty')
+    [[ "$FREED" =~ ^[0-9]+$ ]] || error_exit "Cloud did not report freedBytes for version $n (it may be older than 0.10.0): $RESPONSE"
+    TOTAL=$((TOTAL+FREED))
+    DONE=$(printf '%s' "$DONE" | jq -c --argjson v "$n" --argjson b "$FREED" '. + [{version: $v, freedBytes: $b}]')
+  done
+  [ "$EXAMINED" -gt 0 ] || error_exit "no versions were examined"
+  jq -cn --arg a "$APP" --argjson d "$DONE" --argjson t "$TOTAL" '{success: true, appId: $a, deletedVersions: $d, totalFreedBytes: $t}'
   exit 0
 fi
 

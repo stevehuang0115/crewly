@@ -5,6 +5,7 @@ import {
   isPluginManifest,
   findSecretLookingKeys,
   checkPluginChecksum,
+  bundledSkillFolders,
 } from './plugin-manifest.validator.js';
 
 const SKILLS = new Set(['video-brief', 'video-render', 'video-publish']);
@@ -131,6 +132,40 @@ describe('validatePluginManifest', () => {
     it('rejects a skill folder path', () => {
       const s = { id: 'video-brief', version: '1.0.0', required: true, path: 'skills/video-brief' };
       expect(fields(with_((m) => { m.skills = [s]; }))).toEqual(['skills[0].path']);
+    });
+
+    it('accepts a skill that comes with the plugin and is not in the library', () => {
+      const own = { id: 'clip-notes', version: '1.0.0', required: true, bundled: true };
+      expect(fields(with_((m) => { m.skills = [own]; }))).toEqual([]);
+      const opts = (folders: string[]) => ({ skillExists: (id: string) => SKILLS.has(id), bundledSkillFolders: folders });
+      expect(validatePluginManifest(with_((m) => { m.skills = [own]; }), opts(['clip-notes'])).errors).toEqual([]);
+    });
+
+    it('rejects a bundled skill with no folder, a folder that is not listed, and a bundled id the library has', () => {
+      const own = { id: 'clip-notes', version: '1.0.0', required: true, bundled: true };
+      const opts = (folders: string[]) => ({ skillExists: (id: string) => SKILLS.has(id), bundledSkillFolders: folders });
+      const noFolder = validatePluginManifest(with_((m) => { m.skills = [own]; }), opts([])).errors;
+      expect(noFolder).toEqual([{ field: 'skills[0].id', message: 'skill "clip-notes" is marked bundled but the plugin has no skills/clip-notes/ folder with a SKILL.md, skill.json or execute.sh' }]);
+      const unlisted = validatePluginManifest(with_((m) => { m.skills = [{ id: 'video-brief', version: '1.0.0', required: true }]; }), opts(['clip-notes'])).errors;
+      expect(unlisted).toEqual([{ field: 'skills', message: 'the plugin has a skills/clip-notes/ folder that skills does not list with bundled: true' }]);
+      const clash = fields(with_((m) => { m.skills = [{ id: 'video-brief', version: '1.0.0', required: true, bundled: true }]; }));
+      expect(clash).toEqual(['skills[0].id']);
+      expect(fields(with_((m) => { m.skills = [{ ...own, bundled: 'yes' }]; }))).toContain('skills[0].bundled');
+    });
+
+    it('finds the skill folders a plugin comes with', () => {
+      expect(
+        bundledSkillFolders([
+          'plugin.json',
+          'ui/index.html',
+          'skills/clip-notes/SKILL.md',
+          'skills/clip-notes/notes.py',
+          'skills/run-only/execute.sh',
+          'skills/README.md',
+          'skills/empty/docs/SKILL.md',
+          'prompts/skills/x/SKILL.md',
+        ]),
+      ).toEqual(['clip-notes', 'run-only']);
     });
 
     it('rejects a bad skill id, version and required flag, each by its own field', () => {

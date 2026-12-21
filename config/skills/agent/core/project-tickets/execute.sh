@@ -21,7 +21,8 @@
 #   bash execute.sh log     --project P --id APP-12 --note "progress"
 #   bash execute.sh link    --project P --id APP-12 --work-item <WorkItem id>   (owner / orc / lead)
 #   bash execute.sh ask-owner --project P --id APP-12 --question "…" --option "A" --option "B — detail"
-#                             --default "B"|wait [--deadline ISO] [--sensitive email|publish|deploy|spend]
+#                             --default "B"|wait --checked "where you looked first" [--deadline ISO]
+#                             [--sensitive email|publish|deploy|spend]
 #                                                                               (owner / orc / lead / assignee)
 #   bash execute.sh ask-owner --project P --id APP-12 --clear [--note "answer"]
 #   bash execute.sh autopilot --project P [--on|--off] [--driver <session>|--driver default]
@@ -71,7 +72,8 @@ Usage:
                                                               Orchestrator / team lead: tie work already in
                                                               flight (a live WorkItem) to this ticket
   bash execute.sh ask-owner --project P --id APP-12 --question "…" --option "A" --option "B — detail"
-                          --default "B"|wait [--deadline ISO] [--sensitive email|publish|deploy|spend]
+                          --default "B"|wait --checked "where you looked first" [--deadline ISO]
+                          [--sensitive email|publish|deploy|spend]
                                                               Ask the owner ONE question with 2–5 options. The
                                                               ticket's assignee (else its lead) posts it as a card
                                                               in the ticket's Slack thread; the answer comes back
@@ -118,7 +120,7 @@ ACTION=""; PROJECT=""; ID=""; TITLE=""; DESCRIPTION=""; PRIORITY=""; LABELS=""; 
 STATUS=""; SOURCE=""; REQUEST_ID=""; NOTE=""; DELIVERED_BY=""; OWNER_REVIEW=""; ASSIGNEE=""; START="true"; WORK_ITEM=""
 ACCEPTANCE_JSON="null"
 HAS_DESCRIPTION=0
-QUESTION=""; CLEAR=""; OPTIONS_JSON="[]"; DEFAULT_OPT=""; DEADLINE=""; SENSITIVE=""; AP_ENABLED=""; AP_DRIVER=""; AP_BUDGET=""; AP_MAX=""
+QUESTION=""; CLEAR=""; OPTIONS_JSON="[]"; DEFAULT_OPT=""; DEADLINE=""; SENSITIVE=""; CHECKED=""; AP_ENABLED=""; AP_DRIVER=""; AP_BUDGET=""; AP_MAX=""
 AP_RETRO=""; AP_REPLANS=""; AP_REPLAN_TTL=""; DAYS=""; LABEL=""; DAY=""; WEEK=""; SUMMARY=""; PROBLEMS_JSON="[]"
 DEFER_UNTIL=""; AP_SKIP=""; HOLD=""; HAS_HOLD=0
 METRIC=""; AP_SPEED=""; GAP=""; MOVED=""; NEXT_BET=""
@@ -204,6 +206,7 @@ while [[ $# -gt 0 ]]; do
     --default)       [ $# -ge 2 ] || error_exit "--default requires a value";    DEFAULT_OPT="$2"; shift 2 ;;
     --deadline)      [ $# -ge 2 ] || error_exit "--deadline requires a value";   DEADLINE="$2"; shift 2 ;;
     --sensitive)     [ $# -ge 2 ] || error_exit "--sensitive requires a value";  SENSITIVE="$2"; shift 2 ;;
+    --checked)       [ $# -ge 2 ] || error_exit "--checked requires a value";    CHECKED="$2"; shift 2 ;;
     --on)            AP_ENABLED="true"; shift ;;
     --off)           AP_ENABLED="false"; shift ;;
     --driver)        [ $# -ge 2 ] || error_exit "--driver requires a value";     AP_DRIVER="$2"; shift 2 ;;
@@ -336,8 +339,9 @@ case "$ACTION" in
         | jq "{success, withdrawn: .data.withdrawn, ticket: (.data.ticket | ${TICKET_ROW})}"
     else
       require_param "question" "$QUESTION"
-      BODY=$(jq -n --arg q "$QUESTION" --argjson o "$OPTIONS_JSON" --arg d "$DEFAULT_OPT" --arg dl "$DEADLINE" --arg s "$SENSITIVE" \
+      BODY=$(jq -n --arg q "$QUESTION" --argjson o "$OPTIONS_JSON" --arg d "$DEFAULT_OPT" --arg dl "$DEADLINE" --arg s "$SENSITIVE" --arg c "$CHECKED" \
         '{question: $q, options: $o}
+         + (if $c != "" then {checked: $c} else {} end)
          + (if $d != "" then {default: $d} else {} end)
          + (if $dl != "" then {deadline: $dl} else {} end)
          + (if $s != "" then {sensitive: $s} else {} end)')

@@ -908,6 +908,14 @@ export const MEMORY_CONSTANTS = {
     ] as const,
   },
 
+  /** Copies the guarded entry-store writer keeps beside a knowledge store. */
+  STORE_BACKUP: {
+    /** The version before the last write */
+    PREVIOUS_SUFFIX: '.bak',
+    /** Followed by a timestamp: the version before a removal of several entries */
+    REMOVAL_SUFFIX: '.before-removal-',
+  },
+
   /**
    * Storage limits to keep memory files performant
    */
@@ -1932,6 +1940,10 @@ export const CREWLY_PLUGIN_CONSTANTS = {
 	SHIPPED_SKILL_REL_DIRS: ['config/skills/agent', 'config/skills/agent/core', 'config/skills/agent/marketplace'],
 	/** Manifest file name inside a plugin folder. */
 	MANIFEST_FILE: 'plugin.json',
+	/** Folder inside a plugin that holds the skills the plugin comes with, one folder per skill. */
+	BUNDLED_SKILLS_DIR: 'skills',
+	/** A folder under BUNDLED_SKILLS_DIR is a skill when it holds one of these files. */
+	BUNDLED_SKILL_MARKER_FILES: ['SKILL.md', 'skill.json', 'execute.sh'] as readonly string[],
 	/** Current plugin.json schema version. */
 	MANIFEST_SCHEMA_VERSION: 1,
 	/** Plugin registry schema version. */

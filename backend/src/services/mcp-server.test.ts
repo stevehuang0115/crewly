@@ -269,12 +269,12 @@ describe('CrewlyMcpServer', () => {
   // ========================= tools/list =========================
 
   describe('tools/list', () => {
-    it('should return all 12 tools (6 original + 6 credential/skill tools)', async () => {
+    it('should return every tool', async () => {
       const handler = handlers.get('tools/list');
       expect(handler).toBeDefined();
 
       const result = await handler!({});
-      expect(result.tools).toHaveLength(12);
+      expect(result.tools).toHaveLength(17);
     });
 
     it('should include expected tool names', async () => {
@@ -622,30 +622,154 @@ describe('CrewlyMcpServer', () => {
   // ========================= crewly_send_message =========================
 
   describe('crewly_send_message', () => {
-    it('should accept a message and return confirmation', async () => {
-      const result = await callTool(handlers, 'crewly_send_message', {
-        message: 'Hello orchestrator',
-      });
+    let fetchSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      fetchSpy = jest.spyOn(global, 'fetch');
+    });
+
+    afterEach(() => {
+      fetchSpy.mockRestore();
+    });
+
+    function reply(status: number, body: unknown): void {
+      fetchSpy.mockResolvedValueOnce({ ok: status >= 200 && status < 300, status, json: async () => body } as Response);
+    }
+
+    it('delivers to the orchestrator when no agent is named', async () => {
+      reply(200, { success: true });
+      const result = await callTool(handlers, 'crewly_send_message', { message: 'Hello orchestrator' });
 
       expect(result.isError).toBeUndefined();
-      const data = parseResult(result) as { content: string; conversationId: string };
-      expect(data.content).toBe('Hello orchestrator');
-      expect(data.conversationId).toMatch(/^mcp-/);
+      expect(parseResult(result)).toMatchObject({ delivered: true, queued: false, to: 'the orchestrator' });
+      const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+      expect(url).toMatch(/\/api\/terminal\/crewly-orc\/write$/);
+      expect(JSON.parse(String(init.body))).toEqual({ data: '[From the owner, via their own coding agent] Hello orchestrator', mode: 'message' });
     });
 
-    it('should use provided conversationId', async () => {
-      const result = await callTool(handlers, 'crewly_send_message', {
-        message: 'Follow-up',
-        conversationId: 'conv-123',
-      });
+    it('delivers to an agent named by name (any case) or by session name', async () => {
+      const team = createTestTeam();
+      mockGetTeams.mockResolvedValue([team]);
+      reply(200, { success: true });
+      reply(200, { success: true });
 
-      const data = parseResult(result) as { conversationId: string };
-      expect(data.conversationId).toBe('conv-123');
+      await callTool(handlers, 'crewly_send_message', { message: 'hi', to: 'alice' });
+      await callTool(handlers, 'crewly_send_message', { message: 'hi', to: team.members[1].sessionName });
+
+      expect(String(fetchSpy.mock.calls[0][0])).toContain(`/api/terminal/${team.members[0].sessionName}/write`);
+      expect(String(fetchSpy.mock.calls[1][0])).toContain(`/api/terminal/${team.members[1].sessionName}/write`);
     });
 
-    it('should return error when message is missing', async () => {
-      const result = await callTool(handlers, 'crewly_send_message', {});
+    it('reports a queued message as queued, not delivered', async () => {
+      mockGetTeams.mockResolvedValue([createTestTeam()]);
+      reply(202, { success: true, queued: true, message: 'The agent is not running. The message is queued.' });
+      const result = await callTool(handlers, 'crewly_send_message', { message: 'hi', to: 'Alice' });
+      expect(parseResult(result)).toMatchObject({ delivered: false, queued: true, note: 'The agent is not running. The message is queued.' });
+    });
+
+    it('does not guess between two agents with the same name', async () => {
+      mockGetTeams.mockResolvedValue([
+        createTestTeam(),
+        createTestTeam({ id: 'team-2', name: 'Other', members: [createTestMember({ id: 'm-9', name: 'Alice', sessionName: 'other-alice' })] }),
+      ]);
+      const result = await callTool(handlers, 'crewly_send_message', { message: 'hi', to: 'Alice' });
       expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('More than one agent is called');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      reply(200, { success: true });
+      await callTool(handlers, 'crewly_send_message', { message: 'hi', to: 'Alice', teamId: 'team-2' });
+      expect(String(fetchSpy.mock.calls[0][0])).toContain('/api/terminal/other-alice/write');
+    });
+
+    it('refuses an unknown agent, a missing message and a backend refusal', async () => {
+      mockGetTeams.mockResolvedValue([createTestTeam()]);
+      expect((await callTool(handlers, 'crewly_send_message', { message: 'hi', to: 'Nobody' })).content[0].text).toContain('No agent called');
+      expect((await callTool(handlers, 'crewly_send_message', {})).isError).toBe(true);
+      reply(400, { success: false, error: 'Team is paused' });
+      const refused = await callTool(handlers, 'crewly_send_message', { message: 'hi', to: 'Alice' });
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0].text).toContain('Team is paused');
+    });
+
+    it('says so when the backend is not running and it may not start it', async () => {
+      fetchSpy.mockRejectedValueOnce(new Error('ECONNREFUSED'));
+      const result = await callTool(handlers, 'crewly_send_message', { message: 'hi' });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('not reachable');
+    });
+  });
+
+  // ========================= crewly_get_agent_output =========================
+
+  describe('crewly_get_agent_output', () => {
+    let fetchSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      fetchSpy = jest.spyOn(global, 'fetch');
+      mockGetTeams.mockResolvedValue([createTestTeam()]);
+    });
+
+    afterEach(() => {
+      fetchSpy.mockRestore();
+    });
+
+    it('returns the session text without terminal control codes', async () => {
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: { output: '\u001b[32mDone\u001b[0m\r\n\n\n\nNext step\n' } }) } as Response);
+      const result = await callTool(handlers, 'crewly_get_agent_output', { agent: 'Alice', lines: 20 });
+      expect(parseResult(result)).toMatchObject({ agent: 'Alice', running: true, lines: 20, truncated: false, output: 'Done\n\nNext step' });
+      expect(String(fetchSpy.mock.calls[0][0])).toMatch(/\/output\?lines=20$/);
+    });
+
+    it('caps the lines asked for and the size returned (keeping the newest text)', async () => {
+      const long = `${'a'.repeat(20_000)}END`;
+      fetchSpy.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true, data: { output: long } }) } as Response);
+      const data = parseResult(await callTool(handlers, 'crewly_get_agent_output', { agent: 'Alice', lines: 99_999 })) as { output: string; truncated: boolean; lines: number };
+      expect(data.lines).toBe(400);
+      expect(data.truncated).toBe(true);
+      expect(data.output).toHaveLength(12_000);
+      expect(data.output.endsWith('END')).toBe(true);
+    });
+
+    it('says an agent is not running instead of failing', async () => {
+      fetchSpy.mockResolvedValueOnce({ ok: false, status: 404, json: async () => ({ success: false, error: 'not found' }) } as Response);
+      const result = await callTool(handlers, 'crewly_get_agent_output', { agent: 'Alice' });
+      expect(result.isError).toBeUndefined();
+      expect(parseResult(result)).toMatchObject({ running: false, output: '' });
+    });
+
+    it('needs an agent', async () => {
+      expect((await callTool(handlers, 'crewly_get_agent_output', {})).isError).toBe(true);
+    });
+  });
+
+  // ========================= Starting the backend =========================
+
+  describe('starting the backend when it is down', () => {
+    it('starts it once, then asks again', async () => {
+      const ensureBackend = jest.fn().mockResolvedValue('started');
+      const fetchImpl = jest
+        .fn()
+        .mockRejectedValueOnce(new Error('ECONNREFUSED'))
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ success: true }) });
+      const server = new CrewlyMcpServer({ fetchImpl: fetchImpl as unknown as typeof fetch, ensureBackend });
+      await server.start();
+      const result = await callTool(getRegisteredHandlers(), 'crewly_send_message', { message: 'hi' });
+
+      expect(parseResult(result)).toMatchObject({ delivered: true });
+      expect(ensureBackend).toHaveBeenCalledTimes(1);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports why when it cannot be started', async () => {
+      const ensureBackend = jest.fn().mockRejectedValue(new Error('Crewly was started but did not answer'));
+      const fetchImpl = jest.fn().mockRejectedValue(new Error('ECONNREFUSED'));
+      const server = new CrewlyMcpServer({ fetchImpl: fetchImpl as unknown as typeof fetch, ensureBackend });
+      await server.start();
+      const result = await callTool(getRegisteredHandlers(), 'crewly_send_message', { message: 'hi' });
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('did not answer');
     });
   });
 

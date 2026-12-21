@@ -637,6 +637,25 @@ describe('thread replies', () => {
     expect(note()).toContain('is a task from the owner too: do it, and answer it in the card');
   });
 
+  it('a question back from the owner keeps the card open and goes to the asker to answer (2026-12-20, D-503)', async () => {
+    const h = await harness();
+    const reply = (ts: string, text: string) => h.service.handleThreadReply({ channelId: 'C-TEAM', threadTs: '100.0001', ts, text, userId: OWNER });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+
+    const out = await reply('300.1', '这是决定要做什么需要开账号？');
+    expect(out).toMatchObject({ handled: true, reason: 'the owner asked back; the card stays open' });
+    expect((await h.service.list('open')).map((x) => x.id)).toContain(d.id);
+    const note = h.delivered[h.delivered.length - 1];
+    expect(note.session).toBe('dev-ann');
+    expect(note.text).toContain(`[DECISION ${d.id}] The owner replied under your question`);
+    expect(note.text).toContain('这是决定要做什么需要开账号？');
+    expect(note.text).toContain('the card stays open');
+    expect(note.text).toContain(`reply --decision ${d.id}`);
+
+    // The card is still answerable afterwards.
+    expect((await reply('300.2', 'Hold')).decision).toMatchObject({ status: 'resolved', chosenKey: 'b' });
+  });
+
   it('one run per Slack message: the decision listener and the room router share it (specs/2026-10-03-one-responder-per-message.md §3)', async () => {
     const h = await harness();
     await h.service.ask('dev-ann', ticketAsk);

@@ -8,8 +8,8 @@
 import { TOOL_DEFINITIONS } from './mcp-tool-definitions.js';
 
 describe('TOOL_DEFINITIONS', () => {
-  it('exposes 12 tools', () => {
-    expect(TOOL_DEFINITIONS).toHaveLength(12);
+  it('exposes 17 tools', () => {
+    expect(TOOL_DEFINITIONS).toHaveLength(17);
   });
 
   it('has unique tool names prefixed with "crewly_"', () => {

@@ -2,10 +2,11 @@
  * Tests for the plugin API service: list merge, registry failure, version pin,
  * jobs, owner picker and the requirement check runner.
  */
-import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
+import { mkdtempSync, writeFileSync, chmodSync, existsSync, rmSync, mkdirSync } from 'fs';
+import { treeHash } from '../../../../config/plugins/tree-hash.js';
+import { tmpdir, homedir } from 'os';
 import path from 'path';
-import { PluginApiService, PluginApiError, defaultRunToolCheck, PLUGIN_JOBS_KEPT, type PluginApiDeps } from './plugin-api.service.js';
+import { PluginApiService, PluginApiError, defaultRunToolCheck, realSkillFolderHooks, PLUGIN_JOBS_KEPT, type PluginApiDeps } from './plugin-api.service.js';
 import type { InstalledItemRecord, InstalledItemsManifest } from '../../types/marketplace.types.js';
 import type { PluginRegistryItem } from './plugin-manifest.types.js';
 
@@ -91,6 +92,23 @@ describe('PluginApiService.list', () => {
   });
 });
 
+describe('PluginApiService.list board fields', () => {
+  it('adds licence, official, openUrl and manifestError without changing the other answers', async () => {
+    const { svc } = make({}, [rec({ id: 'clip-board', type: 'plugin', version: '1.0.0', pluginAppId: 'app1' } as never)]);
+    const res = await svc.list();
+    const p = res.plugins.find((x) => x.id === 'clip-board');
+    expect(p).toMatchObject({ official: true, openUrl: 'https://apps.crewlyai.com/app1', manifestError: null });
+    expect(typeof p?.license === 'string' || p?.license === null).toBe(true);
+  });
+
+  it('says why the manifest could not be read, and has no openUrl before a board exists', async () => {
+    const { svc } = make({ fetchFile: async () => { throw new Error('offline'); } }, []);
+    const res = await svc.list();
+    expect(res.plugins[0].manifestError).toContain('could not');
+    expect(res.plugins[0].openUrl).toBeNull();
+  });
+});
+
 describe('PluginApiService.list with bad data', () => {
   const twoPlugins = (badManifest: string) => {
     const bad = item({ id: 'bad-one', source: 'plugins/bad-one' });
@@ -153,6 +171,17 @@ describe('permissionsAdded is unknown, not empty, when it cannot be compared', (
     expect(p.permissions).toEqual({ network: ['example.com'] });
     expect(p.requirements).toEqual([{ name: 'node', status: 'ok' }]);
     expect(p.permissionsAdded).toEqual([]);
+  });
+});
+
+describe('a skill the owner already had', () => {
+  it('reads as yours_already when there is a folder but no record', async () => {
+    const { svc } = make({ skillFolderExists: () => true }, []);
+    expect((await svc.list()).plugins[0].skills.map((s) => s.state)).toEqual(['yours_already', 'yours_already']);
+  });
+  it('reads as not_installed when there is no folder either', async () => {
+    const { svc } = make({ skillFolderExists: () => false }, []);
+    expect((await svc.list()).plugins[0].skills.map((s) => s.state)).toEqual(['not_installed', 'not_installed']);
   });
 });
 
@@ -293,5 +322,68 @@ describe('defaultRunToolCheck never runs an arbitrary program', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('names, required skills and icon', () => {
+  const infos: Record<string, { name: string; description: string }> = {
+    a: { name: 'Make a video', description: 'Makes one' },
+    chrome: { name: 'Chrome control', description: 'Drives Chrome' },
+  };
+  const withNames = {
+    fetchFile: async () => Buffer.from(manifestJson('1.1.0', { requires: { skills: ['chrome'] }, ui: { title: 'Clip board', icon: 'film' } })),
+    skillInfo: async (id: string) => infos[id] ?? null,
+  };
+
+  it('gives each skill its own name, and null when none is known', async () => {
+    const [p] = (await make(withNames).svc.list()).plugins;
+    expect(p.skills.map((s) => [s.id, s.name, s.description])).toEqual([['a', 'Make a video', 'Makes one'], ['b', null, null]]);
+  });
+  it('lists requires.skills with names, apart from the skills it brings', async () => {
+    const [p] = (await make(withNames).svc.list()).plugins;
+    expect(p.requiresSkills).toEqual([{ id: 'chrome', name: 'Chrome control', description: 'Drives Chrome' }]);
+    expect(p.skills.map((s) => s.id)).toEqual(['a', 'b']);
+  });
+  it('passes the manifest icon through, null when absent', async () => {
+    expect((await make(withNames).svc.list()).plugins[0].icon).toBe('film');
+    expect((await make().svc.list()).plugins[0].icon).toBeNull();
+  });
+  it('still lists the plugin when the name lookup throws', async () => {
+    const [p] = (await make({ ...withNames, skillInfo: async () => { throw new Error('x'); } }).svc.list()).plugins;
+    expect(p.skills[0].name).toBeNull();
+    expect(p.requiresSkills[0].name).toBeNull();
+  });
+});
+
+describe('real folder wiring (temp HOME, no stubs for the folder checks)', () => {
+  let home: string;
+  const skill = (id: string, text: string) => {
+    const d = path.join(home, '.crewly', 'marketplace', 'skills', id);
+    mkdirSync(d, { recursive: true });
+    writeFileSync(path.join(d, 'SKILL.md'), text);
+    return d;
+  };
+  // tests/setup.ts already points os.homedir() at a throwaway home for this file; use that real home.
+  beforeEach(() => { home = homedir(); rmSync(path.join(home, '.crewly', 'marketplace', 'skills'), { recursive: true, force: true }); });
+  afterEach(() => { rmSync(path.join(home, '.crewly', 'marketplace', 'skills'), { recursive: true, force: true }); });
+
+  it('reads edited, brought-by-plugin and the owner\'s own folder from the real skills folder', async () => {
+    const dirA = skill('a', 'original');
+    const hashA = treeHash(dirA).checksum;
+    const dirB = skill('b', 'original b');
+    const hashB = treeHash(dirB).checksum;
+    writeFileSync(path.join(dirA, 'SKILL.md'), 'edited by me');
+    const recs = [
+      rec({ id: 'a', installedBy: 'plugin', plugin: 'clip-board', contentHash: hashA } as never),
+      rec({ id: 'b', installedBy: 'plugin', plugin: 'clip-board', contentHash: hashB } as never),
+    ];
+    const { svc } = make({ ...realSkillFolderHooks() }, recs);
+    expect((await svc.list()).plugins[0].skills.map((s) => s.state)).toEqual(['edited_by_you', 'brought_by_plugin']);
+  });
+
+  it('reads a folder with no record as yours_already and a missing one as not_installed', async () => {
+    skill('a', 'mine');
+    const { svc } = make({ ...realSkillFolderHooks() }, []);
+    expect((await svc.list()).plugins[0].skills.map((s) => s.state)).toEqual(['yours_already', 'not_installed']);
   });
 });

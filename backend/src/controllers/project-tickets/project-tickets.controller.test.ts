@@ -259,7 +259,11 @@ describe('project tickets API', () => {
       try {
         await request(app).post('/api/project-tickets/p1').send({ title: 'Email the partners' });
         await tickets.mutate(project.path, 'APP-1', 'owner', () => ({ fields: { assignee: 'dev-ann' } }));
-        const ask = { question: 'Send the draft to the 3 partners?', options: ['Send Monday — after the review', 'Hold'], default: 'Hold' };
+        const ask = { question: 'Send the draft to the 3 partners?', options: ['Send Monday — after the review', 'Hold'], default: 'Hold', checked: 'The ticket and the thread: no date agreed' };
+        // An ask that does not say where the agent looked first is refused.
+        const unchecked = await request(app).post('/api/project-tickets/p1/APP-1/ask-owner').set('X-Agent-Session', 'tl-sam').send({ ...ask, checked: undefined });
+        expect(unchecked.status).toBe(400);
+        expect(unchecked.body.error).toMatch(/say where you looked before asking/);
         // A member who is neither lead nor assignee cannot ask.
         expect((await request(app).post('/api/project-tickets/p1/APP-1/ask-owner').set('X-Agent-Session', 'dev-bo').send(ask)).status).toBe(403);
         // The old one-line form is rejected with a helpful error.

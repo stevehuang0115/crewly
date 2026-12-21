@@ -142,7 +142,7 @@ export const IN_PAGE_LOGIN_NEXT = 'Open the link below and sign in with that acc
 export interface RuntimeFallbackControllerDeps {
 	fallback: () =>
 		| (Pick<RuntimeFallbackService, 'snapshot' | 'updateSettings'> &
-				Partial<Pick<RuntimeFallbackService, 'getSettings' | 'invalidateAvailability' | 'addToChains'>>)
+				Partial<Pick<RuntimeFallbackService, 'getSettings' | 'invalidateAvailability' | 'addToChains' | 'onAccountLogin'>>)
 		| null;
 	/** Antigravity / Codex accounts and Crewly Agent profiles (absent in tests that do not need them) */
 	runtimeAccounts?: () => RuntimeAccountsDeps;
@@ -437,6 +437,8 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		try {
 			await accounts.setApiKey(name, req.body?.apiKey);
 			fallback.invalidateAvailability?.();
+			// A saved key is this account's sign-in: re-check an out-of-credit mark, off the request.
+			void Promise.resolve(fallback.onAccountLogin?.(name)).catch(() => undefined);
 			res.status(201).json({ success: true, data: await fullSnapshot(fallback, deps) });
 		} catch (err) {
 			if (err instanceof HarnessApiKeyError) {
