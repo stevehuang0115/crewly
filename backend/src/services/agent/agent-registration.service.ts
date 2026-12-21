@@ -167,6 +167,7 @@ import {
 	runtimeFallbackBeforeDelivery,
 	takeRuntimeSwitchKickoffNote,
 } from '../runtime-fallback/effective-runtime.js';
+import { ANTIGRAVITY_API_KEY_LOGIN, antigravityStreamLogin, StreamLoginRegistry } from './stream-login-registry.js';
 import { spendCapReason, spendCapStopOf } from '../spend/spend-cap.gate.js';
 import { inspectUsageLimitScreen } from '../runtime-fallback/usage-limit-screen.js';
 import { usageLimitOf, usageLimitReason, usageLimitRemainingMs } from '../runtime-fallback/usage-limit-state.js';
@@ -350,6 +351,8 @@ export class AgentRegistrationService {
 	// In-process / non-PTY runtimes (sessionName → runtime instance).
 	// Used for crewly-agent and antigravity-cli (stream-json) agents that run without PTY sessions.
 	private inProcessRuntimes = new Map<string, InProcessRuntimeHandle>();
+	/** The login each stream-json process was started on: one on another login is not reused. */
+	private streamLogins = new StreamLoginRegistry();
 
 	/** #167: Optional scheduler service for DLQ drain on agent activation. */
 	private schedulerService: { drainDeadLetterQueue(sessionName: string): Promise<number> } | null = null;
@@ -4587,7 +4590,11 @@ Loop until done, blocked, or explicitly reassigned:
 			// the legacy PTY path instead.
 			if (runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && isAntigravityStreamTransportEnabled()) {
 				const existingStream = this.inProcessRuntimes.get(sessionName);
-				if (existingStream && existingStream.isReady() && !forceRecreate) {
+				const wantedLogin = antigravityStreamLogin(sessionName);
+				if (existingStream && existingStream.isReady() && !forceRecreate && !this.streamLogins.canReuse(sessionName, wantedLogin)) {
+					// Moved to another login (the runtime fallback) while its process is still up.
+					this.logger.info('Antigravity stream-json session runs on another login — starting it again', { sessionName, login: wantedLogin || 'default' });
+				} else if (existingStream && existingStream.isReady() && !forceRecreate) {
 					this.logger.info('Antigravity stream-json session already running — reusing', { sessionName });
 					return {
 						success: true,
@@ -4731,6 +4738,7 @@ Loop until done, blocked, or explicitly reassigned:
 				}
 
 				this.inProcessRuntimes.set(sessionName, agyRuntime);
+				this.streamLogins.started(sessionName, geminiApiKeyMode ? ANTIGRAVITY_API_KEY_LOGIN : wantedLogin);
 				registerInProcessRuntime(sessionName, agyRuntime);
 
 				// Auto-register agent active immediately (consistent with crewly-agent)
@@ -4806,7 +4814,10 @@ Loop until done, blocked, or explicitly reassigned:
 			// start-up menus. CREWLY_CLAUDE_API_KEY_TRANSPORT=pty opts out.
 			if (claudeStreamAccount) {
 				const existingStream = this.inProcessRuntimes.get(sessionName);
-				if (existingStream && existingStream.runtimeType === RUNTIME_TYPES.CLAUDE_CODE && existingStream.isReady() && !forceRecreate) {
+				const sameLogin = this.streamLogins.canReuse(sessionName, claudeStreamAccount);
+				if (existingStream && existingStream.runtimeType === RUNTIME_TYPES.CLAUDE_CODE && existingStream.isReady() && !forceRecreate && !sameLogin) {
+					this.logger.info('Claude Code stream-json session runs on another account — starting it again', { sessionName, account: claudeStreamAccount });
+				} else if (existingStream && existingStream.runtimeType === RUNTIME_TYPES.CLAUDE_CODE && existingStream.isReady() && !forceRecreate) {
 					this.logger.info('Claude Code stream-json session already running — reusing', { sessionName });
 					return { success: true, sessionName, message: 'Claude Code stream-json session is already running' };
 				}
@@ -4928,6 +4939,7 @@ Loop until done, blocked, or explicitly reassigned:
 				}
 
 				this.inProcessRuntimes.set(sessionName, claudeStream);
+				this.streamLogins.started(sessionName, claudeStreamAccount);
 				registerInProcessRuntime(sessionName, claudeStream);
 
 				try {
