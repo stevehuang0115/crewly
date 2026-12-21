@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { HARNESS_CONSTANTS } from '../../constants.js';
-import { buildHarnessPath, buildNpmPath, createRunCommand, getUserNpmBinDir, getUserNpmPrefix, resolveExecutable, runCommand, spawnTarget, withHarnessPath } from './harness-exec.utils.js';
+import { buildHarnessPath, buildNpmPath, classifyCodexLoginStatus, createRunCommand, fallbackCwd, getUserNpmBinDir, getUserNpmPrefix, resolveExecutable, runCommand, spawnTarget, withHarnessPath } from './harness-exec.utils.js';
 
 describe('harness PATH helpers', () => {
 	const originalHome = process.env.CREWLY_HOME;
@@ -269,5 +269,51 @@ describe('runCommand pile-up guard', () => {
 		sp.children[0].emit('close', 0);
 		void run('/bin/codex', [], { timeoutMs: 10_000 });
 		expect(sp.spawned).toHaveBeenCalledTimes(max + 2);
+	});
+});
+
+describe('fallbackCwd', () => {
+	it('inherits the process directory while it exists', () => {
+		expect(fallbackCwd({ cwd: () => '/install', exists: () => true, homeDir: '/home/me' })).toBeUndefined();
+	});
+
+	it('uses the home directory once the process directory is removed', () => {
+		expect(fallbackCwd({ cwd: () => '/install', exists: () => false, homeDir: '/home/me' })).toBe('/home/me');
+		expect(
+			fallbackCwd({
+				cwd: () => {
+					throw new Error('ENOENT: no such file or directory, uv_cwd');
+				},
+				homeDir: '/home/me',
+			}),
+		).toBe('/home/me');
+	});
+
+	it('a run that names no cwd starts in the fallback directory; a named cwd wins', async () => {
+		const seen: Array<string | undefined> = [];
+		const spawnFn = ((_file: string, _args: string[], opts: { cwd?: string }) => {
+			seen.push(opts.cwd);
+			throw new Error('stop here');
+		}) as unknown as typeof import('child_process').spawn;
+		const run = createRunCommand({ spawn: spawnFn, fallbackCwd: () => '/home/me' });
+		await run('codex', ['login', 'status']);
+		await run('codex', ['login', 'status'], { cwd: '/elsewhere' });
+		expect(seen).toEqual(['/home/me', '/elsewhere']);
+	});
+});
+
+describe('classifyCodexLoginStatus', () => {
+	it('exit 0 is signed in', () => {
+		expect(classifyCodexLoginStatus({ code: 0, stdout: 'Logged in using ChatGPT', stderr: '' })).toBe('logged_in');
+	});
+
+	it('"Not logged in" is signed out', () => {
+		expect(classifyCodexLoginStatus({ code: 1, stdout: 'Not logged in\n', stderr: '' })).toBe('logged_out');
+		expect(classifyCodexLoginStatus({ code: 1, stdout: '', stderr: 'Not logged in' })).toBe('logged_out');
+	});
+
+	it('any other failure is unknown, not signed out', () => {
+		expect(classifyCodexLoginStatus({ code: 1, stdout: '', stderr: 'Error loading configuration: No such file or directory (os error 2)' })).toBe('unknown');
+		expect(classifyCodexLoginStatus({ code: null, stdout: '', stderr: '' })).toBe('unknown');
 	});
 });
