@@ -274,7 +274,7 @@ describe('CrewlyMcpServer', () => {
       expect(handler).toBeDefined();
 
       const result = await handler!({});
-      expect(result.tools).toHaveLength(17);
+      expect(result.tools).toHaveLength(19);
     });
 
     it('should include expected tool names', async () => {

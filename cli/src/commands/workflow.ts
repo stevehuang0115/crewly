@@ -31,6 +31,7 @@ import {
 import { skillRefOf, type LoadedWorkflow, type WorkflowFit, type WorkflowValidationResult } from '../../../backend/src/services/crewly-workflow/workflow.types.js';
 import { DEFAULT_WEB_PORT } from '../constants.js';
 import { resolvePackageRoot } from '../utils/package-root.js';
+import { workflowWait } from './workflow-wait.js';
 
 /** Options accepted by `crewly workflow`. */
 export interface WorkflowOptions {
@@ -42,6 +43,8 @@ export interface WorkflowOptions {
   json?: boolean;
   /** Backend port (default: the standard one) */
   port?: string;
+  /** wait: minutes before it gives up */
+  timeout?: string;
 }
 
 /** What the command touches outside itself (injectable for tests). */
@@ -114,7 +117,7 @@ function parseInputs(pairs: string[] | undefined): Record<string, string> | stri
 /**
  * Runs `crewly workflow <action>`.
  *
- * @param action - list | show | validate | install | fit | run
+ * @param action - list | show | validate | install | fit | run | wait
  * @param target - A workflow id, or a path for validate and install
  * @param options - Flags
  * @param deps - Outside effects (tests)
@@ -254,8 +257,16 @@ export async function workflowCommand(
       return 0;
     }
 
+    case 'wait':
+      return workflowWait(target, { timeout: options.timeout }, {
+        print,
+        fetch: (apiPath, init) => fetch(`http://localhost:${port}${apiPath}`, init),
+        sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+        now: () => Date.now(),
+      });
+
     default:
-      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run`));
+      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run | wait`));
       return 1;
   }
 }
