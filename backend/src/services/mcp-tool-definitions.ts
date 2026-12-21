@@ -162,8 +162,9 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'crewly_send_message',
     description:
-      'Send a message to the orchestrator via the message queue. ' +
-      'The message will be queued and processed by the orchestrator.',
+      'Send a message to a Crewly agent, as the owner. Name the agent with `to` (its name, e.g. "Ella", or its session name); ' +
+      'without `to` the message goes to the orchestrator. A busy or stopped agent receives it from its queue. ' +
+      'Read the reply with crewly_get_agent_output. For a piece of work to be tracked, use crewly_assign_task instead.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -171,12 +172,40 @@ export const TOOL_DEFINITIONS = [
           type: 'string',
           description: 'Message content to send',
         },
-        conversationId: {
+        to: {
           type: 'string',
-          description: 'Optional: conversation ID for threading (auto-generated if omitted)',
+          description: 'Optional: the agent\'s name or session name (from crewly_get_teams). Omit for the orchestrator.',
+        },
+        teamId: {
+          type: 'string',
+          description: 'Optional: the team, when two agents share a name',
         },
       },
       required: ['message'],
+    },
+  },
+  {
+    name: 'crewly_get_agent_output',
+    description:
+      'Read the last lines a Crewly agent\'s session shows: what it is doing now or what it answered. ' +
+      'Returns plain text (no terminal control codes), newest at the end.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        agent: {
+          type: 'string',
+          description: 'The agent\'s name or session name (from crewly_get_teams); "orchestrator" for the orchestrator',
+        },
+        teamId: {
+          type: 'string',
+          description: 'Optional: the team, when two agents share a name',
+        },
+        lines: {
+          type: 'number',
+          description: 'Optional: how many lines to read (default 80, at most 400)',
+        },
+      },
+      required: ['agent'],
     },
   },
   // -------------------- Credential management --------------------

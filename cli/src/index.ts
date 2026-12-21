@@ -16,6 +16,7 @@ import { onboardCommand } from './commands/onboard.js';
 import { deployBundleCommand } from './commands/deploy-bundle.js';
 import { harnessCommand, loginCommand as harnessLoginCommand } from './commands/harness.js';
 import { mcpServerCommand } from './commands/mcp-server.js';
+import { connectCommand, type ConnectOptions } from './commands/connect.js';
 import { publishCommand } from './commands/publish.js';
 import { seedMarketplaceCommand } from './commands/seed-marketplace.js';
 import { serviceCommand } from './commands/service.js';
@@ -168,6 +169,16 @@ program
   .option('-y, --yes', 'Never prompt: start the login for Crewly → Setup (web / phone) to finish')
   .action(async (harness: string, options: Parameters<typeof harnessLoginCommand>[1]) => {
     process.exitCode = await harnessLoginCommand(harness, options);
+  });
+
+program
+  .command('connect')
+  .description('Connect Crewly to the coding agent you already use (Claude Code, Codex): adds the MCP server and the /crewly command, starts the backend')
+  .option('--undo', 'Remove the MCP server entries and the /crewly command')
+  .option('--dry-run', 'Say what would change without changing it')
+  .option('--no-start', 'Do not start the Crewly backend')
+  .action(async (options: ConnectOptions) => {
+    process.exitCode = await connectCommand(options);
   });
 
 program
