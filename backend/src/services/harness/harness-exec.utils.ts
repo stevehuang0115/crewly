@@ -248,6 +248,8 @@ export interface RunCommandDeps {
 	isAlive?: (pid: number) => boolean;
 	/** Receives the rate-limited stuck-executable warning */
 	warn?: (message: string, data: Record<string, unknown>) => void;
+	/** Directory for a run that names no `cwd` (default: {@link fallbackCwd}) */
+	fallbackCwd?: () => string | undefined;
 }
 
 /**
@@ -266,6 +268,57 @@ function defaultIsAlive(pid: number): boolean {
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === 'EPERM';
 	}
+}
+
+/**
+ * The directory a command runs in when the caller names none.
+ *
+ * The backend keeps running from its install directory while an update
+ * replaces that directory, and a child started in a directory that no longer
+ * exists fails before it does anything (`codex login status` exits 1 with
+ * "Error loading configuration: No such file or directory", which reads as
+ * signed out). When the process's own directory is gone, commands run in the
+ * home directory instead.
+ *
+ * @param deps - `cwd` and `exists` seams (tests), `homeDir`
+ * @returns A directory to pass as `cwd`, or undefined to inherit the process's
+ *
+ * @example
+ * ```ts
+ * spawn(file, args, { cwd: fallbackCwd() }); // undefined while process.cwd() exists
+ * ```
+ */
+export function fallbackCwd(deps: { cwd?: () => string; exists?: (dir: string) => boolean; homeDir?: string } = {}): string | undefined {
+	const exists = deps.exists ?? ((dir: string): boolean => fs.existsSync(dir));
+	try {
+		const current = (deps.cwd ?? process.cwd)();
+		if (exists(current)) return undefined;
+	} catch {
+		// process.cwd() throws (ENOENT) once the directory is removed.
+	}
+	return deps.homeDir ?? os.homedir();
+}
+
+/**
+ * Classify `codex login status`.
+ *
+ * Exit 0 is signed in. A non-zero exit is "signed out" only when Codex says
+ * so; any other failure (it could not load its configuration, it crashed) is
+ * `unknown`, because asking the owner to sign in again does not fix it.
+ *
+ * @param result - Exit code and output of the command
+ * @returns `logged_in`, `logged_out` or `unknown`
+ *
+ * @example
+ * ```ts
+ * classifyCodexLoginStatus({ code: 1, stdout: 'Not logged in', stderr: '' }); // 'logged_out'
+ * classifyCodexLoginStatus({ code: 1, stdout: '', stderr: 'Error loading configuration' }); // 'unknown'
+ * ```
+ */
+export function classifyCodexLoginStatus(result: Pick<CommandResult, 'code' | 'stdout' | 'stderr'>): 'logged_in' | 'logged_out' | 'unknown' {
+	if (result.code === 0) return 'logged_in';
+	if (result.code === null) return 'unknown';
+	return /not\s+(logged|signed)\s+in/i.test(`${result.stdout}\n${result.stderr}`) ? 'logged_out' : 'unknown';
 }
 
 /**
@@ -346,9 +399,11 @@ export function createRunCommand(deps: RunCommandDeps = {}): RunCommand {
 			try {
 				// Windows starts `npm` / `codex` only by their real file name (`npm.cmd`).
 				const target = spawnTarget(process.platform === 'win32' ? key : command, args);
+				// A removed working directory (an update replaced the install) fails every child.
+				const runIn = options.cwd ?? (deps.fallbackCwd ?? fallbackCwd)();
 				child = spawnFn(target.file, target.args, {
 					env: options.env ?? process.env,
-					...(options.cwd ? { cwd: options.cwd } : {}),
+					...(runIn ? { cwd: runIn } : {}),
 					stdio: ['pipe', 'pipe', 'pipe'],
 					detached: process.platform !== 'win32',
 					...(target.verbatim ? { windowsVerbatimArguments: true, windowsHide: true } : {}),

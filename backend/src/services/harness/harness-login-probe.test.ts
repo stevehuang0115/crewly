@@ -95,6 +95,8 @@ describe('createHarnessLoginProbe (fake CLIs, temp homes)', () => {
 		expect(await probe()('codex-cli')).toBe('logged_out');
 		fakeCli('codex', '[ "$1 $2" = "login status" ] || exit 9; echo "Logged in using ChatGPT"; exit 0');
 		expect(await probe()('codex-cli')).toBe('logged_in');
+		fakeCli('codex', 'echo "Error loading configuration: No such file or directory (os error 2)" >&2; exit 1');
+		expect(await probe()('codex-cli')).toBe('unknown');
 	});
 
 	it('Antigravity: `agy login --status` exit code decides and retries with OAuth settings override', async () => {

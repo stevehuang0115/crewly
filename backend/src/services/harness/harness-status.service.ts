@@ -28,7 +28,7 @@ import * as path from 'path';
 import { ANTIGRAVITY_CONSTANTS, HARNESS_CONSTANTS } from '../../constants.js';
 import { getClaudeConfigFile, getClaudeCredentialsFile } from './claude-config.utils.js';
 import { HarnessCredentialsStore, getHarnessCredentialsStore } from './harness-credentials.store.js';
-import { buildHarnessPath, buildNpmPath, resolveExecutable, runCommand } from './harness-exec.utils.js';
+import { buildHarnessPath, buildNpmPath, classifyCodexLoginStatus, resolveExecutable, runCommand } from './harness-exec.utils.js';
 import { getHarnessDefinition, listHarnessDefinitions, toPublicLoginMethods, type HarnessDefinition } from './harness-registry.js';
 import {
 	SILENT_HARNESS_LOGGER,
@@ -314,11 +314,13 @@ export class HarnessStatusService {
 		const authFileExists = this.fileExists(path.join(codexHome, HARNESS_CONSTANTS.CODEX.AUTH_FILE));
 		if (binary) {
 			const result = await this.run(binary, ['login', 'status'], { env: this.probeEnv(), timeoutMs: HARNESS_CONSTANTS.PROBE_TIMEOUT_MS });
-			if (result.code === 0) {
+			const state = classifyCodexLoginStatus(result);
+			if (state === 'logged_in') {
 				return { loginState: 'logged_in', loginSource: parseCodexLoginSource(`${result.stdout}\n${result.stderr}`) };
 			}
-			if (result.code !== null) return { loginState: 'logged_out', loginSource: null };
-			this.logger.debug('codex login status could not run', { error: result.error });
+			if (state === 'logged_out') return { loginState: 'logged_out', loginSource: null };
+			// Could not run, or failed without saying "not logged in": the auth file decides.
+			this.logger.debug('codex login status gave no answer', { code: result.code, error: result.error });
 		}
 		return authFileExists ? { loginState: 'logged_in', loginSource: 'codex-auth-file' } : { loginState: binary ? 'unknown' : 'logged_out', loginSource: null };
 	}
