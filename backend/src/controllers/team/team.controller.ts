@@ -1237,7 +1237,7 @@ export async function stopTeamMemberGracefully(
 
 export async function createTeam(this: ApiContext, req: Request, res: Response): Promise<void> {
   try {
-    const { name, description, members, projectPath, currentProject, projectIds, hierarchical, templateId, parentTeamId, mission, budget, qualityGate } = req.body as CreateTeamRequestBody;
+    const { name, description, members, projectPath, currentProject, projectIds, hierarchical, templateId, madeForWorkflow, parentTeamId, mission, budget, qualityGate } = req.body as CreateTeamRequestBody;
 
     if (!name || !members || !Array.isArray(members) || members.length === 0) {
       res.status(400).json({
@@ -1372,6 +1372,7 @@ export async function createTeam(this: ApiContext, req: Request, res: Response):
       updatedAt: new Date().toISOString(),
       ...(hierarchical ? { hierarchical: true, leaderId, leaderIds } : {}),
       ...(templateId ? { templateId } : {}),
+      ...(typeof madeForWorkflow === 'string' && madeForWorkflow.trim() ? { madeForWorkflow: madeForWorkflow.trim().slice(0, 100) } : {}),
       ...(parentTeamId ? { parentTeamId } : {}),
       ...(mission ? { mission } : {}),
       ...(budget ? { budget } : {}),

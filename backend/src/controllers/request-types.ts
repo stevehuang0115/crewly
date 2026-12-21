@@ -139,6 +139,8 @@ export interface CreateTeamRequestBody {
   hierarchical?: boolean;
   /** Template ID to create team from. */
   templateId?: string;
+  /** Id of the workflow the team is made to run (see `Team.madeForWorkflow`). */
+  madeForWorkflow?: string;
   /** Parent team ID for organization grouping. */
   parentTeamId?: string;
   /** Team mission statement (#173). */
