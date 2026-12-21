@@ -315,10 +315,11 @@ function escapeHtml(value: string): string {
 /**
  * A URL in already-escaped text. It ends at whitespace, an escaped angle
  * bracket or quote (`&gt;` `&lt;` `&quot;`), and at CJK text or punctuation
- * (kana, ideographs, CJK and full-width punctuation), so links inside Chinese
+ * (kana, ideographs, CJK and full-width punctuation) and at General Punctuation
+ * dashes, curly quotes and ellipsis (U+2010 to U+2027), so links inside Chinese
  * or Japanese sentences do not swallow the words around them.
  */
-const URL_PATTERN = /https?:\/\/(?:(?!&gt;|&lt;|&quot;)[^\s<\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])+/g;
+const URL_PATTERN = /https?:\/\/(?:(?!&gt;|&lt;|&quot;)[^\s<\u2010-\u2027\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])+/g;
 
 /**
  * Build the HTML twin of a plain-text email body. Paragraphs (blank-line

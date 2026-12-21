@@ -456,6 +456,9 @@ describe('text + HTML body (odd line breaks fix)', () => {
     ['https://x.io/a，然后回复', 'href="https://x.io/a"'],
     ['https://x.io/a,然后回复', 'href="https://x.io/a"'],
     ['（https://x.io/a）', 'href="https://x.io/a"'],
+    ['“https://x.io/a”', 'href="https://x.io/a"'],
+    ['看https://x.io/a……好', 'href="https://x.io/a"'],
+    ['https://x.io/a——谢谢', 'href="https://x.io/a"'],
     ['Go to https://x.io/a?b=1&c=2.', 'href="https://x.io/a?b=1&amp;c=2"'],
   ])('ends a link at the right place: %s', (text, href) => {
     const { html } = bodies(text);
