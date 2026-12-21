@@ -39,7 +39,8 @@ anchors are `data-testid` values; `${...}` marks a per-item id.
 | `/triggers` | `src/pages/Triggers.tsx` | sidebar Schedules | Scheduled work: schedules and cron tasks by team |
 | `/browser` | `src/pages/BrowserView.tsx` | sidebar Browser | Watch or take over agent browsing |
 | `/browser/scripts` | `src/pages/BrowserScripts.tsx` | Browser page › Scripts link | Fixed page scripts that run on a schedule: read, approve, pause, run, trace |
-| `/marketplace` | `src/pages/hubs/MarketplaceHub.tsx` | sidebar Marketplace | Crewly official · Team & community · Workflows · Installed · Submissions tabs |
+| `/marketplace` | `src/pages/hubs/MarketplaceHub.tsx` | sidebar Marketplace | Crewly official · Team & community · Workflows · Crewly Plugins · Installed · Submissions tabs |
+| `/marketplace/plugins/:id` | `src/pages/PluginDetail.tsx` | Crewly Plugins tab row | One plugin: skills, permissions, requirements, settings, who handles changes, Open, install / update / uninstall |
 | `/marketplace/:id` | `src/pages/MarketplaceDetail.tsx` | Marketplace row | One registry item: README, install / uninstall |
 | `/marketplace/workflows/:id` | `src/pages/WorkflowDetail.tsx` | Marketplace › Workflows row | One workflow: who does what, steps, rules, fit against a team, run |
 | `/marketplace/workflows/:id/runs/:runId` | `src/pages/WorkflowRun.tsx` | Workflow page › Runs row, or "Watch the run" after starting one | One run: its state, each step with the tasks handed out for it |
@@ -198,13 +199,13 @@ keep their query string (OAuth returns).
 - **Backend**: `/api/browser-scripts` (`src/services/browser-scripts.service.ts`).
 - **Source**: `src/pages/BrowserScripts.tsx`.
 
-### Marketplace (`/marketplace`, tabs `official` · `community` · `workflows` · `installed` · `submissions` (old `?tab=browse` opens `official`); detail `/marketplace/:id`)
+### Marketplace (`/marketplace`, tabs `official` · `community` · `workflows` · `plugins` · `installed` · `submissions` (old `?tab=browse` opens `official`); detail `/marketplace/:id`, plugin detail `/marketplace/plugins/:id`)
 
 - **Reach**: sidebar › Marketplace. Installed is the former Settings › Skills.
 - **Expected**: Crewly official and Team & community = registry items (skills, 3D models, roles, MCP tools) split by the backend `official` flag (never by author text), as compact rows with the install state as a word and at most two actions; other authors' rows carry a Third-party label; Installed = the installed skills grouped Crewly official (built-in or official registry installs) / Team & community, each with a count and an empty state; Submissions = skills submitted for review with a pending count. The detail page shows name, description, meta, README and Install / Uninstall.
-- **Elements**: `marketplace-panel-${tab}`, `marketplace-official-${id}`, `marketplace-third-party-${id}`, `installed-skills`, `installed-group-official`, `installed-group-community`, `installed-group-count-${key}`, `installed-group-empty-${key}`, `installed-summary`, `installed-skill-${id}`, `installed-skill-detail-${id}`, `browser-automation-settings`, `item-name`, `item-description`, `item-meta`, `item-official`, `item-provenance`, `readme-section`, `install-btn`, `uninstall-btn`, `back-to-marketplace`.
-- **Backend**: `/api/marketplace/*` (`src/services/marketplace.service.ts`), `/api/skills/*` (`src/services/skills.service.ts`).
-- **Source**: `src/pages/hubs/MarketplaceHub.tsx`, `src/pages/Marketplace.tsx`, `src/pages/MarketplaceDetail.tsx`, `src/components/Marketplace/`.
+- **Elements**: `marketplace-panel-${tab}`, `plugin-list`, `plugin-row-${id}`, `plugin-detail`, `plugin-install`, `plugin-open`, `plugin-uninstall`, `plugin-owner`, `marketplace-official-${id}`, `marketplace-third-party-${id}`, `installed-skills`, `installed-group-official`, `installed-group-community`, `installed-group-count-${key}`, `installed-group-empty-${key}`, `installed-summary`, `installed-skill-${id}`, `installed-skill-detail-${id}`, `browser-automation-settings`, `item-name`, `item-description`, `item-meta`, `item-official`, `item-provenance`, `readme-section`, `install-btn`, `uninstall-btn`, `back-to-marketplace`.
+- **Backend**: `/api/crewly-plugins/*` (`src/services/crewly-plugin.service.ts`), `/api/marketplace/*` (`src/services/marketplace.service.ts`), `/api/skills/*` (`src/services/skills.service.ts`).
+- **Source**: `src/pages/hubs/MarketplaceHub.tsx`, `src/pages/Marketplace.tsx`, `src/pages/MarketplaceDetail.tsx`, `src/components/Marketplace/`, `src/pages/PluginDetail.tsx`.
 
 ### Workflow (`/marketplace?tab=workflows`, detail `/marketplace/workflows/:id`)
 

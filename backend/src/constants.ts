@@ -12311,3 +12311,30 @@ export const AGENT_DEFINITION_FILE_CONSTANTS = {
 	/** Delay after boot before the first sweep, so teams are loaded (ms) */
 	SWEEP_BOOT_DELAY_MS: 5 * 60 * 1000,
 } as const;
+
+/**
+ * Limits view: what each login (a subscription or an API key) has left, for
+ * the owner (portal Limits page, `GET /api/system/limits`).
+ */
+export const LIMITS_CONSTANTS = {
+	/** Status line script for Claude Code agent sessions, relative to the install root. */
+	CLAUDE_STATUSLINE_SCRIPT: 'config/hooks/limits/claude-statusline.cjs',
+	/** Where the script writes one reading per session, under CREWLY_HOME. */
+	CLAUDE_READINGS_DIR: 'runtime/limits/claude',
+	/** Environment variable that leaves the status line out when set to KILL_SWITCH_OFF_VALUE. */
+	KILL_SWITCH_ENV: 'CREWLY_LIMITS_STATUSLINE',
+	/** Value of KILL_SWITCH_ENV that leaves it out. */
+	KILL_SWITCH_OFF_VALUE: '0',
+	/** A reading older than this says nothing about now (ms): longer than the longest window. */
+	READING_MAX_AGE_MS: 8 * 24 * 60 * 60 * 1000,
+	/** How much of the end of a Codex session record is read for its latest figures (bytes). */
+	CODEX_TAIL_BYTES: 512 * 1024,
+	/** How long a built view is reused (ms). */
+	VIEW_CACHE_MS: 20_000,
+	/** Owner-typed monthly limits per login, under CREWLY_HOME. */
+	BUDGETS_FILE: 'limits.json',
+	/** Largest monthly limit accepted (USD). */
+	MAX_BUDGET_USD: 1_000_000,
+	/** Window ids by their length in minutes, as Codex reports them. */
+	WINDOW_BY_MINUTES: { 300: 'five_hour', 10080: 'seven_day' } as Readonly<Record<number, 'five_hour' | 'seven_day'>>,
+} as const;

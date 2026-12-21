@@ -332,6 +332,21 @@ describe('control-plane-guard.service', () => {
 			expect(listed.some((l) => l.includes(`${path.sep}teams${path.sep}`))).toBe(false);
 		});
 
+		it('adds the status line that records what the login has left, unless it is switched off', async () => {
+			const r = await prepareControlPlaneGuard('crewly-dev-003', { crewlyHome: home, installRoot: REPO_ROOT }, {});
+			if (!r.enabled) throw new Error('guard off');
+			const settings = JSON.parse(readFileSync(r.settingsPath, 'utf-8')) as ControlPlaneSettings;
+			expect(settings.statusLine?.type).toBe('command');
+			expect(settings.statusLine?.command).toContain(path.join(REPO_ROOT, 'config', 'hooks', 'limits', 'claude-statusline.cjs'));
+			expect(settings.statusLine?.command).toContain(path.join(home, 'runtime', 'limits', 'claude', 'crewly-dev-003.json'));
+			expect(existsSync(path.join(REPO_ROOT, 'config', 'hooks', 'limits', 'claude-statusline.cjs'))).toBe(true);
+			expect(existsSync(path.join(home, 'runtime', 'limits', 'claude'))).toBe(true);
+
+			const off = await prepareControlPlaneGuard('crewly-dev-004', { crewlyHome: home, installRoot: REPO_ROOT }, { CREWLY_LIMITS_STATUSLINE: '0' });
+			if (!off.enabled) throw new Error('guard off');
+			expect(JSON.parse(readFileSync(off.settingsPath, 'utf-8'))).not.toHaveProperty('statusLine');
+		});
+
 		it('writes the agent-status hook into the same settings file (one --settings), pointing at the real script', async () => {
 			const r = await prepareControlPlaneGuard('st1', { crewlyHome: home, installRoot: REPO_ROOT }, {});
 			if (!r.enabled) throw new Error('expected enabled');

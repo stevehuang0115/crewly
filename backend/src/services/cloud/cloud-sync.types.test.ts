@@ -298,6 +298,8 @@ describe('cloud-sync.types', () => {
         'markChannelUnread',
         'getUnread',
         'searchMessages',
+        'getLimits',
+        'setLimitBudget',
       ]);
     });
   });

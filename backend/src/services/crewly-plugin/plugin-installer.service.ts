@@ -676,13 +676,13 @@ async function uninstallPluginLocked(
   const errors: string[] = [];
   const keptEdited: string[] = [];
   for (const skill of manifest.items.filter((r) => r.type === 'skill' && r.plugin === id)) {
-    const editedBundled =
+    const editedSkill =
       skill.installedBy === 'plugin' &&
-      skill.bundled === true &&
       (skill.modified === true || (skill.contentHash !== undefined && hashOrUndefined(deps, skill.id) !== skill.contentHash));
-    if (editedBundled) {
-      // The owner changed this copy: keep it and make it theirs.
-      await setSkillFields(deps, skill.id, { plugin: undefined, installedBy: undefined, bundled: undefined, modified: undefined });
+    if (editedSkill) {
+      // The owner changed this copy: keep it and make it theirs. The recorded hash goes too: it
+      // described the plugin's copy, and left behind it would read as "edited" against nothing.
+      await setSkillFields(deps, skill.id, { plugin: undefined, installedBy: undefined, bundled: undefined, modified: undefined, contentHash: undefined });
       keptEdited.push(skill.id);
     } else if (skill.installedBy === 'plugin') {
       const r = await deps.uninstallSkill(skill.id);
@@ -725,6 +725,16 @@ export function shippedSkillExistsInPackage(id: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The folder where marketplace skills (including a plugin's bundled ones) live: `~/.crewly/marketplace/skills`.
+ * One definition shared by the installer and the plugin API so the two cannot drift apart.
+ *
+ * @returns Absolute path of the skills folder (computed from the current home each call)
+ */
+export function getPluginSkillsDir(): string {
+  return path.join(homedir(), '.crewly', MARKETPLACE_CONSTANTS.DIR_NAME, 'skills');
 }
 
 /**
@@ -775,7 +785,7 @@ export async function createDefaultDeps(): Promise<PluginInstallerDeps> {
     refresh: installer.refreshSkillRegistrations,
     pluginsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, CREWLY_PLUGIN_CONSTANTS.INSTALL_DIR_NAME),
     dataDir: path.join(home, CREWLY_PLUGIN_CONSTANTS.DATA_DIR_NAME),
-    skillsDir: path.join(home, MARKETPLACE_CONSTANTS.DIR_NAME, 'skills'),
+    skillsDir: getPluginSkillsDir(),
     shippedSkillExists: (id) => shippedSkillExistsInPackage(id),
     applySettings: async (id, m, prompts) => {
       const { getSharedPluginSettingsService } = await import('./plugin-settings.service.js');

@@ -488,6 +488,21 @@ describe('installPlugin: skills that come with the plugin', () => {
     expect(existsSync(path.join(w.skillsDir, 'clip-notes'))).toBe(true);
   });
 
+  it('keeps an edited LIBRARY skill (not bundled) on uninstall, and still removes an unedited one', async () => {
+    const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }, { id: 'video-cut', version: '1.0.0' }]);
+    const entries = pluginEntries([{ id: 'video-brief', version: '1.0.0' }, { id: 'video-cut', version: '1.0.0' }]);
+    expect((await installPlugin(serve(w, entries), w.deps)).success).toBe(true);
+    expect(skill(w, 'video-brief').bundled).toBeUndefined();
+    await writeFile(path.join(w.skillsDir, 'video-brief', 'SKILL.md'), '# my tweak\n');
+
+    expect((await uninstallPlugin('video-studio', w.deps)).success).toBe(true);
+    expect(readFileSync(path.join(w.skillsDir, 'video-brief', 'SKILL.md'), 'utf8')).toBe('# my tweak\n');
+    expect(skill(w, 'video-brief').plugin).toBeUndefined();
+    expect(skill(w, 'video-brief').installedBy).toBeUndefined();
+    expect(skill(w, 'video-brief').contentHash).toBeUndefined();
+    expect(existsSync(path.join(w.skillsDir, 'video-cut'))).toBe(false);
+  });
+
   it('makes a bundled execute.sh runnable on install and on update', async () => {
     const w = await makeWorld([{ id: 'video-brief', version: '1.0.0' }]);
     const withScript = (version: string, body: string): Map<string, Buffer> => {
