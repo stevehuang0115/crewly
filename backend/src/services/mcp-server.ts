@@ -35,6 +35,8 @@ import { GeminiCliWorkspaceHelper } from './credential/helpers/gemini-cli-worksp
 import { getSkillExecutorService } from './skill/skill-executor.service.js';
 import type { SkillExecutionContext } from '../types/skill.types.js';
 import { TOOL_DEFINITIONS } from './mcp-tool-definitions.js';
+import { readExistingApiToken } from './core/api-token.service.js';
+import { McpInboxTools, type InboxToolOutcome } from './mcp-inbox-tools.js';
 import { McpWorkflowTools, type WorkflowToolOutcome } from './mcp-workflow-tools.js';
 
 // ========================= Constants =========================
@@ -306,6 +308,10 @@ export class CrewlyMcpServer {
           return await this.workflowTool((tools) => tools.getRun(args));
         case 'crewly_stop_run':
           return await this.workflowTool((tools) => tools.stopRun(args));
+        case 'crewly_inbox':
+          return await this.inboxTool((tools) => tools.inbox(args));
+        case 'crewly_answer':
+          return await this.inboxTool((tools) => tools.answer(args));
         default:
           return this.errorResult(`Unknown tool: ${name}`);
       }
@@ -797,6 +803,29 @@ export class CrewlyMcpServer {
     let outcome: WorkflowToolOutcome;
     try {
       outcome = await run(new McpWorkflowTools({ fetch: (apiPath, init) => this.backendFetch(apiPath, init) }));
+    } catch (err) {
+      return this.errorResult(this.notReachable(err));
+    }
+    return outcome.ok ? this.successResult(outcome.data) : this.errorResult(outcome.error);
+  }
+
+  /**
+   * Runs one of the inbox tools (`mcp-inbox-tools.ts`) against the local
+   * backend and turns its outcome into a tool result.
+   *
+   * @param run - The tool to run
+   * @returns Its data, or its error
+   */
+  private async inboxTool(run: (tools: McpInboxTools) => Promise<InboxToolOutcome>): Promise<ToolResult> {
+    let outcome: InboxToolOutcome;
+    try {
+      outcome = await run(
+        new McpInboxTools({
+          fetch: (apiPath, init) => this.backendFetch(apiPath, init),
+          ownerToken: () => readExistingApiToken(),
+          agentSession: () => process.env.CREWLY_SESSION_NAME?.trim() || undefined,
+        }),
+      );
     } catch (err) {
       return this.errorResult(this.notReachable(err));
     }
