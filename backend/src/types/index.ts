@@ -99,7 +99,7 @@ export interface TeamMember {
   runtimeOverride?: {
     runtime: string;
     primary: string;
-    reason: 'usage_limit';
+    reason: 'usage_limit' | 'priority';
     since: string;
     until?: string;
     /** e.g. "on DeepSeek (Claude limit)" */

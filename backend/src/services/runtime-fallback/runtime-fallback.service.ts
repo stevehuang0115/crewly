@@ -695,6 +695,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				// The owner changed the member's runtime: the override is stale.
 				delete this.state.overrides[input.sessionName];
 				this.save();
+			} else if (existing.reason === 'priority' && !this.state.exhausted[existing.primary]) {
+				// On a login the owner's order puts first: start on the best one now.
+				return this.launchByPriority(input, existing);
 			} else if (!this.state.exhausted[existing.primary] && this.trials.has(existing.primary)) {
 				// Its runtime is being tried by one agent first: stay on the fallback until it works.
 				return this.decision(existing.runtime);
@@ -722,7 +725,16 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			// Not out of usage, but maybe not installed / signed in on this machine
 			// (a team moved here): run the agent on its fallback until it is.
 			if (input.isOrchestrator && !this.state.settings.orcFollows) return configured;
-			if (!(await this.markUnavailableHere(input.configured))) return configured;
+			if (!(await this.markUnavailableHere(input.configured))) {
+				// The owner's order is a priority: a login of the agent's own runtime
+				// that the order puts before its configured one is where it starts.
+				const starting = await this.launchAgent(input);
+				const preferred = await this.preferredTarget(starting);
+				if (!preferred) return configured;
+				await this.recordSwitch(starting, input.configured, preferred, null, 'priority');
+				this.logger.info('Starting an agent on the first login of its order', { sessionName: input.sessionName, primary: input.configured, runtime: preferred });
+				return this.decision(preferred);
+			}
 		}
 		if (input.isOrchestrator && !this.state.settings.orcFollows) return configured;
 
@@ -739,6 +751,24 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			runtime: target,
 		});
 		return this.decision(target);
+	}
+
+	/**
+	 * Start an agent that runs on a login the order puts first
+	 * (`priority`), while its configured runtime is fine: on the best such
+	 * login now, or on its configured runtime when none is available.
+	 *
+	 * @param input - Launch input
+	 * @param existing - Its `priority` override
+	 * @returns The decision
+	 */
+	private async launchByPriority(input: LaunchRuntimeInput, existing: RuntimeOverride): Promise<LaunchRuntimeDecision> {
+		const agent = await this.launchAgent(input);
+		const preferred = await this.preferredTarget(agent);
+		if (preferred === existing.runtime) return this.decision(existing.runtime);
+		await this.recordSwitch(agent, existing.runtime, preferred ?? agent.primary, null, 'priority');
+		this.logger.info('Starting an agent on the best login of its order', { sessionName: input.sessionName, from: existing.runtime, runtime: preferred ?? agent.primary });
+		return preferred ? this.decision(preferred) : { runtime: input.configured, overridden: false };
 	}
 
 	/**
@@ -1044,14 +1074,15 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * @param from - Runtime it leaves (out of usage)
 	 * @param target - Runtime it goes to
 	 * @param handover - Handover file, when written
-	 * @param direction - `switch` (`from` ran out) or `upgrade` (`target` ranks higher in the chain)
+	 * @param direction - `switch` (`from` ran out), `upgrade` (`target` ranks higher in the chain while the
+	 *   configured runtime is out) or `priority` (the configured runtime is fine; the owner's order decides)
 	 */
 	private async recordSwitch(
 		agent: FallbackAgentInfo,
 		from: string,
 		target: string,
 		handover: string | null = null,
-		direction: 'switch' | 'upgrade' = 'switch',
+		direction: 'switch' | 'upgrade' | 'priority' = 'switch',
 	): Promise<void> {
 		const sessionName = agent.sessionName;
 		const existing = this.state.overrides[sessionName];
@@ -1073,7 +1104,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			this.state.overrides[sessionName] = {
 				runtime: target,
 				primary: agent.primary,
-				reason: 'usage_limit',
+				// A login the order puts before the configured one, while that one is fine, is no fallback.
+				reason: !this.state.exhausted[agent.primary] && this.ranksBeforePrimary(agent, target) ? 'priority' : 'usage_limit',
 				since: existing?.since ?? new Date(this.now()).toISOString(),
 				...(this.state.exhausted[agent.primary]?.until ? { until: this.state.exhausted[agent.primary].until } : {}),
 				...(primarySessionId ? { primarySessionId } : {}),
@@ -1087,11 +1119,13 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		const workItem = await this.deps.getActiveWorkItem(sessionName).catch(() => null);
 		this.kickoffNotes.set(
 			sessionName,
-			direction === 'upgrade'
-				? this.upgradeNote(agent.primary, from, target, handover, workItem)
-				: this.switchNote(from, target, exhausted?.until, handover, workItem),
+			direction === 'priority'
+				? this.priorityNote(from, target, handover, workItem)
+				: direction === 'upgrade'
+					? this.upgradeNote(agent.primary, from, target, handover, workItem)
+					: this.switchNote(from, target, exhausted?.until, handover, workItem),
 		);
-		this.scheduleNotice(from);
+		if (direction !== 'priority') this.scheduleNotice(from);
 	}
 
 	/**
@@ -1147,6 +1181,41 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private allChainTargets(): string[] {
 		const { chain, memberChains, runtimeChains } = this.state.settings;
 		return [...chain, ...Object.values(memberChains).flat(), ...Object.values(runtimeChains ?? {}).flat()];
+	}
+
+	/**
+	 * Whether the agent's order puts `target` before its configured runtime,
+	 * as another login of that same runtime. Only such a login is taken by
+	 * priority: an agent never leaves the runtime the owner gave it while
+	 * that runtime works.
+	 *
+	 * @param agent - Member id and configured runtime
+	 * @param target - Runtime target
+	 * @returns True when `target` is preferred over the configured runtime
+	 */
+	private ranksBeforePrimary(agent: Pick<FallbackAgentInfo, 'memberId' | 'primary'>, target: string): boolean {
+		if (target === agent.primary || baseRuntimeOf(target) !== baseRuntimeOf(agent.primary)) return false;
+		const chain = this.chainFor(agent);
+		const at = chain.indexOf(target);
+		const primaryAt = chain.indexOf(agent.primary);
+		return at >= 0 && primaryAt >= 0 && at < primaryAt;
+	}
+
+	/**
+	 * The login an agent whose configured runtime is fine should run on by the
+	 * owner's order: the first login of its own runtime that the order puts
+	 * before its configured one and that is installed, signed in and not out
+	 * of usage.
+	 *
+	 * @param agent - Agent
+	 * @returns Target, or null when its configured runtime is where it belongs
+	 */
+	private async preferredTarget(agent: Pick<FallbackAgentInfo, 'memberId' | 'primary'>): Promise<string | null> {
+		const available = await this.getAvailability();
+		const candidates = this.chainFor(agent).filter((r) => this.ranksBeforePrimary(agent, r) && !this.state.exhausted[r]);
+		if (candidates.length === 0) return null;
+		const selectable = new Set(available.filter((a) => a.selectable).map((a) => a.runtime));
+		return candidates.find((r) => selectable.has(r)) ?? null;
 	}
 
 	/**
@@ -1333,11 +1402,17 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		this.noticeDue.delete(runtime);
 		this.recentRecoveries.set(runtime, { at: this.now(), failedReverts: entry.failedReverts ?? 0, notified: entry.notified });
 		const reverting: RuntimeOverride[] = [];
-		for (const override of Object.values(this.state.overrides)) {
-			if (override.primary === runtime) {
-				override.revertPending = true;
-				reverting.push(override);
+		for (const [sessionName, override] of Object.entries(this.state.overrides)) {
+			if (override.primary !== runtime || override.reason === 'priority') continue;
+			// On a login the order puts before the one that came back: it stays, now by priority.
+			const agent = (await this.deps.getAgent(sessionName).catch(() => null)) ?? { primary: override.primary };
+			if (agent.primary === override.primary && !this.state.exhausted[override.runtime] && this.ranksBeforePrimary(agent, override.runtime)) {
+				override.reason = 'priority';
+				delete override.until;
+				continue;
 			}
+			override.revertPending = true;
+			reverting.push(override);
 		}
 		const trial = opts.trial === true && reverting.length > 1;
 		if (trial) this.trials.set(runtime, { canary: null, startedAt: this.now() });
@@ -1369,7 +1444,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				this.trials.delete(runtime);
 				continue;
 			}
-			const waiting = Object.entries(this.state.overrides).filter(([, o]) => o.primary === runtime);
+			const waiting = Object.entries(this.state.overrides).filter(([, o]) => o.primary === runtime && o.reason !== 'priority');
 			if (waiting.length === 0) {
 				this.trials.delete(runtime);
 				continue;
@@ -1417,6 +1492,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				await this.upgradeIfBetter(sessionName, override);
 				continue;
 			}
+			if (override.reason === 'priority') {
+				// Its own runtime is fine; it is here by the owner's order. Nothing to switch back.
+				this.revertWaitingSince.delete(sessionName);
+				await this.followPriority(sessionName, override);
+				continue;
+			}
 			// Waiting for the canary on this runtime (the canary itself has no override left).
 			if (this.trials.has(override.primary)) continue;
 			if (!override.revertPending) {
@@ -1457,8 +1538,41 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
-	 * Move an idle, running agent to a better entry of its chain. A stopped
-	 * agent is left alone: its next start picks the best target.
+	 * Keep an idle, running agent that is on a login by the owner's order
+	 * (`priority`) on the best such login: move it up when a higher one is
+	 * available again, down when its own ran out, and back to its configured
+	 * runtime when none ranks before it any more. A stopped agent is left
+	 * alone: its next start decides.
+	 *
+	 * @param sessionName - Session
+	 * @param override - Its `priority` override (the configured runtime is fine)
+	 */
+	private async followPriority(sessionName: string, override: RuntimeOverride): Promise<void> {
+		if (this.switching.has(sessionName) || this.isExempt(sessionName) || !this.deps.isLive(sessionName)) return;
+		const agent = await this.deps.getAgent(sessionName).catch(() => null);
+		if (!agent || agent.primary !== override.primary) return;
+		if (agent.isOrchestrator && !this.state.settings.orcFollows) return;
+		const wanted = (await this.preferredTarget(agent)) ?? agent.primary;
+		if (wanted === override.runtime) return;
+		if (await this.deps.isBusy(sessionName).catch(() => true)) return;
+		if (this.switching.has(sessionName)) return;
+		this.switching.add(sessionName);
+		let outcome: SwitchOutcome = 'skipped';
+		try {
+			outcome = await this.doUpgrade(agent, override.runtime, wanted, 'priority');
+		} catch (err) {
+			this.logger.warn('Moving an agent to the best login of its order failed', { sessionName, error: err instanceof Error ? err.message : String(err) });
+			outcome = 'failed';
+		} finally {
+			this.switching.delete(sessionName);
+			await this.afterSwitch(sessionName, outcome, false);
+		}
+	}
+
+	/**
+	 * Move an idle, running agent to a better entry of its chain while its
+	 * configured runtime is out. A stopped agent is left alone: its next start
+	 * picks the best target.
 	 *
 	 * @param sessionName - Session
 	 * @param override - Its override (the configured runtime is out)
@@ -1496,7 +1610,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 * @param target - Better target
 	 * @returns Outcome
 	 */
-	private async doUpgrade(agent: FallbackAgentInfo, from: string, target: string): Promise<SwitchOutcome> {
+	private async doUpgrade(agent: FallbackAgentInfo, from: string, target: string, direction: 'upgrade' | 'priority' = 'upgrade'): Promise<SwitchOutcome> {
 		const sessionName = agent.sessionName;
 		// Last look right before: anything that started since means "not now".
 		if (await this.deps.isBusy(sessionName).catch(() => true)) return 'skipped';
@@ -1510,8 +1624,11 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 				workItem: await this.deps.getActiveWorkItem(sessionName).catch(() => null),
 			})
 			.catch(() => null);
-		await this.recordSwitch(agent, from, target, handover, 'upgrade');
-		this.logger.info('Moving an idle agent to a better fallback runtime (its own runtime is still out)', { sessionName, from, to: target, primary: agent.primary });
+		await this.recordSwitch(agent, from, target, handover, direction);
+		this.logger.info(
+			direction === 'priority' ? 'Moving an idle agent to the best login of its order' : 'Moving an idle agent to a better fallback runtime (its own runtime is still out)',
+			{ sessionName, from, to: target, primary: agent.primary },
+		);
 		const ok = await this.deps.relaunch(agent).catch(() => false);
 		if (!ok) {
 			this.logger.warn('Relaunch on the better fallback runtime failed (the override stays; the next start uses it)', { sessionName, runtime: target });
@@ -1775,6 +1892,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		return parts.join(' ');
 	}
 
+	private priorityNote(from: string, to: string, handover: string | null, workItem: { id: string; title: string } | null): string {
+		const parts = [`Crewly runs you on ${this.label(to)} instead of ${this.label(from)}: it follows the owner's order of logins.`, this.continuity(handover)];
+		if (workItem) parts.push(`Then continue WorkItem ${workItem.id} ("${workItem.title}") where you left off.`);
+		return parts.join(' ');
+	}
+
 	private revertNote(override: RuntimeOverride, handover: string | null, workItem: { id: string; title: string } | null): string {
 		const parts = [
 			`${this.label(override.primary)} is available again, so Crewly moved you back from ${this.label(override.runtime)}.`,
@@ -1803,7 +1926,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 			sessionName,
 			runtimeLabel: label,
 			primaryLabel: this.label(override.primary),
-			badge: `on ${label} (${runtimeShortLabel(override.primary)} limit)`,
+			badge: override.reason === 'priority' ? `on ${label}` : `on ${label} (${runtimeShortLabel(override.primary)} limit)`,
 		};
 	}
 

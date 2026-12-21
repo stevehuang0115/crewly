@@ -1608,3 +1608,128 @@ describe('RuntimeFallbackService — no flapping: back-off and one agent first',
 		expect(h.store.load().exhausted['antigravity-cli'].failedReverts).toBeUndefined();
 	});
 });
+
+describe('RuntimeFallbackService — the order is a priority: an agent starts on the first login of its runtime', () => {
+	const CHAIN = ['claude-code@a', 'claude-code@key', 'claude-code', 'antigravity-cli'];
+	const ALL: RuntimeAvailability[] = [
+		{ runtime: 'claude-code@a', label: 'Claude Code (a)', selectable: true },
+		{ runtime: 'claude-code@key', label: 'Claude Code (key)', selectable: true },
+		{ runtime: 'claude-code', label: 'Claude Code', selectable: true },
+		{ runtime: 'antigravity-cli', label: 'Antigravity', selectable: true },
+		{ runtime: 'codex-cli', label: 'Codex', selectable: true },
+	];
+	const makeP = (initial: Record<string, unknown> = {}, availability = ALL) => make({ availability, initial: { settings: { chain: CHAIN }, ...initial } });
+	const launch = (h: Harness, sessionName = 'dev-1', configured = 'claude-code') =>
+		h.service.resolveLaunch({ sessionName, configured, memberId: AGENTS[sessionName].memberId, isOrchestrator: false });
+
+	it('starts a Claude Code agent on the first Claude Code login of the order, without calling it a limit', async () => {
+		const h = makeP();
+		await expect(launch(h)).resolves.toEqual({ runtime: 'claude-code', overridden: true, claudeAccount: 'a' });
+
+		expect(h.store.load().overrides['dev-1']).toMatchObject({ runtime: 'claude-code@a', primary: 'claude-code', reason: 'priority', primarySessionId: 'claude-convo-1' });
+		expect(h.store.load().overrides['dev-1'].until).toBeUndefined();
+		expect(h.service.accountFor('dev-1')).toBe('a');
+		expect(h.service.overrideView('dev-1')?.badge).toBe('on Claude Code (a)');
+		expect(h.service.takeKickoffNote('dev-1')).toContain("follows the owner's order of logins");
+		expect(h.dms).toEqual([]);
+		// Starting again keeps it there.
+		await expect(launch(h)).resolves.toMatchObject({ claudeAccount: 'a' });
+	});
+
+	it('never moves an agent to another runtime while its own works', async () => {
+		const h = makeP({ settings: { chain: CHAIN, sameRuntimeFirst: false } });
+		await expect(launch(h, 'lyra-1', 'antigravity-cli')).resolves.toEqual({ runtime: 'antigravity-cli', overridden: false });
+		await expect(launch(h, 'nova-1', 'codex-cli')).resolves.toEqual({ runtime: 'codex-cli', overridden: false });
+		expect(h.store.load().overrides).toEqual({});
+	});
+
+	it('leaves the agent on its configured login when that comes first, is not in the order, or fallback is off', async () => {
+		const first = make({ availability: ALL, initial: { settings: { chain: ['claude-code', 'claude-code@a'] } } });
+		await expect(launch(first)).resolves.toEqual({ runtime: 'claude-code', overridden: false });
+		const absent = make({ availability: ALL, initial: { settings: { chain: ['claude-code@a', 'antigravity-cli'], sameRuntimeFirst: false, runtimeChains: {} } } });
+		await expect(launch(absent, 'nova-1', 'codex-cli')).resolves.toEqual({ runtime: 'codex-cli', overridden: false });
+		const off = makeP({ settings: { chain: CHAIN, enabled: false } });
+		await expect(launch(off)).resolves.toEqual({ runtime: 'claude-code', overridden: false });
+	});
+
+	it('skips a first login that is out of usage or not signed in', async () => {
+		const out = makeP({ exhausted: { 'claude-code@a': { runtime: 'claude-code@a', since: new Date(T0).toISOString(), kind: 'usage_limit', ruleId: 'x', switched: [], switchedTo: [], notified: true } } });
+		await expect(launch(out)).resolves.toMatchObject({ claudeAccount: 'key' });
+		const signedOut = makeP({}, ALL.map((a) => (a.runtime === 'claude-code@a' || a.runtime === 'claude-code@key' ? { ...a, selectable: false } : a)));
+		await expect(launch(signedOut)).resolves.toEqual({ runtime: 'claude-code', overridden: false });
+	});
+
+	it('the tick does not switch it "back": its configured login was never out', async () => {
+		const h = makeP();
+		await launch(h);
+		await h.service.tick();
+		await h.service.tick();
+		expect(h.service.accountFor('dev-1')).toBe('a');
+		expect(h.relaunched).toEqual([]);
+		expect(h.dms).toEqual([]);
+	});
+
+	it('when the first login runs out the agent moves down the order, and back up once it has usage again', async () => {
+		const h = makeP();
+		await launch(h);
+		h.service.takeKickoffNote('dev-1');
+		h.service.reportOutput('dev-1', 'claude-code', CLAUDE_LIMIT, 'output');
+		await settle();
+
+		let state = h.store.load();
+		expect(Object.keys(state.exhausted)).toEqual(['claude-code@a']);
+		expect(state.overrides['dev-1']).toMatchObject({ runtime: 'claude-code@key', primary: 'claude-code', reason: 'priority' });
+		expect(h.relaunched).toEqual(['dev-1']);
+
+		await h.service.recover('claude-code@a');
+		await settle();
+		state = h.store.load();
+		expect(state.overrides['dev-1']).toMatchObject({ runtime: 'claude-code@a', reason: 'priority' });
+		expect(h.relaunched).toEqual(['dev-1', 'dev-1']);
+		expect(h.handovers[h.handovers.length - 1]).toMatchObject({ from: 'claude-code@key', to: 'claude-code@a' });
+	});
+
+	it('a busy agent is not moved up until it is idle', async () => {
+		const h = makeP({ exhausted: { 'claude-code@a': { runtime: 'claude-code@a', since: new Date(T0).toISOString(), kind: 'usage_limit', ruleId: 'x', switched: [], switchedTo: [], notified: true } } });
+		await launch(h);
+		h.busy.add('dev-1');
+		await h.service.recover('claude-code@a');
+		expect(h.service.accountFor('dev-1')).toBe('key');
+		h.busy.delete('dev-1');
+		await h.service.tick();
+		expect(h.service.accountFor('dev-1')).toBe('a');
+	});
+
+	it('with every earlier login gone it runs on its configured login, with no override left', async () => {
+		const h = make({ availability: ALL, initial: { settings: { chain: ['claude-code@a', 'claude-code', 'antigravity-cli'] } } });
+		await launch(h);
+		h.service.reportOutput('dev-1', 'claude-code', CLAUDE_LIMIT, 'output');
+		await settle();
+		expect(h.store.load().overrides['dev-1']).toBeUndefined();
+		expect(h.conversations.get('dev-1')).toBe('claude-convo-1');
+		await expect(launch(h)).resolves.toEqual({ runtime: 'claude-code', overridden: false });
+		// Back on the first login at the next start once it has usage again.
+		await h.service.recover('claude-code@a');
+		await expect(launch(h)).resolves.toMatchObject({ claudeAccount: 'a' });
+	});
+
+	it('an agent that fell back to an earlier login stays there when its configured login comes back', async () => {
+		const h = makeP({ exhausted: { 'claude-code': { runtime: 'claude-code', since: new Date(T0).toISOString(), kind: 'usage_limit', ruleId: 'x', switched: [], switchedTo: [], notified: true } } });
+		await launch(h);
+		expect(h.store.load().overrides['dev-1']).toMatchObject({ runtime: 'claude-code@a', reason: 'usage_limit' });
+		await h.service.recover('claude-code');
+		await settle();
+		expect(h.store.load().overrides['dev-1']).toMatchObject({ runtime: 'claude-code@a', reason: 'priority' });
+		expect(h.store.load().overrides['dev-1'].revertPending).toBeUndefined();
+		expect(h.relaunched).toEqual([]);
+	});
+
+	it('keeps `priority` across a restart', async () => {
+		const h = makeP();
+		await launch(h);
+		const again = make({ availability: ALL, initial: h.store.load() });
+		expect(again.store.load().overrides['dev-1'].reason).toBe('priority');
+		await again.service.tick();
+		expect(again.service.accountFor('dev-1')).toBe('a');
+	});
+});
