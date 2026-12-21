@@ -499,6 +499,7 @@ describe('installPlugin: skills that come with the plugin', () => {
     expect(readFileSync(path.join(w.skillsDir, 'video-brief', 'SKILL.md'), 'utf8')).toBe('# my tweak\n');
     expect(skill(w, 'video-brief').plugin).toBeUndefined();
     expect(skill(w, 'video-brief').installedBy).toBeUndefined();
+    expect(skill(w, 'video-brief').contentHash).toBeUndefined();
     expect(existsSync(path.join(w.skillsDir, 'video-cut'))).toBe(false);
   });
 

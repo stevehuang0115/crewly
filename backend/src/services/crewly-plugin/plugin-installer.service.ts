@@ -676,12 +676,13 @@ async function uninstallPluginLocked(
   const errors: string[] = [];
   const keptEdited: string[] = [];
   for (const skill of manifest.items.filter((r) => r.type === 'skill' && r.plugin === id)) {
-    const editedBundled =
+    const editedSkill =
       skill.installedBy === 'plugin' &&
       (skill.modified === true || (skill.contentHash !== undefined && hashOrUndefined(deps, skill.id) !== skill.contentHash));
-    if (editedBundled) {
-      // The owner changed this copy: keep it and make it theirs.
-      await setSkillFields(deps, skill.id, { plugin: undefined, installedBy: undefined, bundled: undefined, modified: undefined });
+    if (editedSkill) {
+      // The owner changed this copy: keep it and make it theirs. The recorded hash goes too: it
+      // described the plugin's copy, and left behind it would read as "edited" against nothing.
+      await setSkillFields(deps, skill.id, { plugin: undefined, installedBy: undefined, bundled: undefined, modified: undefined, contentHash: undefined });
       keptEdited.push(skill.id);
     } else if (skill.installedBy === 'plugin') {
       const r = await deps.uninstallSkill(skill.id);
