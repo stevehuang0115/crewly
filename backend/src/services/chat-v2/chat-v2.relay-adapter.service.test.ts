@@ -667,6 +667,47 @@ describe('ChatV2RelayAdapter', () => {
     noDirAdapter.stop();
   });
 
+  describe('limits', () => {
+    const view = { checkedAt: '2026-12-21T12:00:00.000Z', groups: [] };
+
+    async function call(limits: ConstructorParameters<typeof ChatV2RelayAdapter>[0]['limits'], method: 'getLimits' | 'setLimitBudget', params?: Record<string, unknown>) {
+      adapter.stop();
+      const a = new ChatV2RelayAdapter({ service, gateway, cloudSync, limits, now: () => 10_000 });
+      a.start();
+      cloudSync.outbound.length = 0;
+      cloudSync.emitInbound(buildRequestMsg('portal-lim', { id: 'r-lim', method, params }));
+      await flushMicrotasks();
+      a.stop();
+      return cloudSync.outbound[0].payload as ChatResponsePayload;
+    }
+
+    it('getLimits answers the view', async () => {
+      const r = await call({ view: async () => view, setBudget: () => ({}) }, 'getLimits');
+      expect(r.error).toBeUndefined();
+      expect(r.result).toEqual(view);
+    });
+
+    it('setLimitBudget sets a limit, clears it when no amount is given, and answers the reason when refused', async () => {
+      const setBudget = jest.fn((_t: unknown, usd: unknown) => {
+        if (usd === -1) throw new Error('A monthly limit is an amount in USD above 0.');
+        return { 'claude-code@key': 200 };
+      });
+      const limits = { view: async () => view, setBudget };
+      expect((await call(limits, 'setLimitBudget', { target: 'claude-code@key', monthlyUsd: 200 })).result).toEqual({ budgets: { 'claude-code@key': 200 } });
+      expect(setBudget).toHaveBeenLastCalledWith('claude-code@key', 200);
+      await call(limits, 'setLimitBudget', { target: 'claude-code@key' });
+      expect(setBudget).toHaveBeenLastCalledWith('claude-code@key', null);
+      const refused = await call(limits, 'setLimitBudget', { target: 'claude-code@key', monthlyUsd: -1 });
+      expect(refused.error?.message).toMatch(/above 0/);
+      expect((await call(limits, 'setLimitBudget', { monthlyUsd: 5 })).error).toBeDefined();
+    });
+
+    it('answers limits_unavailable without a provider', async () => {
+      expect((await call(undefined, 'getLimits')).error?.message).toMatch(/limits_unavailable/);
+      expect((await call(undefined, 'setLimitBudget', { target: 'claude-code', monthlyUsd: 1 })).error?.message).toMatch(/limits_unavailable/);
+    });
+  });
+
   it('propagates ChatError details verbatim through the error envelope', async () => {
     cloudSync.emitInbound(
       buildRequestMsg('portal-8', {
