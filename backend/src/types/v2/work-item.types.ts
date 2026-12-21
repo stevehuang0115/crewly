@@ -386,6 +386,9 @@ export function isExplicitlyBlocked(wi: Pick<WorkItem, 'status' | 'blockSource'>
  */
 export const WORK_ITEM_BLOCKED_UNTIL_KEY = 'blockedUntil';
 
+/** Metadata key stamped on a WorkItem that was cancelled while blocked: its ticket is parked, not re-dispatched (CREW-848). */
+export const WORK_ITEM_CANCELLED_WHILE_BLOCKED_KEY = 'cancelledWhileBlocked';
+
 /**
  * Metadata key holding who an explicit block waits on (block-task `on`,
  * CREW-928). Absent means the agent side, as before.

@@ -39,6 +39,7 @@ import {
   getWorkItemDisposition,
   WORK_ITEM_BLOCK_SOURCES,
   WORK_ITEM_BLOCKED_UNTIL_KEY,
+  WORK_ITEM_CANCELLED_WHILE_BLOCKED_KEY,
   WORK_ITEM_BLOCKED_ON_KEY,
   parseBlockedOn,
   isExplicitlyBlocked,
@@ -4059,6 +4060,11 @@ export class TaskPoolService {
       if (fromStatus === 'blocked' && newStatus === 'queued') {
         wi.metadata = { ...(wi.metadata ?? {}), unblockedAt: new Date().toISOString() };
       }
+      // A cancel out of `blocked` gives the work up: the ticket behind it must
+      // not go straight back to the queue (CREW-848).
+      if (fromStatus === 'blocked' && newStatus === 'cancelled') {
+        wi.metadata = { ...(wi.metadata ?? {}), [WORK_ITEM_CANCELLED_WHILE_BLOCKED_KEY]: true };
+      }
       // An explicit-block marker lives exactly as long as the block.
       if (fromStatus === 'blocked' && newStatus !== 'blocked') {
         wi.blockSource = undefined;
@@ -4236,6 +4242,11 @@ export class TaskPoolService {
       // before new work, so remember that this item was blocked.
       if (fromStatus === 'blocked' && newStatus === 'queued') {
         wi.metadata = { ...(wi.metadata ?? {}), unblockedAt: new Date().toISOString() };
+      }
+      // A cancel out of `blocked` gives the work up: the ticket behind it must
+      // not go straight back to the queue (CREW-848).
+      if (fromStatus === 'blocked' && newStatus === 'cancelled') {
+        wi.metadata = { ...(wi.metadata ?? {}), [WORK_ITEM_CANCELLED_WHILE_BLOCKED_KEY]: true };
       }
       // An explicit-block marker lives exactly as long as the block.
       if (fromStatus === 'blocked' && newStatus !== 'blocked') {

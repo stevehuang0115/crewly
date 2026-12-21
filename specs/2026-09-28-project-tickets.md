@@ -183,6 +183,10 @@ still has queued/running WorkItems of its own. A team lead is not auto-fed ticke
 has other members (leads delegate; they may still claim or assign explicitly); a lead who is the
 only member of its team is treated like any member.
 
+**Deferred and parked tickets (CREW-848):** AutoClaim skips a `ready` ticket whose `deferUntil` is in
+the future or that carries one of the autopilot `skipLabels`. An explicit claim or assign by a
+person or agent still works on it.
+
 **Team-less tickets (CREW-397):** a `ready` ticket with no `team` is auto-claimable only when exactly
 one team works the project. With several teams it is not offered to any idle member (a Marketing
 writer once took a backend ticket); it counts as having no taker, so the ticket autopilot lists it
@@ -199,6 +203,9 @@ from a reviewer's retry, `metadata.supersededBy` on a cancel):
 | a live item (queued … done_by_worker) with a new id | stays `in_progress`, `workItemId` relinked |
 | `cancelled` without successor, `failed`/`rejected` disposed `terminal`, or the item is gone | `ready`, assignee + workItemId cleared, Log line with the reason |
 | `failed`/`rejected` not yet disposed | unchanged (the harness is still deciding: retry in place or successor) |
+
+Exception (CREW-848): a WorkItem that was **cancelled while blocked** puts its ticket in `backlog`,
+not `ready`, so it is not dispatched again until someone sets it ready or assigns it.
 
 Owner review uses the existing flow: WorkItems are `requiresVerification: true`, so the worker's
 lead (or the orchestrator) verifies through the normal review WorkItem. `ownerReview` adds one more
