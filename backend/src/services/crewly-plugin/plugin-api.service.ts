@@ -12,14 +12,14 @@
 import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import path from 'path';
-import { homedir } from 'os';
 import { existsSync } from 'fs';
 import { treeHash } from '../../../../config/plugins/tree-hash.js';
-import { MARKETPLACE_CONSTANTS } from '../../constants.js';
+import { CREWLY_APPS_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest, MarketplaceOperationResult } from '../../types/marketplace.types.js';
 import type {
   PluginJobView,
   PluginListResponse,
+  PluginRequiredSkillView,
   PluginRequirementView,
   PluginSidecarView,
   PluginSkillState,
@@ -33,6 +33,7 @@ import {
   type UninstallPluginOptions,
 } from './plugin-installer.service.js';
 import type { PluginManifest, PluginRegistryItem } from './plugin-manifest.types.js';
+import { getPluginSkillsDir } from './plugin-installer.service.js';
 import { permissionGrowth } from './plugin-permissions.js';
 import type { PluginRegistryResult } from './plugin-registry.service.js';
 import { getDefaultSidecarDeps } from './plugin-sidecar.wiring.js';
@@ -76,6 +77,8 @@ export interface PluginApiDeps {
   isSignedIn(): boolean;
   /** Current content hash of an installed skill folder; null when it cannot be read. Optional: without it edits are not detected live. */
   skillContentHash?(skillId: string): string | null;
+  /** Display name and description of a skill by id, from its own entry; null when unknown. Optional: names then fall back to null. */
+  skillInfo?(skillId: string): Promise<{ name: string; description: string } | null>;
   /** True when a skill folder of this id exists without an install record (the owner's own copy). Optional: without it such a skill reads as not installed. */
   skillFolderExists?(skillId: string): boolean;
   /** Runs a requirement check: true found, false missing, null not run (unsafe command). */
@@ -306,7 +309,21 @@ export class PluginApiService {
     const skillRefs = shown
       ? shown.skills
       : (item?.metadata.includesSkills ?? []).map((sid) => ({ id: sid, version: '', required: false }));
-    const skills: PluginSkillView[] = skillRefs.map((s) => ({ id: s.id, required: s.required, version: s.version, state: skillState(installed, id, s.id, this.deps.skillContentHash, this.deps.skillFolderExists) }));
+    const requiredIds = shown && Array.isArray(shown.requires?.skills) ? shown.requires.skills.filter((x): x is string => typeof x === 'string') : [];
+    const infos = await Promise.all([...skillRefs.map((s) => s.id), ...requiredIds].map((sid) => this.lookupSkill(sid)));
+    const skills: PluginSkillView[] = skillRefs.map((s, i) => ({
+      id: s.id,
+      required: s.required,
+      version: s.version,
+      state: skillState(installed, id, s.id, this.deps.skillContentHash, this.deps.skillFolderExists),
+      name: infos[i]?.name ?? null,
+      description: infos[i]?.description ?? null,
+    }));
+    const requiresSkills: PluginRequiredSkillView[] = requiredIds.map((sid, i) => ({
+      id: sid,
+      name: infos[skillRefs.length + i]?.name ?? null,
+      description: infos[skillRefs.length + i]?.description ?? null,
+    }));
     const latestVersion = item?.version ?? record?.version ?? '';
     return {
       id,
@@ -322,9 +339,25 @@ export class PluginApiService {
       permissionsAdded: record && updateAvailable ? (latest && installedManifest ? permissionGrowth(installedManifest.permissions, latest.permissions) : null) : [],
       requirements,
       skills,
+      requiresSkills,
+      icon: typeof shown?.ui?.icon === 'string' ? shown.ui.icon : null,
       sidecar: sidecarView(record, shown, item),
       inRegistry: !!item,
+      license: item?.license ?? shown?.license ?? null,
+      official: !!item,
+      openUrl: record?.pluginAppId ? `${CREWLY_APPS_CONSTANTS.APPS_ORIGIN}/${record.pluginAppId}` : null,
+      manifestError: shown ? null : manifestsUnknown ? 'Crewly could not read this plugin.' : item ? 'Crewly could not download or read the plugin file from the registry.' : record ? 'The installed copy of this plugin could not be read.' : null,
     };
+  }
+
+  /** A skill's display name and description; never throws. */
+  private async lookupSkill(skillId: string): Promise<{ name: string; description: string } | null> {
+    if (!this.deps.skillInfo) return null;
+    try {
+      return await this.deps.skillInfo(skillId);
+    } catch {
+      return null;
+    }
   }
 
   private async checkRequirements(manifest: PluginManifest): Promise<PluginRequirementView[]> {
@@ -390,6 +423,31 @@ function sidecarView(record: InstalledItemRecord | undefined, manifest: PluginMa
   };
 }
 
+/**
+ * The two folder checks the real service uses to tell what each skill is on this machine.
+ * Both read `getPluginSkillsDir()`, the folder the installer writes to, so they cannot look elsewhere.
+ *
+ * @returns `skillContentHash` (treeHash checksum of the folder, null when unreadable) and `skillFolderExists`
+ */
+export function realSkillFolderHooks(): Pick<PluginApiDeps, 'skillContentHash' | 'skillFolderExists'> {
+  return {
+    skillContentHash: (skillId) => {
+      try {
+        return treeHash(path.join(getPluginSkillsDir(), skillId)).checksum;
+      } catch {
+        return null;
+      }
+    },
+    skillFolderExists: (skillId) => {
+      try {
+        return existsSync(path.join(getPluginSkillsDir(), skillId));
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
 let shared: PluginApiService | null = null;
 
 /**
@@ -420,20 +478,12 @@ export function getSharedPluginApiService(): PluginApiService {
     },
     isSignedIn: () => getSidecarDeps().isSignedIn(),
     runToolCheck: defaultRunToolCheck,
-    skillContentHash: (skillId) => {
-      try {
-        return treeHash(path.join(homedir(), MARKETPLACE_CONSTANTS.DIR_NAME, 'skills', skillId)).checksum;
-      } catch {
-        return null;
-      }
+    skillInfo: async (skillId) => {
+      const registry = await (await import('../marketplace/marketplace.service.js')).fetchRegistry();
+      const hit = registry.items.find((i) => i.type === 'skill' && (i.id === skillId));
+      return hit && hit.name ? { name: hit.name, description: hit.description ?? '' } : null;
     },
-    skillFolderExists: (skillId) => {
-      try {
-        return existsSync(path.join(homedir(), MARKETPLACE_CONSTANTS.DIR_NAME, 'skills', skillId));
-      } catch {
-        return false;
-      }
-    },
+    ...realSkillFolderHooks(),
     install: async (item, options) => {
       const { installPlugin, createDefaultDeps } = await import('./plugin-installer.service.js');
       return installPlugin(item, await createDefaultDeps(), options);

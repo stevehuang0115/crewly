@@ -47,6 +47,7 @@ import { useToast } from '../hooks/useToast';
 import ToastContainer from '../components/Toast';
 import { ROUTES } from '../constants/routes.constants';
 import { formatRelative } from '../components/Triggers/schedule.utils';
+import { fetchPlugins } from '../services/crewly-plugin.service';
 import { ITEM_TYPE_LABEL } from '../components/Marketplace/marketplace-format';
 
 export { ITEM_TYPE_LABEL, formatDownloads } from '../components/Marketplace/marketplace-format';
@@ -138,10 +139,19 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
   const [filters, setFilters] = useState<FilterValue>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [operatingOn, setOperatingOn] = useState<string | null>(null);
+  // Skills that belong to a plugin are shown under the plugin, not in this list.
+  const [pluginSkillIds, setPluginSkillIds] = useState<Set<string>>(new Set());
+  const [pluginsUnknown, setPluginsUnknown] = useState(false);
 
   const typeOptions = library === 'official' ? TYPE_OPTIONS : TYPE_OPTIONS.filter((o) => o.value !== CONNECTORS_TYPE);
-  const visibleItems = items.filter((item) => isOfficialItem(item) === (library === 'official'));
-  const otherLibraryCount = items.length - visibleItems.length;
+  const ownedByPlugin = (item: { id: string; type: string }) => item.type === 'skill' && pluginSkillIds.has(item.id);
+  const visibleItems = items.filter(
+    (item) => !ownedByPlugin(item) && isOfficialItem(item) === (library === 'official'),
+  );
+  // Only items that would show in the other tab count; skills a plugin owns are in neither.
+  const otherLibraryCount = items.filter(
+    (item) => !ownedByPlugin(item) && isOfficialItem(item) !== (library === 'official'),
+  ).length;
   const otherLibraryName = library === 'official' ? 'Team & community' : 'Crewly official';
   const activeType: TypeFilter = (filters.type?.[0] as TypeFilter | undefined) ?? 'all';
   const sortBy: SortOption = (filters.sort?.[0] as SortOption | undefined) ?? 'popular';
@@ -177,6 +187,22 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
   useEffect(() => {
     void loadItems();
   }, [loadItems]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchPlugins()
+      .then((res) => {
+        if (cancelled) return;
+        setPluginsUnknown(!res.registryReachable);
+        setPluginSkillIds(new Set(res.items.flatMap((p) => p.includesSkills)));
+      })
+      .catch(() => {
+        if (!cancelled) setPluginsUnknown(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   /** Run one install-state action and reload. */
   const operate = async (
@@ -248,6 +274,12 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
           title="Refresh marketplace"
         />
       </div>
+
+      {pluginsUnknown && (
+        <Alert variant="warning" data-testid="marketplace-plugins-unknown">
+          Could not check which skills belong to a plugin, so some may appear here twice. Refresh to try again.
+        </Alert>
+      )}
 
       {activeType === CONNECTORS_TYPE && library === 'official' ? (
         <div className="space-y-6" data-testid="marketplace-connectors">
