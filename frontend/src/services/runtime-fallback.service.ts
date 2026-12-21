@@ -109,7 +109,7 @@ export interface RuntimeOverrideView {
   sessionName: string;
   runtime: string;
   primary: string;
-  reason: 'usage_limit';
+  reason: 'usage_limit' | 'priority';
   since: string;
   until?: string;
   revertPending?: boolean;

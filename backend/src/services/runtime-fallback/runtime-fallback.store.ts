@@ -52,7 +52,7 @@ export function normalizeState(raw: unknown): RuntimeFallbackState {
 			overrides[session] = {
 				runtime: o.runtime,
 				primary: o.primary,
-				reason: 'usage_limit',
+				reason: o.reason === 'priority' ? 'priority' : 'usage_limit',
 				since: o.since,
 				...(typeof o.until === 'string' ? { until: o.until } : {}),
 				...(typeof o.primarySessionId === 'string' ? { primarySessionId: o.primarySessionId } : {}),
