@@ -678,7 +678,6 @@ async function uninstallPluginLocked(
   for (const skill of manifest.items.filter((r) => r.type === 'skill' && r.plugin === id)) {
     const editedBundled =
       skill.installedBy === 'plugin' &&
-      skill.bundled === true &&
       (skill.modified === true || (skill.contentHash !== undefined && hashOrUndefined(deps, skill.id) !== skill.contentHash));
     if (editedBundled) {
       // The owner changed this copy: keep it and make it theirs.
