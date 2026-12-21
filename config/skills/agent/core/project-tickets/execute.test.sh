@@ -152,6 +152,8 @@ check "link: missing work item" "$(run_err link --project p1 --id APP-1 | grep -
 OUT=$(run ask-owner --project p1 --id APP-1 --question "Send the draft to the partners?" --option "Send Monday — after review" --option "Hold" --default Hold --sensitive email)
 check "ask-owner: path" "$(last .path)" "/api/project-tickets/p1/APP-1/ask-owner"
 check "ask-owner: body" "$(last '.body | tostring')" '{"question":"Send the draft to the partners?","options":["Send Monday — after review","Hold"],"default":"Hold","sensitive":"email"}'
+run ask-owner --project p1 --id APP-1 --question "Which date goes on the invite?" --option "Monday" --option "Friday" --default Friday --checked "The ticket: no date agreed" >/dev/null
+check "ask-owner: where the agent looked first" "$(last '.body.checked')" "The ticket: no date agreed"
 check "ask-owner: output" "$(printf '%s' "$OUT" | jq -c '.decision')" '{"id":"D-1","asker":"dev-ann","status":"open","deadline":"x","posted":true,"postError":null}'
 run '{"action":"ask-owner","project":"p1","id":"APP-1","question":"Q is long enough?","options":["A","B"],"default":"wait","deadline":"2026-10-02T12:00"}' >/dev/null
 check "ask-owner json: body" "$(last '.body | tostring')" '{"question":"Q is long enough?","options":["A","B"],"default":"wait","deadline":"2026-10-02T12:00"}'

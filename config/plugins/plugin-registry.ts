@@ -26,7 +26,7 @@ const SHIPPED_SKILL_REL_DIRS = ['config/skills/agent', 'config/skills/agent/core
  * The validator functions, passed in because `backend/` is a CommonJS package
  * and a tsx script cannot name-import from it (see scripts/generate-plugin-registry.ts).
  */
-export type PluginValidator = Pick<typeof Validator, 'validatePluginManifest' | 'findSecretLookingKeys' | 'checkPluginChecksum'>;
+export type PluginValidator = Pick<typeof Validator, 'validatePluginManifest' | 'findSecretLookingKeys' | 'checkPluginChecksum' | 'bundledSkillFolders'>;
 
 /** A plugin folder that could not be listed, and why. */
 export interface SkippedPlugin {
@@ -87,7 +87,11 @@ export function buildPluginRegistry(
 	    skipped.push({ dir: name, reason: `plugin.json is not valid JSON: ${(err as Error).message}` });
 	    continue;
 	  }
-	  const result = validator.validatePluginManifest(manifest, { skillExists, shippedSkillExists });
+	  const result = validator.validatePluginManifest(manifest, {
+	    skillExists,
+	    shippedSkillExists,
+	    bundledSkillFolders: validator.bundledSkillFolders(treeHash(dir).files),
+	  });
 	  if (!result.valid) {
 	    skipped.push({ dir: name, reason: result.errors.map((e) => `${e.field}: ${e.message}`).join('; ') });
 	    continue;

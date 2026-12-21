@@ -203,7 +203,7 @@ export const UninstallPluginDialog: React.FC<UninstallPluginDialogProps> = ({ de
         )}
         {edited.length > 0 && (
           <div className="mb-3 rounded-md bg-attention-soft px-3 py-2 text-[13px] text-text" data-testid="plugin-uninstall-edited">
-            You edited {joinNames(edited)}. Crewly does not promise to keep {edited.length === 1 ? 'that copy' : 'those copies'}; save a copy first if you need {edited.length === 1 ? 'it' : 'them'}.
+            You edited {joinNames(edited)}. {edited.length === 1 ? 'That copy is' : 'Those copies are'} kept and {edited.length === 1 ? 'becomes' : 'become'} yours; only the plugin's link to {edited.length === 1 ? 'it' : 'them'} is removed.
           </div>
         )}
         <label className="flex items-start gap-2 text-[13px]">

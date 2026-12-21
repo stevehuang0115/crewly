@@ -107,6 +107,11 @@ tells the system that you are the one replying.
 argument -- a stray `"` splits the text and nothing is sent. Check for
 `"success":true` in the output; do not cut it off with `| tail -1`.
 
+**Dollar amounts and backticks:** inside a double-quoted argument the shell
+deletes `$1,000` down to `,000` and replaces text in backticks with nothing.
+Send such text on stdin the same way (`<<'EOF'` with the quotes); the text
+between the two `EOF` lines arrives exactly as written.
+
 ## Options
 
 | Flag | What it does |

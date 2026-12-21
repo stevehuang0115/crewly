@@ -125,6 +125,35 @@ export abstract class RuntimeAgentService {
 	}
 
 	/**
+	 * Write the per-session guard settings file of a Claude Code launch (the
+	 * control-plane deny rules and Bash hook, with the credential guard riding
+	 * in the same file) and mark the start of a new runtime process.
+	 *
+	 * Shared by the terminal launch (`--settings` injected into the command)
+	 * and the stream-json launch (`--settings` passed as an argument).
+	 *
+	 * @param sessionName - Session being launched
+	 * @param targetPath - Project directory
+	 * @returns The guard: its settings file, or why it is off
+	 */
+	async prepareGuardSettings(sessionName: string, targetPath?: string): Promise<Awaited<ReturnType<typeof prepareControlPlaneGuard>>> {
+		// A new runtime process: its turn state starts clean, and background
+		// work the old process launched (and the restart killed) is ignored.
+		AgentTurnStateService.getInstance().noteRuntimeStart(sessionName);
+		// The credential guard rides in the same settings file (Claude takes one --settings).
+		const cred = this.prepareCredentialGuardFiles(sessionName);
+		return prepareControlPlaneGuard(sessionName, {
+			crewlyHome: getCrewlyHomePath(),
+			installRoot: this.projectRoot,
+			projectPath: targetPath,
+		}, process.env, cred ? {
+			hookCommand: `bash '${cred.wrappers.claude.replace(/'/g, `'\\''`)}'`,
+			matcher: CREDENTIAL_GUARD_CONSTANTS.CLAUDE_MATCHER,
+			denyRules: claudeCredentialReadDenyRules(cred.guarded),
+		} : undefined);
+	}
+
+	/**
 	 * Apply the control-plane guard to the launch commands (Request 72c9427a).
 	 *
 	 * For Claude Code, writes the per-session settings file (deny rules plus a
@@ -145,21 +174,8 @@ export abstract class RuntimeAgentService {
 			this.logger.info('Control-plane guard: not available for this runtime (unguarded)', { sessionName, runtimeType });
 			return this.applyCredentialGuardNonClaude(sessionName, commands);
 		}
-		// A new runtime process: its turn state starts clean, and background
-		// work the old process launched (and the restart killed) is ignored.
-		AgentTurnStateService.getInstance().noteRuntimeStart(sessionName);
 		try {
-			// The credential guard rides in the same settings file (Claude takes one --settings).
-			const cred = this.prepareCredentialGuardFiles(sessionName);
-			const guard = await prepareControlPlaneGuard(sessionName, {
-				crewlyHome: getCrewlyHomePath(),
-				installRoot: this.projectRoot,
-				projectPath: targetPath,
-			}, process.env, cred ? {
-				hookCommand: `bash '${cred.wrappers.claude.replace(/'/g, `'\\''`)}'`,
-				matcher: CREDENTIAL_GUARD_CONSTANTS.CLAUDE_MATCHER,
-				denyRules: claudeCredentialReadDenyRules(cred.guarded),
-			} : undefined);
+			const guard = await this.prepareGuardSettings(sessionName, targetPath);
 			if (!guard.enabled) {
 				this.logger.warn('Control-plane guard: disabled by kill switch (unguarded)', { sessionName, reason: guard.reason });
 				return commands;

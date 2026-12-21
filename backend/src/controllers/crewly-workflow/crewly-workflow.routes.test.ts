@@ -1,0 +1,120 @@
+import express from 'express';
+import request from 'supertest';
+import { createCrewlyWorkflowRouter } from './crewly-workflow.routes.js';
+import { validateWorkflow } from '../../services/crewly-workflow/workflow-validator.js';
+import { WorkflowRunError } from '../../services/crewly-workflow/workflow-run.service.js';
+import { contentWorkflow } from '../../services/crewly-workflow/workflow-test-fixtures.js';
+import type { LoadedWorkflow } from '../../services/crewly-workflow/workflow.types.js';
+
+function loaded(): LoadedWorkflow[] {
+  const def = contentWorkflow();
+  const broken = { ...contentWorkflow(), id: 'broken' } as any;
+  delete broken.stop;
+  return [
+    { id: 'broken', source: 'local', file: '/home/workflows/broken/workflow.yaml', validation: validateWorkflow(broken) },
+    { id: def.id, source: 'builtin', file: '/pkg/config/workflows/content-production/workflow.yaml', definition: def, validation: validateWorkflow(def), readme: '# Readme' },
+  ];
+}
+
+describe('workflow routes', () => {
+  const fit = { workflowId: 'content-production', teamId: 't1', teamName: 'Marketing', ready: true, agents: [] };
+  let runs: { listRuns: jest.Mock; fit: jest.Mock; start: jest.Mock; view: jest.Mock };
+  let app: express.Express;
+
+  beforeEach(() => {
+    runs = {
+      listRuns: jest.fn().mockResolvedValue([
+        { runId: 'r1', workflowId: 'content-production' },
+        { runId: 'r2', workflowId: 'build-and-review', steps: [{ id: 'build', agent: 'builder', does: 'Build it.' }] },
+      ]),
+      view: jest.fn().mockImplementation(async (runId: string) => ({ run: { runId }, state: 'running', steps: [], otherTasks: [] })),
+      fit: jest.fn().mockResolvedValue(fit),
+      start: jest.fn().mockResolvedValue({ run: { runId: 'r1', requestId: 'req-1' }, brief: 'brief', fit }),
+    };
+    app = express();
+    app.use(express.json());
+    app.use(
+      '/api/workflows',
+      createCrewlyWorkflowRouter({ runs: runs as never, list: async () => loaded(), get: async (id) => loaded().find((w) => w.id === id) }),
+    );
+  });
+
+  it('lists workflows, the broken one included', async () => {
+    const res = await request(app).get('/api/workflows').expect(200);
+    expect(res.body.data.map((w: any) => [w.id, w.valid, w.source, w.stepCount])).toEqual([
+      ['broken', false, 'local', 0],
+      ['content-production', true, 'builtin', 3],
+    ]);
+    expect(res.body.data[1].agents).toEqual([
+      { id: 'planner', role: 'team-leader', count: 1 },
+      { id: 'writer', role: 'content-strategist', count: 2 },
+      { id: 'judge', role: 'content-strategist', count: 2 },
+    ]);
+  });
+
+  it('shows one workflow with its report and its rules', async () => {
+    const res = await request(app).get('/api/workflows/content-production').expect(200);
+    expect(res.body.data.validation.examined).toEqual({ agents: 3, steps: 3, tiers: 3, skills: 2, humanGates: 1 });
+    expect(res.body.data.definition.decomposer).toBe('planner');
+    expect(res.body.data.rules.find((r: any) => r.id === 'tier:keep-revising')).toEqual({
+      id: 'tier:keep-revising',
+      text: 'Below 80: goes back to the writer, up to 3 times.',
+      keptBy: 'agents',
+    });
+    expect(res.body.data.readme).toBe('# Readme');
+    await request(app).get('/api/workflows/nope').expect(404);
+  });
+
+  it('shows a broken workflow with its errors and no rules', async () => {
+    const res = await request(app).get('/api/workflows/broken').expect(200);
+    expect(res.body.data).toMatchObject({ valid: false, definition: null, rules: [] });
+    expect(res.body.data.validation.errors.map((e: any) => e.field)).toContain('stop');
+  });
+
+  it('lists runs (not read as a workflow called "runs")', async () => {
+    const res = await request(app).get('/api/workflows/runs').expect(200);
+    expect(res.body.data.map((r: any) => r.runId)).toEqual(['r1', 'r2']);
+    const one = await request(app).get('/api/workflows/runs?workflowId=build-and-review').expect(200);
+    expect(one.body.data.map((r: any) => r.runId)).toEqual(['r2']);
+  });
+
+  it('shows one run; an older run gets the steps of the file as it is now', async () => {
+    const res = await request(app).get('/api/workflows/runs/r2').expect(200);
+    expect(res.body.data).toMatchObject({ run: { runId: 'r2' }, state: 'running' });
+    expect(runs.view).toHaveBeenLastCalledWith('r2', undefined);
+
+    await request(app).get('/api/workflows/runs/r1').expect(200);
+    expect(runs.view.mock.calls[1][0]).toBe('r1');
+    expect(runs.view.mock.calls[1][1].id).toBe('content-production');
+
+    const missing = await request(app).get('/api/workflows/runs/nope').expect(404);
+    expect(missing.body.error).toBe('There is no run "nope"');
+  });
+
+  it('checks the fit against a team', async () => {
+    const res = await request(app).post('/api/workflows/content-production/fit').send({ teamId: 't1' }).expect(200);
+    expect(res.body.data).toEqual(fit);
+    expect(runs.fit).toHaveBeenCalledWith(expect.objectContaining({ id: 'content-production' }), 't1', undefined);
+    await request(app).post('/api/workflows/content-production/fit').send({}).expect(400);
+    await request(app).post('/api/workflows/broken/fit').send({ teamId: 't1' }).expect(422);
+    runs.fit.mockRejectedValue(new WorkflowRunError('team-not-found', 'There is no team "t9"'));
+    await request(app).post('/api/workflows/content-production/fit').send({ teamId: 't9' }).expect(404);
+  });
+
+  it('starts a run', async () => {
+    const res = await request(app).post('/api/workflows/content-production/run').send({ teamId: 't1', inputs: { topic: 'T' } }).expect(201);
+    expect(res.body.data.run).toEqual({ runId: 'r1', requestId: 'req-1' });
+    expect(runs.start).toHaveBeenCalledWith(expect.objectContaining({ id: 'content-production' }), 't1', { topic: 'T' }, undefined);
+  });
+
+  it('answers why a run did not start', async () => {
+    const notReady = { ...fit, ready: false };
+    runs.start.mockRejectedValue(new WorkflowRunError('not-ready', 'The team "Marketing" is not ready for this workflow', notReady));
+    const res = await request(app).post('/api/workflows/content-production/run').send({ teamId: 't1' }).expect(409);
+    expect(res.body).toMatchObject({ success: false, code: 'not-ready', data: { fit: notReady } });
+    runs.start.mockRejectedValue(new WorkflowRunError('bad-input', '"Topic card" is required'));
+    await request(app).post('/api/workflows/content-production/run').send({ teamId: 't1' }).expect(400);
+    await request(app).post('/api/workflows/broken/run').send({ teamId: 't1' }).expect(422);
+    expect(runs.start).toHaveBeenCalledTimes(2);
+  });
+});

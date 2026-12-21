@@ -141,7 +141,11 @@ export function parseSkipAllBody(body: unknown): SkipAllInput {
 export function createDecisionsRouter(deps: DecisionsControllerDeps): Router {
   const router = Router();
   router.post('/', (req, res) =>
-    respond(res, 201, () => svc(deps).ask(readAgentSessionHeader(req) ?? undefined, (req.body ?? {}) as Record<string, unknown>)),
+    respond(res, 201, () => {
+      const session = readAgentSessionHeader(req) ?? undefined;
+      // An agent's ask says where it looked first; the dashboard's does not have to.
+      return svc(deps).ask(session, { ...((req.body ?? {}) as Record<string, unknown>), requireChecked: Boolean(session) });
+    }),
   );
   router.get('/', (req, res) =>
     respond(res, 200, () => svc(deps).list(String(req.query.status ?? 'open') === 'all' ? 'all' : 'open')),

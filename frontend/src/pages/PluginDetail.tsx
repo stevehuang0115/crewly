@@ -322,7 +322,7 @@ export default function PluginDetail() {
                 <span className="font-semibold text-text">{s.name}</span>
                 {s.state === 'edited' && <StatusLabel tone="attention" size="sm">Your edited copy</StatusLabel>}
                 {s.state === 'brought' && <StatusLabel tone="success" size="sm"><Check className="mr-1 inline h-3 w-3" aria-hidden="true" />Installed</StatusLabel>}
-                {s.state === 'adoptable' && <StatusLabel tone="primary" size="sm">You have it</StatusLabel>}
+                {s.state === 'adoptable' && <StatusLabel tone="primary" size="sm">You already have your own copy</StatusLabel>}
               </span>
               {s.description && <span className="block text-[12px] text-text-3">{s.description}</span>}
             </li>

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "lastUpdated": "2026-12-19T23:48:21.398Z",
+  "lastUpdated": "2026-12-20T17:57:47.325Z",
   "cdnBaseUrl": "https://raw.githubusercontent.com/stevehuang0115/crewly/main",
   "source": "github",
   "items": [
@@ -450,7 +450,7 @@
       "name": "flow-generate-video",
       "description": "Make a short film from AI-generated clips in Google Flow (Veo) through Crewly in Chrome. Keyframe images first, then one clip per pair of neighbouring keyframes, a judge step per clip with re-draws, and a pixel-matched stitch. Use when asked to generate video with Veo/Flow. Costs credits: agree the budget with the user first.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "development",
       "tags": [
         "video",
@@ -462,12 +462,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-10-17T12:34:09.391Z",
-      "updatedAt": "2026-10-17T12:37:31.553Z",
+      "updatedAt": "2026-12-20T02:01:48.673Z",
       "source": "config/skills/agent/marketplace/flow-generate-video",
       "assets": {
         "archive": "config/skills/agent/marketplace/flow-generate-video",
         "checksum": "",
-        "sizeBytes": 7276
+        "sizeBytes": 11191
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -491,7 +491,7 @@
       "name": "Gemini Video Understanding",
       "description": "Analyze videos using Google's Gemini API. Supports YouTube URLs (direct analysis) and local video files (upload via Files API). Produces summaries, key points, transcript highlights, and answers questions about video content.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.0.2",
       "category": "development",
       "tags": [
         "video",
@@ -506,12 +506,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-28T00:00:00.000Z",
-      "updatedAt": "2026-09-24T19:55:44.195Z",
+      "updatedAt": "2026-12-20T17:57:47.325Z",
       "source": "config/skills/agent/marketplace/gemini-video",
       "assets": {
         "archive": "config/skills/agent/marketplace/gemini-video",
         "checksum": "",
-        "sizeBytes": 11751
+        "sizeBytes": 13005
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -686,9 +686,9 @@
       "id": "nano-banana-image",
       "type": "skill",
       "name": "Nano Banana Image Generation",
-      "description": "Generate images using Google's Gemini Nano Banana API. Supports standard (flash) and pro models. Use --pro flag for higher quality output with gemini-3-pro-image-preview.",
+      "description": "Generate images using Google's Gemini Nano Banana API. Supports standard (flash) and pro models. Use --pro flag for higher quality output with gemini-3-pro-image.",
       "author": "Crewly Team",
-      "version": "1.1.0",
+      "version": "1.1.2",
       "category": "design",
       "tags": [
         "image",
@@ -702,12 +702,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-02-22T23:57:06.027Z",
-      "updatedAt": "2026-09-29T01:43:29.904Z",
+      "updatedAt": "2026-12-20T17:57:47.325Z",
       "source": "config/skills/agent/marketplace/nano-banana-image",
       "assets": {
         "archive": "config/skills/agent/marketplace/nano-banana-image",
         "checksum": "",
-        "sizeBytes": 3944
+        "sizeBytes": 6720
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -734,7 +734,7 @@
       "name": "pdf-tools",
       "description": "Make polished PDFs from Markdown or styled HTML (headless Chrome preferred, WeasyPrint fallback, CJK-ready default stylesheet), merge several parts into one PDF, and read the text of a PDF someone sent you. When a dependency is missing it returns `needsSetup:true` — run `install-skill --id pdf-tools`.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.0.2",
       "category": "content-creation",
       "tags": [
         "pdf",
@@ -756,12 +756,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-09-25T00:00:00.000Z",
-      "updatedAt": "2026-09-25T15:02:05.840Z",
+      "updatedAt": "2026-12-20T17:57:47.325Z",
       "source": "config/skills/agent/pdf-tools",
       "assets": {
         "archive": "config/skills/agent/pdf-tools",
         "checksum": "",
-        "sizeBytes": 47819
+        "sizeBytes": 49738
       },
       "metadata": {
         "assignableRoles": [
@@ -1114,7 +1114,7 @@
       "name": "SEO Ops",
       "description": "Search Console-driven SEO operations for any site: query patterns (low-CTR top-3, near-miss 4-20, rising queries, keyword cannibalization), per-URL report cards, pre-publish SEO/AEO checks, a gated programmatic-page queue, and a live-diff gate that stops agents from removing things from live pages. Use when auditing organic search, deciding what to rewrite, or before changing a live page. For writing posts use seo-blog-writer instead.",
       "author": "Crewly",
-      "version": "1.2.0",
+      "version": "1.2.2",
       "category": "development",
       "tags": [
         "seo",
@@ -1127,12 +1127,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-09-29T01:43:29.904Z",
-      "updatedAt": "2026-10-03T01:12:43.309Z",
+      "updatedAt": "2026-12-20T17:57:47.325Z",
       "source": "config/skills/agent/marketplace/seo-ops",
       "assets": {
         "archive": "config/skills/agent/marketplace/seo-ops",
         "checksum": "",
-        "sizeBytes": 149452
+        "sizeBytes": 150359
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -1168,7 +1168,7 @@
       "name": "transcribe-audio",
       "description": "Transcribe a local audio (or video) file — Slack voice messages / audio clips, meetings, podcasts, interviews — to text with timestamps using Whisper. Defaults to local whisper.cpp (free, offline) and falls back to the OpenAI Whisper API (whisper-1) when the local engine is not installed. When a dependency is missing it returns `needsSetup:true` — run `install-skill --id transcribe-audio` instead of telling the user it cannot be done.",
       "author": "Crewly Team",
-      "version": "1.1.0",
+      "version": "1.1.2",
       "category": "content-creation",
       "tags": [
         "audio",
@@ -1192,12 +1192,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-09-25T00:00:00.000Z",
-      "updatedAt": "2026-10-03T15:59:43.271Z",
+      "updatedAt": "2026-12-20T17:57:47.325Z",
       "source": "config/skills/agent/transcribe-audio",
       "assets": {
         "archive": "config/skills/agent/transcribe-audio",
         "checksum": "",
-        "sizeBytes": 44649
+        "sizeBytes": 46622
       },
       "metadata": {
         "assignableRoles": [
@@ -1313,7 +1313,7 @@
       "name": "video-clip-judge",
       "description": "Decide whether an AI-generated video clip (Veo, Flow and similar) is usable before it goes into a film. Runs automatic checks for ghost/dissolve, jump cuts, freezes, keyframe mismatch, look drift and audio, then a fixed visual checklist against the prompt. Use after every generated clip and before stitching. Generation is a lottery; this is the gate.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "development",
       "tags": [
         "video",
@@ -1325,12 +1325,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-10-17T12:34:09.391Z",
-      "updatedAt": "2026-10-17T12:37:31.553Z",
+      "updatedAt": "2026-12-20T01:39:10.663Z",
       "source": "config/skills/agent/marketplace/video-clip-judge",
       "assets": {
         "archive": "config/skills/agent/marketplace/video-clip-judge",
         "checksum": "",
-        "sizeBytes": 14250
+        "sizeBytes": 14914
       },
       "metadata": {
         "skillType": "claude-skill",
@@ -1355,7 +1355,7 @@
       "name": "video-seamless-stitch",
       "description": "Join generated video clips so the seams are invisible. Picks, by pixel comparison, the last frame of clip A and the first frame of clip B that are the same picture and move at the same speed, trims both there, hard-cuts, and crossfades audio for 80 ms. Use instead of a plain ffmpeg concat for clips generated from first/last frames.",
       "author": "Crewly Team",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "category": "development",
       "tags": [
         "video",
@@ -1367,12 +1367,12 @@
       "downloads": 0,
       "rating": 0,
       "createdAt": "2026-10-17T12:34:09.391Z",
-      "updatedAt": "2026-10-17T12:37:31.553Z",
+      "updatedAt": "2026-12-20T01:39:10.663Z",
       "source": "config/skills/agent/marketplace/video-seamless-stitch",
       "assets": {
         "archive": "config/skills/agent/marketplace/video-seamless-stitch",
         "checksum": "",
-        "sizeBytes": 2536
+        "sizeBytes": 2952
       },
       "metadata": {
         "skillType": "claude-skill",

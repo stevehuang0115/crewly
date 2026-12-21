@@ -1,7 +1,7 @@
 ---
 name: Project Tickets
 description: A project's own backlog — list, read, create, update, claim, release, assign, link, log and ask-owner (structured decision cards) on project tickets (markdown files in <project>/.crewly/tickets/, tracked in git), plus the per-project ticket autopilot switch, its speed mode, its stats, the daily retro and the self-review.
-version: 1.2.0
+version: 1.3.0
 category: task-management
 skillType: claude-skill
 assignableRoles:
@@ -193,7 +193,9 @@ project through a ticket by itself (pass `--ticket APP-12` to use an existing on
 bash execute.sh ask-owner --project P --id APP-12 \
   --question "Send the draft to the 3 partners?" \
   --option "Send Monday — after the review call" --option "Hold — wait for legal" \
-  --default "Hold" [--deadline 2026-10-02T12:00] [--sensitive email]
+  --default "Hold" --checked "The ticket and last week's thread: legal has not replied yet" \
+  [--deadline 2026-10-02T12:00] [--sensitive email]
+# --checked says where you looked before asking; required unless --sensitive or a merge card.
 # no longer needed (withdraws the open card and removes the mark):
 bash execute.sh ask-owner --project P --id APP-12 --clear --note "resolved in the review call"
 ```

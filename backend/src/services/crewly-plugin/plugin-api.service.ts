@@ -13,6 +13,7 @@ import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import path from 'path';
 import { homedir } from 'os';
+import { existsSync } from 'fs';
 import { treeHash } from '../../../../config/plugins/tree-hash.js';
 import { CREWLY_APPS_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest, MarketplaceOperationResult } from '../../types/marketplace.types.js';
@@ -78,6 +79,8 @@ export interface PluginApiDeps {
   skillContentHash?(skillId: string): string | null;
   /** Display name and description of a skill by id, from its own entry; null when unknown. Optional: names then fall back to null. */
   skillInfo?(skillId: string): Promise<{ name: string; description: string } | null>;
+  /** True when a skill folder of this id exists without an install record (the owner's own copy). Optional: without it such a skill reads as not installed. */
+  skillFolderExists?(skillId: string): boolean;
   /** Runs a requirement check: true found, false missing, null not run (unsafe command). */
   runToolCheck(command: string): Promise<boolean | null>;
   install(item: PluginRegistryItem, options: InstallPluginOptions): Promise<PluginInstallResult>;
@@ -312,7 +315,7 @@ export class PluginApiService {
       id: s.id,
       required: s.required,
       version: s.version,
-      state: skillState(installed, id, s.id, this.deps.skillContentHash),
+      state: skillState(installed, id, s.id, this.deps.skillContentHash, this.deps.skillFolderExists),
       name: infos[i]?.name ?? null,
       description: infos[i]?.description ?? null,
     }));
@@ -392,9 +395,10 @@ function hasUsableShape(m: unknown): m is PluginManifest {
 }
 
 /** What one skill of a plugin is on this machine. */
-function skillState(installed: InstalledItemsManifest, pluginId: string, skillId: string, liveHash?: (skillId: string) => string | null): PluginSkillState {
+function skillState(installed: InstalledItemsManifest, pluginId: string, skillId: string, liveHash?: (skillId: string) => string | null, folderExists?: (skillId: string) => boolean): PluginSkillState {
   const rec = installed.items.find((r) => r.id === skillId && r.type === 'skill');
-  if (!rec) return 'not_installed';
+  // No record but a folder: the owner already has their own copy of this skill.
+  if (!rec) return folderExists?.(skillId) ? 'yours_already' : 'not_installed';
   if (rec.modified) return 'edited_by_you';
   // `modified` is only set during install/update; compare the folder now, as the installer does.
   if (rec.contentHash && liveHash) {
@@ -459,6 +463,13 @@ export function getSharedPluginApiService(): PluginApiService {
         return treeHash(path.join(homedir(), MARKETPLACE_CONSTANTS.DIR_NAME, 'skills', skillId)).checksum;
       } catch {
         return null;
+      }
+    },
+    skillFolderExists: (skillId) => {
+      try {
+        return existsSync(path.join(homedir(), MARKETPLACE_CONSTANTS.DIR_NAME, 'skills', skillId));
+      } catch {
+        return false;
       }
     },
     install: async (item, options) => {

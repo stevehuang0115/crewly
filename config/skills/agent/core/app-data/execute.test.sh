@@ -24,6 +24,18 @@ class H(BaseHTTPRequestHandler):
         def send(code, obj):
             self.send_response(code); self.send_header('Content-Type', 'application/json'); self.end_headers()
             self.wfile.write(json.dumps(obj).encode())
+        if self.path.endswith('/usage'):
+            if '/emptyapp00/' in self.path:
+                return send(200, {'success': True, 'data': {'appId': 'x', 'name': 'x', 'versions': {'bytes': 0, 'count': 0}, 'records': {'bytes': 0, 'count': 0}, 'files': {'bytes': 0, 'count': 0}, 'totalBytes': 0}})
+            return send(200, {'success': True, 'data': {'appId': 'x', 'name': 'Shots', 'versions': {'bytes': 100, 'count': 2}, 'records': {'bytes': 20, 'count': 3}, 'files': {'bytes': 900, 'count': 4}, 'totalBytes': 1020, 'examined': {'versions': 2, 'records': 3, 'files': 4}}})
+        if self.path.endswith('/files') and method == 'GET':
+            return send(200, {'success': True, 'data': {'appId': 'x', 'totalBytes': 30, 'files': [{'fileId': 'aaaaaaaaaaaaaaaa', 'name': 'a.png', 'size': 10, 'contentType': 'image/png', 'uploadedAt': 't', 'uploadedBy': 'visitor', 'referenced': True, 'expiresAt': None}, {'fileId': 'bbbbbbbbbbbbbbbb', 'name': 'b.png', 'size': 20, 'contentType': 'image/png', 'uploadedAt': 't', 'uploadedBy': 'agent', 'referenced': False, 'expiresAt': 'later'}]}})
+        if '/files/' in self.path and method == 'DELETE':
+            if 'cccccccccccccccc' in self.path:
+                return send(403, {'success': False, 'error': 'not_your_app', 'message': 'This app is not yours.'})
+            return send(200, {'success': True, 'data': {'appId': 'x', 'fileId': 'bbbbbbbbbbbbbbbb', 'deleted': True, 'freedBytes': 20}})
+        if self.path.endswith('/expiry'):
+            return send(200, {'success': True, 'data': {'appId': 'x', 'fileId': 'bbbbbbbbbbbbbbbb', 'expiresAt': (None if (data or {}).get('days') is None else 'in-days')}})
         if '/data/bigcol' in self.path:
             # Synthetic oversized page: 40 docs x 2,000 chars = over the 60,000-byte skill output cap.
             return send(200, {'success': True, 'data': {'docs': [{'id': 'd%d' % i, 'data': {'text': 'x' * 2000}, 'rev': 1, 'updatedAt': 't', 'updatedBy': {'kind': 'owner', 'id': 'u'}} for i in range(40)], 'next': None}})
@@ -82,7 +94,7 @@ class H(BaseHTTPRequestHandler):
         if self.path.endswith('/files'):
             n = int(self.headers.get('content-length', '0')); raw = self.rfile.read(n)
             name = self.headers.get('x-file-name', '')
-            open(LOG, 'w').write(json.dumps({'method': 'POST', 'path': self.path, 'ct': self.headers.get('content-type'), 'name': name, 'len': n, 'hex': raw.hex(), 'session': self.headers.get('x-agent-session')}))
+            open(LOG, 'w').write(json.dumps({'method': 'POST', 'path': self.path, 'ct': self.headers.get('content-type'), 'name': name, 'len': n, 'hex': raw.hex(), 'session': self.headers.get('x-agent-session'), 'exp': self.headers.get('x-expires-in-days')}))
             def send(code, obj):
                 self.send_response(code); self.send_header('Content-Type', 'application/json'); self.end_headers()
                 self.wfile.write(json.dumps(obj).encode())
@@ -282,6 +294,40 @@ check "list: oversized page hint says to use a smaller --limit" "$(printf '%s' "
 check "list: oversized page is not an empty docs list" "$(printf '%s' "$OUT" | jq -r 'has("docs")')" "false"
 OUT=$(run --app $A --list bigcol --limit 40 --full; true)
 check "list: --full returns every doc of the oversized page" "$(printf '%s' "$OUT" | jq -c '{success, n: (.docs | length)}')" '{"success":true,"n":40}'
+
+# --- storage: usage, files, delete-file, expiry ---
+OUT=$(run --app $A --usage)
+check "usage: split and examined" "$(printf '%s' "$OUT" | jq -c '{success, v: .versions.count, r: .records.count, f: .files.bytes, t: .totalBytes, e: .examined.files}')" '{"success":true,"v":2,"r":3,"f":900,"t":1020,"e":4}'
+check "usage: path" "$(jq -r .path "$STUB_LOG")" "/api/apps/$A/usage"
+OUT=$(run --app emptyapp00 --usage; true)
+check "usage: answer without examined counts is refused, not reported as 0" "$(printf '%s' "$OUT" | grep -c '"totalBytes"')" "0"
+OUT=$(run --app $A --files)
+check "files: examined count and referenced flags" "$(printf '%s' "$OUT" | jq -c '{examined, ref: [.files[].referenced], by: [.files[].uploadedBy]}')" '{"examined":2,"ref":[true,false],"by":["visitor","agent"]}'
+check "files: path" "$(jq -r .path "$STUB_LOG")" "/api/apps/$A/files"
+OUT=$(run --app $A --delete-file bbbbbbbbbbbbbbbb)
+check "delete-file: output" "$OUT" '{"success":true,"deleted":true,"fileId":"bbbbbbbbbbbbbbbb","freedBytes":20}'
+check "delete-file: request" "$(jq -c '{method, path}' "$STUB_LOG")" "{\"method\":\"DELETE\",\"path\":\"/api/apps/$A/files/bbbbbbbbbbbbbbbb\"}"
+OUT=$(run --app $A --delete-file cccccccccccccccc; true)
+check "delete-file: another team's app refused, not a fake success" "$(printf '%s' "$OUT" | jq -c '{success, status, reason}')" '{"success":false,"status":403,"reason":"not_your_app"}'
+OUT=$(run_err --app $A --delete-file nope || true)
+check "delete-file: bad id refused" "$(printf '%s' "$OUT" | grep -c '16-character')" "1"
+OUT=$(run --app $A --expire-file bbbbbbbbbbbbbbbb --in 30)
+check "expire-file: output" "$OUT" '{"success":true,"fileId":"bbbbbbbbbbbbbbbb","expiresAt":"in-days"}'
+check "expire-file: request" "$(jq -c '{method, path, body}' "$STUB_LOG")" "{\"method\":\"PUT\",\"path\":\"/api/apps/$A/files/bbbbbbbbbbbbbbbb/expiry\",\"body\":{\"days\":30}}"
+OUT=$(run --app $A --expire-file bbbbbbbbbbbbbbbb --in never)
+check "expire-file: never clears" "$(jq -c .body "$STUB_LOG") $(printf '%s' "$OUT" | jq -c .expiresAt)" '{"days":null} null'
+OUT=$(run_err --app $A --expire-file bbbbbbbbbbbbbbbb --in 0 || true)
+check "expire-file: 0 days refused" "$(printf '%s' "$OUT" | grep -c '1 to 3650')" "1"
+OUT=$(run_err --app $A --expire-file bbbbbbbbbbbbbbbb || true)
+check "expire-file: --in required" "$(printf '%s' "$OUT" | grep -c -- '--in')" "1"
+run --app $A --upload "$WORK/proj/pic one.png" >/dev/null
+check "upload: no expiry header by default" "$(jq -r .exp "$STUB_LOG")" "null"
+run --app $A --upload "$WORK/proj/pic one.png" --expires-in 7 >/dev/null
+check "upload: --expires-in sends the header" "$(jq -r .exp "$STUB_LOG")" "7"
+OUT=$(run_err --app $A --upload "$WORK/proj/pic one.png" --expires-in 0 || true)
+check "upload: bad --expires-in refused" "$(printf '%s' "$OUT" | grep -c '1 to 3650')" "1"
+OUT=$(run_err --app $A --files --expires-in 5 || true)
+check "--expires-in only with --upload" "$(printf '%s' "$OUT" | grep -c 'goes with --upload')" "1"
 
 echo "app-data: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

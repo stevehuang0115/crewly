@@ -15,6 +15,8 @@ import BrowserView from './pages/BrowserView'
 import BrowserScripts from './pages/BrowserScripts'
 import MarketplaceDetail from './pages/MarketplaceDetail';
 import PluginDetail from './pages/PluginDetail';
+import WorkflowDetail from './pages/WorkflowDetail';
+import WorkflowRun from './pages/WorkflowRun';
 import { Wiki } from './pages/Wiki';
 import { Usage } from './pages/Usage';
 import { TerminalProvider } from './contexts/TerminalContext';
@@ -77,6 +79,8 @@ function App() {
               {/* Marketplace: Browse + Installed (former Settings › Skills) */}
               <Route path="marketplace" element={<MarketplaceHub />} />
               <Route path="marketplace/plugins/:id" element={<PluginDetail />} />
+              <Route path="marketplace/workflows/:id" element={<WorkflowDetail />} />
+              <Route path="marketplace/workflows/:id/runs/:runId" element={<WorkflowRun />} />
               <Route path="marketplace/:id" element={<MarketplaceDetail />} />
               <Route path="wiki" element={<Wiki />} />
               <Route path="usage" element={<Usage />} />

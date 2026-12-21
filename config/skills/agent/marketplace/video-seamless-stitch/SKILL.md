@@ -10,7 +10,7 @@ triggers:
   - concat without jump
 assignableRoles:
   - "*"
-version: "1.0.0"
+version: "1.1.0"
 tags:
   - video
   - ffmpeg
@@ -27,6 +27,10 @@ python3 <video-clip-judge skill folder>/clipkit.py seams --clips c1.mp4 c2.mp4 c
 ```
 
 Needs ffmpeg, python3 and numpy. Re-encode the clips to the same size, fps and audio first, for example 1280x720, 24 fps, 48 kHz AAC, normalising loudness to about -20 LUFS in the same ffmpeg call (Veo clips are quiet).
+
+## Plugin settings
+
+This skill is part of the Crewly Plugin `video-studio`. The plugin is optional: with no plugin installed, follow this file as written. The user can edit the post-stitch check list; read it at the start of each run, never from an earlier run: `~/.crewly/marketplace/_common/plugin-prompt video-studio stitch-check`. If it prints nothing or fails, use the checks in "Check after stitching" below.
 
 ## How it chooses
 

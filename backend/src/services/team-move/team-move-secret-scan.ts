@@ -14,6 +14,7 @@ import * as fs from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
+import { TEAM_MOVE_CONSTANTS } from '../../constants.js';
 import { redactSecretsWithCount } from '../../utils/secret-redactor.js';
 import type { SecretEnvValue } from '../../utils/secret-env.js';
 import { looksLikeText } from './team-move-fs.js';
@@ -118,7 +119,23 @@ const TRANSCRIPT_PREFIX = 'transcripts/';
  * @returns True for a transcript
  */
 export function isRedactableFinding(packagePath: string): boolean {
-  return (packagePath.startsWith(TRANSCRIPT_PREFIX) && packagePath.endsWith('.jsonl')) || isRedactableRecord(packagePath);
+  return (packagePath.startsWith(TRANSCRIPT_PREFIX) && packagePath.endsWith('.jsonl')) || isRedactableRecord(packagePath) || memoryStoreOf(packagePath) !== null;
+}
+
+/** A text file of a project's memory stores, as it sits in the package. */
+const MEMORY_STORE_RE = /^projects\/([^/]+)\/data\/(.+\.(?:json|jsonl|md))$/;
+
+/**
+ * Whether a package file belongs to a project's memory stores. A secret in one
+ * is masked in the package copy: they hold months of free text, so a match is
+ * likely, and dropping the file would take the whole store with it.
+ *
+ * @param packagePath - Package path of the flagged file
+ * @returns The project id and the path below its data folder, or null
+ */
+export function memoryStoreOf(packagePath: string): { projectId: string; path: string } | null {
+  const m = MEMORY_STORE_RE.exec(packagePath);
+  return m && m[2]!.startsWith(TEAM_MOVE_CONSTANTS.MEMORY_STORE_PREFIX) ? { projectId: m[1]!, path: m[2]! } : null;
 }
 
 /**
@@ -215,16 +232,41 @@ export async function redactTranscriptInStaging(
 }
 
 /**
- * Mask the secrets in a JSON record inside the package (see
- * {@link isRedactableRecord}), leaving the machine's own stores untouched.
+ * Every string of a parsed JSON value, keys included, in document order.
+ *
+ * @param value - Any JSON value
+ * @param into - Receives the strings
+ * @returns `into`
+ */
+function jsonStrings(value: unknown, into: string[] = []): string[] {
+  if (typeof value === 'string') into.push(value);
+  else if (Array.isArray(value)) for (const item of value) jsonStrings(item, into);
+  else if (value && typeof value === 'object') {
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      into.push(key);
+      jsonStrings(item, into);
+    }
+  }
+  return into;
+}
+
+/**
+ * Mask the secrets in a JSON record or a memory store inside the package (see
+ * {@link isRedactableRecord} and {@link memoryStoreOf}), leaving the
+ * machine's own files untouched.
  *
  * The file is parsed and only its strings (and keys) are redacted, so it stays
  * the same valid JSON, written with the package's usual indentation. A file
  * that does not parse is redacted as plain text. `residual` is judged on the
  * parsed strings of the written file, like a transcript's.
  *
+ * A memory store is held to more: a `.json` one that does not parse is left
+ * untouched and reports a residual, and a parsed one is checked again with all
+ * its strings joined, so a secret spread over several of them (a private key
+ * stored one line per array item) keeps it flagged.
+ *
  * @param staging - The package being built
- * @param packagePath - A `records/*.json` file in it
+ * @param packagePath - A `records/*.json` or memory store file in it
  * @param known - Exact secret values to look for
  * @returns The new file entry, the number of redactions, and `residual`
  *   (secrets a second pass still finds; 0 when clean)
@@ -237,22 +279,29 @@ export async function redactRecordInStaging(
   const source = staging.abs(packagePath);
   const raw = await fs.readFile(source, 'utf8');
   const tally = { count: 0 };
+  const isStore = memoryStoreOf(packagePath) !== null;
   let written: string;
   try {
     written = JSON.stringify(redactJsonValue(JSON.parse(raw), known, tally), null, 2);
   } catch {
+    if (isStore && packagePath.endsWith('.json')) {
+      return { entry: await staging.adopt(packagePath), redactions: 0, residual: Math.max(1, redactSecretsWithCount(raw, known).count) };
+    }
     const out = redactSecretsWithCount(raw, known);
     tally.count += out.count;
     written = out.text;
   }
   await fs.writeFile(source, written, 'utf8');
   const after = { count: 0 };
+  let joined = 0;
   try {
-    redactJsonValue(JSON.parse(written), known, after);
+    const parsed: unknown = JSON.parse(written);
+    redactJsonValue(parsed, known, after);
+    if (isStore) joined = redactSecretsWithCount(jsonStrings(parsed).join('\n'), known).count;
   } catch {
     after.count = redactSecretsWithCount(written, known).count;
   }
-  return { entry: await staging.adopt(packagePath), redactions: tally.count, residual: after.count };
+  return { entry: await staging.adopt(packagePath), redactions: tally.count, residual: Math.max(after.count, joined) };
 }
 
 /**

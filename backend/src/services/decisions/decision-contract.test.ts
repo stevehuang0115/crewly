@@ -202,3 +202,28 @@ describe('fitAskToOwnerLanguage (crewly#1367)', () => {
     expect(() => fitAskToOwnerLanguage(ask, 'zh')).toThrow(/button "Send Monday" must be in Chinese/);
   });
 });
+
+describe('an agent says where it looked before asking (2026-12-20)', () => {
+  const base = { question: 'Which before/after number goes in the headline?', options: ['2 hours to 20 minutes', 'Leave the number out'], default: 'Leave the number out' };
+
+  it('an agent ask without it is refused, with where to look', () => {
+    expect(() => validateAskOwner({ ...base, requireChecked: true }, NOW)).toThrow(/say where you looked before asking.*team-stats/);
+    for (const checked of ['n/a', 'None.', '无', '没有', 'no']) {
+      expect(() => validateAskOwner({ ...base, requireChecked: true, context: { checked } }, NOW)).toThrow(/say where you looked/);
+    }
+  });
+
+  it('with it the ask is accepted and the line is kept for the card', () => {
+    const ask = validateAskOwner({ ...base, requireChecked: true, context: { checked: 'team-stats: 31 tasks a day since Oct 9; hours are not recorded' } }, NOW);
+    expect(ask.context).toEqual({ checked: 'team-stats: 31 tasks a day since Oct 9; hours are not recorded' });
+    expect(validateAskOwner({ ...base, requireChecked: true, context: { checked: '查了任务记录和聊天记录：没有记录每天花的时间' } }, NOW).context?.checked).toContain('任务记录');
+  });
+
+  it('approvals and cards not asked by an agent do not need it', () => {
+    expect(() => validateAskOwner(base, NOW)).not.toThrow();
+    expect(() => validateAskOwner({ ...base, requireChecked: true, sensitive: 'email' }, NOW)).not.toThrow();
+    expect(() =>
+      validateAskOwner({ question: 'Merge the Gmail approval change?', options: ['Merge', 'Not now'], default: 'wait', requireChecked: true, context: { runtimeChanges: 'Starts a Gmail poller at boot' } }, NOW),
+    ).not.toThrow();
+  });
+});

@@ -4,7 +4,7 @@ description: Make polished PDFs from Markdown or styled HTML (headless Chrome pr
 category: content-creation
 assignableRoles:
   - "*"
-version: "1.0.0"
+version: "1.0.2"
 author: Crewly Team
 tags:
   - pdf
@@ -101,3 +101,12 @@ Python venv `~/.crewly/venv/pdf-tools` with pypdf, markdown and weasyprint;
 optionally Chrome (Linux: `chromium`), Pango for WeasyPrint and Noto CJK fonts.
 A missing dependency fails with `"needsSetup": true, "skill": "pdf-tools"` —
 tell the user you are setting it up and run `install-skill`, don't give up.
+
+## Use without Crewly
+
+This skill is a self-contained folder. It works in Claude Code, Codex or a plain shell; Crewly is optional.
+
+- **Install:** copy this folder to `~/.claude/skills/pdf-tools/` (Claude Code; or `.claude/skills/` in a project) and/or `~/.agents/skills/pdf-tools/` (Codex; or `.agents/skills/` in a repo). Full steps: https://github.com/stevehuang0115/crewly/blob/main/config/skills/agent/STANDALONE-SKILLS.md.
+- **Requirements:** Needs `bash`, `jq`, `python3`, and either Google Chrome/Chromium or WeasyPrint. Install the Python parts with `python3 -m pip install pypdf markdown` (`markdown` is needed for Markdown input even with Chrome); for the PDF engine use Chrome/Chromium or `python3 -m pip install weasyprint` (WeasyPrint also needs pango; macOS: `brew install pango`). Reading PDFs also uses `pdftotext` (`brew install poppler` / `apt install poppler-utils`). No API key. Set `PDF_TOOLS_PYTHON` to use a specific Python.
+- **Inside Crewly** nothing changes, except that the script prefers the Python environment Crewly installed (`~/.crewly/venv/pdf-tools`) when it exists. It needs no key.
+- In the examples above, `{{AGENT_SKILLS_PATH}}/pdf-tools` is the folder of this skill; outside Crewly use the folder you copied it to.

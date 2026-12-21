@@ -297,6 +297,27 @@ export function requireAppId(appId: unknown): string {
   return appId;
 }
 
+/** Max days a file expiry may be set to (same cap as Cloud). */
+const MAX_FILE_EXPIRY_DAYS = 3650;
+
+function requireFileId(fileId: unknown): string {
+  if (typeof fileId !== 'string' || !/^[a-z0-9]{16}$/.test(fileId)) throw validation('fileId must be the 16-character file id from the file list or the upload answer.');
+  return fileId;
+}
+
+/**
+ * Validate a file-expiry length in days.
+ *
+ * @param v - A number or numeric string
+ * @returns Whole days, 1..3650
+ * @throws AppsCloudError validation
+ */
+function cleanExpiryDays(v: unknown): number {
+  const n = typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : v;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > MAX_FILE_EXPIRY_DAYS) throw validation(`The expiry is a whole number of days, 1 to ${MAX_FILE_EXPIRY_DAYS}.`);
+  return n;
+}
+
 function requireCollection(c: unknown): string {
   if (typeof c !== 'string' || !COLLECTION_RE.test(c)) throw validation('collection must be 1-64 of A-Z a-z 0-9 _ -.');
   return c;
@@ -1457,15 +1478,18 @@ export class AppsService {
    * @returns Cloud's `{ fileId, name, size, contentType, url }`
    * @throws AppsCloudError validation (empty body), not_your_app, Cloud's own errors
    */
-  async uploadFile(appId: unknown, file: { data: Buffer; contentType: string; name?: string }, caller: AppsCaller): Promise<unknown> {
+  async uploadFile(appId: unknown, file: { data: Buffer; contentType: string; name?: string; expiresInDays?: unknown }, caller: AppsCaller): Promise<unknown> {
     const path = `/apps/${requireAppId(appId)}/files`;
     if (!Buffer.isBuffer(file.data) || file.data.length === 0) throw validation('The file is empty.');
     await this.assertDataAccess(appId as string, caller);
+    const expiresDays = file.expiresInDays === undefined || file.expiresInDays === '' ? undefined : cleanExpiryDays(file.expiresInDays);
     // The file name is echoed into agents' terminals, so the answer is sanitized like the data routes.
     return sanitizeAppData(
       await this.deps.client.request<unknown>('POST', path, {
         raw: { data: file.data, contentType: file.contentType },
-        ...(file.name ? { headers: { 'X-File-Name': encodeURIComponent(file.name) } } : {}),
+        ...(file.name || expiresDays !== undefined
+          ? { headers: { ...(file.name ? { 'X-File-Name': encodeURIComponent(file.name) } : {}), ...(expiresDays !== undefined ? { 'X-Expires-In-Days': String(expiresDays) } : {}) } }
+          : {}),
         agent: caller.agentSession,
       }),
     );
@@ -1496,6 +1520,124 @@ export class AppsService {
       }
       throw err;
     }
+  }
+
+  /**
+   * Storage use of every app in the account, split into versions / data records /
+   * uploaded files, with the owning team of each app this machine published.
+   * Visible to every verified agent (it is the account's storage, not app data).
+   *
+   * @param caller - Agent or owner
+   * @returns Cloud's usage report, each app with `team` (null when unknown or published elsewhere)
+   */
+  async accountUsage(caller: AppsCaller): Promise<unknown> {
+    const usage = await this.deps.client.request<{ apps?: Array<{ appId: string }> }>('GET', '/apps/usage', { agent: caller.agentSession });
+    const apps = await Promise.all(
+      (usage.apps ?? []).map(async (a) => {
+        const entry = await this.deps.registry.get(a.appId).catch(() => null);
+        const team = entry?.agentSession && this.deps.directory ? ((await this.deps.directory.member(entry.agentSession).catch(() => null))?.team ?? null) : null;
+        return { ...a, team };
+      }),
+    );
+    return { ...usage, apps };
+  }
+
+  /**
+   * Storage use of one app (versions / data records / files).
+   *
+   * @param appId - App id
+   * @param caller - Agent or owner (same access as the app's data)
+   * @returns Cloud's per-app usage
+   */
+  async appUsage(appId: unknown, caller: AppsCaller): Promise<unknown> {
+    const id = requireAppId(appId);
+    await this.assertDataAccess(id, caller);
+    return this.deps.client.request<unknown>('GET', `/apps/${id}/usage`, { agent: caller.agentSession });
+  }
+
+  /**
+   * The files stored in an app, each with size, uploader, expiry and whether a data record still references it.
+   *
+   * @param appId - App id
+   * @param caller - Agent or owner (same access as the app's data)
+   * @returns Cloud's `{ appId, files, totalBytes }` (names sanitized)
+   */
+  async listFiles(appId: unknown, caller: AppsCaller): Promise<unknown> {
+    const id = requireAppId(appId);
+    await this.assertDataAccess(id, caller);
+    return sanitizeAppData(await this.deps.client.request<unknown>('GET', `/apps/${id}/files`, { agent: caller.agentSession }));
+  }
+
+  /**
+   * Refuse a file mutation the caller may not make: only the owning team's agents,
+   * and never an agent on a public app (the owner's call, like deleting the app).
+   *
+   * @param id - Validated app id
+   * @param action - Words for the refusal ("delete" / "set an expiry on")
+   * @param what - What is mutated, for the refusal wording ("files" / "versions")
+   * @param caller - Agent or owner
+   * @throws AppsCloudError 403 not_your_app / forbidden
+   */
+  private async assertFileMutation(id: string, action: string, caller: AppsCaller, what = 'files'): Promise<void> {
+    await this.assertPublisher(id, caller);
+    if (caller.agentSession) {
+      const app = await this.deps.client.request<CloudAppView>('GET', `/apps/${id}`, { agent: caller.agentSession });
+      if (app.visibility === 'public') {
+        throw new AppsCloudError(403, 'forbidden', `This app is public, so only the owner can ${action} its ${what}. Make it private first (--private) or ask the owner.`);
+      }
+    }
+  }
+
+  /**
+   * Delete one uploaded file and free its storage.
+   *
+   * @param appId - App id
+   * @param fileId - 16-character file id
+   * @param caller - Agent (owning team, private app) or owner
+   * @returns Cloud's `{ appId, fileId, deleted: true, freedBytes }`
+   * @throws AppsCloudError not_your_app / forbidden (public app) / not_found
+   */
+  async deleteFile(appId: unknown, fileId: unknown, caller: AppsCaller): Promise<unknown> {
+    const id = requireAppId(appId);
+    const fid = requireFileId(fileId);
+    await this.assertFileMutation(id, 'delete', caller);
+    return this.deps.client.request<unknown>('DELETE', `/apps/${id}/files/${fid}`, { agent: caller.agentSession });
+  }
+
+  /**
+   * Delete ONE stored version of an app and free its storage. Never the live
+   * version (Cloud refuses it), never another app; separate from deleting the app.
+   *
+   * @param appId - App id
+   * @param version - Version number (>= 1)
+   * @param caller - Agent (owning team, private app) or owner
+   * @returns Cloud's `{ appId, version, deleted: true, freedBytes }`
+   * @throws AppsCloudError validation / not_your_app / forbidden (public app) / not_found / conflict (live version)
+   */
+  async deleteVersion(appId: unknown, version: unknown, caller: AppsCaller): Promise<unknown> {
+    const id = requireAppId(appId);
+    const v = typeof version === 'string' && /^[0-9]{1,9}$/.test(version) ? Number(version) : version;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) throw validation('version must be a positive integer.');
+    await this.assertFileMutation(id, 'delete', caller, 'versions');
+    return this.deps.client.request<unknown>('DELETE', `/apps/${id}/versions/${v}`, { agent: caller.agentSession });
+  }
+
+  /**
+   * Set (days) or clear (null) the expiry of one file; the server removes it after that.
+   *
+   * @param appId - App id
+   * @param fileId - 16-character file id
+   * @param days - Whole days 1..3650, or null to keep the file forever
+   * @param caller - Agent (owning team, private app) or owner
+   * @returns Cloud's `{ appId, fileId, expiresAt }`
+   * @throws AppsCloudError validation / not_your_app / forbidden / not_found
+   */
+  async setFileExpiry(appId: unknown, fileId: unknown, days: unknown, caller: AppsCaller): Promise<unknown> {
+    const id = requireAppId(appId);
+    const fid = requireFileId(fileId);
+    const n = days === null ? null : cleanExpiryDays(days);
+    await this.assertFileMutation(id, 'set an expiry on', caller);
+    return this.deps.client.request<unknown>('PUT', `/apps/${id}/files/${fid}/expiry`, { body: { days: n }, agent: caller.agentSession });
   }
 
   /**

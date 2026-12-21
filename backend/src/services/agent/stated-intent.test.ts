@@ -80,4 +80,11 @@ describe('extractDeliverables', () => {
 		expect(extractDeliverables('')).toEqual([]);
 		expect(extractDeliverables('I need 2 or 3 options')).toEqual([]);
 	});
+
+	it('talking about whether to start is not a statement of starting (2026-12-20, INNO-21)', () => {
+		expect(detectStatedIntent('是的：这是在决定要不要开始做这两件事，而开账号是必须的一步，因为没有账号就没法上架、也就不会有收入。')).toBeNull();
+		expect(detectStatedIntent('This card decides whether to start building the two listings.')).toBeNull();
+		// A real start next to it still counts.
+		expect(detectStatedIntent('我现在开始做第一版。')?.sentence).toBe('我现在开始做第一版。');
+	});
 });

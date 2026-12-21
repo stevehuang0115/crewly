@@ -33,6 +33,8 @@ import {
 	hasReplyToolCall,
 	isAntigravityStreamTransportEnabled,
 } from './antigravity-stream-runtime.service.js';
+import type { ClaudeRuntimeService } from './claude-runtime.service.js';
+import { ClaudeStreamRuntimeService, extractClaudeSessionFlags, isClaudeStreamTransportEnabled } from './claude-stream-runtime.service.js';
 import { StorageService } from '../core/storage.service.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { resolveMemberCwd } from '../../utils/agent-cwd.utils.js';
@@ -44,6 +46,7 @@ import {
 	AGENT_TIMEOUTS,
 	ORCHESTRATOR_SESSION_NAME,
 	ORCHESTRATOR_ROLE,
+	ROLE_DISALLOWED_TOOLS,
 	RUNTIME_TYPES,
 	CLAUDE_STARTUP_CONSTANTS,
 	RuntimeType,
@@ -153,7 +156,7 @@ import { isTextInAntigravityInputBox } from './antigravity-runtime.service.js';
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
 import { RegistrationFlowRegistry, type RegistrationFlowCancelReason } from './registration-flow-registry.js';
 import { buildResumedKickoff } from './resumed-kickoff.js';
-import { claudeAccountConfigDir, claudeAccountEnv, runtimeTarget } from '../harness/claude-accounts.js';
+import { claudeAccountApiKey, claudeAccountConfigDir, claudeAccountEnv, runtimeTarget } from '../harness/claude-accounts.js';
 import { runtimeAccountEnv } from '../harness/runtime-accounts.js';
 import {
 	effectiveAntigravityApiKey,
@@ -259,6 +262,10 @@ export function validateAgentRole(role: unknown, context?: string): asserts role
  * - Reliable message delivery to Claude Code with retry logic
  * - Health checking and status management
  */
+/** Kickoff of a fresh Claude Code conversation: its role prompt is already loaded as the agent definition (`--agent`). */
+const CLAUDE_AGENT_KICKOFF =
+	'Begin your work now. Follow the step-by-step instructions in your agent definition EXACTLY — start with Step 1, then Step 2, then Step 3 (register-self). Do NOT skip or reorder steps. Registration is required before the system will deliver messages to you.';
+
 /**
  * Key for the duplicate-write guard (#128): a hash of the whole message.
  *
@@ -990,6 +997,32 @@ export class AgentRegistrationService {
 	 * Create an Antigravity CLI stream-json runtime service instance.
 	 * Extracted as a method so unit tests can inject a stub cleanly.
 	 */
+	private createClaudeStreamRuntime(): ClaudeStreamRuntimeService {
+		return new ClaudeStreamRuntimeService(this.projectRoot);
+	}
+
+	/**
+	 * The API-key Claude Code account a session runs on over stream-json, if any.
+	 *
+	 * An account that signs in with an API key runs in print mode (no terminal):
+	 * the API bills print mode and terminal sessions apart, and a key can pay
+	 * for one and be refused in the other.
+	 *
+	 * @param sessionName - Agent session
+	 * @param runtimeType - Runtime being launched
+	 * @returns The account name, or null for a terminal launch
+	 */
+	private claudeStreamAccount(sessionName: string, runtimeType: RuntimeType): string | null {
+		if (runtimeType !== RUNTIME_TYPES.CLAUDE_CODE || !isClaudeStreamTransportEnabled()) return null;
+		const account = effectiveClaudeAccount(sessionName);
+		if (!account) return null;
+		try {
+			return claudeAccountApiKey(account) ? account : null;
+		} catch {
+			return null;
+		}
+	}
+
 	private createAntigravityStreamRuntime(): AntigravityStreamRuntimeService {
 		return new AntigravityStreamRuntimeService(this.projectRoot);
 	}
@@ -4194,8 +4227,9 @@ Loop until done, blocked, or explicitly reassigned:
 
 			// When launching antigravity-cli over stream-json, clean up any stale legacy
 			// PTY session instead of entering PTY recovery.
-			if (sessionExists && runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && isAntigravityStreamTransportEnabled()) {
-				this.logger.info('Killing stale PTY session before starting Antigravity stream-json runtime', { sessionName });
+			const claudeStreamAccount = this.claudeStreamAccount(sessionName, runtimeType);
+			if (sessionExists && ((runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && isAntigravityStreamTransportEnabled()) || claudeStreamAccount)) {
+				this.logger.info('Killing stale PTY session before starting a stream-json runtime', { sessionName, runtimeType });
 				RuntimeExitMonitorService.getInstance().stopMonitoring(sessionName);
 				this.cancelPendingRegistration(sessionName, 'session-killed');
 				await sessionHelper.killSession(sessionName).catch(() => {});
@@ -4762,6 +4796,189 @@ Loop until done, blocked, or explicitly reassigned:
 					sessionName,
 					message: 'Antigravity CLI stream-json runtime initialized and registered',
 				};
+			}
+
+			// ===== Claude Code stream-json branch (API-key accounts) =====
+			// An account that signs in with an API key runs `claude -p` over NDJSON
+			// instead of a terminal session: the API bills the two apart, and a key
+			// can pay for print mode while a terminal session on it is refused
+			// ("Credit balance too low", 2026-12-19). Print mode also has no
+			// start-up menus. CREWLY_CLAUDE_API_KEY_TRANSPORT=pty opts out.
+			if (claudeStreamAccount) {
+				const existingStream = this.inProcessRuntimes.get(sessionName);
+				if (existingStream && existingStream.runtimeType === RUNTIME_TYPES.CLAUDE_CODE && existingStream.isReady() && !forceRecreate) {
+					this.logger.info('Claude Code stream-json session already running — reusing', { sessionName });
+					return { success: true, sessionName, message: 'Claude Code stream-json session is already running' };
+				}
+				if (existingStream) {
+					existingStream.shutdown();
+					this.inProcessRuntimes.delete(sessionName);
+					unregisterInProcessRuntime(sessionName);
+				}
+
+				const cwdToUse = projectPath || this.projectRoot || process.cwd();
+				this.logger.info('Starting Claude Code stream-json runtime', { sessionName, role, cwd: cwdToUse, account: claudeStreamAccount });
+				await this.provisionRuntimeConfigFile(cwdToUse, runtimeType);
+
+				const claudeService = this.createRuntimeService(runtimeType) as ClaudeRuntimeService;
+				const effectiveFlags = [...runtimeFlags];
+				effectiveFlags.push(...(await buildRemoteMcpLaunchFlags({ sessionName, role, runtimeType })).flags);
+				const sessionPlan = await this.planSessionRecovery(sessionName, runtimeType, effectiveFlags, cwdToUse);
+				const { resumeSessionId, presetSessionId, otherFlags } = extractClaudeSessionFlags(effectiveFlags);
+
+				// The role prompt is the agent definition (--agent), as in a terminal launch.
+				let agentName: string | undefined;
+				try {
+					const prompt = await this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType);
+					if (await this.writePromptFile(sessionName, prompt, { runtimeType, projectPath: cwdToUse, role })) agentName = sessionName;
+				} catch (promptError) {
+					this.logger.warn('Failed to write the agent definition for Claude Code stream-json (non-fatal)', {
+						sessionName,
+						error: promptError instanceof Error ? promptError.message : String(promptError),
+					});
+				}
+
+				let settingsPath: string | undefined;
+				try {
+					const guard = await claudeService.prepareGuardSettings(sessionName, cwdToUse);
+					if (guard.enabled) settingsPath = guard.settingsPath;
+					else this.logger.warn('Control-plane guard: disabled by kill switch (unguarded)', { sessionName, reason: guard.reason });
+				} catch (guardErr) {
+					this.logger.error('Control-plane guard: could not write settings — launching unguarded', {
+						sessionName,
+						error: guardErr instanceof Error ? guardErr.message : String(guardErr),
+					});
+				}
+
+				const apiKeyEnv = await this.buildApiKeyEnv(runtimeType, sessionName);
+				const telemetryEnv = await this.buildTelemetryEnv(runtimeType);
+				const childEnv: Record<string, string> = {
+					...this.buildAgentIdentityEnv(sessionName, role, cwdToUse, runtimeType),
+					...telemetryEnv,
+					...apiKeyEnv,
+				};
+
+				try {
+					getSessionStatePersistence().registerSession(
+						sessionName,
+						{ cwd: cwdToUse, command: 'claude', args: ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json'] },
+						runtimeType,
+						role,
+						config.teamId,
+						config.memberId,
+					);
+				} catch (persistError) {
+					this.logger.warn('Failed to register Claude Code stream-json session for persistence (non-critical)', {
+						sessionName,
+						error: persistError instanceof Error ? persistError.message : String(persistError),
+					});
+				}
+				const recordConversation = (conversationId: string): void => {
+					try {
+						getSessionStatePersistence().updateSessionId(sessionName, conversationId, claudeStreamAccount);
+					} catch {
+						// Persistence unavailable
+					}
+				};
+				if (presetSessionId) recordConversation(presetSessionId);
+
+				const claudeStream = this.createClaudeStreamRuntime();
+				try {
+					claudeService.assertCanLaunch();
+					await getAutorunGate().assertApproved(sessionName, cwdToUse);
+					await claudeStream.initializeStream({
+						sessionName,
+						role,
+						projectPath: cwdToUse,
+						memberId: config.memberId,
+						resumeSessionId: sessionPlan.resumeSessionId ?? resumeSessionId,
+						presetSessionId,
+						agentName,
+						disallowedTools: ['EnterPlanMode', 'ExitPlanMode', ...(sessionName === ORCHESTRATOR_SESSION_NAME ? (ROLE_DISALLOWED_TOOLS[ORCHESTRATOR_ROLE] ?? []) : [])],
+						settingsPath,
+						extraFlags: otherFlags,
+						env: childEnv,
+						onConversationId: recordConversation,
+						onRecycled: (recycledSession) => {
+							// Messages queued while the crashed process was restarting.
+							const flushTimer = setTimeout(() => {
+								const queue = SubAgentMessageQueue.getInstance();
+								if (!queue.hasPending(recycledSession)) return;
+								if (!this.inProcessRuntimes.get(recycledSession)?.isReady()) return;
+								void queue
+									.flush(recycledSession, (data) => this.sendMessageToAgent(recycledSession, data), SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY)
+									.catch((err) => {
+										this.logger.warn('Failed to flush queued messages after a Claude Code stream-json restart', {
+											sessionName: recycledSession,
+											error: err instanceof Error ? err.message : String(err),
+										});
+									});
+							}, 1_500);
+							flushTimer.unref?.();
+						},
+					});
+					clearStartupBlock(sessionName);
+				} catch (initError) {
+					claudeStream.shutdown();
+					if (isRuntimeStartupBlockedError(initError)) {
+						recordStartupBlock(sessionName, initError.reason, initError.message);
+						return { success: false, sessionName, error: initError.message, errorCode: initError.reason };
+					}
+					throw initError;
+				}
+
+				this.inProcessRuntimes.set(sessionName, claudeStream);
+				registerInProcessRuntime(sessionName, claudeStream);
+
+				try {
+					const registerResult = await this.registerMemberActive(sessionName, role, config.memberId);
+					this.logger.info('Auto-registered Claude Code stream-json agent as active', { sessionName, role, success: registerResult });
+				} catch (registerErr) {
+					this.logger.warn('Auto-registration failed for Claude Code stream-json agent (non-fatal)', {
+						sessionName,
+						error: registerErr instanceof Error ? registerErr.message : String(registerErr),
+					});
+				}
+
+				// Turn 1: the kickoff. Later messages queue behind it.
+				{
+					const resumed = Boolean(claudeStream.getConversationId() && sessionPlan.resumeSessionId && claudeStream.getConversationId() === sessionPlan.resumeSessionId);
+					const handover = this.pendingHandovers.get(sessionName);
+					if (handover) this.pendingHandovers.delete(sessionName);
+					const switchNote = takeRuntimeSwitchKickoffNote(sessionName);
+					const base = resumed
+						? this.resumedKickoff(sessionName, role)
+						: agentName
+							? CLAUDE_AGENT_KICKOFF +
+								(handover
+									? ` This is a fresh conversation: your previous one had grown to ${handover.tokens} tokens and was closed. After registering, read ${handover.path} once — it holds the end of what was said before.`
+									: '')
+							: await this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType);
+					claudeStream.handleMessage(switchNote ? `${base}\n\n${switchNote}` : base).catch((promptError) => {
+						this.logger.warn('Initial Claude Code stream-json kickoff turn failed (non-fatal)', {
+							sessionName,
+							error: promptError instanceof Error ? promptError.message : String(promptError),
+						});
+					});
+				}
+
+				if (role !== ORCHESTRATOR_ROLE && config.teamId && config.memberId) {
+					ContextWindowMonitorService.getInstance().startSessionMonitoring(sessionName, config.memberId, config.teamId, role, runtimeType);
+				}
+
+				return { success: true, sessionName, message: 'Claude Code stream-json runtime initialized and registered' };
+			}
+
+			// A session that ran in-process before (stream-json) and launches in a
+			// terminal now: its old process must not keep taking the messages.
+			{
+				const stale = this.inProcessRuntimes.get(sessionName);
+				if (stale) {
+					this.logger.info('Stopping the in-process runtime of a session that launches in a terminal now', { sessionName, was: stale.runtimeType ?? RUNTIME_TYPES.CREWLY_AGENT });
+					stale.shutdown();
+					this.inProcessRuntimes.delete(sessionName);
+					unregisterInProcessRuntime(sessionName);
+				}
 			}
 
 			// Create new session (same approach for both orchestrator and team members)
@@ -7839,7 +8056,7 @@ Loop until done, blocked, or explicitly reassigned:
 		const baseMessage = resumedRole
 			? this.resumedKickoff(sessionName, resumedRole, isClaudeCode ? undefined : promptFilePath)
 			: isClaudeCode
-				? 'Begin your work now. Follow the step-by-step instructions in your agent definition EXACTLY — start with Step 1, then Step 2, then Step 3 (register-self). Do NOT skip or reorder steps. Registration is required before the system will deliver messages to you.' +
+				? CLAUDE_AGENT_KICKOFF +
 					(handover
 						? ` This is a fresh conversation: your previous one had grown to ${handover.tokens} tokens and was closed. After registering, read ${handover.path} once — it holds the end of what was said before.`
 						: '')

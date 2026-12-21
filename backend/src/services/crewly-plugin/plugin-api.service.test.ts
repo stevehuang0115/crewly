@@ -173,6 +173,17 @@ describe('permissionsAdded is unknown, not empty, when it cannot be compared', (
   });
 });
 
+describe('a skill the owner already had', () => {
+  it('reads as yours_already when there is a folder but no record', async () => {
+    const { svc } = make({ skillFolderExists: () => true }, []);
+    expect((await svc.list()).plugins[0].skills.map((s) => s.state)).toEqual(['yours_already', 'yours_already']);
+  });
+  it('reads as not_installed when there is no folder either', async () => {
+    const { svc } = make({ skillFolderExists: () => false }, []);
+    expect((await svc.list()).plugins[0].skills.map((s) => s.state)).toEqual(['not_installed', 'not_installed']);
+  });
+});
+
 describe('edited_by_you from the live folder', () => {
   it('flags a skill whose folder no longer matches its recorded hash', async () => {
     const recs = [rec({ id: 'a', installedBy: 'plugin', plugin: 'clip-board', contentHash: 'h1' } as never), rec({ id: 'b', installedBy: 'plugin', plugin: 'clip-board', contentHash: 'h2' } as never)];

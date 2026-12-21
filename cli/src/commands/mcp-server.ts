@@ -22,6 +22,7 @@
  */
 
 import { CrewlyMcpServer } from '../../../backend/src/services/mcp-server.js';
+import { ensureLocalBackend } from '../../../backend/src/utils/ensure-local-backend.js';
 
 /**
  * Start the Crewly MCP Server on stdio transport.
@@ -32,13 +33,16 @@ import { CrewlyMcpServer } from '../../../backend/src/services/mcp-server.js';
  * - crewly_assign_task: Assign task to an agent
  * - crewly_get_status: Get team/agent status
  * - crewly_recall_memory: Search team memory
- * - crewly_send_message: Send message to orchestrator
+ * - crewly_send_message: Send a message to an agent or the orchestrator
+ * - crewly_get_agent_output: Read what an agent's session shows
  *
  * Runs on stdio (stdin/stdout) for MCP protocol communication.
  * The process stays alive until the client disconnects.
  */
 export async function mcpServerCommand(): Promise<void> {
-  const server = new CrewlyMcpServer();
+  // A tool that needs the backend starts it when it is down, so the person
+  // does not have to leave their own coding agent to run `crewly start`.
+  const server = new CrewlyMcpServer({ ensureBackend: () => ensureLocalBackend() });
 
   // Handle graceful shutdown
   const shutdown = async () => {
