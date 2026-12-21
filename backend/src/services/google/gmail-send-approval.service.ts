@@ -169,6 +169,34 @@ export class GmailSendApprovalService implements DecisionKindHandler {
 	}
 
 	/**
+	 * Detach a hold from its card before the draft changes: a Yes on the old card
+	 * lands in the "replaced by a newer one" path and sends nothing.
+	 *
+	 * @param holdId - Hold id
+	 * @returns The id of the card that was attached, if any
+	 */
+	detach(holdId: string): string | undefined {
+		const hold = getHeldSend(holdId);
+		const old = hold?.decisionId;
+		if (hold) updateHeldSend(holdId, { fingerprint: undefined, decisionId: undefined });
+		return old;
+	}
+
+	/**
+	 * Withdraw a card that no longer matches its draft. Never throws.
+	 *
+	 * @param decisionId - Card to withdraw
+	 * @param note - Reason shown on the card
+	 */
+	async withdrawCard(decisionId: string, note: string): Promise<void> {
+		try {
+			await this.deps.decisions()?.cancelWhere?.((d) => d.id === decisionId, note);
+		} catch (err) {
+			this.logger.warn('Could not withdraw an old send card', { decisionId, error: err instanceof Error ? err.message : String(err) });
+		}
+	}
+
+	/**
 	 * The owner answered on the dashboard route: settle the card so it and the
 	 * send agree.
 	 *

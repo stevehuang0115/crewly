@@ -33,7 +33,7 @@ const CONNECT_URL = 'https://api.crewlyai.com/api/cloud/google/workspace/start?t
 
 let app: Application;
 let tokens: { status: jest.Mock; disconnect: jest.Mock; buildConnectUrl: jest.Mock };
-let gmail: { search: jest.Mock; read: jest.Mock; getAttachment: jest.Mock; send: jest.Mock; createDraft: jest.Mock; sendDraft: jest.Mock; deleteDraft: jest.Mock };
+let gmail: { search: jest.Mock; read: jest.Mock; getAttachment: jest.Mock; send: jest.Mock; createDraft: jest.Mock; sendDraft: jest.Mock; deleteDraft: jest.Mock; updateDraft: jest.Mock };
 let calendar: { listEvents: jest.Mock; createEvent: jest.Mock };
 let drive: { search: jest.Mock; get: jest.Mock; readContent: jest.Mock; upload: jest.Mock };
 let docs: { read: jest.Mock; create: jest.Mock; append: jest.Mock };
@@ -47,7 +47,7 @@ beforeEach(() => {
     disconnect: jest.fn().mockResolvedValue({ removed: true }),
     buildConnectUrl: jest.fn().mockReturnValue(CONNECT_URL),
   };
-  gmail = { search: jest.fn(), read: jest.fn(), getAttachment: jest.fn(), send: jest.fn(), createDraft: jest.fn(), sendDraft: jest.fn(), deleteDraft: jest.fn().mockResolvedValue(undefined) };
+  gmail = { search: jest.fn(), read: jest.fn(), getAttachment: jest.fn(), send: jest.fn(), createDraft: jest.fn(), sendDraft: jest.fn(), deleteDraft: jest.fn().mockResolvedValue(undefined), updateDraft: jest.fn() };
   resetGmailSendGate();
   calendar = { listEvents: jest.fn(), createEvent: jest.fn() };
   drive = { search: jest.fn(), get: jest.fn(), readContent: jest.fn(), upload: jest.fn() };
@@ -716,5 +716,77 @@ describe('reconnect cards for failures only the owner can fix', () => {
     gmail.search.mockRejectedValueOnce(new GoogleWorkspaceError(409, 'not_connected', 'not connected'));
     await request(app).get('/api/google/gmail/search').query({ q: 'x' }).set('X-Agent-Session', 'ella');
     expect(notify).not.toHaveBeenCalled();
+  });
+});
+
+describe('PUT/DELETE /gmail/drafts/:draftId (an agent changes only its own pending draft)', () => {
+  const mail = { to: 'a@b.c', subject: 'Hi', text: 'first' };
+  let approval: { onHeld: jest.Mock; answerFromOwner: jest.Mock; detach: jest.Mock; withdrawCard: jest.Mock };
+
+  beforeEach(async () => {
+    approval = {
+      onHeld: jest.fn().mockResolvedValue(true),
+      answerFromOwner: jest.fn(),
+      detach: jest.fn().mockReturnValue('D-1'),
+      withdrawCard: jest.fn().mockResolvedValue(undefined),
+    };
+    setGmailSendApproval(approval as never);
+    gmail.createDraft.mockResolvedValueOnce({ draftId: 'r-9', threadId: 't9' });
+    await request(app).post('/api/google/gmail/send').set('X-Agent-Session', 'ella').send(mail);
+    approval.onHeld.mockClear();
+  });
+  afterEach(() => setGmailSendApproval(null));
+
+  it('replaces the draft in place, withdraws the old card and raises a new one for the new text', async () => {
+    gmail.updateDraft.mockResolvedValueOnce({ draftId: 'r-9', threadId: 't9' });
+    const res = await request(app).put('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'ella').send({ ...mail, text: 'second' });
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ updated: true, draftId: 'r-9', approvalCard: true });
+    expect(gmail.updateDraft).toHaveBeenCalledWith('r-9', expect.objectContaining({ text: 'second' }));
+    // Order: detach the old card BEFORE the draft changes.
+    expect(approval.detach.mock.invocationCallOrder[0]).toBeLessThan(gmail.updateDraft.mock.invocationCallOrder[0]);
+    expect(approval.withdrawCard).toHaveBeenCalledWith('D-1', expect.any(String));
+    expect(approval.onHeld).toHaveBeenCalledWith(expect.objectContaining({ agentSession: 'ella', draftId: 'r-9' }));
+    expect(gmail.send).not.toHaveBeenCalled();
+    expect(gmail.sendDraft).not.toHaveBeenCalled();
+  });
+
+  it('a failed update re-asks about the unchanged draft instead of leaving no card', async () => {
+    gmail.updateDraft.mockRejectedValueOnce(new GoogleWorkspaceError(502, 'upstream', 'boom'));
+    const res = await request(app).put('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'ella').send(mail);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(approval.onHeld).toHaveBeenCalledWith(expect.objectContaining({ draftId: 'r-9' }));
+  });
+
+  it('refuses a draft gmail-send did not create, and touches nothing', async () => {
+    const res = await request(app).put('/api/google/gmail/drafts/owners-own').set('X-Agent-Session', 'ella').send(mail);
+    expect(res.status).toBe(404);
+    const del = await request(app).delete('/api/google/gmail/drafts/owners-own').set('X-Agent-Session', 'ella');
+    expect(del.status).toBe(404);
+    expect(gmail.updateDraft).not.toHaveBeenCalled();
+    expect(gmail.deleteDraft).not.toHaveBeenCalled();
+  });
+
+  it('refuses another agent, an unidentified caller and the owner', async () => {
+    const other = await request(app).put('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'lyra').send(mail);
+    const anon = await request(app).delete('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'unknown');
+    const owner = await request(app).put('/api/google/gmail/drafts/r-9').send(mail);
+    expect(other.status).toBe(404);
+    expect(anon.status).toBeGreaterThanOrEqual(400);
+    expect(owner.status).toBe(403);
+    expect(gmail.updateDraft).not.toHaveBeenCalled();
+    expect(gmail.deleteDraft).not.toHaveBeenCalled();
+  });
+
+  it('delete removes the draft, drops the hold and withdraws the card', async () => {
+    const { listHeldSends } = await import('../../services/google/gmail-send-gate.js');
+    const res = await request(app).delete('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'ella');
+    expect(res.status).toBe(200);
+    expect(gmail.deleteDraft).toHaveBeenCalledWith('r-9');
+    expect(listHeldSends()).toHaveLength(0);
+    expect(approval.withdrawCard).toHaveBeenCalledWith('D-1', expect.any(String));
+    // A second delete finds nothing to remove.
+    const again = await request(app).delete('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'ella');
+    expect(again.status).toBe(404);
   });
 });
