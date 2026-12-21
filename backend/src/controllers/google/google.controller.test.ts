@@ -778,6 +778,30 @@ describe('PUT/DELETE /gmail/drafts/:draftId (an agent changes only its own pendi
     expect(gmail.deleteDraft).not.toHaveBeenCalled();
   });
 
+  it('refuses update and delete with 409 once the owner has answered Yes, and changes nothing', async () => {
+    const gate = await import('../../services/google/gmail-send-gate.js');
+    gate.updateHeldSend('ella:r-9', { decisionId: 'D-1', fingerprint: 'fp' });
+    gate.markSettled('D-1');
+    const put = await request(app).put('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'ella').send({ ...mail, text: 'swapped' });
+    const del = await request(app).delete('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'ella');
+    expect(put.status).toBe(409);
+    expect(del.status).toBe(409);
+    expect(gmail.updateDraft).not.toHaveBeenCalled();
+    expect(gmail.deleteDraft).not.toHaveBeenCalled();
+    expect(approval.detach).not.toHaveBeenCalled();
+    expect(gate.listHeldSends()).toHaveLength(1);
+  });
+
+  it('a failed delete re-asks about the unchanged draft and keeps the hold', async () => {
+    const { listHeldSends } = await import('../../services/google/gmail-send-gate.js');
+    gmail.deleteDraft.mockRejectedValueOnce(new GoogleWorkspaceError(502, 'upstream', 'boom'));
+    const res = await request(app).delete('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'ella');
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(approval.onHeld).toHaveBeenCalledWith(expect.objectContaining({ draftId: 'r-9' }));
+    expect(approval.withdrawCard).toHaveBeenCalledWith('D-1', expect.any(String));
+    expect(listHeldSends()).toHaveLength(1);
+  });
+
   it('delete removes the draft, drops the hold and withdraws the card', async () => {
     const { listHeldSends } = await import('../../services/google/gmail-send-gate.js');
     const res = await request(app).delete('/api/google/gmail/drafts/r-9').set('X-Agent-Session', 'ella');

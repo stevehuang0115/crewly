@@ -26,6 +26,7 @@ import {
   listHeldSends,
   getHeldSend,
   clearHeldSend,
+  wasSettled,
 } from '../../services/google/gmail-send-gate.js';
 import {
   holdDocComment,
@@ -658,6 +659,11 @@ function ownHeldDraft(req: Request, res: Response): ReturnType<typeof getHeldSen
     res.status(404).json({ success: false, error: 'That is not a draft you created with gmail-send that is still waiting on the owner. Nothing was changed.' });
     return undefined;
   }
+  // The owner already answered: a send may be reading or sending this draft right now.
+  if (entry.decisionId && wasSettled(entry.decisionId)) {
+    res.status(409).json({ success: false, error: 'The owner has already answered this draft; it can no longer be changed or deleted.' });
+    return undefined;
+  }
   return entry;
 }
 
@@ -737,7 +743,16 @@ export async function gmailDeleteDraft(req: Request, res: Response): Promise<voi
     const entry = ownHeldDraft(req, res);
     if (!entry) return;
     const oldCard = sendApproval?.detach(entry.id);
-    await depsForRequest(req).gmail.deleteDraft(entry.draftId);
+    try {
+      await depsForRequest(req).gmail.deleteDraft(entry.draftId);
+    } catch (err) {
+      // The draft still exists: put the owner's question back.
+      if (sendApproval && oldCard) {
+        if (!(await sendApproval.onHeld(entry).catch(() => false))) logger.warn('Could not re-raise the send card after a failed draft delete', { id: entry.id });
+        await sendApproval.withdrawCard(oldCard, 'Replaced by a refreshed card.');
+      }
+      throw err;
+    }
     clearHeldSend(entry.id);
     if (oldCard) await sendApproval?.withdrawCard(oldCard, 'The agent deleted this draft; nothing was sent.');
     res.json({ success: true, data: { deleted: true, draftId: entry.draftId, message: 'The draft was deleted. Nothing was sent.' } });

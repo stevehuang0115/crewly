@@ -313,6 +313,14 @@ function escapeHtml(value: string): string {
 }
 
 /**
+ * A URL in already-escaped text. It ends at whitespace, an escaped angle
+ * bracket or quote (`&gt;` `&lt;` `&quot;`), and at CJK text or punctuation
+ * (kana, ideographs, CJK and full-width punctuation), so links inside Chinese
+ * or Japanese sentences do not swallow the words around them.
+ */
+const URL_PATTERN = /https?:\/\/(?:(?!&gt;|&lt;|&quot;)[^\s<\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])+/g;
+
+/**
  * Build the HTML twin of a plain-text email body. Paragraphs (blank-line
  * separated) become `<p>`, single newlines become `<br>`, http(s) links become
  * anchors. No line is wrapped, so the reader's window decides where lines
@@ -326,7 +334,7 @@ export function textToHtml(text: string): string {
   const body = paragraphs
     .filter((p) => p.length > 0)
     .map((p) => {
-      const html = escapeHtml(p).replace(/https?:\/\/[^\s<]+/g, (url) => {
+      const html = escapeHtml(p).replace(URL_PATTERN, (url) => {
         const trail = url.match(/(?:&(?:amp|quot|#39);|[.,;:!?)\]])+$/)?.[0] ?? '';
         const href = trail ? url.slice(0, url.length - trail.length) : url;
         return `<a href="${href}">${href}</a>${trail}`;

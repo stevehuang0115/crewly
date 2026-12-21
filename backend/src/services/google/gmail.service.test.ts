@@ -450,6 +450,19 @@ describe('text + HTML body (odd line breaks fix)', () => {
     return { plain: plain.content.toString('utf8'), html: html.content.toString('utf8'), headers: [plain.headers, html.headers] };
   };
 
+  it.each([
+    ['See <https://x.io/a> now', 'href="https://x.io/a"'],
+    ['请看https://x.io/a。谢谢', 'href="https://x.io/a"'],
+    ['https://x.io/a，然后回复', 'href="https://x.io/a"'],
+    ['https://x.io/a,然后回复', 'href="https://x.io/a"'],
+    ['（https://x.io/a）', 'href="https://x.io/a"'],
+    ['Go to https://x.io/a?b=1&c=2.', 'href="https://x.io/a?b=1&amp;c=2"'],
+  ])('ends a link at the right place: %s', (text, href) => {
+    const { html } = bodies(text);
+    expect(html).toContain(href);
+    expect(html).not.toMatch(/href="[^"]*(&gt|&lt|[\u3000-\u9fff\uff00-\uffef])/);
+  });
+
   it('builds multipart/alternative with the text first and the HTML last', () => {
     const { headers } = bodies('Hello');
     expect(headers[0]).toContain('Content-Type: text/plain; charset="UTF-8"');
