@@ -1574,15 +1574,16 @@ export class AppsService {
    *
    * @param id - Validated app id
    * @param action - Words for the refusal ("delete" / "set an expiry on")
+   * @param what - What is mutated, for the refusal wording ("files" / "versions")
    * @param caller - Agent or owner
    * @throws AppsCloudError 403 not_your_app / forbidden
    */
-  private async assertFileMutation(id: string, action: string, caller: AppsCaller): Promise<void> {
+  private async assertFileMutation(id: string, action: string, caller: AppsCaller, what = 'files'): Promise<void> {
     await this.assertPublisher(id, caller);
     if (caller.agentSession) {
       const app = await this.deps.client.request<CloudAppView>('GET', `/apps/${id}`, { agent: caller.agentSession });
       if (app.visibility === 'public') {
-        throw new AppsCloudError(403, 'forbidden', `This app is public, so only the owner can ${action} its files. Make it private first (--private) or ask the owner.`);
+        throw new AppsCloudError(403, 'forbidden', `This app is public, so only the owner can ${action} its ${what}. Make it private first (--private) or ask the owner.`);
       }
     }
   }
@@ -1601,6 +1602,24 @@ export class AppsService {
     const fid = requireFileId(fileId);
     await this.assertFileMutation(id, 'delete', caller);
     return this.deps.client.request<unknown>('DELETE', `/apps/${id}/files/${fid}`, { agent: caller.agentSession });
+  }
+
+  /**
+   * Delete ONE stored version of an app and free its storage. Never the live
+   * version (Cloud refuses it), never another app; separate from deleting the app.
+   *
+   * @param appId - App id
+   * @param version - Version number (>= 1)
+   * @param caller - Agent (owning team, private app) or owner
+   * @returns Cloud's `{ appId, version, deleted: true, freedBytes }`
+   * @throws AppsCloudError validation / not_your_app / forbidden (public app) / not_found / conflict (live version)
+   */
+  async deleteVersion(appId: unknown, version: unknown, caller: AppsCaller): Promise<unknown> {
+    const id = requireAppId(appId);
+    const v = typeof version === 'string' && /^[0-9]{1,9}$/.test(version) ? Number(version) : version;
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1) throw validation('version must be a positive integer.');
+    await this.assertFileMutation(id, 'delete', caller, 'versions');
+    return this.deps.client.request<unknown>('DELETE', `/apps/${id}/versions/${v}`, { agent: caller.agentSession });
   }
 
   /**

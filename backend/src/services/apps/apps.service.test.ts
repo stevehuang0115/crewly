@@ -831,6 +831,23 @@ describe('AppsService: file storage (usage, list, delete, expiry)', () => {
     expect(calls).toContainEqual(expect.objectContaining({ method: 'DELETE', path: `/apps/${ID}/files/${FID}` }));
   });
 
+  it('deleteVersion: the publisher deletes one version of a private app through the one Cloud route', async () => {
+    await expect(svc.deleteVersion(ID, '4', who)).resolves.toMatchObject({ deleted: true });
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'DELETE', path: `/apps/${ID}/versions/4` }));
+    expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
+  });
+
+  it('deleteVersion: an agent cannot on a public app (the owner can); another team is refused; a bad version is a validation error and calls nothing', async () => {
+    visibility = 'public';
+    await expect(svc.deleteVersion(ID, 4, who)).rejects.toMatchObject({ status: 403, code: 'forbidden', message: expect.stringContaining('versions') });
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+    await expect(svc.deleteVersion(ID, 4, {})).resolves.toMatchObject({ deleted: true });
+    await expect(svc.deleteVersion(ID, 4, { agentSession: 'dev-bob' })).rejects.toMatchObject({ status: 403, code: 'not_your_app' });
+    calls.length = 0;
+    for (const bad of ['abc', '0', '-1', '1.5', '', null, undefined]) await expect(svc.deleteVersion(ID, bad, who)).rejects.toMatchObject({ status: 400 });
+    expect(calls).toEqual([]);
+  });
+
   it('an agent cannot delete a file of a public app (the owner can); another team is refused; a bad id is a validation error', async () => {
     visibility = 'public';
     await expect(svc.deleteFile(ID, FID, who)).rejects.toMatchObject({ status: 403, code: 'forbidden' });

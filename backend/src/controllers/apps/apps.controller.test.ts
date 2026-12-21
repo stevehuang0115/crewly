@@ -61,6 +61,7 @@ beforeEach(() => {
     appUsage: jest.fn().mockResolvedValue({ appId: ID, totalBytes: 5 }),
     listFiles: jest.fn().mockResolvedValue({ appId: ID, files: [], totalBytes: 0 }),
     deleteFile: jest.fn().mockResolvedValue({ appId: ID, fileId: 'abcdefghij012345', deleted: true, freedBytes: 5 }),
+    deleteVersion: jest.fn().mockResolvedValue({ appId: ID, version: 4, deleted: true, freedBytes: 9 }),
     setFileExpiry: jest.fn().mockResolvedValue({ appId: ID, fileId: 'abcdefghij012345', expiresAt: null }),
     downloadFile: jest.fn().mockResolvedValue({ data: Buffer.from([0x89, 0x50, 0x4e, 0x47]), contentType: 'image/png', name: 'subs shot.png' }),
     uploadFile: jest.fn().mockResolvedValue({ fileId: 'f1', name: 'a b.png', size: 4, contentType: 'image/png', url: 'https://apps.crewlyai.com/_f/t/f1' }),
@@ -314,6 +315,15 @@ describe('Crewly Apps controller: file storage', () => {
     expect(service.deleteFile).toHaveBeenCalledWith(ID, FID, { agentSession: 'dev-ella' });
     service.deleteFile.mockRejectedValueOnce(new AppsCloudError(403, 'forbidden', 'public'));
     await request(app).delete(`/api/apps/${ID}/files/${FID}`).set(agentAuthHeaders('dev-ella')).expect(403);
+  });
+
+  it('DELETE /:appId/versions/:version passes the app, the version and the verified agent; a refusal is mapped', async () => {
+    const res = await request(app).delete(`/api/apps/${ID}/versions/4`).set(agentAuthHeaders('dev-ella')).expect(200);
+    expect(res.body.data).toMatchObject({ deleted: true, version: 4, freedBytes: 9 });
+    expect(service.deleteVersion).toHaveBeenCalledWith(ID, '4', { agentSession: 'dev-ella' });
+    service.deleteVersion.mockRejectedValueOnce(new AppsCloudError(409, 'conflict', 'live version'));
+    await request(app).delete(`/api/apps/${ID}/versions/4`).set(agentAuthHeaders('dev-ella')).expect(409);
+    await request(app).delete(`/api/apps/${ID}/versions/4`).set('X-Test-Anonymous', '1').expect(401);
   });
 
   it('PUT /:appId/files/:fileId/expiry needs a days field (a number or null)', async () => {
