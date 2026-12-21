@@ -272,6 +272,13 @@ export const deleteFile = handle(async (req, caller) => {
   return result;
 });
 
+/** DELETE /api/apps/:appId/versions/:version — delete one stored version (never the live one); the owning team's agents on a private app, or the owner */
+export const deleteVersion = handle(async (req, caller) => {
+  const result = await getAppsParts().service.deleteVersion(req.params.appId, req.params.version, caller);
+  logger.info('App version deleted', { appId: req.params.appId, version: req.params.version, by: caller.agentSession ?? 'owner' });
+  return result;
+});
+
 /** PUT /api/apps/:appId/files/:fileId/expiry — body `{ days: n | null }` */
 export const setFileExpiry = handle((req, caller) => {
   const b = body(req);

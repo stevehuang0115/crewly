@@ -74,6 +74,7 @@ import {
   listFiles,
   deleteFile,
   setFileExpiry,
+  deleteVersion,
   rollbackApp,
   transferApp,
   deleteApp,
@@ -267,6 +268,7 @@ export function createAppsRouter(): Router {
   router.get('/:appId/files', listFiles);
   router.delete('/:appId/files/:fileId', deleteFile);
   router.put('/:appId/files/:fileId/expiry', setFileExpiry);
+  router.delete('/:appId/versions/:version', deleteVersion);
   router.get('/:appId/data/:collection', listDocs);
   router.post('/:appId/data/:collection', addDoc);
   router.get('/:appId/data/:collection/:docId', getDoc);

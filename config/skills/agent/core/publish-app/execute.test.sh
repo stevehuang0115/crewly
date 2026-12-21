@@ -86,6 +86,13 @@ class H(BaseHTTPRequestHandler):
             return send(200, {'success': True, 'data': {'appId': '28au74d9cj', 'deleted': True}})
         if method == 'DELETE' and self.path == '/api/apps/bcdfghjkmn':
             return send(403, {'success': False, 'error': 'forbidden', 'message': 'This app is public, so only the owner can delete it.'})
+        if method == 'DELETE' and self.path.startswith('/api/apps/28au74d9cj/versions/'):
+            vn = int(self.path.rsplit('/', 1)[1])
+            if vn == 11:
+                return send(409, {'success': False, 'error': 'conflict', 'message': 'Version 11 is the live version of this app and cannot be deleted.'})
+            if vn == 99:
+                return send(404, {'success': False, 'error': 'not_found', 'message': 'Version 99 does not exist (or was already deleted).'})
+            return send(200, {'success': True, 'data': {'appId': '28au74d9cj', 'version': vn, 'deleted': True, 'freedBytes': vn * 1000}})
         if self.path == '/api/apps/28au74d9cj/transfer':
             return send(200, {'success': True, 'data': {'appId': '28au74d9cj', 'name': 'G', 'publisher': data['toSession'], 'previous': 'dev-ella', 'changed': True, 'notified': [data['toSession']]}})
         if self.path.endswith('/rollback'):
@@ -172,6 +179,21 @@ rm -rf "$OUTSIDE"
 OUT=$(run --app 28au74d9cj --rollback 2)
 check "rollback: output" "$OUT" '{"success":true,"appId":"28au74d9cj","url":"https://apps.crewlyai.com/28au74d9cj","currentVersion":2}'
 check "rollback: request" "$(jq -c '{path, body}' "$STUB_LOG")" '{"path":"/api/apps/28au74d9cj/rollback","body":{"version":2}}'
+
+OUT=$(run --app 28au74d9cj --delete-version 4,5,6)
+check "delete-version: output" "$OUT" '{"success":true,"appId":"28au74d9cj","deletedVersions":[{"version":4,"freedBytes":4000},{"version":5,"freedBytes":5000},{"version":6,"freedBytes":6000}],"totalFreedBytes":15000}'
+check "delete-version: last request" "$(jq -c '{method, path}' "$STUB_LOG")" '{"method":"DELETE","path":"/api/apps/28au74d9cj/versions/6"}'
+OUT=$(run --app 28au74d9cj --delete-version 7,11,8 || true)
+check "delete-version: stops at the live version" "$(printf '%s\n' "$OUT" | head -n 1)" '{"success":false,"deletedBeforeFailure":[{"version":7,"freedBytes":7000}],"failedVersion":11,"freedBytesBeforeFailure":7000}'
+check "delete-version: refusal shown, 8 never requested" "$(printf '%s\n' "$OUT" | grep -c 'live version'):$(jq -r .path "$STUB_LOG")" "1:/api/apps/28au74d9cj/versions/11"
+OUT=$(run --app 28au74d9cj --delete-version 99 || true)
+check "delete-version: unknown version is a clean refusal" "$(printf '%s' "$OUT" | grep -c 'does not exist')" "1"
+check "delete-version needs --app" "$(run_err --delete-version 4 | grep -c -- '--app is required with --delete-version')" "1"
+check "delete-version: not with --delete" "$(run_err --app 28au74d9cj --delete --delete-version 4 | grep -c -- 'cannot be combined')" "1"
+for bad in "" "4,,5" "a" "4,5," "0" "4,4" "-1" "4 5"; do
+  : > "$STUB_LOG"
+  check "delete-version rejects '$bad' before any DELETE" "$(run_err --app 28au74d9cj --delete-version "$bad" | grep -c -- 'delete-version')$(jq -r '.method + " " + .path' "$STUB_LOG")" "1POST /api/heartbeat"
+done
 
 OUT=$(run --app 28au74d9cj --transfer-to edu-game-milo-13e8d3ca)
 check "transfer: output" "$OUT" '{"success":true,"appId":"28au74d9cj","publisher":"edu-game-milo-13e8d3ca","previous":"dev-ella","changed":true,"notified":["edu-game-milo-13e8d3ca"]}'
