@@ -18,6 +18,7 @@ import { claudeAccountConfigDir, describeClaudeAccounts, listClaudeAccounts, par
 import { refreshClaudeNativeLogins } from '../harness/claude-native-login.js';
 import { crewlyAgentProfileModel, describeRuntimeAccounts, forgetAntigravityAccountLogin, refreshAntigravityAccountLogins } from '../harness/runtime-accounts.js';
 import { setRuntimeFallbackHooks } from './effective-runtime.js';
+import { setUsageLoginResolver } from '../monitoring/token-usage.service.js';
 import { computeRuntimeAvailability } from './runtime-availability.js';
 import { FileRuntimeFallbackStore } from './runtime-fallback.store.js';
 import {
@@ -420,6 +421,8 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 			relogin.setHarnessLoginHandler((harnessId) => service.onRuntimeLogin(harnessId));
 		})
 		.catch((err) => ctx.logger.warn('Could not wire Claude Code account sign-ins', { error: err instanceof Error ? err.message : String(err) }));
+	// Usage recorded while a session runs on another login carries that login (Limits view).
+	setUsageLoginResolver((sessionName) => service.targetFor(sessionName));
 	service.start();
 	return service;
 }

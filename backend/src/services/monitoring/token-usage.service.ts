@@ -66,6 +66,25 @@ export interface TokenUsageEvent {
    * without one (specs/2026-10-03-usage-ledger-durability.md).
    */
   messageId?: string;
+  /**
+   * The login the session ran on when it was moved off its own (a runtime
+   * target such as `claude-code@work` or `antigravity-cli@api`), so spend on a
+   * pay-per-use login can be told apart (Limits view). Absent on the
+   * session's own login and on older events.
+   */
+  login?: string;
+}
+
+/** Tells which login a session runs on instead of its own; null on its own. */
+let usageLoginResolver: ((sessionName: string) => string | null) | null = null;
+
+/**
+ * Set (or clear) the resolver that stamps {@link TokenUsageEvent.login}.
+ *
+ * @param resolver - Session name to runtime target, or null to clear
+ */
+export function setUsageLoginResolver(resolver: ((sessionName: string) => string | null) | null): void {
+  usageLoginResolver = resolver;
 }
 
 /** Optional per-event detail beyond the raw input/output counts. */
@@ -546,6 +565,12 @@ export class TokenUsageService {
       ...(detail?.runtime ? { runtime: detail.runtime } : {}),
       ...(detail?.messageId ? { messageId: detail.messageId } : {}),
     };
+    try {
+      const login = usageLoginResolver?.(sessionName);
+      if (login) event.login = login;
+    } catch {
+      /* the login is a nicety; the usage is recorded without it */
+    }
     const traceId = detail?.traceId ?? traceUsage(sessionName, event);
     if (traceId) event.traceId = traceId;
     // Per-ticket accounting (usage ledger); never throws.

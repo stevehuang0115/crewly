@@ -141,6 +141,14 @@ export interface ChatV2RelayAdapterOptions {
   /** Presence provider — backs the `getAgentPresence` RPC method. */
   presence?: IAgentPresenceProvider;
   /**
+   * The Limits view (what each login has left) and the owner's monthly
+   * limits. Absent: `getLimits` / `setLimitBudget` answer 503.
+   */
+  limits?: {
+    view(): Promise<unknown>;
+    setBudget(target: unknown, monthlyUsd: unknown): Record<string, number>;
+  };
+  /**
    * Idle TTL for Portal device registration (defaults to 10 min). A
    * Portal device that sits silent longer than this stops receiving
    * forwarded chat_events; the next chat_request re-registers it.
@@ -176,6 +184,7 @@ export class ChatV2RelayAdapter {
   private readonly dispatcher?: IChatV2DispatcherLike;
   private readonly directory?: IAgentDirectoryProvider;
   private readonly presence?: IAgentPresenceProvider;
+  private readonly limits?: ChatV2RelayAdapterOptions['limits'];
   private readonly portalIdleTtlMs: number;
   private readonly logger: ComponentLogger;
   private readonly now: () => number;
@@ -193,6 +202,7 @@ export class ChatV2RelayAdapter {
     this.cloudSync = options.cloudSync;
     this.dispatcher = options.dispatcher;
     this.directory = options.directory;
+    this.limits = options.limits;
     this.presence = options.presence;
     this.portalIdleTtlMs = options.portalIdleTtlMs ?? DEFAULT_PORTAL_IDLE_TTL_MS;
     this.logger =
@@ -538,6 +548,21 @@ export class ChatV2RelayAdapter {
       }
       case 'getUnread': {
         return this.service.getUnreadSummary(principal);
+      }
+      case 'getLimits': {
+        // What each login has left (portal Limits page). The portal is the owner.
+        if (!this.limits) throw new ChatError(CHAT_ERROR_CODES.INTERNAL, 503, 'limits_unavailable');
+        return this.limits.view();
+      }
+      case 'setLimitBudget': {
+        if (!this.limits) throw new ChatError(CHAT_ERROR_CODES.INTERNAL, 503, 'limits_unavailable');
+        const monthlyUsd = p['monthlyUsd'] === undefined ? null : p['monthlyUsd'];
+        try {
+          return { budgets: this.limits.setBudget(this.requireString(p, 'target'), monthlyUsd) };
+        } catch (err) {
+          if (err instanceof ChatError) throw err;
+          throw new ChatError(CHAT_ERROR_CODES.VALIDATION, 400, err instanceof Error ? err.message : 'invalid_limit');
+        }
       }
       case 'searchMessages': {
         // Cross-conversation search (#1400 item 6). The portal is the owner,
