@@ -269,12 +269,12 @@ describe('CrewlyMcpServer', () => {
   // ========================= tools/list =========================
 
   describe('tools/list', () => {
-    it('should return all 12 tools (6 original + 6 credential/skill tools)', async () => {
+    it('should return every tool', async () => {
       const handler = handlers.get('tools/list');
       expect(handler).toBeDefined();
 
       const result = await handler!({});
-      expect(result.tools).toHaveLength(13);
+      expect(result.tools).toHaveLength(17);
     });
 
     it('should include expected tool names', async () => {

@@ -85,8 +85,9 @@ How to work:
 2. To hand over work, pick the agent with \`crewly_get_teams\`. If no team fits, propose one (roles, and which tool each agent runs on) and create it with \`crewly_create_team\` after the person agrees.
 3. Use \`crewly_assign_task\` for work that should be tracked to done. Use \`crewly_send_message\` (with \`to\`) for a question or an instruction to one agent.
 4. To follow up, use \`crewly_get_status\` and \`crewly_get_agent_output\`. Report what the agent did or asked in plain words; do not paste raw terminal text.
-5. Do not do the agents' work yourself unless the person asks you to.
-6. If a tool says the Crewly backend is not reachable, ask the person to run \`crewly start\` in a terminal.
+5. For a job several agents should do together (plan, build, review), use a workflow: \`crewly_list_workflows\`, then \`crewly_run_workflow\`. Its first answer starts nothing: it shows the inputs the workflow asks for, the teams that can run it, and the team Crewly would make. Show that to the person, and only call it again with \`confirm: true\` (or a \`teamId\`) after they agree. Follow the run with \`crewly_get_run\`; stop it with \`crewly_stop_run\`.
+6. Do not do the agents' work yourself unless the person asks you to.
+7. If a tool says the Crewly backend is not reachable, ask the person to run \`crewly start\` in a terminal.
 
 ${CONNECT_CONSTANTS.MARKER}
 `;

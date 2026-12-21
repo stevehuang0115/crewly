@@ -79,6 +79,8 @@ import { createCanvaRouter } from '../controllers/canva/canva.routes.js';
 import { createAppsRouter } from '../controllers/apps/apps.routes.js';
 import { createCrewlyPluginRouter } from '../controllers/crewly-plugin/crewly-plugin.routes.js';
 import { createCrewlyWorkflowRouter } from '../controllers/crewly-workflow/crewly-workflow.routes.js';
+import { stopTeamMemberGracefully } from '../controllers/team/team.controller.js';
+import { getHarnessService } from '../services/harness/harness.service.js';
 import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
 import { TaskPoolService } from '../services/task-pool/task-pool.service.js';
 import { createMachineFitDeps } from '../services/crewly-workflow/workflow-skill-resolver.js';
@@ -354,6 +356,13 @@ export function createApiRoutes(apiController: ApiController): Router {
       getRequest: (id) => RequestService.getInstance().getById(id),
       sendToAgent: (sessionName, message) => apiController.agentRegistrationService.sendMessageToAgent(sessionName, message),
       listTasks: async (requestId) => (await TaskPoolService.getInstance().getAllItems()).filter((item) => item.requestId === requestId),
+      cancelRequest: async (id) => void (await RequestService.getInstance().update(id, { status: 'cancelled' })),
+      // A team made for one run: stop the agents that are still up.
+      stopTeam: async (team) => {
+        for (const member of team.members ?? []) {
+          if (member.agentStatus !== 'inactive') await stopTeamMemberGracefully(context, team, member);
+        }
+      },
       fit: createMachineFitDeps(async (team) => {
         const projects = await apiController.storageService.getProjects();
         return projects.filter((p) => team.projectIds?.includes(p.id) || Boolean(p.teams?.[team.id])).map((p) => p.path);
@@ -371,6 +380,13 @@ export function createApiRoutes(apiController: ApiController): Router {
         runs: workflowRuns,
         list: async () => listWorkflows(await workflowDirs()),
         get: async (id) => getWorkflow(id, await workflowDirs()),
+        teams: () => apiController.storageService.getTeams(),
+        runtimes: async () =>
+          (await getHarnessService().getOverview()).harnesses.map((h) => ({
+            runtime: h.id,
+            label: h.displayName,
+            ready: h.installed && h.loginState === 'logged_in',
+          })),
       }),
     );
   }

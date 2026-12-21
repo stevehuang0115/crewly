@@ -173,6 +173,65 @@ describe('WorkflowRunService', () => {
     deps.sendToAgent = async () => ({ success: true });
     expect(await service.checkDeadlines()).toEqual({ examined: 1, told: 1, closed: 0 });
   });
+
+  describe('stopping a run', () => {
+    const tempTeam = () => ({ ...contentTeam(), madeForWorkflow: 'content-production' });
+
+    it('cancels the request and stops a team that was made for the run', async () => {
+      const cancelled: string[] = [];
+      const stopped: string[] = [];
+      service = new WorkflowRunService({
+        ...deps,
+        getTeam: async () => tempTeam(),
+        cancelRequest: async (id) => {
+          cancelled.push(id);
+          requests.get(id)!.status = 'cancelled';
+        },
+        stopTeam: async (team) => void stopped.push(team.id),
+      });
+      const { run } = await service.start(contentWorkflow(), 'team-content', inputs);
+      await expect(service.stop(run.runId)).resolves.toMatchObject({ wasOpen: true, teamStopped: true, run: { closedAt: now.toISOString() } });
+      expect(cancelled).toEqual(['req-1']);
+      expect(stopped).toEqual(['team-content']);
+      expect((await service.listRuns())[0].closedAt).toBe(now.toISOString());
+      // Stopping it again cancels nothing.
+      await expect(service.stop(run.runId)).resolves.toMatchObject({ wasOpen: false });
+      expect(cancelled).toEqual(['req-1']);
+    });
+
+    it('leaves a team the owner already had running', async () => {
+      const stopped: string[] = [];
+      service = new WorkflowRunService({ ...deps, cancelRequest: async () => undefined, stopTeam: async (team) => void stopped.push(team.id) });
+      const { run } = await service.start(contentWorkflow(), 'team-content', inputs);
+      await expect(service.stop(run.runId)).resolves.toMatchObject({ wasOpen: true, teamStopped: false });
+      expect(stopped).toEqual([]);
+    });
+
+    it('keeps a made team up while another of its runs is open', async () => {
+      const stopped: string[] = [];
+      service = new WorkflowRunService({ ...deps, getTeam: async () => tempTeam(), cancelRequest: async () => undefined, stopTeam: async (team) => void stopped.push(team.id) });
+      const first = await service.start(contentWorkflow(), 'team-content', inputs);
+      const second = await service.start(contentWorkflow(), 'team-content', inputs);
+      await expect(service.stop(first.run.runId)).resolves.toMatchObject({ teamStopped: false });
+      await expect(service.stop(second.run.runId)).resolves.toMatchObject({ teamStopped: true });
+      expect(stopped).toEqual(['team-content']);
+    });
+
+    it('stops a made team when its run is found finished', async () => {
+      const stopped: string[] = [];
+      service = new WorkflowRunService({ ...deps, getTeam: async () => tempTeam(), stopTeam: async (team) => void stopped.push(team.id) });
+      await service.start(contentWorkflow(), 'team-content', inputs);
+      await service.checkDeadlines();
+      expect(stopped).toEqual([]);
+      requests.get('req-1')!.status = 'done';
+      await expect(service.checkDeadlines()).resolves.toMatchObject({ closed: 1 });
+      expect(stopped).toEqual(['team-content']);
+    });
+
+    it('says so when there is no such run', async () => {
+      await expect(service.stop('nope')).rejects.toMatchObject({ code: 'run-not-found' });
+    });
+  });
 });
 
 describe('checkWorkflowInputs', () => {

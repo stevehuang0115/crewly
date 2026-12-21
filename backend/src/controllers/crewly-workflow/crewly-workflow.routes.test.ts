@@ -18,7 +18,7 @@ function loaded(): LoadedWorkflow[] {
 
 describe('workflow routes', () => {
   const fit = { workflowId: 'content-production', teamId: 't1', teamName: 'Marketing', ready: true, agents: [] };
-  let runs: { listRuns: jest.Mock; fit: jest.Mock; start: jest.Mock; view: jest.Mock };
+  let runs: { listRuns: jest.Mock; fit: jest.Mock; start: jest.Mock; view: jest.Mock; stop: jest.Mock };
   let app: express.Express;
 
   beforeEach(() => {
@@ -30,12 +30,19 @@ describe('workflow routes', () => {
       view: jest.fn().mockImplementation(async (runId: string) => ({ run: { runId }, state: 'running', steps: [], otherTasks: [] })),
       fit: jest.fn().mockResolvedValue(fit),
       start: jest.fn().mockResolvedValue({ run: { runId: 'r1', requestId: 'req-1' }, brief: 'brief', fit }),
+      stop: jest.fn().mockResolvedValue({ run: { runId: 'r1', teamName: 'Marketing' }, wasOpen: true, teamStopped: false }),
     };
     app = express();
     app.use(express.json());
     app.use(
       '/api/workflows',
-      createCrewlyWorkflowRouter({ runs: runs as never, list: async () => loaded(), get: async (id) => loaded().find((w) => w.id === id) }),
+      createCrewlyWorkflowRouter({
+        runs: runs as never,
+        list: async () => loaded(),
+        get: async (id) => loaded().find((w) => w.id === id),
+        teams: async () => [{ id: 't1', name: 'Marketing' }, { id: 't2', name: 'Old', archived: true }, { id: 't3', name: 'Ops' }] as never,
+        runtimes: async () => [{ runtime: 'claude-code', label: 'Claude Code', ready: true }],
+      }),
     );
   });
 
@@ -116,5 +123,28 @@ describe('workflow routes', () => {
     await request(app).post('/api/workflows/content-production/run').send({ teamId: 't1' }).expect(400);
     await request(app).post('/api/workflows/broken/run').send({ teamId: 't1' }).expect(422);
     expect(runs.start).toHaveBeenCalledTimes(2);
+  });
+  it('plans a run: teams that are ready, and the team Crewly would make', async () => {
+    runs.fit.mockImplementation(async (_def: unknown, teamId: string) => ({ ...fit, teamId, ready: teamId === 't1' }));
+    const res = await request(app).post('/api/workflows/content-production/plan').send({ maxSessions: 5 }).expect(200);
+    expect(res.body.data.readyTeams).toEqual([{ teamId: 't1', teamName: 'Marketing', ready: true }]);
+    // The archived team is not looked at.
+    expect(runs.fit.mock.calls.map((c) => c[1])).toEqual(['t1', 't3']);
+    expect(res.body.data.plan).toMatchObject({ ok: true, sessions: 5, maxSessions: 5, teamName: 'Content production with a judge (run)' });
+    expect(res.body.data.plan.members).toHaveLength(5);
+    expect(res.body.data.inputs.map((i: any) => i.id)).toContain('topic');
+
+    const capped = await request(app).post('/api/workflows/content-production/plan').send({}).expect(200);
+    expect(capped.body.data.plan).toMatchObject({ ok: false, maxSessions: 3 });
+    await request(app).post('/api/workflows/nope/plan').send({}).expect(404);
+    await request(app).post('/api/workflows/broken/plan').send({}).expect(422);
+  });
+
+  it('stops a run', async () => {
+    const res = await request(app).post('/api/workflows/runs/r1/stop').send({}).expect(200);
+    expect(res.body.data).toMatchObject({ wasOpen: true, teamStopped: false });
+    expect(runs.stop).toHaveBeenCalledWith('r1');
+    runs.stop.mockRejectedValue(new WorkflowRunError('run-not-found', 'There is no run "x"'));
+    await request(app).post('/api/workflows/runs/x/stop').send({}).expect(404);
   });
 });

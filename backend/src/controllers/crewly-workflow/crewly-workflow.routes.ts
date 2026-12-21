@@ -16,13 +16,19 @@ import { Router, type Request, type Response } from 'express';
 import { describeWorkflowRules } from '../../services/crewly-workflow/workflow-brief.js';
 import { getWorkflow, listWorkflows } from '../../services/crewly-workflow/workflow-loader.service.js';
 import { WorkflowRunError, type WorkflowRunService } from '../../services/crewly-workflow/workflow-run.service.js';
+import { planTeamForWorkflow, type PlanRuntime } from '../../services/crewly-workflow/workflow-team-plan.js';
 import type { LoadedWorkflow } from '../../services/crewly-workflow/workflow.types.js';
+import type { Team } from '../../types/index.js';
 
 /** What the routes need. The loader functions are injectable for tests. */
 export interface CrewlyWorkflowRouterDeps {
   runs: WorkflowRunService;
   list?: () => Promise<LoadedWorkflow[]>;
   get?: (id: string) => Promise<LoadedWorkflow | undefined>;
+  /** The machine's coding tools, for `POST /:id/plan`. Without it the plan finds none. */
+  runtimes?: () => Promise<PlanRuntime[]>;
+  /** Every team, for `POST /:id/plan`. */
+  teams?: () => Promise<Team[]>;
 }
 
 /** The part of a workflow shown in a list. */
@@ -151,6 +157,46 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
     } catch (error) {
       const status = error instanceof WorkflowRunError && error.code === 'team-not-found' ? 404 : 500;
       res.status(status).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  /**
+   * POST /runs/:runId/stop — cancel the run's Request; a team made for the
+   * run has its agents stopped.
+   */
+  router.post('/runs/:runId/stop', async (req, res) => {
+    try {
+      res.json({ success: true, data: await deps.runs.stop(req.params.runId) });
+    } catch (error) {
+      const status = error instanceof WorkflowRunError && error.code === 'run-not-found' ? 404 : 500;
+      res.status(status).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  /**
+   * POST /:id/plan — which teams could run the workflow now, and the team
+   * Crewly would make for it from the signed-in coding tools. Changes nothing.
+   */
+  router.post('/:id/plan', async (req, res) => {
+    try {
+      const workflow = await runnable(req, res);
+      if (!workflow?.definition) return;
+      const def = workflow.definition;
+      const raw = (req.body as { maxSessions?: unknown } | undefined)?.maxSessions;
+      const maxSessions = typeof raw === 'number' && Number.isInteger(raw) && raw >= 1 && raw <= 12 ? raw : undefined;
+      const teams = deps.teams ? await deps.teams() : [];
+      const fits: Array<{ teamId: string; teamName: string; ready: boolean }> = [];
+      for (const team of teams.filter((t) => !t.archived)) {
+        const fit = await deps.runs.fit(def, team.id, workflow.bundledSkills).catch(() => null);
+        if (fit?.ready) fits.push({ teamId: team.id, teamName: team.name, ready: true });
+      }
+      const plan = planTeamForWorkflow(def, deps.runtimes ? await deps.runtimes() : [], {
+        ...(maxSessions ? { maxSessions } : {}),
+        takenNames: teams.map((t) => t.name),
+      });
+      res.json({ success: true, data: { plan, readyTeams: fits, inputs: def.inputs ?? [] } });
+    } catch (error) {
+      res.status(500).json({ success: false, error: (error as Error).message });
     }
   });
 

@@ -185,6 +185,53 @@ export const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: 'crewly_list_workflows',
+    description:
+      'List the Crewly workflows on this machine. A workflow says how several agents work together on one job ' +
+      '(who plans, who builds, who reviews, and the bar the work must pass).',
+    inputSchema: { type: 'object' as const, properties: {} },
+  },
+  {
+    name: 'crewly_run_workflow',
+    description:
+      'Run a Crewly workflow with a team of agents. Call it first without `teamId` and without `confirm`: nothing is started, ' +
+      'and the answer lists the inputs the workflow asks for, the teams that can run it now, and the team Crewly would make for it ' +
+      'from the coding tools signed in on this machine. Show that to the owner. Then call again with `teamId` to use a team they have, ' +
+      'or with `confirm: true` to make and start the new team. Making a team starts agent sessions that use the owner\'s own logins, ' +
+      'so never pass `confirm: true` before the owner has agreed. A team made this way is stopped when the run is over.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        workflow: { type: 'string', description: 'Workflow id (from crewly_list_workflows)' },
+        inputs: { type: 'object', description: 'Values for the workflow\'s inputs, by input id' },
+        teamId: { type: 'string', description: 'Optional: run it on this team' },
+        confirm: { type: 'boolean', description: 'Optional: true once the owner agreed to the team Crewly would make' },
+        projectPath: { type: 'string', description: 'Optional: folder the new team works in (default: the folder this session runs in)' },
+        maxSessions: { type: 'number', description: 'Optional: most agent sessions a new team may start (default 3)' },
+      },
+      required: ['workflow'],
+    },
+  },
+  {
+    name: 'crewly_get_run',
+    description:
+      'Where a workflow run is: its state, each step, and the tasks under it. Without `runId` it lists the latest runs.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { runId: { type: 'string', description: 'Optional: the run (from crewly_run_workflow)' } },
+    },
+  },
+  {
+    name: 'crewly_stop_run',
+    description:
+      'Stop a workflow run: its request is cancelled. A team that was made for the run has its agents stopped; a team the owner already had is left running.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { runId: { type: 'string', description: 'The run to stop' } },
+      required: ['runId'],
+    },
+  },
+  {
     name: 'crewly_get_agent_output',
     description:
       'Read the last lines a Crewly agent\'s session shows: what it is doing now or what it answered. ' +

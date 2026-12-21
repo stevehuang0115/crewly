@@ -35,6 +35,7 @@ import { GeminiCliWorkspaceHelper } from './credential/helpers/gemini-cli-worksp
 import { getSkillExecutorService } from './skill/skill-executor.service.js';
 import type { SkillExecutionContext } from '../types/skill.types.js';
 import { TOOL_DEFINITIONS } from './mcp-tool-definitions.js';
+import { McpWorkflowTools, type WorkflowToolOutcome } from './mcp-workflow-tools.js';
 
 // ========================= Constants =========================
 
@@ -297,6 +298,14 @@ export class CrewlyMcpServer {
           return await this.handleCredentialDelete(args);
         case 'crewly_execute_skill':
           return await this.handleExecuteSkill(args);
+        case 'crewly_list_workflows':
+          return await this.workflowTool((tools) => tools.listWorkflows());
+        case 'crewly_run_workflow':
+          return await this.workflowTool((tools) => tools.runWorkflow(args));
+        case 'crewly_get_run':
+          return await this.workflowTool((tools) => tools.getRun(args));
+        case 'crewly_stop_run':
+          return await this.workflowTool((tools) => tools.stopRun(args));
         default:
           return this.errorResult(`Unknown tool: ${name}`);
       }
@@ -775,6 +784,23 @@ export class CrewlyMcpServer {
   private notReachable(err: unknown): string {
     const reason = err instanceof Error ? err.message : String(err);
     return `Crewly backend is not reachable (${reason}). Run \`crewly start\` and try again.`;
+  }
+
+  /**
+   * Runs one of the workflow tools (`mcp-workflow-tools.ts`) against the
+   * local backend and turns its outcome into a tool result.
+   *
+   * @param run - The tool to run
+   * @returns Its data, or its error
+   */
+  private async workflowTool(run: (tools: McpWorkflowTools) => Promise<WorkflowToolOutcome>): Promise<ToolResult> {
+    let outcome: WorkflowToolOutcome;
+    try {
+      outcome = await run(new McpWorkflowTools({ fetch: (apiPath, init) => this.backendFetch(apiPath, init) }));
+    } catch (err) {
+      return this.errorResult(this.notReachable(err));
+    }
+    return outcome.ok ? this.successResult(outcome.data) : this.errorResult(outcome.error);
   }
 
   // ========================= Helpers =========================

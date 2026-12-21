@@ -82,6 +82,13 @@ export interface WorkflowRunDeps {
   /** Tasks recorded under a Request. Without it a run is shown with no tasks. */
   listTasks?(requestId: string): Promise<WorkItem[]>;
   fit: WorkflowFitDeps;
+  /** Closes a Request as cancelled. Without it a run cannot be stopped. */
+  cancelRequest?(id: string): Promise<void>;
+  /**
+   * Stops the agents of a team that was made for one workflow run
+   * (`Team.madeForWorkflow`). Called once its last run is over.
+   */
+  stopTeam?(team: Team): Promise<void>;
   /** Folder of the runs file (default: the Crewly home). */
   homeDir?: string;
   now?: () => Date;
@@ -90,7 +97,7 @@ export interface WorkflowRunDeps {
 /** A run could not start; `code` says why. */
 export class WorkflowRunError extends Error {
   constructor(
-    public readonly code: 'team-not-found' | 'not-ready' | 'bad-input',
+    public readonly code: 'team-not-found' | 'not-ready' | 'bad-input' | 'run-not-found',
     message: string,
     public readonly fit?: WorkflowFit,
   ) {
@@ -299,7 +306,46 @@ export class WorkflowRunService {
         runs.map((r) => (told.includes(r.runId) ? { ...r, timeUpSentAt: at } : closed.includes(r.runId) ? { ...r, closedAt: at } : r)),
       );
     }
+    for (const teamId of new Set(open.filter((r) => closed.includes(r.runId)).map((r) => r.teamId))) await this.releaseTeam(teamId);
     return { examined: open.length, told: told.length, closed: closed.length };
+  }
+
+  /**
+   * Stops a run: its Request is cancelled, and a team that was made for the
+   * run has its agents stopped. A team the owner already had is left running.
+   *
+   * @param runId - The run
+   * @returns The run, whether it was still open, and whether its team was stopped
+   * @throws WorkflowRunError `run-not-found`
+   */
+  async stop(runId: string): Promise<{ run: WorkflowRun; wasOpen: boolean; teamStopped: boolean }> {
+    const run = (await this.listRuns()).find((r) => r.runId === runId);
+    if (!run) throw new WorkflowRunError('run-not-found', `There is no run "${runId}"`);
+    const request = await this.deps.getRequest(run.requestId).catch(() => null);
+    const wasOpen = !run.closedAt && Boolean(request) && request?.status !== 'done' && request?.status !== 'cancelled';
+    if (wasOpen && this.deps.cancelRequest) await this.deps.cancelRequest(run.requestId);
+    const at = this.now().toISOString();
+    if (!run.closedAt) await this.update((runs) => runs.map((r) => (r.runId === runId ? { ...r, closedAt: at } : r)));
+    const teamStopped = await this.releaseTeam(run.teamId);
+    return { run: { ...run, closedAt: run.closedAt ?? at }, wasOpen, teamStopped };
+  }
+
+  /**
+   * Stops the agents of a team made for a workflow run, once none of its
+   * runs is open. Any other team is left alone.
+   *
+   * @param teamId - Team of a run that just closed
+   * @returns Whether the team was stopped
+   */
+  private async releaseTeam(teamId: string): Promise<boolean> {
+    if (!this.deps.stopTeam) return false;
+    const team = await this.deps.getTeam(teamId).catch(() => undefined);
+    if (!team?.madeForWorkflow) return false;
+    if ((await this.listRuns()).some((r) => r.teamId === teamId && !r.closedAt)) return false;
+    return this.deps.stopTeam(team).then(
+      () => true,
+      () => false,
+    );
   }
 
   /** Starts the periodic time-limit check. Safe to call more than once. */
