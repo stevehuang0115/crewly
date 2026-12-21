@@ -25,7 +25,7 @@ import {
 } from '../services/crewly-plugin.service';
 import { describePermissions, describeRequirements, licenseLabel } from '../components/Marketplace/plugin-format';
 import { InstallPluginDialog, UninstallPluginDialog, UpdatePluginDialog } from '../components/Marketplace/PluginDialogs';
-import { findHandler, HandlerPicker, handlerSentence } from '../components/Marketplace/HandlerPicker';
+import { findHandler, HandlerPicker, handlerSentence, teamLabel } from '../components/Marketplace/HandlerPicker';
 import { PluginSettingsPanel } from '../components/Marketplace/PluginSettingsPanel';
 import { ROUTES } from '../constants/routes.constants';
 import { useToast } from '../hooks/useToast';
@@ -182,7 +182,7 @@ export default function PluginDetail() {
   const boardOn = detail.hasUi && detail.signedIn && !detail.publishPending && Boolean(detail.openUrl);
   const Icon = pluginIcon(detail.manifest?.ui?.icon ?? detail.icon);
   const handler = findHandler(teams.teams, detail.owner.ownerTeam);
-  const handlerName = handler ? (handler.leaderName ? `${handler.leaderName} (team leader)` : `the ${handler.name} team`) : detail.owner.ownerTeam;
+  const handlerName = handler ? (handler.leaderName ? `${handler.leaderName} (team leader)` : `the ${teamLabel(handler.name)}`) : detail.owner.ownerTeam;
   const ownerLine = detail.owner.nobodyHandlesChanges || !detail.owner.ownerTeam
     ? `Nobody is handling changes in ${boardTitle}`
     : `Changes made in ${boardTitle} are handled by ${handlerName}`;

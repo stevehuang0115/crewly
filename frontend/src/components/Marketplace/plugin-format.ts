@@ -46,6 +46,20 @@ export function describePath(pattern: string): string {
 }
 
 /**
+ * One agent-role permission in words. "*" means every role; role ids like "team-leader" are
+ * shown as plain words, and plurals only add "s" to a word that has no plural form yet.
+ *
+ * @param role - Role id from the manifest
+ * @returns The sentence
+ */
+export function describeRole(role: string): string {
+  if (role.trim() === '*') return 'Work with anyone on your team';
+  const words = role.trim().replace(/[-_]+/g, ' ');
+  const plural = /(s|x|z|ch|sh)$/i.test(words) ? words : `${words}s`;
+  return `Work with your team members who are ${plural}`;
+}
+
+/**
  * Turn a plugin's permissions into plain sentences. Money is always listed, and always last but one,
  * so a person cannot miss it. Every permission the manifest can carry produces a row: a key this
  * code does not know gets a generic row, never nothing.
@@ -61,7 +75,7 @@ export function describePermissions(
   const rows: PermissionRow[] = [];
   if (!permissions) return rows;
   for (const role of permissions.agentRoles ?? []) {
-    rows.push({ key: `role:${role}`, text: `Work with your team members who are ${role}s` });
+    rows.push({ key: `role:${role}`, text: describeRole(role) });
   }
   for (const site of permissions.browser?.sites ?? []) {
     rows.push({ key: `browser:${site}`, text: `Open ${siteHost(site)} in your browser` });

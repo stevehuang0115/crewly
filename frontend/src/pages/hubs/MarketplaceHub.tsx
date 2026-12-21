@@ -50,6 +50,7 @@ export const MarketplaceHub: React.FC = () => {
 		return {};
 	};
 
+	const panelPrefix = tab === 'plugins' ? 'marketplace-lib' : 'marketplace';
 	return (
 		<div className="max-w-5xl">
 			<PageHeader
@@ -79,7 +80,7 @@ export const MarketplaceHub: React.FC = () => {
 					</div>
 				}
 			/>
-			<div role="tabpanel" id={`marketplace-panel-${tab}`} aria-labelledby={`marketplace-tab-${tab}`} data-testid={`marketplace-panel-${tab}`}>
+			<div role="tabpanel" id={`${panelPrefix}-panel-${tab}`} aria-labelledby={`${panelPrefix}-tab-${tab}`} data-testid={`marketplace-panel-${tab}`}>
 				{tab === 'official' && <Marketplace view="browse" library="official" />}
 				{tab === 'community' && <Marketplace view="browse" library="community" />}
 				{tab === 'workflows' && <WorkflowList />}

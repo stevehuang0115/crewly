@@ -10,13 +10,23 @@ import { Button, Modal, ModalBody, ModalFooter } from '@crewly/ui';
 import type { PluginTeamChoice, PluginTeamList } from '../../services/crewly-plugin.service';
 
 /**
+ * A team's name as a label, without saying "team" twice ("Orchestrator Team" stays as is).
+ *
+ * @param name - Team name
+ * @returns The name, with " team" added only when it does not already end in "team"
+ */
+export function teamLabel(name: string): string {
+  return /\bteam$/i.test(name.trim()) ? name.trim() : `${name.trim()} team`;
+}
+
+/**
  * One team in words: "Sam, team leader of Product", or the team name when it has no leader.
  *
  * @param team - Team choice
  * @returns The sentence
  */
 export function handlerSentence(team: PluginTeamChoice): string {
-  return team.leaderName ? `${team.leaderName}, team leader of ${team.name}` : `${team.name} team`;
+  return team.leaderName ? `${team.leaderName}, team leader of ${team.name}` : teamLabel(team.name);
 }
 
 /**
@@ -53,8 +63,8 @@ export const HandlerOptions: React.FC<HandlerOptionsProps> = ({ teams, value, on
       <label key={t.id} className="flex cursor-pointer items-start gap-2 rounded-md border border-border px-3 py-2 text-[13px]">
         <input type="radio" name="plugin-handler" className="mt-1" checked={value === t.id} onChange={() => onChange(t.id)} data-testid="plugin-handler-option" />
         <span>
-          <span className="block font-semibold text-text">{t.leaderName ?? `${t.name} team`}</span>
-          {t.leaderName && <span className="block text-[12px] text-text-3">Team leader, {t.name} team</span>}
+          <span className="block font-semibold text-text">{t.leaderName ?? teamLabel(t.name)}</span>
+          {t.leaderName && <span className="block text-[12px] text-text-3">Team leader, {teamLabel(t.name)}</span>}
         </span>
       </label>
     ))}

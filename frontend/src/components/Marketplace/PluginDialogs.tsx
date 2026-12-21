@@ -97,7 +97,7 @@ export const InstallPluginDialog: React.FC<InstallPluginDialogProps> = ({ detail
           <div className="text-[13px]" data-testid="plugin-owner-choice">
             <p className="mb-1 font-semibold text-text">Who should handle changes made in {title}?</p>
             <HandlerOptions teams={teams.teams} value={team} onChange={setTeam} />
-            {picked && <p className="mt-2 font-semibold text-text" data-testid="plugin-owner-sentence">{handlerSentence(picked)}</p>}
+            {picked?.leaderName && <p className="mt-2 font-semibold text-text" data-testid="plugin-owner-sentence">{handlerSentence(picked)}</p>}
             <p className="mt-1 text-[12px] text-text-3">
               When you comment or ask for a redo, this team gets it. You can change this later.
             </p>

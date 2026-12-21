@@ -50,6 +50,14 @@ describe('MarketplaceHub', () => {
 		expect(screen.getByTestId('search')).toHaveTextContent(/^$/);
 	});
 
+	it('keeps the Crewly Plugins panel ids in step with its tab', () => {
+		renderAt('/marketplace?tab=plugins');
+		const tab = screen.getByRole('tab', { name: 'Crewly Plugins' });
+		const panel = screen.getByTestId('marketplace-panel-plugins');
+		expect(panel.getAttribute('aria-labelledby')).toBe(tab.id);
+		expect(tab.getAttribute('aria-controls')).toBe(panel.id);
+	});
+
 	it('shows the pending-review count before Submissions is opened, then opens it', async () => {
 		renderAt('/marketplace');
 		expect(await screen.findByTestId('tab-count-submissions')).toHaveTextContent('2');

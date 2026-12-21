@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { HandlerPicker, findHandler, handlerSentence } from './HandlerPicker';
+import { HandlerPicker, findHandler, handlerSentence, teamLabel } from './HandlerPicker';
 
 const teams = {
   teams: [
@@ -42,5 +42,20 @@ describe('HandlerPicker', () => {
     fireEvent.click(screen.getByTestId('plugin-handler-cancel'));
     expect(onCancel).toHaveBeenCalled();
     expect(onSave).not.toHaveBeenCalled();
+  });
+});
+
+describe('teamLabel', () => {
+  it('adds "team" only when the name does not already end in it', () => {
+    expect(teamLabel('Support')).toBe('Support team');
+    expect(teamLabel('Orchestrator Team')).toBe('Orchestrator Team');
+    expect(teamLabel('Dev team ')).toBe('Dev team');
+    expect(handlerSentence({ id: 'o', name: 'Orchestrator Team' })).toBe('Orchestrator Team');
+  });
+
+  it('never renders "Team team" in the picker', () => {
+    render(<HandlerPicker teams={{ teams: [{ id: 'o', name: 'Orchestrator Team' }], defaultTeam: 'o' }} current="o" busy={false} onCancel={() => {}} onSave={() => {}} />);
+    expect(document.body.textContent).not.toMatch(/team team/i);
+    expect(document.body.textContent).toContain('Orchestrator Team');
   });
 });

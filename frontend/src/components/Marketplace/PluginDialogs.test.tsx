@@ -23,6 +23,14 @@ describe('PluginDialogs', () => {
     expect(screen.queryByText('MIT')).toBeNull();
   });
 
+  it('install: a team without a leader is not repeated under the choices', () => {
+    const t = { teams: [{ id: 'o', name: 'Orchestrator Team' }], defaultTeam: 'o' };
+    render(<InstallPluginDialog detail={detailFixture} teams={t} busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+    expect(screen.queryByTestId('plugin-owner-sentence')).toBeNull();
+    expect(screen.getByTestId('plugin-install-dialog').textContent).not.toMatch(/team team/i);
+    expect(screen.getAllByText('Orchestrator Team')).toHaveLength(1);
+  });
+
   it('uninstall: solid red button', () => {
     render(<UninstallPluginDialog detail={detailFixture} busy={false} onCancel={vi.fn()} onConfirm={vi.fn()} />);
     expect(screen.getByTestId('plugin-uninstall-confirm').className).toMatch(/bg-danger/);

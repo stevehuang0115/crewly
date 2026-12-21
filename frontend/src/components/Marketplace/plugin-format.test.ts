@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { describeAddedPermission, describePath, describePermissions, describeRequirements, siteHost, humanizeId, joinNames, licenseLabel } from './plugin-format';
+import { describeRole, describeAddedPermission, describePath, describePermissions, describeRequirements, siteHost, humanizeId, joinNames, licenseLabel } from './plugin-format';
 
 describe('describePermissions', () => {
   it('returns nothing without permissions', () => {
@@ -125,5 +125,19 @@ describe('siteHost, describePath, describeAddedPermission', () => {
   it('words every growth field and falls back for unknown ones', () => {
     expect(describeAddedPermission('browser.sites')).toBe('open more sites in your browser');
     expect(describeAddedPermission('mystery')).toBe('more access (mystery)');
+  });
+});
+
+describe('describeRole', () => {
+  it('says anyone on the team for "*"', () => {
+    expect(describeRole('*')).toBe('Work with anyone on your team');
+    expect(describePermissions({ agentRoles: ['*'] })[0].text).toBe('Work with anyone on your team');
+  });
+
+  it('reads hyphenated and short role ids as plain words', () => {
+    expect(describeRole('team-leader')).toBe('Work with your team members who are team leaders');
+    expect(describeRole('qa')).toBe('Work with your team members who are qas');
+    expect(describeRole('sales')).toBe('Work with your team members who are sales');
+    expect(describeRole('developer')).toBe('Work with your team members who are developers');
   });
 });
