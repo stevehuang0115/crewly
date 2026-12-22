@@ -78,6 +78,25 @@ describe('workflow routes', () => {
     expect(res.body.data.validation.errors.map((e: any) => e.field)).toContain('stop');
   });
 
+  it('says what a team can start: valid workflows, whether the team is ready, the values to fill in, and its latest runs', async () => {
+    runs.listRuns.mockResolvedValue([
+      { runId: 'r1', workflowId: 'content-production', teamId: 't1' },
+      { runId: 'r2', workflowId: 'content-production', teamId: 't3' },
+    ]);
+    const res = await request(app).get('/api/workflows/teams/t1').expect(200);
+    expect(res.body.data.teamId).toBe('t1');
+    expect(res.body.data.workflows.map((w: any) => [w.id, w.ready, w.steps.length])).toEqual([['content-production', true, 3]]);
+    expect(res.body.data.workflows[0].inputs.map((i: any) => i.id)).toEqual(contentWorkflow().inputs!.map((i) => i.id));
+    expect(res.body.data.runs.map((r: any) => r.runId)).toEqual(['r1']);
+    expect(runs.fit).toHaveBeenCalledWith(expect.objectContaining({ id: 'content-production' }), 't1', undefined);
+  });
+
+  it('answers 404 for a team that does not exist', async () => {
+    runs.fit.mockRejectedValue(new WorkflowRunError('team-not-found', 'There is no team "nope"'));
+    const res = await request(app).get('/api/workflows/teams/nope').expect(404);
+    expect(res.body.error).toBe('There is no team "nope"');
+  });
+
   it('lists runs (not read as a workflow called "runs")', async () => {
     const res = await request(app).get('/api/workflows/runs').expect(200);
     expect(res.body.data.map((r: any) => r.runId)).toEqual(['r1', 'r2']);

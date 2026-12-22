@@ -362,6 +362,23 @@ describe('allowlist additions — Cloud Portal Marketplace', () => {
     expect(isAllowedMobileApiCall('POST', '/crewly-plugins/clip-board/uninstall')).toBe(true);
   });
 
+  it('lets the portal see what a team can run, start a run, look at it and stop it, and nothing else of workflows', () => {
+    expect(isAllowedMobileApiCall('GET', '/workflows')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/workflows/teams/8f2c-team_1')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/workflows/runs/0b1e7c52-aa10-4c1e-9c0e-1f2a3b4c5d6e')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/workflows/runs/0b1e7c52-aa10-4c1e-9c0e-1f2a3b4c5d6e/stop')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/workflows/content-production/run')).toBe(true);
+
+    expect(isAllowedMobileApiCall('POST', '/workflows/content-production/plan')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/workflows/content-production/fit')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/workflows/content-production')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/workflows/runs')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/workflows/runs/a/b')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/workflows/teams/a/b')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/workflows/a/b/run')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/workflows')).toBe(false);
+  });
+
   it('keeps plugin settings, prompts and owner off the relay', () => {
     for (const m of ['GET', 'POST'] as const) {
       expect(isAllowedMobileApiCall(m, '/crewly-plugins/clip-board/settings')).toBe(false);

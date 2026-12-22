@@ -13,6 +13,7 @@
 import type { Team } from '../../types/index.js';
 import type { Request as CrewlyRequest } from '../../types/v2/request.types.js';
 import type { WorkItem, WorkItemStatus } from '../../types/v2/work-item.types.js';
+import type { WorkflowRunEvent } from './workflow-run-events.js';
 import type { WorkflowRun, WorkflowRunStep } from './workflow-run.service.js';
 
 /** Where one delegated task stands, in the words the page uses. */
@@ -60,6 +61,11 @@ export interface WorkflowRunView {
   steps: WorkflowRunStepView[];
   /** Tasks under the Request whose title names no step. */
   otherTasks: WorkflowRunTask[];
+  /**
+   * Hand-offs of the run, oldest first: who gave what to whom. Added by the
+   * run service; absent when the view is built without it.
+   */
+  events?: WorkflowRunEvent[];
   /** Latest time anything of the run changed. */
   lastActivityAt: string;
 }

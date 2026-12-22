@@ -232,6 +232,66 @@ describe('WorkflowRunService', () => {
       await expect(service.stop('nope')).rejects.toMatchObject({ code: 'run-not-found' });
     });
   });
+  describe('hand-offs of a run', () => {
+    let tasks: any[];
+    const task = (status: string, extra: Record<string, unknown> = {}): any => ({
+      id: 't1', title: '[write] Draft A', status, target: 'team-luna', requestId: 'req-1', type: 'delegate', owner: 'team_lead', createdAt: '2026-12-20T12:01:00.000Z', retryCount: 0, maxRetries: 3, ...extra,
+    });
+
+    beforeEach(() => {
+      tasks = [];
+      deps.listTasks = async () => tasks;
+      deps.getRequest = async (id) => (requests.has(id) ? ({ title: 'Content production', updatedAt: now.toISOString(), ...requests.get(id) } as never) : null);
+    });
+
+    it('shows the hand-offs with the run, and remembers one that the task no longer shows', async () => {
+      const { run } = await service.start(contentWorkflow(), 'team-content', inputs);
+      tasks = [task('rejected', { statusChangedAt: '2026-12-20T12:10:00.000Z', error: 'Too long' })];
+      expect((await service.view(run.runId))?.events?.map((e) => e.kind)).toEqual(['brief', 'assigned', 'sent-back']);
+      tasks = [task('done_by_worker', { statusChangedAt: '2026-12-20T12:20:00.000Z' })];
+      const again = await service.view(run.runId);
+      expect(again?.events?.map((e) => e.kind)).toEqual(['brief', 'assigned', 'sent-back', 'handed-in']);
+      expect(again?.events?.[2]).toMatchObject({ text: 'Too long', step: 'write' });
+    });
+
+    it('keeps the hand-offs of an open run at every time check, with nobody looking', async () => {
+      const { run } = await service.start(contentWorkflow(), 'team-content', inputs);
+      tasks = [task('blocked', { statusChangedAt: '2026-12-20T12:10:00.000Z', blockedReason: 'No rubric' })];
+      await service.checkDeadlines();
+      tasks = [task('running', { startedAt: '2026-12-20T12:15:00.000Z', statusChangedAt: '2026-12-20T12:15:00.000Z' })];
+      expect((await service.view(run.runId))?.events?.map((e) => e.kind)).toEqual(['brief', 'assigned', 'stuck', 'started']);
+    });
+
+    it('keeps what two agents of an open run write to each other, once, and nothing from outside the run', async () => {
+      const { run } = await service.start(contentWorkflow(), 'team-content', inputs);
+      const [a, b] = contentTeam().members!.map((m) => m.sessionName);
+      expect(await service.noteMessage({ id: 'm1', from: a, to: b, text: '  Draft A is\n ready for scoring ' })).toBe(run.runId);
+      await service.noteMessage({ id: 'm1', from: a, to: b, text: 'Draft A is ready for scoring' });
+      expect(await service.noteMessage({ id: 'm2', from: a, to: 'someone-else', text: 'hi' })).toBeNull();
+      expect(await service.noteMessage({ id: 'm3', from: a, to: a, text: 'hi' })).toBeNull();
+      const kept = (await service.view(run.runId))?.events?.filter((e) => e.kind === 'message');
+      expect(kept).toHaveLength(1);
+      expect(kept?.[0]).toMatchObject({ id: 'message:m1', from: a, to: b, text: 'Draft A is ready for scoring', fromName: contentTeam().members![0].name });
+
+      requests.get(run.requestId)!.status = 'done';
+      await service.checkDeadlines();
+      expect(await service.noteMessage({ id: 'm4', from: a, to: b, text: 'after the run' })).toBeNull();
+    });
+
+    it('records the end of a run in the check that closes it, and its stop', async () => {
+      const first = (await service.start(contentWorkflow(), 'team-content', inputs)).run;
+      requests.get(first.requestId)!.status = 'done';
+      await service.checkDeadlines();
+      requests.delete(first.requestId);
+      expect((await service.view(first.runId))?.events?.map((e) => e.kind)).toEqual(['brief', 'finished']);
+
+      const second = (await service.start(contentWorkflow(), 'team-content', inputs)).run;
+      deps.cancelRequest = async (id) => void (requests.get(id)!.status = 'cancelled');
+      await service.stop(second.runId);
+      requests.delete(second.requestId);
+      expect((await service.view(second.runId))?.events?.map((e) => e.kind)).toEqual(['brief', 'stopped']);
+    });
+  });
 });
 
 describe('checkWorkflowInputs', () => {
