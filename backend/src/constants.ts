@@ -4338,9 +4338,11 @@ export const FRESH_TASK_CONVERSATION_CONSTANTS = {
 	/**
 	 * A conversation whose last turn measured under this many tokens is not
 	 * thrashing, whatever the screen says (an agent can quote the notice, for
-	 * example from a log). Unmeasurable conversations are rescued.
+	 * example from a log). Unmeasurable conversations are rescued. Kept low:
+	 * on a 200k window a thrashing conversation measured 110k–115k between
+	 * compactions and is smaller still right after one.
 	 */
-	COMPACT_THRASH_MIN_CONTEXT_TOKENS: 100_000,
+	COMPACT_THRASH_MIN_CONTEXT_TOKENS: 30_000,
 	/** At most one compact-thrash rescue per session in this window */
 	COMPACT_THRASH_MIN_INTERVAL_MS: 20 * 60_000,
 	/** Tag on the re-orientation line written after a compact-thrash rescue */
