@@ -4328,6 +4328,23 @@ export const FRESH_TASK_CONVERSATION_CONSTANTS = {
 	CONTEXT_CAP_SWEEP_MS: 60_000,
 	/** Tag on the re-orientation line written after a context-cap clear */
 	CONTEXT_CAP_TAG: '[CREWLY-CONTEXT-CAP]',
+	/**
+	 * Claude Code's own notice that its automatic compaction is stuck: the
+	 * context refilled to the limit right after each compact, several times in
+	 * a row. The agent then spends every turn compacting and never reads a
+	 * queued message.
+	 */
+	COMPACT_THRASH_PATTERN: /Autocompact is thrashing: the context refilled/i,
+	/**
+	 * A conversation whose last turn measured under this many tokens is not
+	 * thrashing, whatever the screen says (an agent can quote the notice, for
+	 * example from a log). Unmeasurable conversations are rescued.
+	 */
+	COMPACT_THRASH_MIN_CONTEXT_TOKENS: 100_000,
+	/** At most one compact-thrash rescue per session in this window */
+	COMPACT_THRASH_MIN_INTERVAL_MS: 20 * 60_000,
+	/** Tag on the re-orientation line written after a compact-thrash rescue */
+	COMPACT_THRASH_TAG: '[CREWLY-CONTEXT-RESET]',
 } as const;
 
 /**

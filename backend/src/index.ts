@@ -2791,6 +2791,7 @@ void (async () => {
 						this.storageService,
 						this.eventBusService
 					);
+					contextWindowMonitor.setOwnerNotifier(slackOwnerAlertNotifier);
 					contextWindowMonitor.start();
 					this.logger.info('ContextWindowMonitorService started');
 				}
