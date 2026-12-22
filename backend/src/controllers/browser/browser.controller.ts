@@ -13,7 +13,7 @@ import { BrowserBridgeService, type BrowserCommandResponse } from '../../service
 import { BrowserProxyService } from '../../services/browser/browser-proxy.service.js';
 import { BrowserTargetError, labelBrowser, matchBrowsers } from '../../services/browser/browser-target.js';
 import { CloudClientService } from '../../services/cloud/cloud-client.service.js';
-import { getBrowserSessions, matchIrreversible } from '../../services/browser/browser-session.service.js';
+import { frameJsonData, getBrowserSessions, matchIrreversible } from '../../services/browser/browser-session.service.js';
 import { traceBrowserAction } from '../../services/trace/turn-origin.js';
 import { getBoardActivity } from '../../services/board/board-activity.tracker.js';
 import { getBrowserApprovals } from '../../services/browser/browser-approval.service.js';
@@ -634,7 +634,7 @@ async function sendToolCommand(
 		try {
 			const result = await proxy.sendCommand(tool, params, instance, timeoutMs, agentName, agentSession, agentGoal);
 			logPath('proxy-instance', 'ok');
-			noteBrowserSessionAction(agentSession, tool, params, agentName, req);
+			noteBrowserSessionAction(agentSession, tool, params, agentName, req, result);
 			sendExtensionResult(res, result);
 			return;
 		} catch (err) {
@@ -659,7 +659,7 @@ async function sendToolCommand(
 				? await bridge.sendCommandForAgent(agentSession, tool, params, timeoutMs, agentName, agentGoal)
 				: await bridge.sendCommand(tool, params, timeoutMs, agentName, agentGoal);
 			logPath('direct-ws', 'ok');
-			noteBrowserSessionAction(agentSession, tool, params, agentName, req);
+			noteBrowserSessionAction(agentSession, tool, params, agentName, req, result);
 			sendExtensionResult(res, result);
 			return;
 		} catch (err) {
@@ -678,7 +678,7 @@ async function sendToolCommand(
 		try {
 			const result = await proxy.sendCommand(tool, params, instance, timeoutMs, agentName, agentSession, agentGoal);
 			logPath('proxy-relay', 'ok');
-			noteBrowserSessionAction(agentSession, tool, params, agentName, req);
+			noteBrowserSessionAction(agentSession, tool, params, agentName, req, result);
 			sendExtensionResult(res, result);
 			return;
 		} catch (err) {
@@ -836,6 +836,7 @@ export function resetCrewlyTabsForTesting(): void {
  * @param params - Params it was dispatched with
  * @param agentName - Display name for the UI, when sent
  * @param req - Request, read for the agent's stated goal
+ * @param response - The extension's response, read for where the pointer acted
  */
 function noteBrowserSessionAction(
 	agentSession: string | undefined,
@@ -843,6 +844,7 @@ function noteBrowserSessionAction(
 	params: Record<string, unknown> | undefined,
 	agentName: string | undefined,
 	req: Request,
+	response?: BrowserCommandResponse,
 ): void {
 	if (!agentSession) return;
 	try {
@@ -854,6 +856,8 @@ function noteBrowserSessionAction(
 			...(agentName ? { agentName } : {}),
 			...(goalHeader ? { goal: goalHeader } : {}),
 			...(typeof params?.tabId === 'number' ? { tabId: params.tabId } : {}),
+			// A failed command moved no pointer.
+			...(response && response.success !== false && response.result !== undefined ? { result: response.result } : {}),
 		});
 		// Every agent browser action is traced (2026-10-03: the LinkedIn post
 		// and the clicks before it were in no trace).
@@ -1414,6 +1418,11 @@ export function getBrowserSessionFrame(req: Request, res: Response): void {
  * Fetching registers a watcher exactly as the bytes route does, so a remote
  * viewer raises the capture rate the same way a local one does.
  *
+ * `data` is `{ base64, mimeType, capturedAt, devicePixelRatio?, scale?,
+ * viewport?: { width, height } }` ({@link frameJsonData}); `viewport` is the
+ * pictured viewport in CSS pixels, which is the space the session's
+ * `lastPointer` is in.
+ *
  * @param req - Express request with `:id`
  * @param res - Express response
  */
@@ -1426,12 +1435,7 @@ export function getBrowserSessionFrameJson(req: Request, res: Response): void {
 	res.setHeader('Cache-Control', 'no-store, private');
 	res.json({
 		success: true,
-		data: {
-			base64: frame.base64,
-			mimeType: frame.mimeType,
-			capturedAt: frame.capturedAt,
-			...(frame.devicePixelRatio !== undefined ? { devicePixelRatio: frame.devicePixelRatio } : {}),
-		},
+		data: frameJsonData(frame),
 	});
 }
 

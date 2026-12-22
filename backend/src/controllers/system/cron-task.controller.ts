@@ -142,6 +142,43 @@ export async function updateCronTask(req: Request, res: Response): Promise<void>
 }
 
 /**
+ * Turn one cron task on or off, and nothing else. The request body is never
+ * read, so a caller that may only pause cannot also change a prompt or a
+ * schedule on the way.
+ *
+ * @param enabled - The state to set
+ * @returns The handler
+ */
+function setCronTaskEnabled(enabled: boolean) {
+	return async (req: Request, res: Response): Promise<void> => {
+		try {
+			const { id } = req.params;
+			const task = await CronTaskService.getInstance().update(id, { enabled });
+			if (!task) {
+				res.status(404).json({ success: false, error: `Cron task ${id} not found` });
+				return;
+			}
+			res.json({ success: true, data: task });
+		} catch (error) {
+			res.status(500).json({
+				success: false,
+				error: error instanceof Error ? error.message : `Failed to ${enabled ? 'resume' : 'pause'} cron task`,
+			});
+		}
+	};
+}
+
+/**
+ * POST /api/cron-tasks/:id/pause — Stop a cron task from running (`enabled: false`). Idempotent.
+ */
+export const pauseCronTask = setCronTaskEnabled(false);
+
+/**
+ * POST /api/cron-tasks/:id/resume — Let a paused cron task run again (`enabled: true`). Idempotent.
+ */
+export const resumeCronTask = setCronTaskEnabled(true);
+
+/**
  * GET /api/teams/:teamId/cron-tasks — List cron tasks for a specific team.
  */
 export async function listTeamCronTasks(req: Request, res: Response): Promise<void> {

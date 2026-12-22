@@ -87,6 +87,7 @@ describe('BrowserSessionService — screencast', () => {
 		});
 		expect(seen.map(([id, f]) => [id, f.base64])).toContainEqual(['pia', 'STREAM-1']);
 		expect(service.getSession('pia')!.frameAt).toBe(Date.now());
+		expect(service.getSession('pia')!.viewport).toEqual({ width: 1280, height: 720 });
 	});
 
 	it('ignores a frame for a tab that is not being streamed', () => {

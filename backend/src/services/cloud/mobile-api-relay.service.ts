@@ -94,11 +94,16 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/team-health' },
   { method: 'GET', prefix: '/projects' },   // list + /:id + /:id/status|stats
   { method: 'GET', prefix: '/wiki/' },      // vaults/tree/page/search reads
-  // Schedules, read-only: the portal's Automation page lists what runs on
-  // its own (recurring work and reminders) for an owner who is not at this
-  // machine. Creating, pausing and deleting stay on the machine.
+  // Schedules: the portal's Automation page lists what runs on its own
+  // (recurring work and reminders) for an owner who is not at this machine,
+  // and can pause one and start it again. Each write pins the whole path.
+  // Creating, cancelling, deleting and editing (a prompt, a schedule) stay on
+  // the machine: `PATCH /cron-tasks/:id` takes those fields, so the relay
+  // gets the two routes that only flip `enabled` instead.
   { method: 'GET', prefix: '/triggers' },
   { method: 'GET', prefix: '/cron-tasks' },
+  { method: 'POST', prefix: '/triggers/', pattern: /^\/triggers\/[A-Za-z0-9_-]+\/(pause|resume)$/ },
+  { method: 'POST', prefix: '/cron-tasks/', pattern: /^\/cron-tasks\/[A-Za-z0-9_-]+\/(pause|resume)$/ },
   // Decision cards: what waits for the owner, and the owner's own answers —
   // pick an option, "remind me tomorrow", skip. This is how a permission
   // prompt from an agent at an asking level is answered away from the
@@ -112,6 +117,13 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // §A.5). Already under `/chat/`; listed on its own so narrowing that entry
   // never drops the portal's timeline during the Cloud-store rollout.
   { method: 'GET', prefix: '/chat/agents/' },
+  // Team channels from the portal: make sure a team's channel exists, and
+  // post the owner's message into a channel. Channel ids here are UUIDs, so
+  // the rooms with other ids (`external-…` to another company, `colleague-…`,
+  // `slack-…`) and every other write under /chat/channels (create, huddle,
+  // dm/ensure, read marks, rename, archive) stay off the relay.
+  { method: 'POST', prefix: '/chat/channels/team/ensure', exact: true },
+  { method: 'POST', prefix: '/chat/channels/', suffix: '/messages', pattern: /^\/chat\/channels\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/messages$/ },
   // Open a message's file in the portal: this machine uploads that one file
   // as a 15-minute Cloud handoff. The file is found through the message only.
   { method: 'POST', prefix: '/chat/messages/', suffix: '/files/open' },
