@@ -38,6 +38,19 @@ class H(BaseHTTPRequestHandler):
             out['attachments'] = [{'filename': os.path.basename(p), 'size': os.path.getsize(p)} for p in data['attachmentPaths']]
         self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()
         self.wfile.write(json.dumps({'success': True, 'data': out}).encode())
+    def do_PUT(self):
+        n = int(self.headers.get('content-length', '0')); body = self.rfile.read(n).decode() if n else ''
+        open(LOG, 'w').write(json.dumps({'method': 'PUT', 'path': self.path, 'body': json.loads(body or '{}')}))
+        if self.path.endswith('/foreign'):
+            self.send_response(404); self.send_header('Content-Type', 'application/json'); self.end_headers()
+            self.wfile.write(json.dumps({'success': False, 'error': 'not_your_draft', 'message': 'gmail-send did not create this draft'}).encode()); return
+        out = {'drafted': True, 'updated': True, 'draftId': 'd1', 'pendingId': 'p2', 'approvalCard': True, 'message': 'Draft updated. NOT sent.'}
+        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()
+        self.wfile.write(json.dumps({'success': True, 'data': out}).encode())
+    def do_DELETE(self):
+        open(LOG, 'w').write(json.dumps({'method': 'DELETE', 'path': self.path}))
+        self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers()
+        self.wfile.write(json.dumps({'success': True, 'data': {'deleted': True, 'draftId': 'd1', 'message': 'Deleted.'}}).encode())
     def log_message(self, *a, **k): pass
 HTTPServer(('127.0.0.1', PORT), H).serve_forever()
 PY
@@ -118,6 +131,25 @@ check "attach: refusals and dry-run make no request" "$(cat "$STUB_LOG")" ""
 OUT=$(run --to old-backend@example.com --subject Hi --text x --attach "$DIR/a.pdf"); RC=$?
 check "attach: old backend is a failure" "$RC/$(printf '%s' "$OUT" | jq -r '"\(.success)/\(.reason)"')" "1/false/attachments_missing"
 rm -rf "$DIR"
+
+# --- update / delete a draft this skill made ---
+OUT=$(run --update-draft d1 --to a@b.c --subject Hi --text "New text"); RC=$?
+check "update: PUT to the draft path" "$(jq -r '.method + " " + .path' "$STUB_LOG")" "PUT /api/google/gmail/drafts/d1"
+check "update: body is the new content" "$(jq -c .body "$STUB_LOG")" '{"to":"a@b.c","subject":"Hi","text":"New text"}'
+check "update: result" "$RC/$(printf '%s' "$OUT" | jq -c '[.success,.drafted,.draftId,.pendingId,.approvalCard]')" '0/[true,true,"d1","p2",true]'
+OUT=$(run --update-draft foreign --to a@b.c --subject Hi --text x); RC=$?
+check "update: foreign draft is a failure" "$RC/$(printf '%s' "$OUT" | jq -r .success)" "1/false"
+: > "$STUB_LOG"
+OUT=$(run --update-draft d1 --to a@b.c --subject Hi --text x --dry-run)
+check "update: dry-run makes no request" "$(cat "$STUB_LOG")" ""
+OUT=$(run --delete-draft d1)
+check "delete: DELETE to the draft path" "$(jq -r '.method + " " + .path' "$STUB_LOG")" "DELETE /api/google/gmail/drafts/d1"
+check "delete: result" "$(printf '%s' "$OUT" | jq -c '[.success,.deleted,.draftId]')" '[true,true,"d1"]'
+: > "$STUB_LOG"
+run --delete-draft d1 --dry-run >/dev/null
+check "delete: dry-run makes no request" "$(cat "$STUB_LOG")" ""
+check "delete: needs an id" "$(run_err --delete-draft)" "--delete-draft requires a draft id"
+check "update and delete together are refused" "$(run_err --update-draft a --delete-draft b)" "use --update-draft or --delete-draft, not both"
 
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]
