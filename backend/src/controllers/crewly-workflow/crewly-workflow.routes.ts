@@ -52,6 +52,9 @@ function summary(workflow: LoadedWorkflow): Record<string, unknown> {
   };
 }
 
+/** How many of a team's latest runs `GET /teams/:teamId` returns. */
+export const TEAM_RUNS_SHOWN = 20;
+
 function teamIdOf(req: Request): string | null {
   const teamId = (req.body as { teamId?: unknown } | undefined)?.teamId;
   return typeof teamId === 'string' && teamId.trim() ? teamId.trim() : null;
@@ -87,6 +90,27 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
       res.json({ success: true, data: (await list()).map(summary) });
     } catch (error) {
       res.status(500).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  // What the owner can start from a conversation with this team: every valid
+  // workflow, whether the team is ready for it, the values it asks for, and the
+  // team's latest runs. One call, so the portal does not ask once per workflow.
+  router.get('/teams/:teamId', async (req, res) => {
+    try {
+      const teamId = req.params.teamId;
+      const workflows: Array<Record<string, unknown>> = [];
+      for (const workflow of await list()) {
+        const def = workflow.definition;
+        if (!def || !workflow.validation.valid) continue;
+        const fit = await deps.runs.fit(def, teamId, workflow.bundledSkills);
+        workflows.push({ id: workflow.id, name: def.name, description: def.description ?? '', ready: fit.ready, inputs: def.inputs ?? [], steps: def.steps.map((s) => ({ id: s.id, agent: s.agent, does: s.does })) });
+      }
+      const runs = (await deps.runs.listRuns()).filter((r) => r.teamId === teamId).slice(0, TEAM_RUNS_SHOWN);
+      res.json({ success: true, data: { teamId, workflows, runs } });
+    } catch (error) {
+      const status = error instanceof WorkflowRunError && error.code === 'team-not-found' ? 404 : 500;
+      res.status(status).json({ success: false, error: (error as Error).message });
     }
   });
 

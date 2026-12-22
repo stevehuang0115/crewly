@@ -23,6 +23,7 @@ import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { renderWorkflowBrief } from './workflow-brief.js';
 import { checkWorkflowFit, type WorkflowFitDeps } from './workflow-fit.js';
+import { deriveWorkflowRunEvents, WorkflowRunEventLog } from './workflow-run-events.js';
 import { buildWorkflowRunView, type WorkflowRunView } from './workflow-run-view.js';
 import type { WorkflowBundledSkill, WorkflowDefinition, WorkflowFit } from './workflow.types.js';
 
@@ -140,8 +141,11 @@ export function checkWorkflowInputs(def: WorkflowDefinition, raw: unknown): Reco
 export class WorkflowRunService {
   private timer: ReturnType<typeof setInterval> | null = null;
   private writing: Promise<void> = Promise.resolve();
+  private readonly events: WorkflowRunEventLog;
 
-  constructor(private readonly deps: WorkflowRunDeps) {}
+  constructor(private readonly deps: WorkflowRunDeps) {
+    this.events = new WorkflowRunEventLog(deps.homeDir ?? getCrewlyHomePath());
+  }
 
   private now(): Date {
     return this.deps.now ? this.deps.now() : new Date();
@@ -271,7 +275,10 @@ export class WorkflowRunService {
     ]);
     const steps = run.steps ?? (current?.steps ?? []).map((step) => ({ id: step.id, agent: step.agent, does: step.does }));
     const gates = run.ownerGates ?? (current?.humanGates ?? []).map((gate) => gate.after);
-    return buildWorkflowRunView(run, steps, request, items, team, gates);
+    const view = buildWorkflowRunView(run, steps, request, items, team, gates);
+    // Every look keeps the hand-offs it can see, so a later look also shows the ones that are gone by then.
+    const seen = deriveWorkflowRunEvents({ ...run, steps: [...steps] }, request, items, team);
+    return { ...view, events: await this.events.record(run.runId, seen).catch(() => seen) };
   }
 
   /**
@@ -282,7 +289,10 @@ export class WorkflowRunService {
    */
   async checkDeadlines(): Promise<{ examined: number; told: number; closed: number }> {
     const now = this.now();
-    const open = (await this.listRuns()).filter((r) => !r.timeUpSentAt && !r.closedAt);
+    const all = await this.listRuns();
+    // A run that was told its time is up goes on until its Request closes: its hand-offs are still kept.
+    for (const run of all.filter((r) => !r.closedAt)) await this.view(run.runId).catch(() => null);
+    const open = all.filter((r) => !r.timeUpSentAt && !r.closedAt);
     const told: string[] = [];
     const closed: string[] = [];
     for (const run of open) {
@@ -307,6 +317,7 @@ export class WorkflowRunService {
       );
     }
     for (const teamId of new Set(open.filter((r) => closed.includes(r.runId)).map((r) => r.teamId))) await this.releaseTeam(teamId);
+    if (closed.length > 0) await this.events.prune(new Set((await this.listRuns()).map((r) => r.runId))).catch(() => 0);
     return { examined: open.length, told: told.length, closed: closed.length };
   }
 
@@ -327,6 +338,8 @@ export class WorkflowRunService {
     const at = this.now().toISOString();
     if (!run.closedAt) await this.update((runs) => runs.map((r) => (r.runId === runId ? { ...r, closedAt: at } : r)));
     const teamStopped = await this.releaseTeam(run.teamId);
+    // One last look, so the stop itself is in the record.
+    await this.view(runId).catch(() => null);
     return { run: { ...run, closedAt: run.closedAt ?? at }, wasOpen, teamStopped };
   }
 

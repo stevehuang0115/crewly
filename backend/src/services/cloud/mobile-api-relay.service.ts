@@ -217,6 +217,15 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'POST', prefix: '/crewly-plugins/', suffix: '/install', pattern: /^\/crewly-plugins\/[a-z0-9][a-z0-9-]*\/install$/ },
   { method: 'POST', prefix: '/crewly-plugins/', suffix: '/uninstall', pattern: /^\/crewly-plugins\/[a-z0-9][a-z0-9-]*\/uninstall$/ },
   { method: 'POST', prefix: '/skill-setup/uninstall' },
+  // Crewly Workflows from the portal's team conversation: what a team can run,
+  // start a run, look at it (steps, tasks, hand-offs) and stop it. Each entry
+  // pins the whole path. /workflows/:id/plan (which can lead to a new team) and
+  // the workflow files themselves stay off the relay.
+  { method: 'GET', prefix: '/workflows', exact: true },
+  { method: 'GET', prefix: '/workflows/teams/', pattern: /^\/workflows\/teams\/[A-Za-z0-9_-]+$/ },
+  { method: 'GET', prefix: '/workflows/runs/', pattern: /^\/workflows\/runs\/[A-Za-z0-9-]+$/ },
+  { method: 'POST', prefix: '/workflows/runs/', suffix: '/stop', pattern: /^\/workflows\/runs\/[A-Za-z0-9-]+\/stop$/ },
+  { method: 'POST', prefix: '/workflows/', suffix: '/run', pattern: /^\/workflows\/[a-z0-9][a-z0-9-]*\/run$/ },
   // Marketplace app templates (specs/2026-10-08-app-templates.md): the owner
   // taps "Use this template" in the portal and picks this machine; it makes
   // the app (the orchestrator looks after it) and tells the orchestrator.
