@@ -69,6 +69,7 @@ import {
 } from '../../services/orchestrator/commitment-approval-guard.js';
 import { isOwnerDashboardRequest, readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
 import { getCallerIdentity, isOwnerCaller, rejectNonOwner, sendOwnerAuthRequired } from '../../middleware/caller-identity.middleware.js';
+import { isPermissionLevel, type AgentPermissionLevel } from '../../services/agent/permission-level.js';
 import { effectiveRuntimeType } from '../../services/runtime-fallback/effective-runtime.js';
 import { getRuntimeFallbackService } from '../../services/runtime-fallback/runtime-fallback.service.js';
 import { usageLimitedView } from '../../services/runtime-fallback/usage-limit-state.js';
@@ -2097,6 +2098,12 @@ export async function updateTeamMember(this: ApiContext, req: Request, res: Resp
       if (rejectNonOwner(req, res, { success: false, error: 'Only the owner sets a member\'s tier. A team lead proposes it with propose-tier-change.' })) return;
       if (updates.tier && !isModelTier(updates.tier)) { res.status(400).json({ success: false, error: 'tier must be strong, mid or weak (or empty to clear)' } as ApiResponse); return; }
     }
+    // How much an agent may do without asking is the owner's call: an agent must not loosen its own (or a teammate's) level.
+    if ('permissionLevel' in updates && ((updates as { permissionLevel?: unknown }).permissionLevel || '') !== (team.members[memberIndex].permissionLevel ?? '')) {
+      if (rejectNonOwner(req, res, { success: false, error: 'Only the owner sets an agent\'s permission level' })) return;
+      const level = (updates as { permissionLevel?: unknown }).permissionLevel;
+      if (level && !isPermissionLevel(level)) { res.status(400).json({ success: false, error: 'permissionLevel must be full, ask-risky or ask-all (or empty to follow the team)' } as ApiResponse); return; }
+    }
     // Whether a member is temporary is set by add-temp-member and cleared by the owner's seat approval, never by an agent's edit.
     if ('temporary' in updates) {
       if (rejectNonOwner(req, res, { success: false, error: 'Only the owner makes a temporary member permanent. A team lead asks with request-seat.' })) return;
@@ -2109,6 +2116,7 @@ export async function updateTeamMember(this: ApiContext, req: Request, res: Resp
     if (updates.expertId === '') delete updatedMember.expertId;
     if ('dedicatedTo' in updates && !updates.dedicatedTo) delete updatedMember.dedicatedTo;
     if ('tier' in updates && !updates.tier) delete updatedMember.tier;
+    if ('permissionLevel' in updates && !(updates as { permissionLevel?: unknown }).permissionLevel) delete updatedMember.permissionLevel;
     if ('temporary' in updates && !(updates as { temporary?: unknown }).temporary) delete updatedMember.temporary;
     const memberBefore = team.members[memberIndex] as unknown as Record<string, unknown>;
     team.members[memberIndex] = updatedMember;
@@ -3456,6 +3464,16 @@ export async function updateTeam(this: ApiContext, req: Request, res: Response):
     }
     if (updates.description !== undefined) {
       team.description = updates.description;
+    }
+    // Permission level for the team's members: the owner's call (services/agent/permission-level.ts).
+    // Only a change is gated: the team form sends the current value back with every save.
+    const requestedLevel = (updates as { permissionLevel?: unknown }).permissionLevel;
+    if (requestedLevel !== undefined && (requestedLevel || '') !== (team.permissionLevel ?? '')) {
+      if (rejectNonOwner(req, res, { success: false, error: 'Only the owner sets a team\'s permission level' })) return;
+      const level = requestedLevel;
+      if (level && !isPermissionLevel(level)) { res.status(400).json({ success: false, error: 'permissionLevel must be full, ask-risky or ask-all (or empty to follow the global default)' } as ApiResponse); return; }
+      if (level) team.permissionLevel = level as AgentPermissionLevel;
+      else delete team.permissionLevel;
     }
     // Temporary agent headcount: the owner's call, never an agent's
     // (specs/2026-11-26-temp-members-seat-requests.md).

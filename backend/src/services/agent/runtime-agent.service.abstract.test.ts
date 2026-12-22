@@ -564,6 +564,62 @@ echo "second command"
 			expect(commands[0]).toContain('--settings /mine.json');
 		});
 
+		describe('permission level', () => {
+			it('stays on skip-permissions when the level is full', async () => {
+				jest.spyOn(service as any, 'resolvePermissionLevel').mockResolvedValue('full');
+				const send = stubLaunch(service, 'claude --dangerously-skip-permissions');
+				await service.executeRuntimeInitScript('perm-full', '/test/path');
+				const [, commands] = send.mock.calls[0] as [string, string[]];
+				expect(commands[0]).toContain('--dangerously-skip-permissions');
+				expect(commands[0]).not.toContain('--permission-mode');
+			});
+
+			it('ask-risky: swaps the flag, keeps the guard and the other flags, and writes the rules next to the guard\'s', async () => {
+				jest.spyOn(service as any, 'resolvePermissionLevel').mockResolvedValue('ask-risky');
+				const send = stubLaunch(service, 'claude --dangerously-skip-permissions');
+				await service.executeRuntimeInitScript('perm-risky', '/test/path', undefined, undefined, 'perm-risky');
+				const [, commands] = send.mock.calls[0] as [string, string[]];
+				expect(commands[0]).toMatch(
+					/^claude --permission-mode acceptEdits --agent "perm-risky" --disallowedTools EnterPlanMode,ExitPlanMode --settings ".*\/perm-risky\.settings\.json"$/,
+				);
+				const settings = JSON.parse(realFs.readFileSync(/--settings "([^"]+)"/.exec(commands[0])![1], 'utf-8'));
+				expect(settings.permissions.ask).toContain('Bash(git push *)');
+				expect(settings.permissions.allow).toContain('Bash');
+				// The guards are still there.
+				expect(settings.permissions.deny).toContain('Edit(//test/path/.claude/agents/**)');
+				expect(settings.hooks.PreToolUse[0].matcher).toBe('Bash');
+			});
+
+			it('ask-all: runs the runtime\'s own default mode with the guard still attached', async () => {
+				jest.spyOn(service as any, 'resolvePermissionLevel').mockResolvedValue('ask-all');
+				const send = stubLaunch(service, 'claude --dangerously-skip-permissions');
+				await service.executeRuntimeInitScript('perm-all', '/test/path');
+				const [, commands] = send.mock.calls[0] as [string, string[]];
+				expect(commands[0]).toMatch(/^claude --permission-mode default --disallowedTools EnterPlanMode,ExitPlanMode --settings "/);
+				const settings = JSON.parse(realFs.readFileSync(/--settings "([^"]+)"/.exec(commands[0])![1], 'utf-8'));
+				expect(settings.permissions.ask).toBeUndefined();
+				expect(settings.permissions.deny.length).toBeGreaterThan(0);
+			});
+
+			it('ask-risky with the guard switched off asks for everything rather than nothing', async () => {
+				process.env.CREWLY_CONTROL_PLANE_GUARD = '0';
+				jest.spyOn(service as any, 'resolvePermissionLevel').mockResolvedValue('ask-risky');
+				const send = stubLaunch(service, 'claude --dangerously-skip-permissions');
+				await service.executeRuntimeInitScript('perm-noguard', '/test/path');
+				const [, commands] = send.mock.calls[0] as [string, string[]];
+				expect(commands[0]).toContain('--permission-mode default');
+				expect(commands[0]).not.toContain('--dangerously-skip-permissions');
+			});
+
+			it('starts with full access (not blocked) when the level cannot be worked out', async () => {
+				jest.spyOn(service as any, 'resolvePermissionLevel').mockRejectedValue(new Error('boom'));
+				const send = stubLaunch(service, 'claude --dangerously-skip-permissions');
+				await service.executeRuntimeInitScript('perm-err', '/test/path');
+				const [, commands] = send.mock.calls[0] as [string, string[]];
+				expect(commands[0]).toContain('--dangerously-skip-permissions');
+			});
+		});
+
 		it('launches unguarded (not blocked) when the settings file cannot be written', async () => {
 			const guard = await import('./control-plane-guard.service.js');
 			jest.spyOn(guard, 'prepareControlPlaneGuard').mockRejectedValueOnce(new Error('EACCES'));

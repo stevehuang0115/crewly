@@ -23,6 +23,8 @@ import { personName } from '../../services/people.service';
 import { ExpertSelector } from '../TeamBuilder/ExpertSelector';
 import { MEMBER_RUNTIME_LABELS, getSelectableRuntimes, runtimeOptionLabel } from '../../utils/runtime-options';
 import type { AIRuntime } from '../../types/settings.types';
+import { PermissionLevelSelect } from '../PermissionLevel/PermissionLevelSelect';
+import { permissionLevelLabel, runtimeSupportsAsking } from '../PermissionLevel/permission-level';
 
 interface AgentDetailModalProps {
   /** The team member to display details for */
@@ -73,6 +75,7 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({ member, onCl
     };
   }, [isEditable]);
   const [editedEffort, setEditedEffort] = useState<string>(member.reasoningEffort || '');
+  const [editedPermission, setEditedPermission] = useState<string>(member.permissionLevel || '');
   const [editedExpertId, setEditedExpertId] = useState<string | undefined>(member.expertId);
   const [editedDedicatedTo, setEditedDedicatedTo] = useState<string>(member.dedicatedTo || '');
   const { people } = usePeople();
@@ -169,6 +172,10 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({ member, onCl
       // '' clears the override server-side (PUT /members/:id treats '' as "unset").
       updates.modelId = editedModelId || '';
       updates.reasoningEffort = editedRuntime === 'crewly-agent' ? '' : (editedEffort || '');
+      // Only send it when changed: the permission level is owner-only server-side.
+      if (editedPermission !== (member.permissionLevel || '')) {
+        (updates as { permissionLevel?: string }).permissionLevel = runtimeSupportsAsking(editedRuntime) ? editedPermission : '';
+      }
       // Only send it when changed: editing it is owner-only server-side (issue #968).
       if (editedDedicatedTo !== (member.dedicatedTo || '')) {
         updates.dedicatedTo = editedDedicatedTo;
@@ -347,6 +354,26 @@ export const AgentDetailModal: React.FC<AgentDetailModalProps> = ({ member, onCl
                 <div className="bg-background-dark/50 rounded-lg px-4 py-2">
                   <span className="text-sm text-text-primary-dark">{member.modelId || 'Runtime default'}</span>
                 </div>
+              )}
+            </div>
+            <div data-testid="agent-permission-level">
+              <div className="flex items-center gap-2 text-sm font-medium text-text-secondary-dark uppercase tracking-wide mb-3">
+                Asks before acting
+              </div>
+              {!runtimeSupportsAsking(editedRuntime) ? (
+                <div className="bg-background-dark/50 rounded-lg px-4 py-2">
+                  <span className="text-sm text-text-primary-dark">Works on its own</span>
+                  <p className="mt-1 text-xs text-text-secondary-dark">This runtime cannot ask yet. Only Claude Code agents can.</p>
+                </div>
+              ) : isEditable ? (
+                <PermissionLevelSelect value={editedPermission} onChange={setEditedPermission} inheritLabel="Follow the team" />
+              ) : (
+                <div className="bg-background-dark/50 rounded-lg px-4 py-2">
+                  <span className="text-sm text-text-primary-dark">{permissionLevelLabel(member.permissionLevel) || 'Follow the team'}</span>
+                </div>
+              )}
+              {isEditable && runtimeSupportsAsking(editedRuntime) && editedPermission !== (member.permissionLevel || '') && (
+                <p className="mt-1 text-xs text-text-secondary-dark">Takes effect the next time this agent starts.</p>
               )}
             </div>
             {(RUNTIME_EFFORT_LEVELS[editedRuntime] || []).length > 0 && (

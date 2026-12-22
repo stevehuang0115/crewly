@@ -28,6 +28,8 @@ export interface GeneralSettings {
   verboseLogging: boolean;
   /** Whether to auto-resume agent sessions on restart */
   autoResumeOnRestart: boolean;
+  /** How much agents may do without asking, when neither the agent nor its team sets a level. */
+  agentPermissionLevel?: 'full' | 'ask-risky' | 'ask-all';
   /**
    * Keep this machine on the latest Crewly release automatically (npm installs
    * only; a dev checkout never updates itself). Undefined means on.

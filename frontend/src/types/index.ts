@@ -56,6 +56,8 @@ export interface TeamMember {
   modelId?: string;
   /** Per-agent reasoning effort (Claude Code `--effort`, Codex `model_reasoning_effort`). */
   reasoningEffort?: string;
+  /** How much this agent may do without asking its owner; unset follows the team, then the global default. */
+  permissionLevel?: 'full' | 'ask-risky' | 'ask-all';
   /** Model tier (crewly#1173); an explicit `modelId` wins */
   tier?: ModelTier;
   /** Slack user id of the one person this agent works for; others get a polite decline (issue #968). '' clears. */
@@ -208,6 +210,8 @@ export interface Team {
   paused?: TeamPauseState;
   /** GitHub repo (`owner/name`) other agents file issues in while the team is paused */
   issueRepo?: string;
+  /** Permission level for members that set none; unset follows the global default */
+  permissionLevel?: 'full' | 'ask-risky' | 'ask-all';
   /** From GET /api/teams: the pause is in force right now */
   pausedNow?: boolean;
   /** From GET /api/teams: `paused (owner)` while paused */

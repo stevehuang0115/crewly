@@ -20,6 +20,7 @@ import { LoadingSpinner } from '@crewly/ui/LoadingSpinner';
 import { Toggle } from '@crewly/ui/Toggle';
 import { FormInput, FormSelect } from '@crewly/ui/Form';
 import { getSelectableRuntimes, runtimeOptionLabel } from '../../utils/runtime-options';
+import { PermissionLevelSelect } from '../PermissionLevel/PermissionLevelSelect';
 
 /**
  * Save status states
@@ -222,6 +223,15 @@ export const GeneralTab: React.FC = () => {
                 </option>
               ))}
             </FormSelect>
+          </div>
+        </SettingRow>
+        <SettingRow label="Asks before acting" htmlFor="agentPermissionLevel" meta="For Claude Code agents whose team and own settings pick no level. Takes effect the next time an agent starts.">
+          <div className="w-64" data-testid="general-permission-level">
+            <PermissionLevelSelect
+              ariaLabel="Default permission level"
+              value={g.agentPermissionLevel || 'full'}
+              onChange={(v) => handleChange('general', 'agentPermissionLevel', v as 'full' | 'ask-risky' | 'ask-all')}
+            />
           </div>
         </SettingRow>
         <ToggleRow

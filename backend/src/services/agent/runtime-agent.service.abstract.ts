@@ -42,6 +42,8 @@ import {
 	applyControlPlaneSettingsFlag,
 } from './control-plane-guard.service.js';
 import { prepareLiveCheckoutGuard, codexLiveCheckoutGroup } from './live-checkout-guard.service.js';
+import { applyPermissionLevelToClaudeCommands, type AgentPermissionLevel } from './permission-level.js';
+import { resolvePermissionLevelForSession } from './permission-level.resolver.js';
 
 /**
  * Environment variable that stops OpenCode from self-upgrading on launch
@@ -153,6 +155,55 @@ export abstract class RuntimeAgentService {
 		} : undefined);
 	}
 
+	/** Sessions whose launch command carries the guard's settings file, and that file. */
+	private readonly injectedGuardSettings = new Map<string, string>();
+
+	/**
+	 * The permission level chosen for a session (member → team → global).
+	 *
+	 * @param sessionName - Session being launched
+	 * @returns The chosen level
+	 */
+	protected resolvePermissionLevel(sessionName: string): Promise<AgentPermissionLevel> {
+		return resolvePermissionLevelForSession(sessionName);
+	}
+
+	/**
+	 * Launch Claude Code at the session's permission level
+	 * (see `permission-level.ts`). Runs after the guard, so the guard's
+	 * settings, the agent name and the disallowed tools are already on the
+	 * command when the skip-permissions flag they anchor on is swapped out.
+	 *
+	 * Never blocks a launch: if the level cannot be worked out the agent
+	 * starts as it always has, with an ERROR in the log.
+	 *
+	 * @param sessionName - PTY session name
+	 * @param commands - Launch commands, guard already applied
+	 * @returns The commands for the session's level
+	 */
+	protected async applyPermissionLevel(sessionName: string, commands: string[]): Promise<string[]> {
+		if (this.getRuntimeType() !== RUNTIME_TYPES.CLAUDE_CODE) return commands;
+		try {
+			const chosen = await this.resolvePermissionLevel(sessionName);
+			if (chosen === 'full') return commands;
+			const result = await applyPermissionLevelToClaudeCommands(commands, chosen, this.injectedGuardSettings.get(sessionName));
+			if (result.applied === 'full') {
+				this.logger.warn('Permission level: not applied — the launch command is custom (no --dangerously-skip-permissions to replace)', { sessionName, chosen });
+			} else if (result.applied !== chosen) {
+				this.logger.warn('Permission level: rules could not be added to the session settings — asking for everything instead', { sessionName, chosen, applied: result.applied });
+			} else {
+				this.logger.info('Permission level: applied', { sessionName, level: result.applied });
+			}
+			return result.commands;
+		} catch (error) {
+			this.logger.error('Permission level: could not be applied — launching with full access', {
+				sessionName,
+				error: error instanceof Error ? error.message : String(error),
+			});
+			return commands;
+		}
+	}
+
 	/**
 	 * Apply the control-plane guard to the launch commands (Request 72c9427a).
 	 *
@@ -170,6 +221,7 @@ export abstract class RuntimeAgentService {
 	 */
 	protected async applyControlPlaneGuard(sessionName: string, commands: string[], targetPath?: string): Promise<string[]> {
 		const runtimeType = this.getRuntimeType();
+		this.injectedGuardSettings.delete(sessionName);
 		if (runtimeType !== RUNTIME_TYPES.CLAUDE_CODE) {
 			this.logger.info('Control-plane guard: not available for this runtime (unguarded)', { sessionName, runtimeType });
 			return this.applyCredentialGuardNonClaude(sessionName, commands);
@@ -182,6 +234,7 @@ export abstract class RuntimeAgentService {
 			}
 			const updated = commands.map((cmd) => applyControlPlaneSettingsFlag(cmd, guard.settingsPath));
 			const applied = updated.some((cmd, i) => cmd !== commands[i]);
+			if (applied) this.injectedGuardSettings.set(sessionName, guard.settingsPath);
 			this.logger.info(
 				applied
 					? 'Control-plane guard: active (deny rules + Bash hook via --settings)'
@@ -472,6 +525,7 @@ export abstract class RuntimeAgentService {
 
 			// Request 72c9427a: control-plane guard (spec 2026-09-24 Part 3).
 			finalCommands = await this.applyControlPlaneGuard(sessionName, finalCommands, targetPath);
+			finalCommands = await this.applyPermissionLevel(sessionName, finalCommands);
 
 			// #229: Suppress Gemini CLI auto-updates that kill agent mid-task
 			if (this.getRuntimeType() === 'gemini-cli') {

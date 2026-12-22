@@ -53,6 +53,12 @@ export interface TeamMember {
    */
   modelId?: string;
   /**
+   * How much this agent may do without asking its owner: `full`, `ask-risky`
+   * or `ask-all` (services/agent/permission-level.ts). Unset = the team's
+   * level, then the global default. Only the owner sets it.
+   */
+  permissionLevel?: 'full' | 'ask-risky' | 'ask-all';
+  /**
    * Per-agent reasoning effort where the harness supports it: Claude Code
    * `--effort low|medium|high|xhigh|max`, Codex `model_reasoning_effort`
    * (low|medium|high). Ignored by other runtimes.
@@ -213,6 +219,8 @@ export interface Team {
   projectIds: string[];
   /** `'off'` opts this team's WorkItems out of per-WorkItem worktrees (#814), even on an opted-in project. */
   worktrees?: 'off';
+  /** Permission level for members that set none (see `TeamMember.permissionLevel`). Unset = the global default. */
+  permissionLevel?: 'full' | 'ask-risky' | 'ask-all';
   createdAt: string;
   updatedAt: string;
 
