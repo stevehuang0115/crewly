@@ -753,6 +753,114 @@ describe('FreshTaskConversationService', () => {
     });
   });
 
+  describe('compact-thrash rescue', () => {
+    const ACTIVE: WorkItem = {
+      id: 'wi-visa',
+      title: 'Visa design canvas',
+      target: SESSION,
+      status: 'running',
+      startedAt: new Date(0).toISOString(),
+    } as WorkItem;
+
+    const transcriptOf = (tokens: number) =>
+      writeTranscript(OLD_ID, [
+        { type: 'user', timestamp: 't1', message: { content: 'Build the canvas' } },
+        {
+          type: 'assistant',
+          timestamp: 't2',
+          message: { content: [{ type: 'text', text: 'Writing main.js.' }], usage: { input_tokens: 10, cache_read_input_tokens: tokens } },
+        },
+      ]);
+
+    beforeEach(() => {
+      transcriptOf(340_000);
+      deps.getActiveItems = jest.fn(async () => [ACTIVE]);
+    });
+
+    it('a busy agent is still rescued: handover, Escape + /clear, then a line naming the WorkItem and the cause', async () => {
+      // Busy, with a message queued, the setting off: none of them stops a rescue.
+      const svc = FreshTaskConversationService.createForTesting({
+        ...deps,
+        isBusy: jest.fn(async () => true),
+        hasQueuedMessages: jest.fn(() => true),
+        settingEnabled: jest.fn(async () => false),
+      });
+      const result = await svc.rescueCompactThrash(SESSION);
+
+      expect(result).toMatchObject({ rescued: true, workItemId: 'wi-visa' });
+      expect(fs.readFileSync(result.handoverPath as string, 'utf-8')).toContain('Writing main.js.');
+      const iEsc = events.indexOf(`write:${JSON.stringify('\x1b')}`);
+      const iClear = events.indexOf(`write:${JSON.stringify('/clear\r')}`);
+      const iSend = events.findIndex((e) => e.startsWith('send:'));
+      expect(events.indexOf('remember')).toBeGreaterThanOrEqual(0);
+      expect(iEsc).toBeGreaterThanOrEqual(0);
+      expect(iEsc).toBeLessThan(iClear);
+      expect(iClear).toBeLessThan(iSend);
+      const line = events[iSend].slice('send:'.length);
+      expect(line).toContain('[CREWLY-CONTEXT-RESET]');
+      expect(line).toContain('wi-visa');
+      expect(line).toContain(result.handoverPath as string);
+      expect(line).toContain('read big files in parts');
+      await settle();
+    });
+
+    it('no WorkItem: rescued and pointed at the handover', async () => {
+      deps.getActiveItems = jest.fn(async () => []);
+      const svc = FreshTaskConversationService.createForTesting(deps);
+      const result = await svc.rescueCompactThrash(SESSION);
+      expect(result).toMatchObject({ rescued: true, workItemId: undefined });
+      expect((deps.sendMessage as jest.Mock).mock.calls[0][1]).toContain(result.handoverPath as string);
+      await settle();
+    });
+
+    it('a small conversation is not thrashing (the notice was quoted text)', async () => {
+      transcriptOf(40_000);
+      const svc = FreshTaskConversationService.createForTesting(deps);
+      expect(await svc.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'conversation is small' });
+      expect(deps.writeToSession).not.toHaveBeenCalled();
+    });
+
+    it('at most one attempt per 20 minutes, failed attempts included', async () => {
+      const svc = FreshTaskConversationService.createForTesting(deps);
+      expect((await svc.rescueCompactThrash(SESSION)).rescued).toBe(true);
+      await settle();
+      clock += 10 * 60_000;
+      expect(await svc.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'rescued recently' });
+      clock += 11 * 60_000;
+      expect((await svc.rescueCompactThrash(SESSION)).rescued).toBe(true);
+      await settle();
+
+      const held = FreshTaskConversationService.createForTesting({ ...deps, clearState: jest.fn(async () => 'waiting' as const) });
+      expect(await held.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'waiting for auto-run approval' });
+      expect(await held.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'rescued recently' });
+    });
+
+    it('never the orchestrator, only Claude Code, not during a delivery', async () => {
+      const svc = FreshTaskConversationService.createForTesting(deps);
+      expect(await svc.rescueCompactThrash('crewly-orc')).toEqual({ rescued: false, reason: 'orchestrator' });
+      const end = svc.beginDelivery(SESSION);
+      expect(await svc.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'delivery in progress' });
+      end();
+      const gemini = FreshTaskConversationService.createForTesting({
+        ...deps,
+        getSessionInfo: jest.fn(() => ({ runtimeType: 'gemini-cli', cwd: CWD, sessionId: OLD_ID })),
+      });
+      expect(await gemini.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'not Claude Code' });
+      expect(deps.writeToSession).not.toHaveBeenCalled();
+    });
+
+    it('a cap does not follow a rescue straight away, and it never throws', async () => {
+      transcriptOf(650_000);
+      const svc = FreshTaskConversationService.createForTesting(deps);
+      expect((await svc.rescueCompactThrash(SESSION)).rescued).toBe(true);
+      await settle();
+      expect(await svc.capContextIfNeeded(SESSION)).toEqual({ capped: false, reason: 'rate limited' });
+
+      const broken = FreshTaskConversationService.createForTesting({ ...deps, getSessionInfo: () => { throw new Error('boom'); } });
+      await expect(broken.rescueCompactThrash(SESSION)).resolves.toEqual({ rescued: false, reason: 'error' });
+    });
+  });
+
   it('freshConversationNote names the handover file and the wiki', () => {
     expect(freshConversationNote('/h/x.md')).toBe(
       'Fresh conversation for this task — your earlier work is in /h/x.md and your wiki; read them only if this task needs it.',

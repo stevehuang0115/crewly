@@ -249,6 +249,98 @@ describe('ContextWindowMonitorService', () => {
 	// Session monitoring
 	// =========================================================================
 
+	describe('compact thrash', () => {
+		const NOTICE =
+			'Autocompact is thrashing: the context refilled to the limit within 3 turns of the previous compact, 3 times in a row.';
+		const flush = async () => {
+			// Fake timers are on in this file: drain microtasks only.
+			for (let i = 0; i < 50; i++) await Promise.resolve();
+		};
+		const setup = (rescue: jest.Mock, runtime?: string) => {
+			const service = ContextWindowMonitorService.getInstance();
+			const mockSession = createMockSession();
+			const storage = { findMemberBySessionName: jest.fn().mockResolvedValue({ member: { name: 'Owen' } }) };
+			service.setDependencies(
+				createMockSessionBackend(new Map([['test-agent', mockSession.session]]) as any) as any,
+				createMockAgentRegistrationService() as any,
+				storage as any,
+				createMockEventBus() as any
+			);
+			const notifier = jest.fn().mockResolvedValue(true);
+			service.setOwnerNotifier(notifier);
+			service.setThrashRescuerForTesting(rescue);
+			if (runtime) service.startSessionMonitoring('test-agent', 'member-1', 'team-1', 'developer', runtime as any);
+			else service.startSessionMonitoring('test-agent', 'member-1', 'team-1', 'developer');
+			return { mockSession, notifier };
+		};
+
+		it('rescues the agent once when the notice appears, however often it is redrawn', async () => {
+			let release!: (v: { rescued: boolean; reason: string }) => void;
+			const rescue = jest.fn(() => new Promise<{ rescued: boolean; reason: string }>((r) => { release = r; }));
+			const { mockSession, notifier } = setup(rescue);
+			mockSession.emit(`\n${NOTICE}\n`);
+			mockSession.emit(`\n${NOTICE}\n`);
+			expect(rescue).toHaveBeenCalledTimes(1);
+			expect(rescue).toHaveBeenCalledWith('test-agent');
+			release({ rescued: true, reason: 'compaction thrashing' });
+			await flush();
+			expect(notifier).not.toHaveBeenCalled();
+		});
+
+		it('matches a notice split across two chunks', async () => {
+			const rescue = jest.fn().mockResolvedValue({ rescued: true, reason: 'compaction thrashing' });
+			const { mockSession } = setup(rescue);
+			mockSession.emit('∷ Autocompact is thra');
+			mockSession.emit('shing: the context refilled to the limit');
+			expect(rescue).toHaveBeenCalledTimes(1);
+			await flush();
+		});
+
+		it('ignores ordinary output and other runtimes', async () => {
+			const rescue = jest.fn().mockResolvedValue({ rescued: true, reason: 'compaction thrashing' });
+			const { mockSession } = setup(rescue);
+			mockSession.emit('Compacting conversation… the autocompact finished');
+			expect(rescue).not.toHaveBeenCalled();
+
+			ContextWindowMonitorService.resetInstance();
+			const other = setup(rescue, 'gemini-cli');
+			other.mockSession.emit(NOTICE);
+			expect(rescue).not.toHaveBeenCalled();
+			await flush();
+		});
+
+		it('tells the owner once when the conversation could not be restarted', async () => {
+			const rescue = jest.fn().mockResolvedValue({ rescued: false, reason: 'not cleared' });
+			const { mockSession, notifier } = setup(rescue);
+			mockSession.emit(NOTICE);
+			await flush();
+			mockSession.emit(NOTICE);
+			await flush();
+			expect(rescue).toHaveBeenCalledTimes(2);
+			expect(notifier).toHaveBeenCalledTimes(1);
+			const notice = notifier.mock.calls[0][0];
+			expect(notice.title).toBe('Owen is stuck with a full conversation');
+			expect(notice.message).toContain('Stop and start Owen');
+		});
+
+		it('says nothing when a rescue is not needed or already happened', async () => {
+			for (const reason of ['rescued recently', 'conversation is small', 'clear in progress']) {
+				ContextWindowMonitorService.resetInstance();
+				const { mockSession, notifier } = setup(jest.fn().mockResolvedValue({ rescued: false, reason }));
+				mockSession.emit(NOTICE);
+				await flush();
+				expect(notifier).not.toHaveBeenCalled();
+			}
+		});
+
+		it('a rescue that throws is contained', async () => {
+			const { mockSession, notifier } = setup(jest.fn().mockRejectedValue(new Error('boom')));
+			expect(() => mockSession.emit(NOTICE)).not.toThrow();
+			await flush();
+			expect(notifier).toHaveBeenCalledTimes(1);
+		});
+	});
+
 	describe('session monitoring', () => {
 		it('should start session monitoring when session exists', () => {
 			const service = ContextWindowMonitorService.getInstance();

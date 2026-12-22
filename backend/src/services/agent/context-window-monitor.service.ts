@@ -43,7 +43,10 @@ import {
 	ORCHESTRATOR_SESSION_NAME,
 	CREWLY_CONSTANTS,
 	AGENT_SUSPEND_CONSTANTS,
+	FRESH_TASK_CONVERSATION_CONSTANTS,
 } from '../../constants.js';
+import type { CompactThrashResult } from './fresh-task-conversation.service.js';
+import type { OwnerAlertNotifier } from '../monitoring/system-resource-alert.service.js';
 import type { RuntimeType } from '../../constants.js';
 import type { AgentRegistrationService } from './agent-registration.service.js';
 import type { ISessionBackend } from '../session/session-backend.interface.js';
@@ -111,7 +114,12 @@ interface SessionSubscription {
 	unsubscribe: () => void;
 	/** Rolling buffer for terminal output */
 	buffer: string;
+	/** Last few characters seen, so a notice split across two chunks is still matched */
+	thrashTail: string;
 }
+
+/** Reasons a compact-thrash rescue did not run that need no owner notice (it will not help, or one is already under way). */
+const QUIET_THRASH_REASONS = new Set(['clear in progress', 'rescued recently', 'orchestrator', 'not Claude Code', 'delivery in progress', 'conversation is small']);
 
 // =============================================================================
 // Regex patterns for detecting context usage percentages in PTY output
@@ -204,6 +212,16 @@ export class ContextWindowMonitorService {
 	private agentRegistrationService: AgentRegistrationService | null = null;
 	private storageService: StorageService | null = null;
 	private eventBusService: EventBusService | null = null;
+	/** Tells the owner when a thrashing agent could not be rescued */
+	private ownerNotifier: OwnerAlertNotifier | null = null;
+	/** Rescues a thrashing agent (replaceable in tests). Loaded on first use: that service pulls in the transcript readers. */
+	private thrashRescuer: (sessionName: string) => Promise<CompactThrashResult> = async (sessionName) => {
+		const { FreshTaskConversationService } = await import('./fresh-task-conversation.service.js');
+		return FreshTaskConversationService.getInstance().rescueCompactThrash(sessionName);
+	};
+	/** Sessions with a rescue under way, and when the owner was last told about each */
+	private thrashRescuing: Set<string> = new Set();
+	private thrashOwnerToldAt: Map<string, number> = new Map();
 
 	private constructor() {
 		this.logger = LoggerService.getInstance().createComponentLogger('ContextWindowMonitor');
@@ -364,6 +382,7 @@ export class ContextWindowMonitorService {
 		this.sessionSubscriptions.set(sessionName, {
 			unsubscribe,
 			buffer: '',
+			thrashTail: '',
 		});
 
 		this.logger.info('Started context window monitoring', {
@@ -419,6 +438,85 @@ export class ContextWindowMonitorService {
 	}
 
 	/**
+	 * Set who is told when a thrashing agent could not be rescued.
+	 *
+	 * @param notifier - The owner-alert notifier
+	 */
+	setOwnerNotifier(notifier: OwnerAlertNotifier): void {
+		this.ownerNotifier = notifier;
+	}
+
+	/**
+	 * Replace the compact-thrash rescuer (tests).
+	 *
+	 * @param rescuer - Called with the session name
+	 */
+	setThrashRescuerForTesting(rescuer: (sessionName: string) => Promise<CompactThrashResult>): void {
+		this.thrashRescuer = rescuer;
+	}
+
+	/**
+	 * Claude Code printed that its automatic compaction is thrashing: the
+	 * agent compacts every turn and never reads a queued message. Save and
+	 * clear its conversation; if that cannot be done, tell the owner once.
+	 *
+	 * The notice stays on screen and is redrawn many times, so this is a no-op
+	 * while a rescue is under way, and the rescue itself is rate-limited.
+	 *
+	 * @param sessionName - The agent
+	 */
+	private handleCompactThrash(sessionName: string): void {
+		if (this.thrashRescuing.has(sessionName)) return;
+		this.thrashRescuing.add(sessionName);
+		this.logger.warn('Automatic compaction is thrashing — rescuing the agent with a saved, fresh conversation', { sessionName });
+		void this.thrashRescuer(sessionName)
+			.catch((err): CompactThrashResult => {
+				this.logger.warn('Compact-thrash rescue threw', { sessionName, error: err instanceof Error ? err.message : String(err) });
+				return { rescued: false, reason: 'error' };
+			})
+			.then(async (result) => {
+				if (result.rescued) {
+					const state = this.contextStates.get(sessionName);
+					if (state) {
+						state.compactAttempts = 0;
+						state.compactInProgress = false;
+					}
+					return;
+				}
+				this.logger.info('Compact-thrash rescue did not run', { sessionName, reason: result.reason });
+				if (QUIET_THRASH_REASONS.has(result.reason)) return;
+				const now = Date.now();
+				const toldAt = this.thrashOwnerToldAt.get(sessionName);
+				if (!this.ownerNotifier || (toldAt !== undefined && now - toldAt < FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_MIN_INTERVAL_MS)) return;
+				this.thrashOwnerToldAt.set(sessionName, now);
+				const name = await this.memberNameOf(sessionName);
+				await this.ownerNotifier({
+					title: `${name} is stuck with a full conversation`,
+					message: `${name} keeps running out of room in its conversation and cannot read new messages. Crewly could not restart the conversation by itself (${result.reason}). Stop and start ${name} to get it working again; messages sent to it stay queued.`,
+					urgent: false,
+				}).catch(() => false);
+			})
+			.finally(() => {
+				this.thrashRescuing.delete(sessionName);
+			});
+	}
+
+	/**
+	 * A member's display name, falling back to its session name.
+	 *
+	 * @param sessionName - The agent
+	 * @returns The name to show the owner
+	 */
+	private async memberNameOf(sessionName: string): Promise<string> {
+		try {
+			const found = await this.storageService?.findMemberBySessionName(sessionName);
+			return found?.member?.name || sessionName;
+		} catch {
+			return sessionName;
+		}
+	}
+
+	/**
 	 * Handle incoming PTY data for a monitored session.
 	 * Strips ANSI codes, appends to rolling buffer, and checks for context % patterns.
 	 *
@@ -435,6 +533,16 @@ export class ContextWindowMonitorService {
 		// Strip ANSI and append to rolling buffer
 		const clean = stripAnsiCodes(data);
 		sub.buffer += clean;
+
+		// Claude Code's "Autocompact is thrashing" notice (matched across a chunk boundary).
+		if (state.runtimeType === RUNTIME_TYPES.CLAUDE_CODE) {
+			const seen = sub.thrashTail + clean;
+			sub.thrashTail = seen.slice(-80);
+			if (FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_PATTERN.test(seen)) {
+				sub.thrashTail = '';
+				this.handleCompactThrash(sessionName);
+			}
+		}
 
 		// Cap buffer size
 		if (sub.buffer.length > CONTEXT_WINDOW_MONITOR_CONSTANTS.MAX_BUFFER_SIZE) {

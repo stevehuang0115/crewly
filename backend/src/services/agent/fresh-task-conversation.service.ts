@@ -330,6 +330,25 @@ export function contextCapReorientation(args: {
   );
 }
 
+/**
+ * The one line written after a compact-thrash rescue. It carries the WorkItem
+ * id (or the handover path) so the new conversation id can be found, and
+ * names the cause so the agent does not fill its context the same way again.
+ *
+ * @param args - WorkItem (null when the member works from chat) and the handover file
+ * @returns One line
+ */
+export function compactThrashReorientation(args: { workItem: Pick<WorkItem, 'id' | 'title'> | null; handoverPath: string }): string {
+  const cause =
+    'Your conversation kept filling up right after each compaction (a file you read or a command output was too large), so it was saved and restarted. ' +
+    'Do not load that large content whole again: read big files in parts, send long command output to a file and look at the part you need, and keep generated data in files rather than in the conversation.';
+  if (!args.workItem) {
+    return `${FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_TAG} ${cause} Your handover is in ${args.handoverPath} (also in your wiki) — read it, then carry on with whatever you were doing.`;
+  }
+  const title = args.workItem.title.length > 80 ? `${args.workItem.title.slice(0, 77)}...` : args.workItem.title;
+  return `${FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_TAG} ${cause} You are on WorkItem ${args.workItem.id} ("${title}"). Your handover is in ${args.handoverPath} (also in your wiki) — read it, then continue that WorkItem where you left off.`;
+}
+
 // ---------------------------------------------------------------------------
 // Dependencies (injectable for tests)
 // ---------------------------------------------------------------------------
@@ -560,6 +579,18 @@ export interface ContextCapResult {
   workItemId?: string;
 }
 
+/** Result of {@link FreshTaskConversationService.rescueCompactThrash}. */
+export interface CompactThrashResult {
+  /** The conversation was saved, cleared and the agent re-oriented */
+  rescued: boolean;
+  /** Why (logged) */
+  reason: string;
+  /** Handover file for the old conversation (when rescued) */
+  handoverPath?: string;
+  /** WorkItem the agent was re-oriented on (when rescued) */
+  workItemId?: string;
+}
+
 /**
  * Singleton that starts a fresh Claude Code conversation per new task, and
  * caps a long task's conversation at idle boundaries.
@@ -578,6 +609,8 @@ export class FreshTaskConversationService {
   private readonly deliveriesInFlight = new Map<string, number>();
   /** Last context-cap clear per session (rate limit) */
   private readonly lastCapAt = new Map<string, number>();
+  /** Last compact-thrash rescue attempt per session (rate limit) */
+  private readonly lastThrashRescueAt = new Map<string, number>();
   /** Context-cap sweep timer */
   private capSweepTimer: NodeJS.Timeout | null = null;
   /** A sweep is running (sweeps never overlap) */
@@ -900,6 +933,87 @@ export class FreshTaskConversationService {
       reoriented: sent,
     });
     return { capped: true, reason: decision.reason, handoverPath: saved.handoverPath, workItemId: current?.id };
+  }
+
+  /**
+   * Rescue a Claude Code member whose automatic compaction is thrashing: save
+   * its conversation (handover + wiki) and `/clear` it, then write one line
+   * naming its WorkItem, the handover and the cause.
+   *
+   * Unlike the context cap this does NOT wait for the agent to be idle: a
+   * thrashing agent looks mid-turn the whole time, which is exactly why its
+   * queued messages never arrive. It is not gated on the fresh-conversation
+   * setting either — that setting is about saving tokens, this is about an
+   * agent that cannot work. Still never the orchestrator, only Claude Code,
+   * never during a delivery or another clear, and at most once per
+   * {@link FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_MIN_INTERVAL_MS}
+   * (attempts count, so a failing rescue is not retried in a loop). Never throws.
+   *
+   * @param sessionName - Member session
+   * @returns What happened
+   */
+  async rescueCompactThrash(sessionName: string): Promise<CompactThrashResult> {
+    if (this.inFlight.has(sessionName)) return { rescued: false, reason: 'clear in progress' };
+    const run = (async (): Promise<PrepareForTaskResult & { thrash: CompactThrashResult }> => {
+      try {
+        const thrash = await this.doRescueCompactThrash(sessionName);
+        return { cleared: thrash.rescued, handoverPath: thrash.handoverPath, thrash };
+      } catch (err) {
+        this.logger.warn('Compact-thrash rescue failed (non-fatal)', {
+          sessionName,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return { cleared: false, thrash: { rescued: false, reason: 'error' } };
+      }
+    })();
+    this.inFlight.set(sessionName, run);
+    try {
+      return (await run).thrash;
+    } finally {
+      if (this.inFlight.get(sessionName) === run) this.inFlight.delete(sessionName);
+    }
+  }
+
+  private async doRescueCompactThrash(sessionName: string): Promise<CompactThrashResult> {
+    if (sessionName === ORCHESTRATOR_SESSION_NAME) return { rescued: false, reason: 'orchestrator' };
+    const info = this.deps.getSessionInfo(sessionName);
+    if (info?.runtimeType !== RUNTIME_TYPES.CLAUDE_CODE) return { rescued: false, reason: 'not Claude Code' };
+    const lastAt = this.lastThrashRescueAt.get(sessionName);
+    if (lastAt !== undefined && this.deps.now() - lastAt < FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_MIN_INTERVAL_MS) {
+      return { rescued: false, reason: 'rescued recently' };
+    }
+    if (!info.cwd || !info.sessionId) return { rescued: false, reason: 'conversation id unknown' };
+    if (this.isDelivering(sessionName)) return { rescued: false, reason: 'delivery in progress' };
+    // The notice can be quoted text; a small conversation is not thrashing.
+    const transcript = this.transcriptOf(sessionName, info.sessionId, info.cwd);
+    const contextTokens = fs.existsSync(transcript) ? lastTurnContextTokens(transcript) : null;
+    if (contextTokens !== null && contextTokens < FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_MIN_CONTEXT_TOKENS) {
+      return { rescued: false, reason: 'conversation is small' };
+    }
+    this.lastThrashRescueAt.set(sessionName, this.deps.now());
+
+    const active = await this.deps.getActiveItems(sessionName).catch(() => null);
+    const current = this.pickCurrentItem(active ?? []);
+    const saved = await this.saveAndClear(sessionName, { cwd: info.cwd, sessionId: info.sessionId }, {
+      lastTask: current?.id ?? 'none (working from chat)',
+      why: `because its automatic compaction kept refilling to the limit (something read or printed was too large for the context)${current ? ' (you are still on the same WorkItem)' : ''}`,
+    });
+    if (saved === 'waiting') return { rescued: false, reason: 'waiting for auto-run approval' };
+    if (!saved) return { rescued: false, reason: 'not cleared' };
+    this.lastCapAt.set(sessionName, this.deps.now());
+
+    const line = compactThrashReorientation({ workItem: current, handoverPath: saved.handoverPath });
+    void this.trackNewConversation(sessionName, info.cwd, info.sessionId, saved.clearAt, current?.id ?? saved.handoverPath);
+    const sent = await this.deps.sendMessage(sessionName, line).catch(() => false);
+    this.lastDelivery.set(sessionName, this.deps.now());
+    this.logger.warn('Rescued a member whose automatic compaction was thrashing', {
+      sessionName,
+      workItemId: current?.id ?? null,
+      oldSessionId: info.sessionId,
+      handover: saved.handoverPath,
+      reoriented: sent,
+    });
+    return { rescued: true, reason: 'compaction thrashing', handoverPath: saved.handoverPath, workItemId: current?.id };
   }
 
   /**
