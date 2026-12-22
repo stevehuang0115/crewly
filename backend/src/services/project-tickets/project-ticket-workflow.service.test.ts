@@ -510,6 +510,14 @@ describe('ProjectTicketWorkflowService', () => {
       });
     });
 
+    it('cancelled while blocked → backlog, not re-dispatched (CREW-848)', async () => {
+      const s = await started();
+      pool.set(s.workItem.id, { status: 'cancelled', cancelReason: 'waiting on a key', metadata: { ...s.workItem.metadata, cancelledWhileBlocked: true } });
+      expect(await wf.syncTicket(project.path, s.ticket.id)).toBe('returned');
+      expect(await wf.get('p1', s.ticket.id)).toMatchObject({ status: 'backlog', assignee: null, workItemId: null });
+      expect(await wf.claimNextForAgent(dev.session!)).toBeNull();
+    });
+
     it('a cancel that denies the work was done still returns the ticket (#1125)', async () => {
       const s = await started();
       pool.set(s.workItem.id, { status: 'cancelled', cancelReason: 'not done, scope changed' });
@@ -567,6 +575,21 @@ describe('ProjectTicketWorkflowService', () => {
   });
 
   describe('claimNextForAgent (AutoClaim fallback)', () => {
+    it('skips deferred and parked tickets, but an explicit claim still works (CREW-848)', async () => {
+      const deferred = await readyTicket({ title: 'Later', team: 't-app' });
+      await tickets.mutate(project.path, deferred.id, 'test', () => ({ fields: { deferUntil: '2999-01-01' }, log: [] }));
+      const parked = await readyTicket({ title: 'Parked', team: 't-app' });
+      await tickets.mutate(project.path, parked.id, 'test', () => ({ fields: { labels: ['parked'] }, log: [] }));
+      expect(await wf.claimNextForAgent(dev.session!)).toBeNull();
+      expect((await wf.claim('p1', deferred.id, dev)).ticket.status).toBe('in_progress');
+    });
+
+    it('feeds a ticket whose deferUntil has passed (CREW-848)', async () => {
+      const t = await readyTicket({ team: 't-app' });
+      await tickets.mutate(project.path, t.id, 'test', () => ({ fields: { deferUntil: '2000-01-01' }, log: [] }));
+      expect((await wf.claimNextForAgent(dev.session!))?.ticket.id).toBe(t.id);
+    });
+
     it('picks the highest-priority ready ticket of the agent’s teams', async () => {
       await readyTicket({ title: 'low', priority: 'P3', team: 't-app' });
       const p0 = await readyTicket({ title: 'urgent', priority: 'P0', team: 't-app' });
