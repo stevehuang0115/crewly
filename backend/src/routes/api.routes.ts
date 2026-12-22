@@ -82,6 +82,9 @@ import { createCrewlyWorkflowRouter } from '../controllers/crewly-workflow/crewl
 import { stopTeamMemberGracefully } from '../controllers/team/team.controller.js';
 import { getHarnessService } from '../services/harness/harness.service.js';
 import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
+import { getSlackService } from '../services/slack/slack.service.js';
+import { CronTaskService } from '../services/workflow/cron-task.service.js';
+import { createWorkflowCronStarter } from '../services/crewly-workflow/workflow-cron.js';
 import { setColleagueSentListener } from '../services/colleague/colleague.wiring.js';
 import { TaskPoolService } from '../services/task-pool/task-pool.service.js';
 import { createMachineFitDeps } from '../services/crewly-workflow/workflow-skill-resolver.js';
@@ -377,6 +380,19 @@ export function createApiRoutes(apiController: ApiController): Router {
       ...defaultWorkflowDirs(),
       projectDirs: (await apiController.storageService.getProjects().catch(() => [])).map((p) => p.path),
     });
+    // A schedule can start a workflow by itself; the owner hears when it could not.
+    CronTaskService.getInstance().setWorkflowStarter(
+      createWorkflowCronStarter({
+        runs: workflowRuns,
+        get: async (id) => getWorkflow(id, await workflowDirs()),
+        notify: async (notice) => {
+          const slack = getSlackService();
+          if (!slack.isConnected()) return false;
+          await slack.sendNotification({ type: 'alert', title: notice.title, message: notice.message, urgency: 'normal', timestamp: new Date().toISOString() });
+          return true;
+        },
+      }),
+    );
     router.use(
       '/workflows',
       createCrewlyWorkflowRouter({

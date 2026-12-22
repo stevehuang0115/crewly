@@ -270,6 +270,31 @@ describe('CronTaskService', () => {
 	});
 
 	describe('create', () => {
+		it('creates a workflow schedule without an agent or a prompt', async () => {
+			const task = await service.create({
+				cronExpression: '0 9 * * *',
+				targetTeamId: 'team-alpha',
+				workflow: { id: 'content', inputs: { topic: 'x' } },
+			});
+
+			expect(task.workflow).toEqual({ id: 'content', inputs: { topic: 'x' } });
+			expect(task.targetAgent).toBe('');
+			expect(task.taskDescription).toBe('Start the workflow "content"');
+		});
+
+		it('two workflow schedules at the same time with different input values are both kept', async () => {
+			const first = await service.create({ cronExpression: '0 9 * * *', targetTeamId: 'team-alpha', workflow: { id: 'content', inputs: { topic: 'x' } } });
+			mockReadFile.mockImplementation(async (path: any) => {
+				if (String(path).includes('team-alpha')) return JSON.stringify({ tasks: [first] });
+				throw enoent();
+			});
+			const same = await service.create({ cronExpression: '0 9 * * *', targetTeamId: 'team-alpha', workflow: { id: 'content', inputs: { topic: 'x' } } });
+			const other = await service.create({ cronExpression: '0 9 * * *', targetTeamId: 'team-alpha', workflow: { id: 'content', inputs: { topic: 'y' } } });
+
+			expect(same.id).toBe(first.id);
+			expect(other.id).not.toBe(first.id);
+		});
+
 		it('should create a task and save to team-specific file', async () => {
 			const task = await service.create({
 				cronExpression: '0 9 * * *',
@@ -515,6 +540,65 @@ describe('CronTaskService', () => {
 	});
 
 	describe('evaluateTasks (per-team)', () => {
+		const workflowTask = (extra: Record<string, unknown> = {}) => JSON.stringify({ tasks: [{
+			id: 'cron-wf', cronExpression: '0 9 * * *', timezone: 'UTC',
+			targetAgent: '', targetTeamId: 'team-a', taskDescription: 'Start the workflow "content"',
+			enabled: true, lastRunAt: null, nextRunAt: new Date(Date.now() - 60000).toISOString(),
+			createdBy: 'user', createdAt: '2026-01-01',
+			workflow: { id: 'content', inputs: { topic: 'x' } },
+			...extra,
+		}] });
+		const savedTask = (): CronTask => {
+			const call = mockWriteFile.mock.calls.filter((c: any[]) => String(c[0]).includes('team-a')).pop() as any[];
+			return JSON.parse(call[1]).tasks[0];
+		};
+
+		it('a workflow schedule starts the workflow itself and sends nothing to an agent', async () => {
+			const executed: CronTask[] = [];
+			service.setExecutionCallback(async (task) => { executed.push(task); });
+			const starter = jest.fn(async () => ({ started: true as const, runId: 'run-1' }));
+			service.setWorkflowStarter(starter);
+			setupTeamDirs(['team-a']);
+			mockReadFile.mockImplementation(async (path: any) => { if (String(path).includes('team-a')) return workflowTask(); throw enoent(); });
+
+			await service.evaluateTasks();
+
+			expect(starter).toHaveBeenCalledTimes(1);
+			expect(executed).toHaveLength(0);
+			const saved = savedTask();
+			expect(saved.lastWorkflowRunId).toBe('run-1');
+			expect(saved.lastRunAt).not.toBeNull();
+			expect(new Date(saved.nextRunAt as string).getTime()).toBeGreaterThan(Date.now());
+		});
+
+		it('a workflow schedule that could not start keeps the reason and moves to the next slot', async () => {
+			service.setWorkflowStarter(async () => ({ started: false, reason: 'workflow_still_running' }));
+			setupTeamDirs(['team-a']);
+			mockReadFile.mockImplementation(async (path: any) => { if (String(path).includes('team-a')) return workflowTask(); throw enoent(); });
+
+			await service.evaluateTasks();
+
+			const saved = savedTask();
+			expect(saved.lastRunAt).toBeNull();
+			expect(saved.lastSkipReason).toBe('workflow_still_running');
+			expect(new Date(saved.nextRunAt as string).getTime()).toBeGreaterThan(Date.now());
+		});
+
+		it('a workflow schedule whose starter throws, or with no starter, is skipped and not run as a prompt', async () => {
+			const executed: CronTask[] = [];
+			service.setExecutionCallback(async (task) => { executed.push(task); });
+			setupTeamDirs(['team-a']);
+			mockReadFile.mockImplementation(async (path: any) => { if (String(path).includes('team-a')) return workflowTask(); throw enoent(); });
+
+			await service.evaluateTasks();
+			expect(savedTask().lastSkipReason).toBe('workflow_no_starter');
+
+			service.setWorkflowStarter(async () => { throw new Error('boom'); });
+			await service.evaluateTasks();
+			expect(savedTask().lastSkipReason).toBe('workflow_start_failed');
+			expect(executed).toHaveLength(0);
+		});
+
 		it('fires nothing while Crewly winds down for a shutdown / restart', async () => {
 			const executedTasks: CronTask[] = [];
 			service.setExecutionCallback(async (task) => { executedTasks.push(task); });
