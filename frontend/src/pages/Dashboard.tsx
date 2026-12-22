@@ -4,9 +4,14 @@
  * The page the owner opens first. Its one job: what needs me, and is my
  * crew OK (specs/2026-10-02-ui-redesign.md, Dashboard):
  *
+ * - A greeting and "Hand over a task": one box that reaches the orchestrator
  * - "Get started" first-run checklist (until done or hidden)
  * - "Waiting on you": open owner decisions as compact rows
  * - "Your crew right now": who is working on what; idle agents on one line
+ * - "Done today": what finished since midnight
+ *
+ * The menu calls this page "Today" (it was "Dashboard"; "Go to" still finds
+ * it under that name).
  *
  * Problems (orchestrator down, sign-in needed, runtime out of usage,
  * update) are shown once, app-wide, by the system status bar above every
@@ -30,6 +35,9 @@ import { apiService } from '@/services/api.service';
 import { GettingStartedCard } from '@/components/Onboarding/GettingStartedCard';
 import { WaitingOnYouCard } from '@/components/Dashboard/WaitingOnYouCard';
 import { OwnerPullsCard } from '@/components/Dashboard/OwnerPullsCard';
+import { AskBox } from '@/components/Today/AskBox';
+import { DoneTodayCard } from '@/components/Today/DoneTodayCard';
+import { greetingOf } from '@/components/Today/today.utils';
 import { CrewNowSection } from '@/components/Dashboard/CrewNowSection';
 import { buildAgentDirectory, buildCrewSnapshot, type RunningItem } from '@/components/Dashboard/dashboard.utils';
 import { ROUTES } from '@/constants/routes.constants';
@@ -116,7 +124,14 @@ export const Dashboard: React.FC = () => {
 
   return (
     <div className="mx-auto flex max-w-[880px] flex-col gap-8 pb-12 md:pt-4" data-testid="dashboard">
-      <PageHeader title="Dashboard" actions={menu} className="mb-0" />
+      <PageHeader
+        title={greetingOf(new Date().getHours())}
+        subtitle={new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}
+        actions={menu}
+        className="mb-0"
+      />
+
+      <AskBox />
 
       {/* First-run checklist ("Get started") until every step is done or it is hidden */}
       <div className="empty:hidden">
@@ -137,6 +152,8 @@ export const Dashboard: React.FC = () => {
       ) : (
         loaded && <CrewNowSection crew={crew} />
       )}
+
+      <DoneTodayCard />
     </div>
   );
 };

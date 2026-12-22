@@ -37,17 +37,17 @@ describe('MobileTabBar', () => {
 		waiting = 16;
 	});
 
-	it('shows Dashboard · Chat · Tickets · More, phone only', () => {
+	it('shows Today · Chat · Tickets · More, phone only', () => {
 		renderAt();
 		const bar = screen.getByTestId('mobile-tab-bar');
 		expect(bar.className).toContain('md:hidden');
 		expect(within(bar).getAllByRole('link').map((a) => [a.textContent?.replace(/\d+$/, ''), a.getAttribute('href')])).toEqual([
-			['Dashboard', '/'],
+			['Today', '/'],
 			['Chat', '/team-chat'],
 			['Tickets', '/tickets'],
 		]);
 		expect(within(bar).getByRole('button', { name: 'More' })).toBeInTheDocument();
-		expect(screen.getByTestId('mobile-tab-dashboard')).toHaveAttribute('aria-current', 'page');
+		expect(screen.getByTestId('mobile-tab-today')).toHaveAttribute('aria-current', 'page');
 	});
 
 	it('badges Dashboard (attention) and Chat (unread)', () => {

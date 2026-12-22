@@ -43,7 +43,7 @@ export interface NavGroup {
 	items: NavItem[];
 }
 
-export const NAV_DASHBOARD: NavItem = { name: 'Dashboard', href: ROUTES.dashboard, icon: Home, badge: 'waiting', hint: 'What needs you, and is your crew OK' };
+export const NAV_DASHBOARD: NavItem = { name: 'Today', href: ROUTES.dashboard, icon: Home, badge: 'waiting', hint: 'What needs you, and is your crew OK' };
 export const NAV_CHAT: NavItem = { name: 'Chat', href: ROUTES.chat, icon: MessageSquare, badge: 'unread', hint: 'Orchestrator, agents and team channels' };
 export const NAV_TICKETS: NavItem = { name: 'Tickets', href: ROUTES.tickets, icon: Ticket, hint: 'Board, requests and runs' };
 

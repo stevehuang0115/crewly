@@ -37,6 +37,9 @@ vi.mock('@/components/Onboarding/GettingStartedCard', () => ({
   GettingStartedCard: () => <div data-testid="getting-started-card-mock" />,
 }));
 
+vi.mock('@/components/Today/AskBox', () => ({ AskBox: () => <div data-testid="ask-box-mock" /> }));
+vi.mock('@/components/Today/DoneTodayCard', () => ({ DoneTodayCard: () => <div data-testid="done-today-mock" /> }));
+
 const teams = [
   {
     id: 'team-1',
@@ -64,7 +67,9 @@ describe('Dashboard Page', () => {
 
   it('renders the header, Get started, Waiting on you (with the agent lookup) and the crew', async () => {
     renderDashboard();
-    expect(screen.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: /^Good (morning|afternoon|evening)$/ })).toBeInTheDocument();
+    expect(screen.getByTestId('ask-box-mock')).toBeInTheDocument();
+    expect(screen.getByTestId('done-today-mock')).toBeInTheDocument();
     expect(screen.getByTestId('getting-started-card-mock')).toBeInTheDocument();
     expect(await screen.findByText('Your crew right now')).toBeInTheDocument();
     expect(screen.getByTestId('crew-ce-owen')).toHaveTextContent('Owen · CE — working on CE-81');

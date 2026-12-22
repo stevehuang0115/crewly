@@ -15,7 +15,7 @@
  */
 import React from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Compass } from 'lucide-react';
 import clsx from 'clsx';
 import { useSidebar } from '../../contexts/SidebarContext';
 import { QRCodeDisplay } from './QRCodeDisplay';
@@ -26,6 +26,7 @@ import { useCrewlyVersion } from '../../hooks/useCrewlyVersion';
 import { NAV_GROUPS, isNavActive, type NavItem } from './nav-items';
 import { NAV_BADGE_LABEL, NavBadge, useNavBadgeCounts } from './NavBadges';
 import { PinnedFavoritesSection } from './PinnedFavorites';
+import { openGoTo } from '../Today/GoToPalette';
 
 // =============================================================================
 // Sub-components
@@ -122,6 +123,26 @@ export const Navigation: React.FC = () => {
 
 			{/* Main Navigation — Grouped */}
 			<nav className="flex-1 px-2 py-3 overflow-y-auto" aria-label="Main navigation">
+				{/* "Go to…": every page, also under the name it had before */}
+				<button
+					type="button"
+					onClick={openGoTo}
+					title="Go to… (⌘K)"
+					aria-label="Go to…"
+					data-testid="nav-go-to"
+					className={clsx(
+						'mb-3 flex h-9 w-full items-center gap-2 rounded-xl border border-border-soft bg-surface/60 text-[13px] text-text-2 transition-colors hover:bg-surface-hover hover:text-text',
+						showLabels ? 'px-3' : 'justify-center'
+					)}
+				>
+					<Compass className="h-4 w-4 shrink-0" aria-hidden />
+					{showLabels && (
+						<>
+							<span className="flex-1 text-left">Go to…</span>
+							<kbd className="rounded border border-border-soft px-1 text-[10px]">⌘K</kbd>
+						</>
+					)}
+				</button>
 				{NAV_GROUPS.map((group, groupIndex) => (
 					<div key={group.label} className={clsx(groupIndex > 0 && 'mt-4')}>
 						{/* Group header */}

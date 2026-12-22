@@ -101,7 +101,7 @@ describe('Navigation', () => {
 
     const links = screen.getAllByRole('link').map((a) => [a.textContent, a.getAttribute('href')]);
     expect(links).toEqual([
-      ['Dashboard', '/'],
+      ['Today', '/'],
       ['Chat', '/team-chat'],
       ['Tickets', '/tickets'],
       ['Projects', '/projects'],
@@ -143,7 +143,7 @@ describe('Navigation', () => {
     renderWithProviders(<Navigation />);
 
     expect(screen.getByRole('link', { name: 'Tickets' })).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByRole('link', { name: 'Dashboard' })).not.toHaveAttribute('aria-current');
+    expect(screen.getByRole('link', { name: 'Today' })).not.toHaveAttribute('aria-current');
     window.history.pushState({}, '', '/');
   });
 
