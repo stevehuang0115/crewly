@@ -94,6 +94,11 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/team-health' },
   { method: 'GET', prefix: '/projects' },   // list + /:id + /:id/status|stats
   { method: 'GET', prefix: '/wiki/' },      // vaults/tree/page/search reads
+  // Schedules, read-only: the portal's Automation page lists what runs on
+  // its own (recurring work and reminders) for an owner who is not at this
+  // machine. Creating, pausing and deleting stay on the machine.
+  { method: 'GET', prefix: '/triggers' },
+  { method: 'GET', prefix: '/cron-tasks' },
   { method: 'GET', prefix: '/chat/' },      // LAN-parity chat reads (messages incl. ?cursor=)
   // An agent's merged timeline across surfaces (specs/unified-conversations-cloud-store.md
   // §A.5). Already under `/chat/`; listed on its own so narrowing that entry

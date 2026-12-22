@@ -362,6 +362,16 @@ describe('allowlist additions — Cloud Portal Marketplace', () => {
     expect(isAllowedMobileApiCall('POST', '/crewly-plugins/clip-board/uninstall')).toBe(true);
   });
 
+  it('lets the portal read schedules, and change none of them', () => {
+    expect(isAllowedMobileApiCall('GET', '/triggers')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/triggers?status=active')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/cron-tasks')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/triggers')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/triggers/trg-1/pause')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/cron-tasks')).toBe(false);
+    expect(isAllowedMobileApiCall('DELETE', '/cron-tasks/cron-1')).toBe(false);
+  });
+
   it('lets the portal see what a team can run, start a run, look at it and stop it, and nothing else of workflows', () => {
     expect(isAllowedMobileApiCall('GET', '/workflows')).toBe(true);
     expect(isAllowedMobileApiCall('GET', '/workflows/teams/8f2c-team_1')).toBe(true);
