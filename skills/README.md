@@ -11,7 +11,7 @@ Skills in this folder work on their own. You do not need Crewly to use them.
 
 | Skill | What it does |
 | --- | --- |
-| [`awesome-decks`](./awesome-decks) | Builds a polished HTML slide deck from your content, with style previews to pick from and a density check. |
+| [`awesome-decks`](./awesome-decks) | Builds a polished HTML presentation from your content, as 2D slides (style previews, density check) or a 3D world the camera travels through. |
 | [`daily-signal`](./daily-signal) | A personal daily newspaper on any topic, written as a local HTML report. No paid API keys. |
 
 Install one with:

@@ -26,11 +26,16 @@ case "$ACTION" in
       --arg patterns "${SCRIPT_DIR}/references/patterns.md" \
       --arg densityCheck "${SCRIPT_DIR}/scripts/density_check.py" \
       --arg verifier "${SCRIPT_DIR}/scripts/verify-deck.mjs" \
+      --arg world3d "${SCRIPT_DIR}/references/world-3d.md" \
+      --arg engine3d "${SCRIPT_DIR}/resources/3d" \
+      --arg example3d "${SCRIPT_DIR}/examples/reef/story.js" \
+      --arg tool3d "${SCRIPT_DIR}/scripts/deck3d.mjs" \
       '{
         success: true,
         id: "awesome-decks",
         name: "Build Awesome Decks",
-        actions: ["info", "scaffold", "density-check", "verify"],
+        actions: ["info", "scaffold", "density-check", "verify", "check-3d", "build-3d", "stills-3d", "verify-3d"],
+        dimensions: ["2d", "3d"],
         themes: ["clean-light", "clean-dark", "cinematic-dark", "editorial-warm", "bold-block", "minimal-mono", "soft-pastel", "playful"],
         files: {
           dir: $dir,
@@ -41,7 +46,11 @@ case "$ACTION" in
           content: $content,
           patterns: $patterns,
           densityCheck: $densityCheck,
-          verifier: $verifier
+          verifier: $verifier,
+          world3d: $world3d,
+          engine3d: $engine3d,
+          example3d: $example3d,
+          tool3d: $tool3d
         }
       }'
     ;;
@@ -57,6 +66,22 @@ case "$ACTION" in
       echo '{"success":false,"error":"outDir is required for scaffold action"}' >&2
       exit 1
     fi
+
+    # 2D stays the default so existing callers are unaffected; ask the user before relying on it.
+    DIMENSION=$(printf '%s' "$INPUT" | jq -r '.dimension // "2d"')
+    case "$DIMENSION" in
+      2d) ;;
+      3d)
+        set -- scaffold "$OUT_DIR"
+        if [ "$FORCE" = "true" ]; then set -- "$@" --force; fi
+        if [ "$(printf '%s' "$INPUT" | jq -r '.example // false')" = "true" ]; then set -- "$@" --example; fi
+        exec node "${SCRIPT_DIR}/scripts/deck3d.mjs" "$@"
+        ;;
+      *)
+        echo '{"success":false,"error":"dimension must be 2d or 3d"}' >&2
+        exit 1
+        ;;
+    esac
 
     VALID_THEMES="clean-light clean-dark cinematic-dark editorial-warm bold-block minimal-mono soft-pastel playful"
     THEME_OK=0
@@ -120,8 +145,25 @@ PY
     node "${SCRIPT_DIR}/scripts/verify-deck.mjs" "$DECK_DIR" "$OUT_DIR"
     ;;
 
+  check-3d|build-3d|stills-3d|verify-3d)
+    DECK_DIR=$(printf '%s' "$INPUT" | jq -r '.deckDir // empty')
+    OUT_DIR=$(printf '%s' "$INPUT" | jq -r '.outDir // empty')
+    if [ -z "$DECK_DIR" ]; then
+      echo "{\"success\":false,\"error\":\"deckDir is required for ${ACTION} action\"}" >&2
+      exit 1
+    fi
+    if [ -z "$OUT_DIR" ] && { [ "$ACTION" = "build-3d" ] || [ "$ACTION" = "verify-3d" ]; }; then
+      echo "{\"success\":false,\"error\":\"outDir is required for ${ACTION} action\"}" >&2
+      exit 1
+    fi
+    set -- "${ACTION%-3d}" "$DECK_DIR"
+    if [ -n "$OUT_DIR" ]; then set -- "$@" "$OUT_DIR"; fi
+    if [ "$(printf '%s' "$INPUT" | jq -r '.force // false')" = "true" ]; then set -- "$@" --force; fi
+    node "${SCRIPT_DIR}/scripts/deck3d.mjs" "$@"
+    ;;
+
   *)
-    echo "{\"success\":false,\"error\":\"Unknown action: ${ACTION}. Use: info, scaffold, density-check, verify\"}" >&2
+    echo "{\"success\":false,\"error\":\"Unknown action: ${ACTION}. Use: info, scaffold, density-check, verify, check-3d, build-3d, stills-3d, verify-3d\"}" >&2
     exit 1
     ;;
 esac
