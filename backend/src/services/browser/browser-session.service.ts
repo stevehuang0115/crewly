@@ -135,6 +135,135 @@ export interface BrowserHoldListener {
 export const HELD_ACTION_FALLBACK_LINE =
 	'The owner answers it on the Browser page of the Crewly dashboard. Tell them plainly what you are waiting on.';
 
+/** A page viewport, in CSS pixels. */
+export interface BrowserViewport {
+	width: number;
+	height: number;
+}
+
+/** What the agent's pointer last did: `click`, `type` (into a field), `scroll`, or `move` (hover). */
+export type BrowserPointerKind = 'click' | 'type' | 'scroll' | 'move';
+
+/**
+ * Where the agent's pointer last was, for the owner's picture of the page.
+ * `x` / `y` are CSS pixels in the page viewport (origin top-left), the same
+ * space as {@link BrowserViewport}.
+ */
+export interface BrowserPointer {
+	x: number;
+	y: number;
+	kind: BrowserPointerKind;
+	/** When the action happened (epoch ms) */
+	at: number;
+}
+
+/** The pointer kind each tool leaves behind. A tool not listed never sets a pointer. */
+const POINTER_KIND_BY_TOOL: Readonly<Record<string, BrowserPointerKind>> = {
+	click: 'click',
+	selectOption: 'click',
+	fill: 'type',
+	type: 'type',
+	pressKey: 'type',
+	scroll: 'scroll',
+	wheel: 'scroll',
+	hover: 'move',
+};
+
+/** Tools whose result's own top-level `x` / `y` are the point acted on (`scroll`'s are a scroll offset, so it is not here). */
+const RESULT_XY_IS_POINT: ReadonlySet<string> = new Set(['click', 'hover', 'wheel']);
+
+/** Tools whose request `x` / `y` are the viewport point to act on. */
+const PARAMS_XY_IS_POINT: ReadonlySet<string> = new Set(['click', 'wheel']);
+
+/**
+ * Reads a point out of a value.
+ *
+ * @param value - Anything
+ * @returns `{ x, y }` when both are finite and not negative, else undefined
+ */
+function readPoint(value: unknown): { x: number; y: number } | undefined {
+	if (!value || typeof value !== 'object') return undefined;
+	const { x, y } = value as { x?: unknown; y?: unknown };
+	if (typeof x !== 'number' || typeof y !== 'number') return undefined;
+	if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) return undefined;
+	return { x, y };
+}
+
+/**
+ * Reads a viewport out of a value.
+ *
+ * @param value - Anything
+ * @returns `{ width, height }` when both are finite and positive, else undefined
+ */
+export function readViewport(value: unknown): BrowserViewport | undefined {
+	if (!value || typeof value !== 'object') return undefined;
+	const { width, height } = value as { width?: unknown; height?: unknown };
+	if (typeof width !== 'number' || typeof height !== 'number') return undefined;
+	if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return undefined;
+	return { width, height };
+}
+
+/**
+ * Where a browser action put the agent's pointer, when that is known.
+ *
+ * Nothing is guessed. A point comes, in this order, from:
+ * 1. `result.pointer: { x, y }` — the extension saying where it acted (any pointer tool);
+ * 2. the result's own `x` / `y`, for `click`, `hover` and `wheel`, which return the point they hit;
+ * 3. the request's `x` / `y`, for a `click` or `wheel` that named a point.
+ * A result that says the action did not happen (`clicked: false`, …) gives no point.
+ *
+ * @param tool - Tool that ran
+ * @param params - Params it ran with
+ * @param result - What the extension returned for it (the `result` of its response)
+ * @returns The point in viewport CSS pixels and its kind, or undefined when unknown
+ */
+export function pointerFromAction(
+	tool: string,
+	params: Record<string, unknown> | undefined,
+	result: unknown,
+): { x: number; y: number; kind: BrowserPointerKind } | undefined {
+	const kind = POINTER_KIND_BY_TOOL[tool];
+	if (!kind || !result || typeof result !== 'object') return undefined;
+	const r = result as Record<string, unknown>;
+	if (typeof r.error === 'string' && r.error) return undefined;
+	for (const flag of ['clicked', 'hovered', 'wheeled', 'scrolled', 'typed', 'filled', 'pressed', 'selected']) {
+		if (r[flag] === false) return undefined;
+	}
+	const point = readPoint(r.pointer)
+		?? (RESULT_XY_IS_POINT.has(tool) ? readPoint(r) : undefined)
+		?? (PARAMS_XY_IS_POINT.has(tool) ? readPoint(params) : undefined);
+	return point ? { ...point, kind } : undefined;
+}
+
+/**
+ * The body of `GET /browser/sessions/:id/frame.json`.
+ *
+ * `viewport` is there only when the frame's own viewport is known. Without
+ * it the picture still maps to CSS pixels: with `scale`, image pixels =
+ * CSS pixels × `scale`; without `scale`, image pixels = CSS pixels ×
+ * `devicePixelRatio`.
+ *
+ * @param frame - The held frame
+ * @returns What the owner's page receives
+ */
+export function frameJsonData(frame: BrowserFrame): {
+	base64: string;
+	mimeType: string;
+	capturedAt: number;
+	devicePixelRatio?: number;
+	scale?: number;
+	viewport?: BrowserViewport;
+} {
+	return {
+		base64: frame.base64,
+		mimeType: frame.mimeType,
+		capturedAt: frame.capturedAt,
+		...(frame.devicePixelRatio !== undefined ? { devicePixelRatio: frame.devicePixelRatio } : {}),
+		...(frame.scale !== undefined ? { scale: frame.scale } : {}),
+		...(frame.viewport ? { viewport: { width: frame.viewport.width, height: frame.viewport.height } } : {}),
+	};
+}
+
 /** A captured picture of the page, held in memory only. */
 export interface BrowserFrame {
 	/** Base64-encoded image bytes, as the extension returned them */
@@ -152,10 +281,11 @@ export interface BrowserFrame {
 	 */
 	scale?: number;
 	/**
-	 * The page's viewport in CSS pixels, when the frame came from a
-	 * screencast (Chrome reports it with every frame).
+	 * The page's viewport in CSS pixels, when known: a screencast frame
+	 * carries it (Chrome reports it with every frame), and a screenshot does
+	 * when the extension's result has `viewport: { width, height }`.
 	 */
-	viewport?: { width: number; height: number };
+	viewport?: BrowserViewport;
 	/** True when the frame came from the screencast, not from a screenshot */
 	streamed?: boolean;
 }
@@ -225,6 +355,14 @@ export interface BrowserSession {
 	lastAction: string;
 	/** When that action happened (epoch ms) */
 	lastActionAt: number;
+	/**
+	 * Where the agent's pointer last acted, in CSS pixels of the page
+	 * viewport. Absent until an action's point is known, and again after the
+	 * agent opens another page.
+	 */
+	lastPointer?: BrowserPointer;
+	/** The page viewport in CSS pixels, as last reported (a screencast frame or an action's result). Absent when unknown. */
+	viewport?: BrowserViewport;
 	/** When the agent first touched the browser in this session (epoch ms) */
 	startedAt: number;
 	/** When the session finished or was stopped (epoch ms) */
@@ -260,7 +398,7 @@ export interface BrowserSession {
 export type FrameCapturer = (
 	agentSession: string,
 	options: { format: string; quality: number; scale?: number },
-) => Promise<{ base64?: string; format?: string; devicePixelRatio?: number } | null>;
+) => Promise<{ base64?: string; format?: string; devicePixelRatio?: number; viewport?: unknown } | null>;
 
 /** Frame-capture error recorded when the agent holds no tab. */
 export const NO_BOUND_TAB_FRAME_ERROR = 'No tab is bound to this agent';
@@ -308,7 +446,7 @@ export function createBoundTabCapturer(deps: BoundTabCapturerDeps): FrameCapture
 
 		const response = await deps.sendScreenshot({ ...options, tabId });
 		const result = (response as { result?: unknown } | null | undefined)?.result as
-			| { base64?: string; format?: string; devicePixelRatio?: number }
+			| { base64?: string; format?: string; devicePixelRatio?: number; viewport?: unknown }
 			| undefined;
 		return result ?? null;
 	};
@@ -721,6 +859,12 @@ export class BrowserSessionService {
 		agentName?: string;
 		goal?: string;
 		tabId?: number;
+		/**
+		 * What the extension returned for the action (the `result` of its
+		 * response). Read only for where the pointer acted
+		 * ({@link pointerFromAction}) and the viewport (`result.viewport`).
+		 */
+		result?: unknown;
 	}): void {
 		const { agentSession, tool, params } = input;
 		if (!agentSession) return;
@@ -748,11 +892,19 @@ export class BrowserSessionService {
 			delete session.endedAt;
 			this.frames.delete(agentSession);
 			delete session.frameAt;
+			delete session.lastPointer;
+			delete session.viewport;
 		}
 
 		session.status = statusForTool(tool);
 		session.lastAction = describeAction(tool, params);
 		session.lastActionAt = now;
+		// A pointer belongs to the page it was on.
+		if (session.status === 'navigating' || session.status === 'done') delete session.lastPointer;
+		const pointer = pointerFromAction(tool, params, input.result);
+		if (pointer) session.lastPointer = { ...pointer, at: now };
+		const viewport = readViewport((input.result as { viewport?: unknown } | null | undefined)?.viewport);
+		if (viewport) session.viewport = viewport;
 		if (input.agentName) session.agentName = input.agentName;
 		if (input.goal) session.goal = input.goal;
 		if (typeof input.tabId === 'number') session.tabId = input.tabId;
@@ -1263,14 +1415,14 @@ export class BrowserSessionService {
 			if (stream.lastFrameAt === undefined || stream.stale) stream.carryingSince = now;
 			stream.lastFrameAt = now;
 			delete stream.stale;
+			const viewport = readViewport({ width: deviceWidth, height: deviceHeight });
+			if (viewport) session.viewport = viewport;
 			this.storeFrame(id, session, {
 				base64: event.data,
 				mimeType: 'image/jpeg',
 				capturedAt: now,
 				streamed: true,
-				...(typeof deviceWidth === 'number' && typeof deviceHeight === 'number' && deviceWidth > 0 && deviceHeight > 0
-					? { viewport: { width: deviceWidth, height: deviceHeight } }
-					: {}),
+				...(viewport ? { viewport } : {}),
 			});
 			return true;
 		}
@@ -1416,6 +1568,8 @@ export class BrowserSessionService {
 				return false;
 			}
 			this.dirty.delete(id);
+			const shotViewport = readViewport(shot.viewport);
+			if (shotViewport) session.viewport = shotViewport;
 
 			const stream = this.streams.get(id);
 			if (stream && this.streamCarries(id) && this.frames.has(id)) {
@@ -1439,6 +1593,7 @@ export class BrowserSessionService {
 				capturedAt: Date.now(),
 				...(shot.devicePixelRatio !== undefined ? { devicePixelRatio: shot.devicePixelRatio } : {}),
 				...(scale !== undefined ? { scale } : {}),
+				...(shotViewport ? { viewport: shotViewport } : {}),
 			});
 			return true;
 		} catch (err) {

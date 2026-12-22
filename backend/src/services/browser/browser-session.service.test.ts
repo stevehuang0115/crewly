@@ -11,6 +11,9 @@ import {
 	describeAction,
 	matchIrreversible,
 	statusForTool,
+	pointerFromAction,
+	frameJsonData,
+	readViewport,
 	type FrameCapturer,
 } from './browser-session.service.js';
 import { BROWSER_SESSION_CONSTANTS } from '../../constants.js';
@@ -761,5 +764,182 @@ describe('createBoundTabCapturer', () => {
 	it('returns null when no transport is up', async () => {
 		const capture = createBoundTabCapturer({ getBoundTabId: () => 42, sendScreenshot: async () => null });
 		await expect(capture('pia', options)).resolves.toBeNull();
+	});
+});
+
+describe('pointerFromAction', () => {
+	it('takes the point a click, a hover or a wheel reports', () => {
+		expect(pointerFromAction('click', { selector: '#buy' }, { clicked: true, x: 412, y: 96, method: 'cdp' })).toEqual({ x: 412, y: 96, kind: 'click' });
+		expect(pointerFromAction('hover', { selector: '#menu' }, { hovered: true, x: 30, y: 12 })).toEqual({ x: 30, y: 12, kind: 'move' });
+		expect(pointerFromAction('wheel', { x: 1, y: 2, deltaY: 100 }, { wheeled: true, x: 640, y: 360 })).toEqual({ x: 640, y: 360, kind: 'scroll' });
+	});
+
+	it('prefers an explicit pointer, for any pointer tool', () => {
+		expect(pointerFromAction('click', {}, { clicked: true, x: 1, y: 1, pointer: { x: 200, y: 300 } })).toEqual({ x: 200, y: 300, kind: 'click' });
+		expect(pointerFromAction('fill', { selector: '#email' }, { filled: true, pointer: { x: 50, y: 60 } })).toEqual({ x: 50, y: 60, kind: 'type' });
+		expect(pointerFromAction('type', { selector: '#email' }, { typed: true, pointer: { x: 50, y: 60 } })).toEqual({ x: 50, y: 60, kind: 'type' });
+		expect(pointerFromAction('pressKey', { key: 'Enter' }, { pressed: true, pointer: { x: 5, y: 6 } })).toEqual({ x: 5, y: 6, kind: 'type' });
+		expect(pointerFromAction('scroll', { direction: 'down' }, { scrolled: true, pointer: { x: 640, y: 360 } })).toEqual({ x: 640, y: 360, kind: 'scroll' });
+		expect(pointerFromAction('selectOption', { selector: 'select' }, { selected: true, pointer: { x: 7, y: 8 } })).toEqual({ x: 7, y: 8, kind: 'click' });
+	});
+
+	it('falls back to the point a click was asked to hit', () => {
+		expect(pointerFromAction('click', { x: 10, y: 20 }, { clicked: true, method: 'js-fallback' })).toEqual({ x: 10, y: 20, kind: 'click' });
+	});
+
+	it('never reads a scroll offset as a point', () => {
+		// `scroll` answers { x, y } = how far it scrolled, and takes x / y as a scroll target.
+		expect(pointerFromAction('scroll', { x: 0, y: 900 }, { scrolled: true, method: 'scrollBy', x: 0, y: 400 })).toBeUndefined();
+	});
+
+	it('has no point when none is known', () => {
+		expect(pointerFromAction('click', { selector: '#buy' }, { clicked: true, method: 'js-fallback' })).toBeUndefined();
+		expect(pointerFromAction('fill', { selector: '#email' }, { filled: true, length: 3 })).toBeUndefined();
+		expect(pointerFromAction('type', { selector: '#email', x: 3, y: 4 }, { typed: true })).toBeUndefined();
+		expect(pointerFromAction('click', { x: 10, y: 20 }, undefined)).toBeUndefined();
+		expect(pointerFromAction('click', { x: 10, y: 20 }, null)).toBeUndefined();
+	});
+
+	it('has no point for an action that did not happen', () => {
+		expect(pointerFromAction('click', { x: 10, y: 20 }, { clicked: false, x: 10, y: 20 })).toBeUndefined();
+		expect(pointerFromAction('hover', {}, { hovered: false, error: 'Element not found: #x' })).toBeUndefined();
+		expect(pointerFromAction('click', { x: 10, y: 20 }, { error: 'boom' })).toBeUndefined();
+	});
+
+	it('refuses points that are not real coordinates', () => {
+		expect(pointerFromAction('click', {}, { clicked: true, x: '10', y: 20 })).toBeUndefined();
+		expect(pointerFromAction('click', {}, { clicked: true, x: NaN, y: 20 })).toBeUndefined();
+		expect(pointerFromAction('click', {}, { clicked: true, x: -5, y: 20 })).toBeUndefined();
+		expect(pointerFromAction('click', {}, { clicked: true, x: null, y: null })).toBeUndefined();
+		expect(pointerFromAction('click', {}, { clicked: true, pointer: { x: Infinity, y: 1 } })).toBeUndefined();
+	});
+
+	it('ignores tools that have no pointer, even when their result has x and y', () => {
+		expect(pointerFromAction('getElement', {}, { x: 10, y: 20, pointer: { x: 1, y: 2 } })).toBeUndefined();
+		expect(pointerFromAction('screenshot', {}, { x: 10, y: 20 })).toBeUndefined();
+		expect(pointerFromAction('navigate', { url: 'https://x.test' }, { x: 10, y: 20 })).toBeUndefined();
+	});
+});
+
+describe('readViewport', () => {
+	it('reads a positive width and height, and nothing else', () => {
+		expect(readViewport({ width: 1280, height: 720, extra: 1 })).toEqual({ width: 1280, height: 720 });
+		expect(readViewport({ width: 0, height: 720 })).toBeUndefined();
+		expect(readViewport({ width: '1280', height: 720 })).toBeUndefined();
+		expect(readViewport({ width: 1280 })).toBeUndefined();
+		expect(readViewport(undefined)).toBeUndefined();
+	});
+});
+
+describe('frameJsonData', () => {
+	it('carries the viewport and the scale when the frame has them', () => {
+		expect(frameJsonData({ base64: 'AA', mimeType: 'image/jpeg', capturedAt: 5, devicePixelRatio: 2, scale: 0.5, viewport: { width: 1280, height: 720 }, streamed: true })).toEqual({
+			base64: 'AA',
+			mimeType: 'image/jpeg',
+			capturedAt: 5,
+			devicePixelRatio: 2,
+			scale: 0.5,
+			viewport: { width: 1280, height: 720 },
+		});
+	});
+
+	it('leaves out what is not known', () => {
+		const data = frameJsonData({ base64: 'AA', mimeType: 'image/png', capturedAt: 5 });
+		expect(data).toEqual({ base64: 'AA', mimeType: 'image/png', capturedAt: 5 });
+		expect('viewport' in data).toBe(false);
+		expect('scale' in data).toBe(false);
+	});
+});
+
+describe('BrowserSessionService — the agent pointer', () => {
+	let service: BrowserSessionService;
+
+	beforeEach(() => {
+		BrowserSessionService.resetInstance();
+		service = BrowserSessionService.getInstance();
+		service.clear();
+	});
+
+	afterEach(() => {
+		jest.restoreAllMocks();
+		BrowserSessionService.resetInstance();
+	});
+
+	it('has no pointer and no viewport until one is known', () => {
+		service.noteAction({ agentSession: 'pia', tool: 'navigate', params: { url: 'https://x.test' } });
+		service.noteAction({ agentSession: 'pia', tool: 'click', params: { selector: '#buy' }, result: { clicked: true, method: 'js-fallback' } });
+		service.noteAction({ agentSession: 'pia', tool: 'fill', params: { selector: '#email' } });
+		const session = service.getSession('pia')!;
+		expect('lastPointer' in session).toBe(false);
+		expect('viewport' in session).toBe(false);
+		expect('lastPointer' in service.listSessions()[0]).toBe(false);
+	});
+
+	it('records where a click landed, and when', () => {
+		jest.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+		service.noteAction({ agentSession: 'pia', tool: 'click', params: { selector: '#buy' }, result: { clicked: true, x: 412, y: 96 } });
+		expect(service.getSession('pia')?.lastPointer).toEqual({ x: 412, y: 96, kind: 'click', at: 1_700_000_000_000 });
+		expect(service.listSessions()[0].lastPointer).toEqual({ x: 412, y: 96, kind: 'click', at: 1_700_000_000_000 });
+	});
+
+	it('records the pointer and the viewport an extension result carries', () => {
+		service.noteAction({
+			agentSession: 'pia',
+			tool: 'type',
+			params: { selector: '#email' },
+			result: { typed: true, pointer: { x: 50, y: 60 }, viewport: { width: 1280, height: 720 } },
+		});
+		const session = service.getSession('pia')!;
+		expect(session.lastPointer).toMatchObject({ x: 50, y: 60, kind: 'type' });
+		expect(session.viewport).toEqual({ width: 1280, height: 720 });
+	});
+
+	it('keeps the last known pointer through actions that have none', () => {
+		service.noteAction({ agentSession: 'pia', tool: 'click', params: {}, result: { clicked: true, x: 412, y: 96 } });
+		service.noteAction({ agentSession: 'pia', tool: 'readText' });
+		service.noteAction({ agentSession: 'pia', tool: 'fill', params: { selector: '#email' }, result: { filled: true } });
+		expect(service.getSession('pia')?.lastPointer).toMatchObject({ x: 412, y: 96, kind: 'click' });
+	});
+
+	it('moves the pointer with the next known point', () => {
+		service.noteAction({ agentSession: 'pia', tool: 'click', params: {}, result: { clicked: true, x: 412, y: 96 } });
+		service.noteAction({ agentSession: 'pia', tool: 'hover', params: {}, result: { hovered: true, x: 20, y: 30 } });
+		expect(service.getSession('pia')?.lastPointer).toMatchObject({ x: 20, y: 30, kind: 'move' });
+	});
+
+	it('drops the pointer when the agent opens another page', () => {
+		service.noteAction({ agentSession: 'pia', tool: 'click', params: {}, result: { clicked: true, x: 412, y: 96 } });
+		service.noteAction({ agentSession: 'pia', tool: 'navigate', params: { url: 'https://y.test' } });
+		expect(service.getSession('pia')?.lastPointer).toBeUndefined();
+	});
+
+	it('does not carry a pointer or a viewport from a finished session into a new one', () => {
+		service.noteAction({ agentSession: 'pia', tool: 'click', params: {}, result: { clicked: true, x: 412, y: 96, viewport: { width: 800, height: 600 } } });
+		service.endSession('pia', 'stopped');
+		service.noteAction({ agentSession: 'pia', tool: 'readText' });
+		const session = service.getSession('pia')!;
+		expect(session.lastPointer).toBeUndefined();
+		expect(session.viewport).toBeUndefined();
+	});
+
+	it('does not record a pointer for a click that did not happen', () => {
+		service.noteAction({ agentSession: 'pia', tool: 'click', params: { x: 10, y: 20 }, result: { clicked: false, error: 'Element not found' } });
+		expect(service.getSession('pia')?.lastPointer).toBeUndefined();
+	});
+
+	it('holds a screenshot with the viewport its result carries', async () => {
+		service.noteAction({ agentSession: 'pia', tool: 'navigate', params: { url: 'https://x.test' } });
+		service.setCapturer(async () => ({ base64: 'AAAA', format: 'jpeg', viewport: { width: 1440, height: 900 } }));
+		expect(await service.captureFrame('pia')).toBe(true);
+		expect(service.peekFrame('pia')?.viewport).toEqual({ width: 1440, height: 900 });
+		expect(service.getSession('pia')?.viewport).toEqual({ width: 1440, height: 900 });
+	});
+
+	it('holds a screenshot without a viewport when its result has none', async () => {
+		service.noteAction({ agentSession: 'pia', tool: 'navigate', params: { url: 'https://x.test' } });
+		service.setCapturer(async () => ({ base64: 'AAAA', format: 'jpeg', devicePixelRatio: 2 }));
+		expect(await service.captureFrame('pia')).toBe(true);
+		expect('viewport' in service.peekFrame('pia')!).toBe(false);
+		expect(service.getSession('pia')?.viewport).toBeUndefined();
 	});
 });

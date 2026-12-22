@@ -377,14 +377,77 @@ describe('allowlist additions — Cloud Portal Marketplace', () => {
     expect(isAllowedMobileApiCall('GET', '/decisions-export')).toBe(false);
   });
 
-  it('lets the portal read schedules, and change none of them', () => {
+  it('lets the portal read schedules, pause one and start it again, and nothing else', () => {
     expect(isAllowedMobileApiCall('GET', '/triggers')).toBe(true);
     expect(isAllowedMobileApiCall('GET', '/triggers?status=active')).toBe(true);
     expect(isAllowedMobileApiCall('GET', '/cron-tasks')).toBe(true);
+    const trigger = 'faff6514-5c84-4ec1-8009-a3302a3a59f9';
+    expect(isAllowedMobileApiCall('POST', `/triggers/${trigger}/pause`)).toBe(true);
+    expect(isAllowedMobileApiCall('POST', `/triggers/${trigger}/resume`)).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/cron-tasks/cron-9e518855/pause')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/cron-tasks/cron-9e518855/resume')).toBe(true);
+
+    // Create, cancel, delete, edit.
     expect(isAllowedMobileApiCall('POST', '/triggers')).toBe(false);
-    expect(isAllowedMobileApiCall('POST', '/triggers/trg-1/pause')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/triggers/${trigger}`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/triggers/${trigger}/cancel`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/triggers/${trigger}/delete`)).toBe(false);
+    expect(isAllowedMobileApiCall('DELETE', `/triggers/${trigger}`)).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/cron-tasks')).toBe(false);
-    expect(isAllowedMobileApiCall('DELETE', '/cron-tasks/cron-1')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/cron-tasks/cron-9e518855')).toBe(false);
+    expect(isAllowedMobileApiCall('PATCH', '/cron-tasks/cron-9e518855')).toBe(false);
+    expect(isAllowedMobileApiCall('DELETE', '/cron-tasks/cron-9e518855')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/cron-tasks/cron-9e518855/delete')).toBe(false);
+    // Look-alikes: extra segments, empty ids, a query string, a longer word.
+    expect(isAllowedMobileApiCall('POST', `/triggers/${trigger}/pause/extra`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/triggers/a/b/pause`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/triggers//pause')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/triggers/pause')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/triggers/${trigger}/pause?force=1`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/triggers/${trigger}/resume-all`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/triggers-admin/${trigger}/pause`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/cron-tasks/cron-9e518855/resume/extra')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/cron-tasks/a/b/resume')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/cron-tasks//resume')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/cron-tasks/a%2Fb/pause')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/teams/t1/cron-tasks/cron-9e518855/pause')).toBe(false);
+  });
+
+  it('lets the portal post in a team channel and make sure one exists, and no other chat write', () => {
+    const channel = '2d169a5e-4e7c-45b5-95f9-13799ca7c08d';
+    expect(isAllowedMobileApiCall('GET', '/chat/channels?type=channel&teamId=cb2b36a9')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', `/chat/channels/${channel}/messages`)).toBe(true);
+    expect(isAllowedMobileApiCall('POST', `/chat/channels/${channel}/messages`)).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/team/ensure')).toBe(true);
+
+    // The other writes under /chat/channels.
+    expect(isAllowedMobileApiCall('POST', '/chat/channels')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/dm/ensure')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/huddle')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/chat/channels/${channel}`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/chat/channels/${channel}/read`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/chat/channels/${channel}/unread`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/chat/channels/${channel}/members`)).toBe(false);
+    expect(isAllowedMobileApiCall('DELETE', `/chat/channels/${channel}`)).toBe(false);
+    expect(isAllowedMobileApiCall('PATCH', `/chat/channels/${channel}`)).toBe(false);
+    // Look-alikes.
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/team/ensure/extra')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/team/ensure?x=1')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/team')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/chat/channels/${channel}/messages/extra`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/chat/channels/${channel}/extra/messages`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/chat/channels/${channel}/messages?as=agent`)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels//messages')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/messages')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/team/messages')).toBe(false);
+    // Rooms whose ids are not a team channel's: another company, a colleague exchange, a Slack DM.
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/external-abc123/messages')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/colleague-pia-leo/messages')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/channels/slack-D0AC7NF5/messages')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', `/chat/channels/${channel.toUpperCase()}/messages`)).toBe(false);
+    // The legacy chat writes stay off too.
+    expect(isAllowedMobileApiCall('POST', '/chat/send')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/chat/reply')).toBe(false);
   });
 
   it('lets the portal see what a team can run, start a run, look at it and stop it, and nothing else of workflows', () => {

@@ -1076,6 +1076,55 @@ describe('live browser view endpoints', () => {
 		expect(res.body.toString()).toBe('hello');
 	});
 
+	it('gives frame.json the viewport and scale of the picture when they are known, and leaves them out when not', async () => {
+		sessions.noteAction({ agentSession: 'pia', tool: 'navigate' });
+		sessions.setCapturer(async () => ({ base64: 'AAAA', format: 'jpeg', devicePixelRatio: 2, viewport: { width: 1280, height: 800 } }));
+		await sessions.captureFrame('pia');
+
+		const known = await request(setup()).get('/api/browser/sessions/pia/frame.json');
+		expect(known.status).toBe(200);
+		expect(known.body.data).toMatchObject({ base64: 'AAAA', mimeType: 'image/jpeg', devicePixelRatio: 2, viewport: { width: 1280, height: 800 } });
+		expect(typeof known.body.data.scale).toBe('number');
+
+		sessions.noteAction({ agentSession: 'leo', tool: 'navigate' });
+		sessions.setCapturer(async () => ({ base64: 'BBBB', format: 'jpeg' }));
+		await sessions.captureFrame('leo');
+		const unknown = await request(setup()).get('/api/browser/sessions/leo/frame.json');
+		expect(unknown.status).toBe(200);
+		expect(unknown.body.data).not.toHaveProperty('viewport');
+	});
+
+	it('shows where an agent click landed on the session, and nothing for a click with no known point', async () => {
+		BrowserBridgeService.resetInstance();
+		const bridge = BrowserBridgeService.getInstance();
+		markBridgeConnected(bridge);
+		const send = jest.spyOn(bridge, 'sendCommandForAgent');
+		try {
+			send.mockResolvedValue({ id: 'r', success: true, result: { clicked: true, method: 'js-fallback' } });
+			await request(setup()).post('/api/browser/click').set('X-Agent-Session', 'pia').send({ selector: '#next' });
+			const before = await request(setup()).get('/api/browser/sessions/pia');
+			expect(before.body.data.session.lastAction).toContain('#next');
+			expect(before.body.data.session).not.toHaveProperty('lastPointer');
+
+			send.mockResolvedValue({ id: 'r', success: true, result: { clicked: true, x: 412, y: 96, method: 'cdp' } });
+			const clicked = await request(setup()).post('/api/browser/click').set('X-Agent-Session', 'pia').send({ selector: '#next' });
+			expect(clicked.status).toBe(200);
+
+			const one = await request(setup()).get('/api/browser/sessions/pia');
+			expect(one.body.data.session.lastPointer).toEqual({ x: 412, y: 96, kind: 'click', at: expect.any(Number) });
+			const list = await request(setup()).get('/api/browser/sessions');
+			expect(list.body.data.sessions[0].lastPointer).toMatchObject({ x: 412, y: 96, kind: 'click' });
+
+			// A command the extension failed leaves the pointer where it was.
+			send.mockResolvedValue({ id: 'r', success: false, error: 'tab closed', result: { x: 1, y: 2 } });
+			await request(setup()).post('/api/browser/click').set('X-Agent-Session', 'pia').send({ selector: '#next' });
+			expect(sessions.getSession('pia')?.lastPointer).toMatchObject({ x: 412, y: 96 });
+		} finally {
+			send.mockRestore();
+			BrowserBridgeService.resetInstance();
+		}
+	});
+
 	it('marks a session stopped, and 404s for one that does not exist', async () => {
 		sessions.noteAction({ agentSession: 'pia', tool: 'navigate' });
 
