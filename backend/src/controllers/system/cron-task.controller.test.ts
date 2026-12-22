@@ -22,14 +22,16 @@ const update = jest.fn();
  */
 function mockRes(): Response & { statusCode: number; body: unknown } {
 	const res = { statusCode: 200, body: undefined as unknown } as Response & { statusCode: number; body: unknown };
-	res.status = jest.fn((code: number) => {
-		res.statusCode = code;
-		return res;
-	}) as unknown as Response['status'];
-	res.json = jest.fn((body: unknown) => {
-		res.body = body;
-		return res;
-	}) as unknown as Response['json'];
+	Object.assign(res, {
+		status: jest.fn((code: number) => {
+			res.statusCode = code;
+			return res;
+		}),
+		json: jest.fn((body: unknown) => {
+			res.body = body;
+			return res;
+		}),
+	});
 	return res;
 }
 
