@@ -3204,6 +3204,23 @@ void (async () => {
 				});
 			}
 
+			// An agent at an asking permission level: its permission prompt is
+			// answered from a decision card (specs/2026-12-22-agent-permission-levels.md).
+			try {
+				const { startPermissionAsks } = await import('./services/permissions/permission-ask.wiring.js');
+				startPermissionAsks({
+					crewlyHome: this.config.crewlyHome,
+					agentNameOf: async (sessionName) => {
+						const teams = await this.storageService.getTeams().catch(() => []);
+						return teams.flatMap((t) => t.members ?? []).find((m) => m.sessionName === sessionName)?.name;
+					},
+				});
+			} catch (error) {
+				this.logger.warn('Permission cards not started — permission prompts are answered in the terminal', {
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+
 			// Gmail: owner approves a drafted email on a card, and replies on a
 			// watched thread wake the agent (CREW-257).
 			try {
@@ -7951,6 +7968,10 @@ void (async () => {
 			}
 			decisions.start();
 			this.logger.info('Decision cards started');
+			// Permission cards from before this start have no hook waiting on them.
+			await import('./services/permissions/permission-ask.service.js')
+				.then((m) => m.getPermissionAsks()?.withdrawOrphans())
+				.catch((err) => this.logger.warn('Old permission cards not withdrawn (non-critical)', { error: err instanceof Error ? err.message : String(err) }));
 			// Google reconnect cards: a Gmail/Drive call that fails for a missing
 			// scope or an expired grant posts the owner a one-tap card in Slack
 			// and tells the agent to retry once it lands (2026-10-08).

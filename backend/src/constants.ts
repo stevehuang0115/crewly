@@ -752,6 +752,8 @@ export const CONTROL_PLANE_GUARD_CONSTANTS = {
 		'runtime-pids.json',
 		'session-state.json',
 		'api-token',
+		// "Always allow this" grants: an agent must not be able to grant itself.
+		'permission-grants.json',
 	],
 	/** Files under CREWLY_HOME that agents must not read with the built-in tools either. */
 	CREWLY_HOME_READ_DENIED_FILES: ['api-token'],
@@ -777,6 +779,8 @@ export const CONTROL_PLANE_GUARD_CONSTANTS = {
 		'config/hooks/destructive-git-guard',
 		// The skill-text guard: an agent must not be able to switch it off.
 		'config/hooks/skill-text-guard',
+		// The permission-ask hook: an agent must not be able to answer for the owner.
+		'config/hooks/agent-permission',
 		'dist',
 	],
 	/** Write-protected files under the install root. */
@@ -4706,6 +4710,45 @@ export const DESKTOP_APPROVAL_CONSTANTS = {
 	OWNER_PASS_TTL_MS: 90 * 1000,
 	/** Text fields of a check request are cut to this length */
 	MAX_FIELD_CHARS: 200,
+} as const;
+
+/**
+ * Answering an agent's permission prompt from a decision card
+ * (specs/2026-12-22-agent-permission-levels.md).
+ */
+export const PERMISSION_ASK_CONSTANTS = {
+	/** Hook script, relative to the install root */
+	HOOK_SCRIPT: 'config/hooks/agent-permission/ask.sh',
+	/** Seconds Claude Code gives the hook (above the script's own curl ceiling) */
+	HOOK_TIMEOUT_SECONDS: 1620,
+	/** Matcher of the PreToolUse group that answers the agent's questions */
+	QUESTION_TOOL: 'AskUserQuestion',
+	/** How long the hook's request waits for the owner before the terminal dialog takes over (ms) */
+	HOOK_WAIT_MS: 25 * 60 * 1000,
+	/** The card stays open this long; then a permission is answered "Don't allow" (ms) */
+	DEADLINE_MS: 24 * 60 * 60 * 1000,
+	/** A question's card is withdrawn this long before its deadline, so no option is ever picked for the owner (ms) */
+	QUESTION_WITHDRAW_LEAD_MS: 60 * 1000,
+	/** Grants ("Always allow this") under CREWLY_HOME */
+	GRANTS_FILENAME: 'permission-grants.json',
+	/** Grants kept per agent (oldest dropped past this) */
+	MAX_GRANTS_PER_AGENT: 200,
+	/** Accepted tool name */
+	TOOL_NAME_PATTERN: /^[A-Za-z0-9_.:-]{1,128}$/,
+	/** Largest accepted `toolInput`, serialised (bytes) */
+	MAX_INPUT_BYTES: 16 * 1024,
+	/** A Bash command is cut to this before it reaches the service */
+	MAX_COMMAND_CHARS: 2000,
+	/** Question and option text is cut to this */
+	MAX_QUESTION_CHARS: 300,
+	/** The detail line of a card is cut to this */
+	MAX_DETAIL_CHARS: 300,
+	/** Option labels */
+	ALLOW_ONCE_LABEL: 'Allow once',
+	ALWAYS_LABEL: 'Always allow this',
+	DENY_LABEL: "Don't allow",
+	/** What the agent reads when the owner says no */
+	DENY_MESSAGE: 'The owner said not to do this.',
 } as const;
 
 /** Setting up computer control on macOS (Settings › Computer control). */
@@ -9665,7 +9708,7 @@ export const TRACE_CONSTANTS = {
 	 * calls: Claude Code hooks fire on every tool use, heartbeats are polling,
 	 * and reading a trace must not write to it.
 	 */
-	SKIPPED_SKILL_PATH_PREFIXES: ['/agent-hooks', '/traces', '/heartbeat', '/health'],
+	SKIPPED_SKILL_PATH_PREFIXES: ['/agent-hooks', '/agent-permissions', '/traces', '/heartbeat', '/health'],
 	/** HTTP statuses recorded as `guard.block` instead of `error` */
 	GUARD_BLOCK_STATUSES: [403, 409, 423, 429],
 	// --- Autonomy metrics (#984, specs/2026-10-03-autonomy-metrics.md) ---

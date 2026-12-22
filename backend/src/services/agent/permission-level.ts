@@ -21,7 +21,7 @@
  */
 
 import { promises as fs } from 'fs';
-import { RUNTIME_TYPES } from '../../constants.js';
+import { PERMISSION_ASK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 
 /** The levels an owner can pick. */
 export const PERMISSION_LEVELS = ['full', 'ask-risky', 'ask-all'] as const;
@@ -146,6 +146,43 @@ export async function addAskRiskyRules(settingsPath: string): Promise<void> {
 	await fs.writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf-8');
 }
 
+/** One hook group of a Claude Code settings file. */
+interface SettingsHookGroup {
+	matcher?: string;
+	hooks?: Array<{ type?: string; command?: string; timeout?: number }>;
+}
+
+/**
+ * Register the permission-ask hook in a generated Claude Code settings file,
+ * so a permission dialog (and the agent's own multiple-choice question) can
+ * be answered from a decision card
+ * (specs/2026-12-22-agent-permission-levels.md).
+ *
+ * Adds one group to `hooks.PermissionRequest` (every tool) and one to
+ * `hooks.PreToolUse` (matcher `AskUserQuestion`). The groups already there
+ * (the guards, the status hook) are kept, and a relaunch does not add the
+ * hook twice.
+ *
+ * @param settingsPath - The per-session settings file
+ * @param hookCommand - Shell command that runs `config/hooks/agent-permission/ask.sh`
+ * @returns Nothing; the file is rewritten
+ * @throws If the file cannot be read, parsed or written
+ */
+export async function addPermissionAskHooks(settingsPath: string, hookCommand: string): Promise<void> {
+	const settings = JSON.parse(await fs.readFile(settingsPath, 'utf-8')) as { hooks?: Record<string, SettingsHookGroup[]> };
+	const hooks = settings.hooks ?? {};
+	const add = (event: string, matcher: string): void => {
+		const groups = Array.isArray(hooks[event]) ? hooks[event] : [];
+		const present = groups.some((g) => g.hooks?.some((h) => h.command === hookCommand));
+		if (!present) groups.push({ matcher, hooks: [{ type: 'command', command: hookCommand, timeout: PERMISSION_ASK_CONSTANTS.HOOK_TIMEOUT_SECONDS }] });
+		hooks[event] = groups;
+	};
+	add('PermissionRequest', '');
+	add('PreToolUse', PERMISSION_ASK_CONSTANTS.QUESTION_TOOL);
+	settings.hooks = hooks;
+	await fs.writeFile(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf-8');
+}
+
 /**
  * Turn Claude Code launch commands into the commands for a permission level.
  *
@@ -154,17 +191,24 @@ export async function addAskRiskyRules(settingsPath: string): Promise<void> {
  * own `--settings`) the rules cannot be added, so the agent runs at `ask-all`:
  * asking more than was chosen, never less.
  *
+ * At both asking levels the permission-ask hook is registered in that same
+ * file when it is on the command. Without it (no file, no hook command, or
+ * the file cannot be rewritten) the agent still asks — in its terminal only.
+ *
  * @param commands - Launch commands, already carrying the guard's `--settings`
  * @param level - The level in effect
  * @param injectedSettingsPath - The guard's settings file, only when it is on the command
- * @returns The commands and the level they really run at
+ * @param askHookCommand - Shell command of the permission-ask hook
+ * @returns The commands, the level they really run at, and whether the
+ *   owner can answer from a decision card (`askHook`)
  */
 export async function applyPermissionLevelToClaudeCommands(
 	commands: string[],
 	level: AgentPermissionLevel,
 	injectedSettingsPath?: string,
-): Promise<{ commands: string[]; applied: AgentPermissionLevel }> {
-	if (level === 'full' || !commands.some((cmd) => cmd.includes(SKIP_FLAG))) return { commands, applied: 'full' };
+	askHookCommand?: string,
+): Promise<{ commands: string[]; applied: AgentPermissionLevel; askHook: boolean }> {
+	if (level === 'full' || !commands.some((cmd) => cmd.includes(SKIP_FLAG))) return { commands, applied: 'full', askHook: false };
 	let applied: AgentPermissionLevel = level;
 	if (level === 'ask-risky') {
 		if (!injectedSettingsPath) {
@@ -177,5 +221,14 @@ export async function applyPermissionLevelToClaudeCommands(
 			}
 		}
 	}
-	return { commands: commands.map((cmd) => applyClaudePermissionLevel(cmd, applied)), applied };
+	let askHook = false;
+	if (injectedSettingsPath && askHookCommand) {
+		try {
+			await addPermissionAskHooks(injectedSettingsPath, askHookCommand);
+			askHook = true;
+		} catch {
+			askHook = false;
+		}
+	}
+	return { commands: commands.map((cmd) => applyClaudePermissionLevel(cmd, applied)), applied, askHook };
 }

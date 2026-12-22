@@ -4,6 +4,7 @@ import * as path from 'path';
 import {
 	ASK_RISKY_ASK_RULES,
 	addAskRiskyRules,
+	addPermissionAskHooks,
 	applyClaudePermissionLevel,
 	applyPermissionLevelToClaudeCommands,
 	effectivePermissionLevel,
@@ -11,6 +12,7 @@ import {
 	resolvePermissionLevel,
 } from './permission-level.js';
 
+const ASK_HOOK = "bash '/opt/crewly/config/hooks/agent-permission/ask.sh'";
 const LAUNCH = 'claude --dangerously-skip-permissions --agent "sam" --disallowedTools EnterPlanMode,ExitPlanMode --settings "/tmp/s.json"';
 
 describe('permission level', () => {
@@ -106,13 +108,91 @@ describe('permission level', () => {
 	});
 
 	it('reports full and changes nothing for a custom command', async () => {
-		const result = await applyPermissionLevelToClaudeCommands(['claude --permission-mode plan'], 'ask-all', settingsPath);
-		expect(result).toEqual({ commands: ['claude --permission-mode plan'], applied: 'full' });
+		const result = await applyPermissionLevelToClaudeCommands(['claude --permission-mode plan'], 'ask-all', settingsPath, ASK_HOOK);
+		expect(result).toEqual({ commands: ['claude --permission-mode plan'], applied: 'full', askHook: false });
+		expect(JSON.parse(await fs.readFile(settingsPath, 'utf-8')).hooks.PermissionRequest).toBeUndefined();
 	});
 
 	it('changes nothing at full', async () => {
-		const result = await applyPermissionLevelToClaudeCommands([LAUNCH], 'full', settingsPath);
-		expect(result).toEqual({ commands: [LAUNCH], applied: 'full' });
-		expect(JSON.parse(await fs.readFile(settingsPath, 'utf-8')).permissions.ask).toBeUndefined();
+		const result = await applyPermissionLevelToClaudeCommands([LAUNCH], 'full', settingsPath, ASK_HOOK);
+		expect(result).toEqual({ commands: [LAUNCH], applied: 'full', askHook: false });
+		const written = JSON.parse(await fs.readFile(settingsPath, 'utf-8'));
+		expect(written.permissions.ask).toBeUndefined();
+		expect(written.hooks.PermissionRequest).toBeUndefined();
+		expect(written.hooks.PreToolUse).toHaveLength(1);
+	});
+
+	describe('the permission-ask hook', () => {
+		const askGroup = (matcher: string) => ({ matcher, hooks: [{ type: 'command', command: ASK_HOOK, timeout: 1620 }] });
+
+		it('is added for permission prompts and for the agent\'s questions, next to the hooks already there', async () => {
+			await fs.writeFile(
+				settingsPath,
+				JSON.stringify({
+					permissions: { deny: ['Read(/secret)'] },
+					hooks: {
+						PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'guard' }] }, { matcher: '*', hooks: [{ type: 'command', command: 'status' }] }],
+						PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command: 'status' }] }],
+						Stop: [{ hooks: [{ type: 'command', command: 'status' }] }],
+					},
+				}),
+			);
+			await addPermissionAskHooks(settingsPath, ASK_HOOK);
+			const written = JSON.parse(await fs.readFile(settingsPath, 'utf-8'));
+			expect(written.hooks.PermissionRequest).toEqual([{ matcher: '*', hooks: [{ type: 'command', command: 'status' }] }, askGroup('')]);
+			expect(written.hooks.PreToolUse).toEqual([
+				{ matcher: 'Bash', hooks: [{ type: 'command', command: 'guard' }] },
+				{ matcher: '*', hooks: [{ type: 'command', command: 'status' }] },
+				askGroup('AskUserQuestion'),
+			]);
+			expect(written.hooks.Stop).toEqual([{ hooks: [{ type: 'command', command: 'status' }] }]);
+			expect(written.permissions.deny).toEqual(['Read(/secret)']);
+		});
+
+		it('is not added twice when a session is relaunched', async () => {
+			await addPermissionAskHooks(settingsPath, ASK_HOOK);
+			await addPermissionAskHooks(settingsPath, ASK_HOOK);
+			const written = JSON.parse(await fs.readFile(settingsPath, 'utf-8'));
+			expect(written.hooks.PermissionRequest).toEqual([askGroup('')]);
+			expect(written.hooks.PreToolUse).toEqual([{ matcher: 'Bash' }, askGroup('AskUserQuestion')]);
+		});
+
+		it('creates the hooks section when the file has none', async () => {
+			await fs.writeFile(settingsPath, '{}');
+			await addPermissionAskHooks(settingsPath, ASK_HOOK);
+			const written = JSON.parse(await fs.readFile(settingsPath, 'utf-8'));
+			expect(written.hooks).toEqual({ PermissionRequest: [askGroup('')], PreToolUse: [askGroup('AskUserQuestion')] });
+		});
+
+		it('throws when the file is missing', async () => {
+			await expect(addPermissionAskHooks(path.join(dir, 'missing.json'), ASK_HOOK)).rejects.toThrow();
+		});
+
+		it.each(['ask-risky', 'ask-all'] as const)('is registered at %s', async (level) => {
+			const result = await applyPermissionLevelToClaudeCommands([LAUNCH], level, settingsPath, ASK_HOOK);
+			expect(result.applied).toBe(level);
+			expect(result.askHook).toBe(true);
+			const written = JSON.parse(await fs.readFile(settingsPath, 'utf-8'));
+			expect(written.hooks.PermissionRequest).toEqual([askGroup('')]);
+			expect(written.hooks.PreToolUse[1]).toEqual(askGroup('AskUserQuestion'));
+		});
+
+		it('is left out, and the level still applies, when there is no settings file on the command', async () => {
+			const result = await applyPermissionLevelToClaudeCommands([LAUNCH], 'ask-all', undefined, ASK_HOOK);
+			expect(result).toMatchObject({ applied: 'ask-all', askHook: false });
+			expect(result.commands[0]).toContain('--permission-mode default');
+		});
+
+		it('is left out, and the level still applies, when the settings file cannot be rewritten', async () => {
+			const result = await applyPermissionLevelToClaudeCommands([LAUNCH], 'ask-all', path.join(dir, 'missing.json'), ASK_HOOK);
+			expect(result).toMatchObject({ applied: 'ask-all', askHook: false });
+			expect(result.commands[0]).toContain('--permission-mode default');
+		});
+
+		it('is left out when no hook command is given', async () => {
+			const result = await applyPermissionLevelToClaudeCommands([LAUNCH], 'ask-risky', settingsPath);
+			expect(result).toMatchObject({ applied: 'ask-risky', askHook: false });
+			expect(JSON.parse(await fs.readFile(settingsPath, 'utf-8')).hooks.PermissionRequest).toBeUndefined();
+		});
 	});
 });

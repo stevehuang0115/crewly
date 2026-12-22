@@ -46,8 +46,11 @@ export type DecisionSensitiveKind = 'email' | 'publish' | 'deploy' | 'spend' | '
  *   allows it (specs/2026-12-16-autorun-precheck.md)
  * - `team_seat`: a team lead asks for a permanent member of a role — approve,
  *   or not now (specs/2026-11-26-temp-members-seat-requests.md)
+ * - `tool_permission`: an agent at an asking permission level wants to use a
+ *   tool (or asks a multiple-choice question) and its runtime is waiting for
+ *   the answer (specs/2026-12-22-agent-permission-levels.md)
  */
-export type DecisionKind = 'browser_action' | 'browser_script' | 'runtime_terms' | 'reply_question' | 'spend_cap' | 'owner_receipt_format' | 'retro_harness_gaps' | 'app_collaborator' | 'app_template' | 'model_tier_change' | 'gmail_send' | 'private_share' | 'shared_send' | 'team_lead' | 'team_seat' | 'autorun_command' | 'skill_install';
+export type DecisionKind = 'browser_action' | 'browser_script' | 'runtime_terms' | 'reply_question' | 'spend_cap' | 'owner_receipt_format' | 'retro_harness_gaps' | 'app_collaborator' | 'app_template' | 'model_tier_change' | 'gmail_send' | 'private_share' | 'shared_send' | 'team_lead' | 'team_seat' | 'autorun_command' | 'skill_install' | 'tool_permission';
 
 /** How a decision came to be: asked live, or carded by the open-items backfill. */
 export type DecisionSource = 'live' | 'backfill';
@@ -169,6 +172,25 @@ export interface TierChangeSubject {
   removeRouting?: string[];
   askerSession: string;
   askerName: string;
+}
+
+/**
+ * The tool call (or multiple-choice question) a `tool_permission` decision is
+ * about. Holds a one-line description only — never file contents or edits.
+ */
+export interface ToolPermissionSubject {
+  agentSession: string;
+  agentName: string;
+  /** The ask in the permission-ask service */
+  askId: string;
+  /** Tool name (`Bash`, `Write`, `mcp__server__tool`, `AskUserQuestion`) */
+  tool: string;
+  /** What the agent wants to do ("push code") */
+  what: string;
+  /** The command, file path or question it is about (one line) */
+  detail: string;
+  /** True when the card carries the agent's own question and options */
+  question?: boolean;
 }
 
 /** The held browser action a `browser_action` decision is about. */
@@ -356,6 +378,8 @@ export interface OwnerDecision {
   kind?: DecisionKind;
   /** The held browser action (kind `browser_action`) */
   browser?: BrowserActionSubject;
+  /** The tool call an agent is waiting on (kind `tool_permission`) */
+  permission?: ToolPermissionSubject;
   /** The held email (kind `gmail_send`) */
   gmail?: GmailSendSubject;
   /** The held reply (kind `private_share`) */

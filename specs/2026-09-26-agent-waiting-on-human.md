@@ -87,7 +87,7 @@ On every poll, `ActivityMonitorService` (30 s) does the following for each team 
 - It publishes `agent:waiting_resolved`, an info event.
 - It closes that session's waiting escalations.
 
-**Resolving the escalation does not answer the prompt.** The owner answers it in the agent's terminal. Remote answering is out of scope.
+**Resolving the escalation does not answer the prompt.** The owner answers it in the agent's terminal. The one exception: a Claude Code agent at an asking permission level also gets a decision card for a permission prompt or a single multiple-choice question, and answering that card answers the prompt (`specs/2026-12-22-agent-permission-levels.md`). Trust, plan and other menus are still answered in the terminal.
 
 Logs carry rule names and line counts, never screen text.
 

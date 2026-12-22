@@ -35,6 +35,7 @@ import { createCloudRouter } from '../controllers/cloud/index.js';
 import { createPrReviewRouter } from '../controllers/pr-review/pr-review.routes.js';
 import { createApprovalsRouter } from '../controllers/approvals/approvals.routes.js';
 import { createAgentHooksRouter } from '../controllers/agent-hooks/agent-hooks.routes.js';
+import { createAgentPermissionsRouter } from '../controllers/agent-permissions/agent-permissions.routes.js';
 import { createBrowserScriptsRouter } from '../controllers/browser-scripts/browser-scripts.routes.js';
 import { createBrowserRouter } from '../controllers/browser/browser.routes.js';
 import { createCrossMachineRouter } from '../controllers/cross-machine/index.js';
@@ -215,6 +216,9 @@ export function createApiRoutes(apiController: ApiController): Router {
 
   // Agent-status hook events (#815): waiting_on_human signal from Claude Code hooks
   router.use('/agent-hooks', createAgentHooksRouter());
+
+  // Permission-ask hook: an agent's permission prompt, answered from a decision card
+  router.use('/agent-permissions', createAgentPermissionsRouter());
 
   // Crewly in Chrome routes for browser control
   router.use('/browser', createBrowserRouter());

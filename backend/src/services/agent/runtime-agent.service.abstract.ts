@@ -33,7 +33,7 @@ import {
 	syncAntigravityCredentialHook,
 	type CredentialGuardFiles,
 } from './credential-guard.service.js';
-import { CREDENTIAL_GUARD_CONSTANTS } from '../../constants.js';
+import { CREDENTIAL_GUARD_CONSTANTS, PERMISSION_ASK_CONSTANTS } from '../../constants.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { quietShellLine, shellHistoryDisableLine, shellQuote } from '../../utils/shell-history.js';
 import { AgentTurnStateService } from '../monitoring/agent-turn-state.js';
@@ -186,13 +186,17 @@ export abstract class RuntimeAgentService {
 		try {
 			const chosen = await this.resolvePermissionLevel(sessionName);
 			if (chosen === 'full') return commands;
-			const result = await applyPermissionLevelToClaudeCommands(commands, chosen, this.injectedGuardSettings.get(sessionName));
+			const askHookCommand = `bash ${shellQuote(path.join(this.projectRoot, PERMISSION_ASK_CONSTANTS.HOOK_SCRIPT))}`;
+			const result = await applyPermissionLevelToClaudeCommands(commands, chosen, this.injectedGuardSettings.get(sessionName), askHookCommand);
 			if (result.applied === 'full') {
 				this.logger.warn('Permission level: not applied — the launch command is custom (no --dangerously-skip-permissions to replace)', { sessionName, chosen });
 			} else if (result.applied !== chosen) {
 				this.logger.warn('Permission level: rules could not be added to the session settings — asking for everything instead', { sessionName, chosen, applied: result.applied });
 			} else {
 				this.logger.info('Permission level: applied', { sessionName, level: result.applied });
+			}
+			if (result.applied !== 'full' && !result.askHook) {
+				this.logger.warn('Permission level: the ask hook could not be registered — the owner answers in the agent\'s terminal, not from a card', { sessionName, level: result.applied });
 			}
 			return result.commands;
 		} catch (error) {
