@@ -11,6 +11,7 @@
 import React from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Terminal } from 'lucide-react';
+import { GoToPalette } from '../Today/GoToPalette';
 import { Navigation } from './Navigation';
 import { MobileTabBar, MOBILE_TAB_BAR_HEIGHT } from './MobileTabBar';
 import { NavBadgesProvider } from './NavBadges';
@@ -97,6 +98,9 @@ export const AppLayout: React.FC = () => {
           />
         </main>
       </div>
+
+      {/* "Go to…" (⌘K): any page, also under the name it had before */}
+      <GoToPalette />
 
       {/* Phone navigation */}
       <MobileTabBar />
