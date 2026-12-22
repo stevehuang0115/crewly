@@ -116,7 +116,8 @@ program
   .command('skills <action> [id]')
   .description('Skill setup: `crewly skills setup <id>` installs what a skill needs (tools, models, Python packages); add --check to only check')
   .option('--check', 'Only check what is installed; change nothing')
-  .action(async (action: string, id: string | undefined, options: { check?: boolean }) => {
+  .option('--name <name>', 'With `allow`: the name of the skill the install check holds, typed to confirm')
+  .action(async (action: string, id: string | undefined, options: { check?: boolean; name?: string }) => {
     process.exitCode = await skillsCommand(action, id, options);
   });
 

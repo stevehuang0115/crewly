@@ -47,7 +47,7 @@ export type DecisionSensitiveKind = 'email' | 'publish' | 'deploy' | 'spend' | '
  * - `team_seat`: a team lead asks for a permanent member of a role — approve,
  *   or not now (specs/2026-11-26-temp-members-seat-requests.md)
  */
-export type DecisionKind = 'browser_action' | 'browser_script' | 'runtime_terms' | 'reply_question' | 'spend_cap' | 'owner_receipt_format' | 'retro_harness_gaps' | 'app_collaborator' | 'app_template' | 'model_tier_change' | 'gmail_send' | 'private_share' | 'shared_send' | 'team_lead' | 'team_seat' | 'autorun_command';
+export type DecisionKind = 'browser_action' | 'browser_script' | 'runtime_terms' | 'reply_question' | 'spend_cap' | 'owner_receipt_format' | 'retro_harness_gaps' | 'app_collaborator' | 'app_template' | 'model_tier_change' | 'gmail_send' | 'private_share' | 'shared_send' | 'team_lead' | 'team_seat' | 'autorun_command' | 'skill_install';
 
 /** How a decision came to be: asked live, or carded by the open-items backfill. */
 export type DecisionSource = 'live' | 'backfill';

@@ -34,9 +34,6 @@ Options:
   --in-reply-to   Message-ID being answered (sets In-Reply-To / References)
   --attach        Attach a local file; repeat for more (25 MB total).
                   JSON input: "attach": ["a.pdf","b.pdf"]
-  --update-draft  Replace the draft you made earlier (its draftId) with this content;
-                  the owner gets a new card for the new version
-  --delete-draft  Delete a draft you made earlier (its draftId); needs no other options
   --dry-run       Preview only; nothing is sent (also: CREWLY_GMAIL_SEND_DRY_RUN=1)
   --account     Which connected Google account to act as (default: your primary)
   --help | -h     Show this help
@@ -53,7 +50,7 @@ if [[ $# -gt 0 && ${1:0:1} == '{' ]]; then
   shift || true
 fi
 
-ACCOUNT=""; UPDATE_DRAFT=""; DELETE_DRAFT=""
+ACCOUNT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --to)          [ $# -ge 2 ] || error_exit "--to requires a value";          TO="$2";          shift 2 ;;
@@ -64,8 +61,6 @@ while [[ $# -gt 0 ]]; do
     --thread-id)   [ $# -ge 2 ] || error_exit "--thread-id requires a value";   THREAD_ID="$2";   shift 2 ;;
     --in-reply-to) [ $# -ge 2 ] || error_exit "--in-reply-to requires a value"; IN_REPLY_TO="$2"; shift 2 ;;
     --attach)      [ $# -ge 2 ] && [ -n "$2" ] || error_exit "--attach requires a file path"; ATTACH+=("$2"); shift 2 ;;
-    --update-draft) [ $# -ge 2 ] && [ -n "$2" ] || error_exit "--update-draft requires a draft id"; UPDATE_DRAFT="$2"; shift 2 ;;
-    --delete-draft) [ $# -ge 2 ] && [ -n "$2" ] || error_exit "--delete-draft requires a draft id"; DELETE_DRAFT="$2"; shift 2 ;;
     --dry-run)     DRY_RUN=1; shift ;;
     --account)  [ $# -ge 2 ] || error_exit "--account requires a value"; ACCOUNT="$2"; shift 2 ;;
     --help|-h)     print_usage; exit 0 ;;
@@ -99,25 +94,6 @@ fi
 if [ -n "$TEXT_FILE" ]; then
   [ -f "$TEXT_FILE" ] || error_exit "text file not found: $TEXT_FILE"
   TEXT=$(cat "$TEXT_FILE")
-fi
-
-if [ -n "$UPDATE_DRAFT" ] && [ -n "$DELETE_DRAFT" ]; then
-  error_exit "use --update-draft or --delete-draft, not both"
-fi
-
-# Delete a draft this skill made. The backend refuses any draft it did not create.
-if [ -n "$DELETE_DRAFT" ]; then
-  if [ "$DRY_RUN" = "1" ]; then
-    jq -cn --arg d "$DELETE_DRAFT" '{success: true, dryRun: true, preview: ("Would delete draft " + $d)}'
-    exit 0
-  fi
-  RESPONSE=$(api_call DELETE "/google/gmail/drafts/${DELETE_DRAFT}" 2>&1) || {
-    printf '%s' "$RESPONSE" | jq -c '{success: false, reason: (.details.error // .details // .error // "unknown"), hint: (.details.hint // ""), message: (.details.message // "")}' 2>/dev/null \
-      || jq -n --arg r "$RESPONSE" '{success: false, reason: $r}'
-    exit 1
-  }
-  printf '%s' "$RESPONSE" | jq -c '{success: (.success // false), deleted: (.data.deleted // false), draftId: .data.draftId, message: .data.message}'
-  exit 0
 fi
 
 require_param "to (--to)" "$TO"
@@ -167,11 +143,7 @@ BODY=$(jq -cn --arg to "$TO" --arg cc "$CC" --arg subject "$SUBJECT" --arg text 
    + (if $inReplyTo != "" then {inReplyTo: $inReplyTo} else {} end)
    + (if ($attachments | length) > 0 then {attachmentPaths: $attachments} else {} end)')
 
-if [ -n "$UPDATE_DRAFT" ]; then
-  RESPONSE=$(api_call PUT "/google/gmail/drafts/${UPDATE_DRAFT}" "$BODY" 2>&1)
-else
-  RESPONSE=$(api_call POST "/google/gmail/send" "$BODY" 2>&1)
-fi || {
+RESPONSE=$(api_call POST "/google/gmail/send" "$BODY" 2>&1) || {
   printf '%s' "$RESPONSE" | jq -c '{success: false, reason: (.details.error // .details // .error // "unknown"), hint: (.details.hint // ""), message: (.details.message // "")} + (if .details.reconnectLinkSent == true then {reconnectLinkSent: true} else {} end)' 2>/dev/null \
     || jq -n --arg r "$RESPONSE" '{success: false, reason: $r}'
   exit 1

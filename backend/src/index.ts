@@ -7936,6 +7936,14 @@ void (async () => {
 			} catch (err) {
 				this.logger.error('Auto-run approval cards not wired; agents with unapproved commands stay held', { error: err instanceof Error ? err.message : String(err) });
 			}
+			// Third-party skills are checked before they are installed; the check
+			// goes to the owner on a card and the install waits for the answer.
+			try {
+				const { startInstallPrecheck } = await import('./services/install-precheck/install-precheck.wiring.js');
+				startInstallPrecheck(decisions);
+			} catch (err) {
+				this.logger.error('Install check cards not wired; third-party skills stay held', { error: err instanceof Error ? err.message : String(err) });
+			}
 			decisions.start();
 			this.logger.info('Decision cards started');
 			// Google reconnect cards: a Gmail/Drive call that fails for a missing

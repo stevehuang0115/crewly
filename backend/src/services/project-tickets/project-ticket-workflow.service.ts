@@ -29,7 +29,6 @@ import {
   getWorkItemDisposition,
   type WorkItem,
   type WorkItemStatus,
-  WORK_ITEM_CANCELLED_WHILE_BLOCKED_KEY,
 } from '../../types/v2/work-item.types.js';
 import {
   normalizeProjectTicketPriority,
@@ -54,8 +53,7 @@ import { isTeamLead, findLeadSessionFor, getTeamLeads } from '../../utils/team.u
 import type { Trigger } from '../../types/v2/trigger.types.js';
 import { collectResultText, detectRecurringCadence, routineNudgeAlreadySent, triggerReferencesTicket, buildRoutineNudgeBrief } from './ticket-routine-nudge.js';
 import { isTeamPausedNow, pausedRefusalMessage, pausedTeamOfSession } from '../team/team-pause.registry.js';
-import { isParkedTicket, memberAvailability } from './ticket-autopilot-decision.js';
-import { resolveTicketAutopilotSettings } from '../../types/ticket-autopilot.types.js';
+import { memberAvailability } from './ticket-autopilot-decision.js';
 import { autopilotTicketTraceForStart, traceAutopilotTicketStarted } from './ticket-autopilot-trace.js';
 import type { AssigneeWakeResult, AssigneeWaker } from './ticket-assignee-waker.js';
 
@@ -192,8 +190,7 @@ export type TicketSyncOutcome = 'unchanged' | 'done' | 'review' | 'relinked' | '
 export type ChainEnd =
   | { kind: 'success'; wi: WorkItem }
   | { kind: 'live'; wi: WorkItem }
-  /** `parked`: the item was cancelled while blocked, so the ticket goes to backlog, not ready */
-  | { kind: 'returned'; id: string; why: string; parked?: boolean }
+  | { kind: 'returned'; id: string; why: string }
   | { kind: 'pending' };
 
 /** Tickets of one project, for the per-agent listing. */
@@ -814,11 +811,8 @@ export class ProjectTicketWorkflowService {
       if (this.autopilotPolicy && (await this.autopilotPolicy.isAutoClaimPaused(project).catch(() => false))) continue;
       // Same set the autopilot's hasPossibleTaker sees (non-archived, not paused), or the two disagree.
       const projectTeamCount = allTeams.filter((t) => !t.archived && !isTeamPausedNow(t) && (t.projectIds ?? []).includes(project.id)).length;
-      // Parked / deferred tickets are never fed automatically; an explicit claim or assign still works (CREW-848).
-      const { skipLabels } = resolveTicketAutopilotSettings(project.ticketAutopilot);
-      const now = Date.parse(this.now());
       for (const ticket of tickets) {
-        if (ticket.status !== 'ready' || isParkedTicket(ticket, now, skipLabels)) continue;
+        if (ticket.status !== 'ready') continue;
         // A team-less ticket is only unambiguous when ONE team works the project; with several it waits
         // for a lead's triage (CREW-397: a Marketing writer auto-claimed a backend ticket).
         const team = teams.find((t) => (t.projectIds ?? []).includes(project.id) && (ticket.team ? ticket.team === t.id : projectTeamCount === 1));
@@ -1155,10 +1149,8 @@ export class ProjectTicketWorkflowService {
         case 'returned':
           outcome = 'returned';
           return {
-            fields: { status: end.parked ? 'backlog' : 'ready', assignee: null, workItemId: null },
-            log: [end.parked
-              ? `WorkItem ${end.id} ${end.why} while blocked — moved to backlog, not re-dispatched; set it ready or assign it to restart`
-              : `WorkItem ${end.id} ${end.why} — back to ready`],
+            fields: { status: 'ready', assignee: null, workItemId: null },
+            log: [`WorkItem ${end.id} ${end.why} — back to ready`],
           };
         default:
           return null;
@@ -1419,10 +1411,7 @@ export class ProjectTicketWorkflowService {
       // A cancel that says the work was verified / done (or whose item carries
       // done evidence) is a mis-closed success, not a request to redo it (#1125).
       if (wi.status === 'cancelled' && cancelledAfterDoneWork(wi)) return { kind: 'success', wi };
-      if (wi.status === 'cancelled') {
-        const parked = wi.metadata?.[WORK_ITEM_CANCELLED_WHILE_BLOCKED_KEY] === true;
-        return { kind: 'returned', id: wi.id, why: `cancelled${wi.cancelReason ? `: ${wi.cancelReason}` : ''}`, ...(parked ? { parked } : {}) };
-      }
+      if (wi.status === 'cancelled') return { kind: 'returned', id: wi.id, why: `cancelled${wi.cancelReason ? `: ${wi.cancelReason}` : ''}` };
       if (disposition?.kind === 'terminal') return { kind: 'returned', id: wi.id, why: `${wi.status}${wi.error ? `: ${wi.error}` : ''}` };
       // failed / rejected with no decision yet: the harness is still choosing
       // between a retry in place and a successor — wait.

@@ -70,18 +70,28 @@ A skill someone published on GitHub (a folder with a `SKILL.md`, often with `scr
 to it) installs with `--repo`:
 
 ```bash
-bash {{AGENT_SKILLS_PATH}}/core/install-skill/execute.sh --repo anthropics/skills/skills/pdf@main --approved-by-owner
-bash {{AGENT_SKILLS_PATH}}/core/install-skill/execute.sh --repo https://github.com/owner/repo/tree/main/skills/x --approved-by-owner
+bash {{AGENT_SKILLS_PATH}}/core/install-skill/execute.sh --repo anthropics/skills/skills/pdf@main
+bash {{AGENT_SKILLS_PATH}}/core/install-skill/execute.sh --repo https://github.com/owner/repo/tree/main/skills/x
 ```
 
 - It is **always third-party**. First run `find-skill`: if an existing skill covers the need,
-  use or extend that one instead. Otherwise ask the owner in chat, **naming the repo**
-  (`owner/repo`), what the skill does and why nothing you have covers it. A yes that does
-  not name the repo or the skill does not count.
+  use or extend that one instead.
+- **It is checked before it is installed.** Crewly downloads the folder without running
+  anything, checks it (who published it, what its code touches, risky commands, how many
+  files were read) and puts the result on a card for the owner. You get
+  `"state":"waiting_for_owner"` with the `verdict` and the card id. Nothing is installed yet.
+- **Do not ask the owner again in chat and do not retry.** Say in one line that the skill
+  waits for their OK on the card, and carry on with what does not need it. You get
+  `[SKILL INSTALLED] …` when they allow it, or `[SKILL NOT INSTALLED] …` when they decline
+  or do not answer; then follow that message.
+- `reason: owner_declined` means the owner said no to exactly this version: do not ask again.
+- A `block` verdict (it claims to be a brand's own and is not, or its code reads stored
+  logins and sends data out) cannot be allowed from the card; only the owner can install it,
+  from the machine. Do not try to work around it.
 - The whole folder is installed at one commit (recorded with a checksum in
-  `.crewly-source.json`). It never updates by itself; a newer version is a new install.
-- It returns at once with the install path. Read the `SKILL.md` and any script it ships
-  before the first run. A skill with no `execute.sh` is instructions: read its `SKILL.md`
-  and follow it.
+  `.crewly-source.json`). The owner's yes is for that content only: a newer version is
+  checked and asked about again.
+- Once installed, read the `SKILL.md` and any script it ships before the first run. A skill
+  with no `execute.sh` is instructions: read its `SKILL.md` and follow it.
 
 Progress: `GET /api/skill-setup/jobs/<jobId>`. Setup log: `~/.crewly/logs/skill-setup/<id>.log`.

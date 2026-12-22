@@ -19,8 +19,6 @@ import {
   gmailRead,
   gmailAttachment,
   gmailSend,
-  gmailUpdateDraft,
-  gmailDeleteDraft,
   gmailListHeld,
   gmailResolveHeld,
   gmailWatchThread,
@@ -80,8 +78,6 @@ const OWNER_ONLY_HELD_MAIL = Object.freeze({
  * - GET    /gmail/messages/:id/attachments/:attachmentId — attachment bytes (base64, 25 MB cap)
  * - POST   /gmail/send            — { to, cc?, subject, text, threadId?, inReplyTo?, dryRun? }
  *                                   An agent gets a Gmail draft + a hold, not a send.
- * - PUT    /gmail/drafts/:draftId  — replace a draft gmail-send made (same body as /gmail/send); new card
- * - DELETE /gmail/drafts/:draftId  — delete a draft gmail-send made; card withdrawn
  * - GET    /gmail/held             — mail waiting on the owner
  * - POST   /gmail/held/:id         — { decision: 'send' | 'discard' }
  * - GET    /calendar/events       — ?from=&to=&calendarId=&max=
@@ -129,9 +125,6 @@ export function createGoogleRouter(): Router {
   router.get('/gmail/messages/:id', gmailRead);
   router.get('/gmail/messages/:id/attachments/:attachmentId', gmailAttachment);
   router.post('/gmail/send', gmailSend);
-  // An agent replaces or deletes a pending draft it created itself; any other draft is refused.
-  router.put('/gmail/drafts/:draftId', gmailUpdateDraft);
-  router.delete('/gmail/drafts/:draftId', gmailDeleteDraft);
   // Mail an agent drafted and is waiting on the owner to send. The owner
   // answers here; the agent cannot.
   router.get('/gmail/held', gmailListHeld);

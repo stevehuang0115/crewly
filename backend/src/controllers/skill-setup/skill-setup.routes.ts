@@ -30,6 +30,7 @@ export function createSkillSetupRouter(deps: SkillSetupControllerDeps = {}): Rou
 	router.get('/find', controller.find);
 	router.post('/install', controller.install);
 	router.post('/install-github', controller.installGithub);
+	router.post('/allow-held', controller.allowHeld);
 	router.post('/create', controller.create);
 	router.post('/check', controller.check);
 	router.get('/jobs/:jobId', controller.getJob);

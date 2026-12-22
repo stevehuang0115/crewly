@@ -223,24 +223,42 @@ describe('POST /api/skill-setup/install-github', () => {
 		expect(res.status).toBe(400);
 	});
 
-	it('passes the source, whether the caller is the owner, and the approval flag; answers 201 with what to do next', async () => {
+	it('passes the source, who is asking and the owner\'s confirm; answers 201 with what to do next', async () => {
 		const install = jest.fn(async () => installed);
-		const owner = await request(app(jest.fn(), install).app).post('/api/skill-setup/install-github').send({ source: 'acme/skills/skills/pdf' });
+		const owner = await request(app(jest.fn(), install).app).post('/api/skill-setup/install-github').send({ source: 'acme/skills/skills/pdf', confirm: 'sha256:abc', confirmName: 'pdf' });
 		expect(owner.status).toBe(201);
-		expect(install).toHaveBeenLastCalledWith({ source: 'acme/skills/skills/pdf', ownerDashboard: true, approvedByOwner: false });
+		expect(install).toHaveBeenLastCalledWith({ source: 'acme/skills/skills/pdf', ownerDashboard: true, confirm: 'abc', confirmName: 'pdf' });
 		expect(owner.body.data).toEqual(expect.objectContaining({ state: 'installed', skillId: 'gh-acme-skills-pdf', next: expect.stringContaining('read /h/gh-acme-skills-pdf/SKILL.md') }));
 
-		await request(app(jest.fn(), install).app).post('/api/skill-setup/install-github').set('X-Agent-Session', 'dev-1').send({ source: 'acme/skills/skills/pdf', approvedByOwner: true });
-		expect(install).toHaveBeenLastCalledWith({ source: 'acme/skills/skills/pdf', ownerDashboard: false, approvedByOwner: true });
+		// An agent cannot confirm: its confirm is dropped.
+		await request(app(jest.fn(), install).app).post('/api/skill-setup/install-github').set('X-Agent-Session', 'dev-1').send({ source: 'acme/skills/skills/pdf', confirm: 'abc', confirmName: 'pdf', approvedByOwner: true });
+		expect(install).toHaveBeenLastCalledWith({ source: 'acme/skills/skills/pdf', ownerDashboard: false, requesterSession: 'dev-1' });
 	});
 
-	it('answers 403 with the code when the owner has not approved', async () => {
+	it('answers 202 while the check waits for the owner: an agent is told to wait for the card, the owner how to confirm', async () => {
+		const waiting = { held: true as const, skillId: 'gh-acme-skills-pdf', name: 'pdf', commit: 'a'.repeat(40), checksum: 'abc', verdict: 'careful' as const, reasons: ['uses sudo (x.sh:1)'], check: ['*Verdict: Careful*'], decisionId: 'D-7' };
+		const install = jest.fn(async () => waiting);
+		const agent = await request(app(jest.fn(), install as never).app).post('/api/skill-setup/install-github').set('X-Agent-Session', 'dev-1').send({ source: 'acme/skills/skills/pdf' });
+		expect(agent.status).toBe(202);
+		expect(agent.body.data).toEqual(expect.objectContaining({ state: 'waiting_for_owner', verdict: 'careful', decisionId: 'D-7', next: expect.stringContaining('card D-7') }));
+		const owner = await request(app(jest.fn(), jest.fn(async () => ({ ...waiting, decisionId: null })) as never).app).post('/api/skill-setup/install-github').send({ source: 'acme/skills/skills/pdf' });
+		expect(owner.status).toBe(202);
+		expect(owner.body.data.next).toContain('send this again with confirm "abc"');
+	});
+
+	it('answers 403 with the code when the owner declined that content', async () => {
 		const install = jest.fn(async () => {
-			throw new SkillInstallError('owner_approval_required', 'ask the owner', { official: false });
+			throw new SkillInstallError('owner_declined', 'the owner declined');
 		});
 		const res = await request(app(jest.fn(), install).app).post('/api/skill-setup/install-github').set('X-Agent-Session', 'dev-1').send({ source: 'acme/skills/skills/pdf' });
 		expect(res.status).toBe(403);
-		expect(res.body).toEqual(expect.objectContaining({ success: false, code: 'owner_approval_required' }));
+		expect(res.body).toEqual(expect.objectContaining({ success: false, code: 'owner_declined' }));
+	});
+
+	it('lets only the owner install what the check holds', async () => {
+		const res = await request(app(jest.fn()).app).post('/api/skill-setup/allow-held').set('X-Agent-Session', 'dev-1').send({ key: 'abcdef123456', name: 'pdf' });
+		expect(res.status).toBe(403);
+		expect((await request(app(jest.fn()).app).post('/api/skill-setup/allow-held').send({ key: 'abcdef123456' })).status).toBe(400);
 	});
 });
 

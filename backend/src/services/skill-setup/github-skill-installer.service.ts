@@ -16,9 +16,12 @@
  * - **Whole folder, bounded.** Every regular file under the folder is
  *   installed (executable bits kept). Symlinks and submodules are skipped. A
  *   folder over {@link G.MAX_FILES} files or {@link G.MAX_TOTAL_BYTES} is refused.
- * - **Third-party, always.** The owner installs it from the dashboard, or an
- *   agent passes `approvedByOwner` and an owner chat message that names the
- *   repo or the skill must exist (`isOwnerSourceApproval`).
+ * - **Third-party, always: checked first.** The folder is downloaded to a
+ *   holding folder and nothing in it is run. The install check reads it
+ *   (install-precheck) and its card goes to the owner; the install stops
+ *   there. When the owner allows it, the files are moved into place from
+ *   that same folder, after their checksum is verified again. The owner's
+ *   answer stands for that checksum only.
  *
  * The files are staged next to the install directory and moved into place
  * only when all of them arrived and `SKILL.md` is valid.
@@ -32,11 +35,15 @@ import * as path from 'path';
 import { SKILL_SETUP_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, MarketplaceOperationResult } from '../../types/marketplace.types.js';
 import { parseSkillMd } from '../../utils/skill-md-parser.js';
-import { getChatV2Service } from '../chat-v2/chat-v2.singleton.js';
+import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { LoggerService } from '../core/logger.service.js';
 import { registerExternalSkill, resolveInstallFile } from '../marketplace/marketplace-installer.service.js';
 import { getInstallPath } from '../marketplace/marketplace.service.js';
-import { isOwnerSourceApproval, SkillInstallError } from './skill-install-job.service.js';
+import { getInstallPrecheck, precheckHoldRoot } from '../install-precheck/install-precheck.wiring.js';
+import type { InstallPrecheckService } from '../install-precheck/install-precheck.service.js';
+import { cardBody, type PrecheckPublisher, type PrecheckVerdict } from '../install-precheck/precheck.rules.js';
+import type { PrecheckPending } from '../install-precheck/precheck.store.js';
+import { SkillInstallError } from './skill-install-job.service.js';
 import { formatFindings, scanSkillDir } from './skill-scan.js';
 
 const G = SKILL_SETUP_CONSTANTS.GITHUB;
@@ -79,13 +86,42 @@ export interface GithubInstallResult {
 	warnings: string[];
 }
 
+/** The folder is checked and waits for the owner; nothing was installed. */
+export interface GithubInstallHeld {
+	held: true;
+	skillId: string;
+	name: string;
+	commit: string;
+	checksum: string;
+	verdict: PrecheckVerdict;
+	/** Why the verdict is not `ok` */
+	reasons: string[];
+	/** The check, section by section (what the card shows) */
+	check: string[];
+	/** Card with the owner (null when the owner is the caller, or no card could be posted yet) */
+	decisionId: string | null;
+}
+
+/** What a held install needs to be finished (kept with the pending answer). */
+interface HeldInstall {
+	src: GithubSkillSource;
+	commit: string;
+	files: Array<{ rel: string; executable: boolean }>;
+	skipped: string[];
+	description: string;
+}
+
 /** Request of an install. */
 export interface GithubInstallInput {
 	source: string;
 	/** The caller holds an owner credential (dashboard) */
 	ownerDashboard: boolean;
-	/** An agent says the owner approved in chat (verified against the chat history) */
-	approvedByOwner: boolean;
+	/** Agent to tell when the owner answers the check */
+	requesterSession?: string;
+	/** Checksum the owner confirms after reading the check (owner callers only) */
+	confirm?: string;
+	/** The skill's name, typed to confirm a blocked skill (owner callers only) */
+	confirmName?: string;
 }
 
 /** Injectable dependencies. */
@@ -95,8 +131,10 @@ export interface GithubSkillInstallerDeps {
 	installPathFor?: (skillId: string) => string;
 	/** Register the installed folder (manifest, catalog) */
 	register?: (record: InstalledItemRecord) => Promise<MarketplaceOperationResult>;
-	/** Owner-authored chat messages since a time (throws when chat is unreadable) */
-	recentOwnerMessages?: (sinceMs: number) => string[];
+	/** The install check (default: the process-wide one) */
+	precheck?: () => InstallPrecheckService;
+	/** Where checked folders wait for the owner (default: under the Crewly home) */
+	holdRoot?: () => string;
 	/** GitHub token (default: the {@link G.TOKEN_ENV} env var) */
 	token?: () => string | undefined;
 	now?: () => number;
@@ -173,7 +211,8 @@ export class GithubSkillInstallerService {
 	private readonly fetchFn: typeof fetch;
 	private readonly installPathFor: (skillId: string) => string;
 	private readonly register: (record: InstalledItemRecord) => Promise<MarketplaceOperationResult>;
-	private readonly recentOwnerMessages: (sinceMs: number) => string[];
+	private readonly precheck: () => InstallPrecheckService;
+	private readonly holdRoot: () => string;
 	private readonly token: () => string | undefined;
 	private readonly now: () => number;
 	private readonly logger = LoggerService.getInstance().createComponentLogger('GithubSkillInstaller');
@@ -185,33 +224,33 @@ export class GithubSkillInstallerService {
 		this.fetchFn = deps.fetch ?? fetch;
 		this.installPathFor = deps.installPathFor ?? ((id) => getInstallPath('skill', id));
 		this.register = deps.register ?? registerExternalSkill;
-		this.recentOwnerMessages = deps.recentOwnerMessages ?? ((since) => getChatV2Service().getRecentOwnerMessageContents(since));
+		this.precheck = deps.precheck ?? getInstallPrecheck;
+		this.holdRoot = deps.holdRoot ?? (() => precheckHoldRoot(getCrewlyHomePath()));
 		this.token = deps.token ?? (() => process.env[G.TOKEN_ENV]?.trim() || undefined);
 		this.now = deps.now ?? Date.now;
 	}
 
 	/**
-	 * Install a skill folder from GitHub.
+	 * Check a skill folder from GitHub and install it when the owner has
+	 * allowed exactly this content; otherwise it waits for the owner.
 	 *
 	 * @param input - Source and who is asking
-	 * @returns What was installed
+	 * @returns What was installed, or what waits for the owner (`held`)
 	 * @throws SkillInstallError `invalid_setup` (bad source / not a skill / too large),
-	 *   `not_found` (repo, ref or folder missing), `owner_approval_*`
+	 *   `not_found` (repo, ref or folder missing), `owner_declined`
 	 */
-	async install(input: GithubInstallInput): Promise<GithubInstallResult> {
+	async install(input: GithubInstallInput): Promise<GithubInstallResult | GithubInstallHeld> {
 		const src = parseGithubSkillSource(input.source);
 		if (!src) {
 			throw new SkillInstallError('invalid_setup', `"${input.source}" is not a GitHub skill source. Use owner/repo/path-to-skill-folder[@ref] or a github.com URL of the folder that holds SKILL.md.`);
 		}
 		const skillId = githubSkillId(src);
-		const evidence = this.checkApproval(src, skillId, input);
-
 		const commit = await this.resolveCommit(src);
 		const { files, skipped } = await this.listFiles(src, commit);
-		const installPath = this.installPathFor(skillId);
-		const staging = `${installPath}.staging`;
-		await fs.rm(staging, { recursive: true, force: true });
+		const root = this.holdRoot();
+		const staging = path.join(root, `${skillId}.${process.pid}.${this.now()}.tmp`);
 		const hash = createHash('sha256');
+		let held = staging;
 		try {
 			await fs.mkdir(staging, { recursive: true });
 			for (const f of files) {
@@ -220,37 +259,56 @@ export class GithubSkillInstallerService {
 				const content = await this.download(src, commit, f.full);
 				hash.update(`${f.rel}\0${content.length}\0`).update(content);
 				await fs.mkdir(path.dirname(target), { recursive: true });
-				await fs.writeFile(target, content, { mode: f.executable ? 0o755 : 0o644 });
+				// Not executable while held: nothing here runs before the owner answers.
+				await fs.writeFile(target, content, { mode: 0o644 });
 			}
 			const meta = await this.readSkillMeta(staging, src);
 			const checksum = hash.digest('hex');
-			const record: GithubSkillSourceRecord = { source: 'github', ...src, commit, checksum, installedAt: new Date(this.now()).toISOString(), files: files.length };
-			await fs.writeFile(path.join(staging, G.SOURCE_FILE), `${JSON.stringify(record, null, 2)}\n`);
-			await fs.rm(installPath, { recursive: true, force: true });
-			await fs.rename(staging, installPath);
-			const registered = await this.register({
+			held = path.join(root, checksum);
+			await fs.rm(held, { recursive: true, force: true });
+			await fs.rename(staging, held);
+
+			const where = `github.com/${src.owner}/${src.repo}${src.path ? `/${src.path}` : ''} @ ${commit.slice(0, 12)}`;
+			const install: HeldInstall = { src, commit, files: files.map((f) => ({ rel: f.rel, executable: f.executable })), skipped, description: meta.description };
+			const publisher = await this.lookupPublisher(src.owner);
+			const precheck = this.precheck();
+			const outcome = await precheck.submit({
+				kind: 'github',
+				checksum,
 				id: skillId,
-				type: 'skill',
-				name: meta.name,
-				version: commit.slice(0, 12),
-				installedAt: record.installedAt,
-				installPath,
-				checksum: `sha256:${checksum}`,
-			});
-			if (!registered.success) throw new Error(registered.message);
-			this.logger.info('Installed a skill from GitHub', { skillId, repo: `${src.owner}/${src.repo}`, path: src.path, commit, files: files.length, approvedBy: evidence ? evidence.slice(0, 200) : 'owner dashboard' });
-			return {
-				skillId,
 				name: meta.name,
 				description: meta.description,
-				installPath,
-				commit,
-				checksum: `sha256:${checksum}`,
-				files: files.map((f) => f.rel),
-				skipped,
-				hasScript: files.some((f) => f.rel === 'execute.sh'),
-				warnings: formatFindings(await scanSkillDir(installPath).catch(() => [])),
-			};
+				source: where,
+				publisher,
+				dir: held,
+				leftOut: skipped,
+				install: install as unknown as Record<string, unknown>,
+				...(input.requesterSession ? { requesterSession: input.requesterSession } : {}),
+				owner: input.ownerDashboard,
+				...(input.confirm ? { confirm: input.confirm } : {}),
+				...(input.confirmName ? { confirmName: input.confirmName } : {}),
+			});
+			if (outcome.state === 'declined') {
+				if (!precheck.isWaiting(checksum)) await fs.rm(held, { recursive: true, force: true }).catch(() => undefined);
+				throw new SkillInstallError('owner_declined', `The owner declined this version of ${meta.name} (${where}) on ${outcome.at.slice(0, 10)}, so it is not installed and they are not asked again. Carry on without it; a different version is checked afresh.`);
+			}
+			if (outcome.state === 'waiting') {
+				// The owner's own request keeps no folder: they confirm with the checksum and it is fetched again.
+				if (input.ownerDashboard && !precheck.isWaiting(checksum)) await fs.rm(held, { recursive: true, force: true }).catch(() => undefined);
+				this.logger.info('GitHub skill held for the owner', { skillId, commit, verdict: outcome.result.verdict, decisionId: outcome.decisionId });
+				return {
+					held: true,
+					skillId,
+					name: meta.name,
+					commit,
+					checksum,
+					verdict: outcome.result.verdict,
+					reasons: outcome.result.reasons,
+					check: cardBody({ name: meta.name, description: meta.description, publisher, inspection: outcome.inspection, leftOut: skipped, now: this.now(), source: where, result: outcome.result }),
+					decisionId: outcome.decisionId,
+				};
+			}
+			return await this.place(skillId, meta.name, held, checksum, install, outcome.by);
 		} catch (error) {
 			await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
 			throw error;
@@ -258,44 +316,100 @@ export class GithubSkillInstallerService {
 	}
 
 	/**
-	 * The trust rule: the owner's dashboard, or an agent with an owner chat
-	 * message that names the repo or the skill.
+	 * Finish an install the owner allowed on its card (the `github` finisher
+	 * of the install check).
 	 *
-	 * @param src - Source
-	 * @param skillId - Local id
-	 * @param input - Request
-	 * @returns The approving message (undefined for the dashboard)
-	 * @throws SkillInstallError when approval is missing
+	 * @param pending - What waited
+	 * @param checksum - Checksum the owner answered for
+	 * @returns One line for the agent that asked
+	 * @throws When the held files are gone or no longer match the checksum
 	 */
-	private checkApproval(src: GithubSkillSource, skillId: string, input: GithubInstallInput): string | undefined {
-		if (input.ownerDashboard) return undefined;
-		const repo = `${src.owner}/${src.repo}`;
-		const where = `${repo}${src.path ? `/${src.path}` : ''}`;
-		const who = `"${where}" is third-party code from GitHub`;
-		const cmd = `install-skill --repo ${where}${src.ref ? `@${src.ref}` : ''} --approved-by-owner`;
-		if (!input.approvedByOwner) {
-			throw new SkillInstallError(
-				'owner_approval_required',
-				`${who}, so it is not installed automatically. Ask the owner in chat whether to install it: name the repo (${repo}), say what the skill does and why an existing skill does not cover it. Only after they say yes, run: ${cmd}`,
-				{ official: false },
-			);
+	async finishHeld(pending: PrecheckPending, checksum: string): Promise<{ message: string }> {
+		const r = await this.place(pending.id, pending.name, pending.dir, checksum, pending.install as unknown as HeldInstall, pending.decisionId || 'owner');
+		return {
+			message: r.hasScript
+				? `It is at ${r.installPath}. Read its SKILL.md, then run: bash ${r.installPath}/execute.sh`
+				: `It is at ${r.installPath} and has no execute.sh: read ${r.installPath}/SKILL.md and follow it.`,
+		};
+	}
+
+	/**
+	 * Move checked files into place: only when they still match the checksum
+	 * the owner answered for.
+	 *
+	 * @param skillId - Local id
+	 * @param name - Skill name
+	 * @param held - Folder with the checked files
+	 * @param checksum - Expected checksum
+	 * @param install - What was downloaded
+	 * @param by - Card (or `owner`) that allowed it
+	 * @returns What was installed
+	 */
+	private async place(skillId: string, name: string, held: string, checksum: string, install: HeldInstall, by: string): Promise<GithubInstallResult> {
+		const hash = createHash('sha256');
+		for (const f of install.files) {
+			const target = resolveInstallFile(held, f.rel);
+			if (!target) throw new SkillInstallError('invalid_setup', `Refusing ${f.rel}: its path is outside the skill folder.`);
+			const content = await fs.readFile(target).catch(() => null);
+			if (!content) throw new Error(`the checked files are gone (${f.rel}); ask for the install again`);
+			hash.update(`${f.rel}\0${content.length}\0`).update(content);
 		}
-		let messages: string[];
+		if (hash.digest('hex') !== checksum) throw new Error('the held files no longer match what was checked; not installing. Ask for the install again');
+		for (const f of install.files) {
+			if (f.executable) await fs.chmod(path.join(held, f.rel), 0o755);
+		}
+		const { src, commit } = install;
+		const installPath = this.installPathFor(skillId);
+		const record: GithubSkillSourceRecord = { source: 'github', ...src, commit, checksum, installedAt: new Date(this.now()).toISOString(), files: install.files.length };
+		await fs.writeFile(path.join(held, G.SOURCE_FILE), `${JSON.stringify(record, null, 2)}\n`);
+		await fs.rm(installPath, { recursive: true, force: true });
+		await fs.mkdir(path.dirname(installPath), { recursive: true });
+		await fs.rename(held, installPath).catch(async (err: NodeJS.ErrnoException) => {
+			if (err.code !== 'EXDEV') throw err;
+			await fs.cp(held, installPath, { recursive: true });
+			await fs.rm(held, { recursive: true, force: true });
+		});
+		const registered = await this.register({
+			id: skillId,
+			type: 'skill',
+			name,
+			version: commit.slice(0, 12),
+			installedAt: record.installedAt,
+			installPath,
+			checksum: `sha256:${checksum}`,
+		});
+		if (!registered.success) throw new Error(registered.message);
+		this.logger.info('Installed a skill from GitHub', { skillId, repo: `${src.owner}/${src.repo}`, path: src.path, commit, files: install.files.length, allowedBy: by });
+		return {
+			skillId,
+			name,
+			description: install.description,
+			installPath,
+			commit,
+			checksum: `sha256:${checksum}`,
+			files: install.files.map((f) => f.rel),
+			skipped: install.skipped,
+			hasScript: install.files.some((f) => f.rel === 'execute.sh'),
+			warnings: formatFindings(await scanSkillDir(installPath)),
+		};
+	}
+
+	/**
+	 * Who the publishing account is, as GitHub tells it.
+	 *
+	 * @param login - Account
+	 * @returns The account, with `lookupError` when GitHub did not answer
+	 */
+	private async lookupPublisher(login: string): Promise<PrecheckPublisher> {
 		try {
-			messages = this.recentOwnerMessages(this.now() - SKILL_SETUP_CONSTANTS.OWNER_APPROVAL_LOOKBACK_MS);
+			const res = await this.api(`/users/${encodeURIComponent(login)}`, 'application/vnd.github+json');
+			if (!res.ok) return { login, host: 'GitHub', lookupError: `GitHub answered ${res.status}` };
+			const body = (await res.json()) as { type?: unknown; created_at?: unknown };
+			if (typeof body.created_at !== 'string') return { login, host: 'GitHub', lookupError: 'GitHub gave no creation date' };
+			return { login, host: 'GitHub', ...(typeof body.type === 'string' ? { type: body.type } : {}), createdAt: body.created_at };
 		} catch (error) {
-			throw new SkillInstallError('owner_approval_unverifiable', `${who}. --approved-by-owner could not be checked because the owner's chat history is unreadable (${error instanceof Error ? error.message : String(error)}); not installing.`);
+			return { login, host: 'GitHub', lookupError: error instanceof Error ? error.message.slice(0, 80) : 'request failed' };
 		}
-		const names = [repo, src.repo, ...(src.path ? [path.posix.basename(src.path)] : []), skillId];
-		const evidence = messages.find((m) => isOwnerSourceApproval(m, names));
-		if (!evidence) {
-			const hours = Math.round(SKILL_SETUP_CONSTANTS.OWNER_APPROVAL_LOOKBACK_MS / 3_600_000);
-			throw new SkillInstallError(
-				'owner_approval_not_found',
-				`${who}. --approved-by-owner was passed, but no owner message in the last ${hours}h approves it by name. Ask the owner in chat first (name ${repo}); run this again after they say yes.`,
-			);
-		}
-		return evidence;
 	}
 
 	/**
@@ -429,6 +543,10 @@ let installerSingleton: GithubSkillInstallerService | null = null;
  * @returns The service
  */
 export function getGithubSkillInstallerService(): GithubSkillInstallerService {
-	if (!installerSingleton) installerSingleton = new GithubSkillInstallerService();
+	if (!installerSingleton) {
+		const svc = new GithubSkillInstallerService();
+		getInstallPrecheck().registerFinisher('github', (pending, checksum) => svc.finishHeld(pending, checksum));
+		installerSingleton = svc;
+	}
 	return installerSingleton;
 }

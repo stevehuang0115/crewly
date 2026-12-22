@@ -3147,22 +3147,6 @@ describe('TaskPoolService', () => {
       expect(after.cancelReason).toBe('stuck delegate fallback');
     });
 
-    it('marks an item cancelled while blocked, and only that one (CREW-848)', async () => {
-      const blocked = makeWorkItem({ target: 'crewly-orc' });
-      const queued = makeWorkItem({ target: 'crewly-orc' });
-      await service.addToPool(blocked);
-      await service.addToPool(queued);
-      await service.claimSpecificItem('crewly-orc', blocked.id);
-      await service.blockItem(blocked.id, { agentId: 'crewly-orc', reason: 'waiting on a key' });
-
-      await service.cancelQueued(blocked.id, 'dropped');
-      await service.cancelQueued(queued.id, 'dropped');
-
-      const items = await service.getAllItems();
-      expect(items.find((w) => w.id === blocked.id)!.metadata?.cancelledWhileBlocked).toBe(true);
-      expect(items.find((w) => w.id === queued.id)!.metadata?.cancelledWhileBlocked).toBeUndefined();
-    });
-
     it('stamps metadata.supersededBy when the caller names the replacement', async () => {
       const wi = makeWorkItem({ target: 'crewly-orc' });
       await service.addToPool(wi);
