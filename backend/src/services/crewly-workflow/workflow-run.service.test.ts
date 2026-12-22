@@ -262,6 +262,22 @@ describe('WorkflowRunService', () => {
       expect((await service.view(run.runId))?.events?.map((e) => e.kind)).toEqual(['brief', 'assigned', 'stuck', 'started']);
     });
 
+    it('keeps what two agents of an open run write to each other, once, and nothing from outside the run', async () => {
+      const { run } = await service.start(contentWorkflow(), 'team-content', inputs);
+      const [a, b] = contentTeam().members!.map((m) => m.sessionName);
+      expect(await service.noteMessage({ id: 'm1', from: a, to: b, text: '  Draft A is\n ready for scoring ' })).toBe(run.runId);
+      await service.noteMessage({ id: 'm1', from: a, to: b, text: 'Draft A is ready for scoring' });
+      expect(await service.noteMessage({ id: 'm2', from: a, to: 'someone-else', text: 'hi' })).toBeNull();
+      expect(await service.noteMessage({ id: 'm3', from: a, to: a, text: 'hi' })).toBeNull();
+      const kept = (await service.view(run.runId))?.events?.filter((e) => e.kind === 'message');
+      expect(kept).toHaveLength(1);
+      expect(kept?.[0]).toMatchObject({ id: 'message:m1', from: a, to: b, text: 'Draft A is ready for scoring', fromName: contentTeam().members![0].name });
+
+      requests.get(run.requestId)!.status = 'done';
+      await service.checkDeadlines();
+      expect(await service.noteMessage({ id: 'm4', from: a, to: b, text: 'after the run' })).toBeNull();
+    });
+
     it('records the end of a run in the check that closes it, and its stop', async () => {
       const first = (await service.start(contentWorkflow(), 'team-content', inputs)).run;
       requests.get(first.requestId)!.status = 'done';

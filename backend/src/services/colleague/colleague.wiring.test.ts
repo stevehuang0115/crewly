@@ -21,6 +21,7 @@ jest.mock('../cloud/device-identity.service.js', () => ({
 const dirList = jest.fn();
 jest.mock('../slack/slack-directory.service.js', () => ({ getSlackDirectoryService: () => ({ list: dirList }) }));
 
+import { setColleagueSentListener } from './colleague.wiring.js';
 import { buildColleagueDeps, resetAccountInstancesCache, lookupColleagueHint, startColleagueMessaging, getColleagueMessageService, setColleagueMessageService } from './colleague.wiring.js';
 import type { ColleagueWireMessage } from './colleague-message.types.js';
 
@@ -31,6 +32,28 @@ describe('colleague wiring', () => {
     jest.clearAllMocks();
     resetAccountInstancesCache();
     instancesAnswer([]);
+  });
+
+  describe('record (who hears of a sent message)', () => {
+    afterEach(() => setColleagueSentListener(null));
+    const row = (direction: 'in' | 'out') => ({ agentSession: 'team-luna', peerKey: 'dev-air:team-ella', peerLabel: 'Ella', direction, messageId: 'm7', text: 'Draft A is ready' });
+
+    it('tells the listener of the sender\'s row only, with both sessions', () => {
+      const heard = jest.fn();
+      setColleagueSentListener(heard);
+      const deps = buildColleagueDeps();
+      deps.record(row('out'));
+      deps.record(row('in'));
+      expect(heard).toHaveBeenCalledTimes(1);
+      expect(heard).toHaveBeenCalledWith({ id: 'm7', from: 'team-luna', to: 'team-ella', text: 'Draft A is ready' });
+    });
+
+    it('a listener that throws does not stop the record', () => {
+      setColleagueSentListener(() => {
+        throw new Error('boom');
+      });
+      expect(() => buildColleagueDeps().record(row('out'))).not.toThrow();
+    });
   });
 
   describe('sendRemote (the relay path)', () => {

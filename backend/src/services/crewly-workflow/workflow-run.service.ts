@@ -23,7 +23,7 @@ import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { renderWorkflowBrief } from './workflow-brief.js';
 import { checkWorkflowFit, type WorkflowFitDeps } from './workflow-fit.js';
-import { deriveWorkflowRunEvents, WorkflowRunEventLog } from './workflow-run-events.js';
+import { deriveWorkflowRunEvents, WorkflowRunEventLog, WORKFLOW_RUN_EVENT_TEXT_MAX, type WorkflowRunEvent } from './workflow-run-events.js';
 import { buildWorkflowRunView, type WorkflowRunView } from './workflow-run-view.js';
 import type { WorkflowBundledSkill, WorkflowDefinition, WorkflowFit } from './workflow.types.js';
 
@@ -279,6 +279,38 @@ export class WorkflowRunService {
     // Every look keeps the hand-offs it can see, so a later look also shows the ones that are gone by then.
     const seen = deriveWorkflowRunEvents({ ...run, steps: [...steps] }, request, items, team);
     return { ...view, events: await this.events.record(run.runId, seen).catch(() => seen) };
+  }
+
+  /**
+   * Keeps a message one agent sent to another as a hand-off of the run they
+   * are both working on: the newest open run of a team that has both of them.
+   * A message between agents that share no open run is not kept.
+   *
+   * @param message - Sender and receiver sessions, the words, and the message id
+   * @returns The run it was kept under, or null
+   */
+  async noteMessage(message: { id: string; from: string; to: string; text: string }): Promise<string | null> {
+    if (!message.id || !message.from || !message.to || message.from === message.to || !message.text.trim()) return null;
+    const open = (await this.listRuns()).filter((r) => !r.closedAt);
+    for (const run of open) {
+      const team = await this.deps.getTeam(run.teamId).catch(() => undefined);
+      const names = new Map((team?.members ?? []).map((m) => [m.sessionName, m.name]));
+      if (!names.has(message.from) || !names.has(message.to)) continue;
+      const one = message.text.replace(/\s+/g, ' ').trim();
+      const event: WorkflowRunEvent = {
+        id: `message:${message.id}`,
+        at: this.now().toISOString(),
+        kind: 'message',
+        from: message.from,
+        fromName: names.get(message.from),
+        to: message.to,
+        toName: names.get(message.to),
+        text: one.length > WORKFLOW_RUN_EVENT_TEXT_MAX ? `${one.slice(0, WORKFLOW_RUN_EVENT_TEXT_MAX - 1)}…` : one,
+      };
+      await this.events.record(run.runId, [event]);
+      return run.runId;
+    }
+    return null;
   }
 
   /**

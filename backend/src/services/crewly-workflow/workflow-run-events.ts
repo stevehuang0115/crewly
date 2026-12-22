@@ -9,6 +9,9 @@
  * back and handed in again leaves both hand-offs in the file, although the task
  * itself only remembers the last one.
  *
+ * Messages between the agents of a run are different: each one is written to
+ * the file when it is sent ({@link WorkflowRunService.noteMessage}).
+ *
  * A state that came and went between two looks is not recorded: a run is
  * looked at once a minute while it is open, and whenever its page is read.
  *
@@ -49,6 +52,7 @@ export const RUN_EVENT_CREWLY = 'crewly';
  * - `sent-back`: the check failed; the task went back
  * - `stuck`: the agent cannot go on
  * - `dropped`: the task was cancelled
+ * - `message`: one agent of the run wrote to another (the words they sent)
  * - `asked-owner`: the run waits for the owner
  * - `finished`: the run is done
  * - `stopped`: the run was cancelled
@@ -64,6 +68,7 @@ export type WorkflowRunEventKind =
   | 'sent-back'
   | 'stuck'
   | 'dropped'
+  | 'message'
   | 'asked-owner'
   | 'finished'
   | 'stopped'
@@ -200,6 +205,7 @@ const KIND_ORDER: Record<WorkflowRunEventKind, number> = {
   stuck: 4,
   accepted: 5,
   dropped: 5,
+  message: 5,
   'time-up': 6,
   'asked-owner': 7,
   finished: 8,

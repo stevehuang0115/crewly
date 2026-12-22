@@ -82,6 +82,7 @@ import { createCrewlyWorkflowRouter } from '../controllers/crewly-workflow/crewl
 import { stopTeamMemberGracefully } from '../controllers/team/team.controller.js';
 import { getHarnessService } from '../services/harness/harness.service.js';
 import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
+import { setColleagueSentListener } from '../services/colleague/colleague.wiring.js';
 import { TaskPoolService } from '../services/task-pool/task-pool.service.js';
 import { createMachineFitDeps } from '../services/crewly-workflow/workflow-skill-resolver.js';
 import { defaultWorkflowDirs, getWorkflow, listWorkflows } from '../services/crewly-workflow/workflow-loader.service.js';
@@ -369,6 +370,8 @@ export function createApiRoutes(apiController: ApiController): Router {
       }),
     });
     workflowRuns.startDeadlineWatch();
+    // What the agents of a run write to each other is part of its replay.
+    setColleagueSentListener((message) => void workflowRuns.noteMessage(message).catch(() => null));
     // Private workflows live in the projects' own folders, so every read includes them.
     const workflowDirs = async () => ({
       ...defaultWorkflowDirs(),

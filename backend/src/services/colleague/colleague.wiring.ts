@@ -21,6 +21,26 @@ let registration: AgentRegistrationService | null = null;
 let listening = false;
 
 /** @returns The process-wide service, or null before {@link startColleagueMessaging} */
+/** A message one agent sent to another. */
+export interface ColleagueSent {
+  id: string;
+  from: string;
+  to: string;
+  text: string;
+}
+
+let sentListener: ((message: ColleagueSent) => void) | null = null;
+
+/**
+ * Sets who hears of every message an agent sends to a colleague (workflow
+ * runs keep them as hand-offs). One listener; null removes it.
+ *
+ * @param listener - Called once per sent message
+ */
+export function setColleagueSentListener(listener: ((message: ColleagueSent) => void) | null): void {
+  sentListener = listener;
+}
+
 export function getColleagueMessageService(): ColleagueMessageService | null {
   return instance;
 }
@@ -130,7 +150,18 @@ export function buildColleagueDeps(): ColleagueDeps {
       return d ? d.status === 'online' : null;
     },
     isPaused: (session) => pausedCheck?.(session) ?? false,
-    record: (r) => void recordColleagueInChat(r),
+    record: (r) => {
+      void recordColleagueInChat(r);
+      // The sender's row of a message between two agents: whoever follows hand-offs hears of it once.
+      if (r.direction === 'out' && sentListener) {
+        const cut = r.peerKey.indexOf(':');
+        try {
+          sentListener({ id: r.messageId, from: r.agentSession, to: cut >= 0 ? r.peerKey.slice(cut + 1) : r.peerKey, text: r.text });
+        } catch {
+          // A listener never stops a message.
+        }
+      }
+    },
   };
 }
 
