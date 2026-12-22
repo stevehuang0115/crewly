@@ -44,7 +44,8 @@ export const RUN_EVENT_CREWLY = 'crewly';
  * - `assigned`: a task was given to an agent
  * - `started`: the agent began the task
  * - `handed-in`: the agent says it is done and waits for the check
- * - `accepted`: the task was checked and accepted, or finished with no check
+ * - `done`: the agent finished a task that needs no check
+ * - `accepted`: the task was checked and accepted
  * - `sent-back`: the check failed; the task went back
  * - `stuck`: the agent cannot go on
  * - `dropped`: the task was cancelled
@@ -58,6 +59,7 @@ export type WorkflowRunEventKind =
   | 'assigned'
   | 'started'
   | 'handed-in'
+  | 'done'
   | 'accepted'
   | 'sent-back'
   | 'stuck'
@@ -158,7 +160,7 @@ export function deriveWorkflowRunEvents(run: WorkflowRun, request: CrewlyRequest
         add({ id, at, kind: 'accepted', from: giver, to: who, text: item.title, ...about });
         break;
       case 'done':
-        add({ id, at, kind: 'accepted', from: who, to: giver, text: resultText(item) || item.title, ...about });
+        add({ id, at, kind: 'done', from: who, to: giver, text: resultText(item) || item.title, ...about });
         break;
       case 'rejected':
         add({ id, at, kind: 'sent-back', from: giver, to: who, text: reason || resultText(item) || item.title, ...about });
@@ -193,6 +195,7 @@ const KIND_ORDER: Record<WorkflowRunEventKind, number> = {
   assigned: 1,
   started: 2,
   'handed-in': 3,
+  done: 3,
   'sent-back': 4,
   stuck: 4,
   accepted: 5,

@@ -59,11 +59,11 @@ describe('deriveWorkflowRunEvents', () => {
       item('f', '[write] nobody', 'queued', undefined),
     ], team).filter((e) => e.at === at.statusChangedAt);
     expect(events.map((e) => [e.taskId, e.kind, e.from, e.to, e.text])).toEqual([
+      ['e', 'done', 'team-luna', 'team-ella', 'Look up numbers'],
       ['b', 'sent-back', 'team-ella', 'team-luna', 'Too long for X'],
       ['c', 'stuck', 'team-luna', 'team-ella', 'No rubric file'],
       ['a', 'accepted', 'team-ella', 'team-luna', '[write] A'],
       ['d', 'dropped', 'team-ella', 'team-luna', 'Run stopped'],
-      ['e', 'accepted', 'team-luna', 'team-ella', 'Look up numbers'],
     ]);
   });
 
