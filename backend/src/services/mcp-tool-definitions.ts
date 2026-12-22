@@ -232,6 +232,33 @@ export const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: 'crewly_inbox',
+    description:
+      'What is waiting for the owner in Crewly: decisions agents asked and are waiting on (with their options), workflow runs that finished or are stuck, ' +
+      'and agents that cannot work. Crewly cannot interrupt this session, so call this while work you handed over is running, and tell the owner what it returns.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        runId: { type: 'string', description: 'Optional: only this workflow run and its team' },
+        teamId: { type: 'string', description: 'Optional: only this team' },
+      },
+    },
+  },
+  {
+    name: 'crewly_answer',
+    description:
+      'Pass the owner\'s choice on a decision (from crewly_inbox) to the agent that asked. Only call it with the option the owner picked in this conversation: ' +
+      'never choose for them, and never to move work along. Some decisions approve a deploy, a payment or a message to other people.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        decisionId: { type: 'string', description: 'The decision id, e.g. "D-12"' },
+        option: { type: 'string', description: 'The key of the option the owner chose' },
+      },
+      required: ['decisionId', 'option'],
+    },
+  },
+  {
     name: 'crewly_get_agent_output',
     description:
       'Read the last lines a Crewly agent\'s session shows: what it is doing now or what it answered. ' +

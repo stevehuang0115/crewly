@@ -298,10 +298,11 @@ program
 
 program
   .command('workflow <action> [target]')
-  .description('Workflows (files that say how several agents work together): list | show <id> | validate <path> | install <path> | fit <id> --team <teamId> | run <id> --team <teamId> --input id=value')
+  .description('Workflows (files that say how several agents work together): list | show <id> | validate <path> | install <path> | fit <id> --team <teamId> | run <id> --team <teamId> --input id=value | wait [runId] (returns when something new is waiting for you)')
   .option('--team <teamId>', 'fit, run: the team')
   .option('--input <id=value...>', 'run: a value for one of the workflow\'s inputs (repeatable)')
-  .option('--port <port>', 'fit, run: backend port')
+  .option('--port <port>', 'fit, run, wait: backend port')
+  .option('--timeout <minutes>', 'wait: give up after this long (default 60)')
   .option('--json', 'Print JSON')
   .action(async (action: string, target: string | undefined, options: WorkflowOptions) => {
     process.exitCode = await workflowCommand(action, target, options);

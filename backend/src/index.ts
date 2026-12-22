@@ -315,6 +315,7 @@ import { inputCircuitStats, setInputCircuitOpenListener } from './services/sessi
 import { looksLikeShellPrompt } from './utils/screen-excerpt.js';
 import { harnessPastesSinceOutsideInput, shownMarkers } from './services/session/input-ledger.js';
 import { viewerPersonOf } from './services/people/acting-for.service.js';
+import { LimitsBudgetsStore } from './services/limits/limits-budgets.store.js';
 
 // ESM __dirname equivalent using import.meta.url
 const __filename = fileURLToPath(import.meta.url);
@@ -3626,6 +3627,14 @@ void (async () => {
 							dispatcher: chatDispatcher,
 							directory: createOssAgentDirectoryProvider(this.storageService),
 							presence: createOssAgentPresenceProvider(this.storageService),
+							limits: {
+								view: async () => (await import('./services/limits/limits.wiring.js')).limitsView(),
+								setBudget: (target, monthlyUsd) => {
+									const budgets = new LimitsBudgetsStore(getCrewlyHomePath()).set(target, monthlyUsd);
+									void import('./services/limits/limits.wiring.js').then((m) => m.clearLimitsCache());
+									return budgets;
+								},
+							},
 						});
 						chatRelayAdapter.start();
 						this.logger.info('ChatV2RelayAdapter started — Cloud Portal can now drive chat-v2 via relay');

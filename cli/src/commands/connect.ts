@@ -86,8 +86,9 @@ How to work:
 3. Use \`crewly_assign_task\` for work that should be tracked to done. Use \`crewly_send_message\` (with \`to\`) for a question or an instruction to one agent.
 4. To follow up, use \`crewly_get_status\` and \`crewly_get_agent_output\`. Report what the agent did or asked in plain words; do not paste raw terminal text.
 5. For a job several agents should do together (plan, build, review), use a workflow: \`crewly_list_workflows\`, then \`crewly_run_workflow\`. Its first answer starts nothing: it shows the inputs the workflow asks for, the teams that can run it, and the team Crewly would make. Show that to the person, and only call it again with \`confirm: true\` (or a \`teamId\`) after they agree. Follow the run with \`crewly_get_run\`; stop it with \`crewly_stop_run\`.
-6. Do not do the agents' work yourself unless the person asks you to.
-7. If a tool says the Crewly backend is not reachable, ask the person to run \`crewly start\` in a terminal.
+6. Crewly cannot interrupt you, so you look: while work you handed over is running, check \`crewly_inbox\` from time to time. When you can run a background command, start \`crewly workflow wait\` (add the run id for one run); it ends when something new is waiting, and then you read \`crewly_inbox\`. Put each decision to the person with its options and pass their choice on with \`crewly_answer\`. Never answer a decision yourself.
+7. Do not do the agents' work yourself unless the person asks you to.
+8. If a tool says the Crewly backend is not reachable, ask the person to run \`crewly start\` in a terminal.
 
 ${CONNECT_CONSTANTS.MARKER}
 `;

@@ -388,7 +388,9 @@ export type ChatRpcMethod =
   | 'markChannelRead'
   | 'markChannelUnread'
   | 'getUnread'
-  | 'searchMessages';
+  | 'searchMessages'
+  | 'getLimits'
+  | 'setLimitBudget';
 
 /** Set form for runtime validation. */
 export const CHAT_RPC_METHODS: readonly ChatRpcMethod[] = [
@@ -407,6 +409,8 @@ export const CHAT_RPC_METHODS: readonly ChatRpcMethod[] = [
   'markChannelUnread',
   'getUnread',
   'searchMessages',
+  'getLimits',
+  'setLimitBudget',
 ] as const;
 
 /**
