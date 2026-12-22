@@ -24,6 +24,7 @@ import {
   toCodexResumeCommand,
   waitForAntigravityConversationId,
   waitForCodexSessionId,
+	recentAutoCompactions,
 } from './runtime-session-recovery.js';
 
 describe('planRuntimeSessionFlags', () => {
@@ -496,4 +497,49 @@ describe('an orchestrator conversation too big to carry on', () => {
     expect(memberFreshContextTokens({ CREWLY_MEMBER_FRESH_CONTEXT_TOKENS: '200000' })).toBe(200_000);
     expect(memberFreshContextTokens({ CREWLY_MEMBER_FRESH_CONTEXT_TOKENS: '-1' })).toBe(400_000);
   });
+});
+
+describe('recentAutoCompactions', () => {
+	let dir: string;
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'compactions-'));
+	});
+	afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+	const at = (min: number) => new Date(Date.parse('2026-12-22T21:00:00Z') + min * 60_000).toISOString();
+	const boundary = (min: number, trigger = 'auto') => ({ type: 'system', subtype: 'compact_boundary', timestamp: at(min), compactMetadata: { trigger } });
+	const write = (entries: object[], lead = '') => {
+		const file = path.join(dir, 't.jsonl');
+		fs.writeFileSync(file, lead + entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+		return file;
+	};
+	const opts = { windowMs: 30 * 60_000, tailBytes: 1024 * 1024 };
+
+	it('counts automatic compactions in the window that ends at the newest one', () => {
+		const file = write([boundary(-90), boundary(0), boundary(3), boundary(6), boundary(9)]);
+		expect(recentAutoCompactions(file, opts)).toBe(4);
+	});
+
+	it('uses the given end of the window: old compactions do not count now', () => {
+		const file = write([boundary(0), boundary(3), boundary(6)]);
+		expect(recentAutoCompactions(file, { ...opts, until: Date.parse(at(10)) })).toBe(3);
+		expect(recentAutoCompactions(file, { ...opts, until: Date.parse(at(120)) })).toBe(0);
+	});
+
+	it('ignores manual compactions, text that mentions the word, and a cut first line', () => {
+		const file = write(
+			[
+				boundary(0, 'manual'),
+				{ type: 'user', timestamp: at(1), message: { content: 'the log said "compact_boundary" three times' } },
+				boundary(2),
+			],
+			'{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-22T21:0\n',
+		);
+		expect(recentAutoCompactions(file, opts)).toBe(1);
+	});
+
+	it('is 0 for a missing file or one with no compaction', () => {
+		expect(recentAutoCompactions(path.join(dir, 'none.jsonl'), opts)).toBe(0);
+		expect(recentAutoCompactions(write([{ type: 'user', timestamp: at(0) }]), opts)).toBe(0);
+	});
 });

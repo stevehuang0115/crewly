@@ -636,6 +636,50 @@ export function lastTurnContextTokens(filePath: string): number | null {
   return null;
 }
 
+/**
+ * How many automatic compactions a Claude Code conversation went through at
+ * the end of its life: `compact_boundary` records with trigger `auto` inside
+ * the window that ends at `until`. Only the end of the file is read.
+ *
+ * @param filePath - Transcript path
+ * @param opts.windowMs - Window length
+ * @param opts.until - End of the window (ms); defaults to the newest compaction found, so a conversation that stopped a while ago is judged by how it ended
+ * @param opts.tailBytes - How much of the end of the file to read
+ * @returns The count; 0 when unreadable or none is found
+ */
+export function recentAutoCompactions(filePath: string, opts: { windowMs: number; until?: number; tailBytes: number }): number {
+  let text: string;
+  try {
+    const size = fs.statSync(filePath).size;
+    const start = Math.max(0, size - opts.tailBytes);
+    const fd = fs.openSync(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(size - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      text = buf.toString('utf-8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return 0;
+  }
+  const times: number[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.includes('"compact_boundary"')) continue;
+    try {
+      const entry = JSON.parse(line) as { type?: string; subtype?: string; timestamp?: string; compactMetadata?: { trigger?: string } };
+      if (entry.type !== 'system' || entry.subtype !== 'compact_boundary' || entry.compactMetadata?.trigger !== 'auto') continue;
+      const at = Date.parse(entry.timestamp ?? '');
+      if (Number.isFinite(at)) times.push(at);
+    } catch {
+      // a partial first line from the tail cut, or a tool result that merely mentions the word
+    }
+  }
+  if (times.length === 0) return 0;
+  const until = opts.until ?? Math.max(...times);
+  return times.filter((at) => at <= until && at > until - opts.windowMs).length;
+}
+
 /** One content block of a Claude Code transcript entry, the fields the handover reads. */
 interface TranscriptBlock {
   type?: string;

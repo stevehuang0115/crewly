@@ -4336,13 +4336,20 @@ export const FRESH_TASK_CONVERSATION_CONSTANTS = {
 	 */
 	COMPACT_THRASH_PATTERN: /Autocompact is thrashing: the context refilled/i,
 	/**
-	 * A conversation whose last turn measured under this many tokens is not
-	 * thrashing, whatever the screen says (an agent can quote the notice, for
-	 * example from a log). Unmeasurable conversations are rescued. Kept low:
-	 * on a 200k window a thrashing conversation measured 110k–115k between
-	 * compactions and is smaller still right after one.
+	 * A conversation is thrashing when its transcript records this many
+	 * automatic compactions inside {@link COMPACT_THRASH_WINDOW_MS}. Measured
+	 * on a stuck agent (2026-12-22): one every 3 minutes, each taking ~150 s,
+	 * 119k tokens before and 23k after — so the context size says nothing,
+	 * the compaction rate does. A healthy conversation compacts far less than
+	 * once in ten minutes. Used to confirm the on-screen notice (an agent can
+	 * quote it, for example from a log) and, at a launch, to start fresh
+	 * instead of resuming the same stuck conversation.
 	 */
-	COMPACT_THRASH_MIN_CONTEXT_TOKENS: 30_000,
+	COMPACT_THRASH_MIN_COMPACTIONS: 3,
+	/** Window for {@link COMPACT_THRASH_MIN_COMPACTIONS} */
+	COMPACT_THRASH_WINDOW_MS: 30 * 60_000,
+	/** How much of the end of a transcript is read to count compactions (a thrashing one grows ~1 MB per compaction) */
+	COMPACT_THRASH_TAIL_BYTES: 16 * 1024 * 1024,
 	/** At most one compact-thrash rescue per session in this window */
 	COMPACT_THRASH_MIN_INTERVAL_MS: 20 * 60_000,
 	/** Tag on the re-orientation line written after a compact-thrash rescue */

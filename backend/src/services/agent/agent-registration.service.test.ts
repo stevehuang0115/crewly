@@ -359,10 +359,27 @@ describe('AgentRegistrationService', () => {
 	describe('closeOversizedConversation (fresh conversation at launch)', () => {
 		const recovery = require('./runtime-session-recovery.js');
 		let tokensSpy: jest.SpiedFunction<typeof recovery.lastTurnContextTokens>;
+		let compactionsSpy: jest.SpiedFunction<typeof recovery.recentAutoCompactions>;
 		beforeEach(() => {
 			tokensSpy = jest.spyOn(recovery, 'lastTurnContextTokens');
+			compactionsSpy = jest.spyOn(recovery, 'recentAutoCompactions').mockReturnValue(0);
 		});
-		afterEach(() => tokensSpy.mockRestore());
+		afterEach(() => {
+			tokensSpy.mockRestore();
+			compactionsSpy.mockRestore();
+		});
+
+		it('starts a member fresh when its conversation ended compacting over and over, whatever its size', () => {
+			tokensSpy.mockReturnValue(23_000);
+			compactionsSpy.mockReturnValue(9);
+			expect((service as any).closeOversizedConversation('team-dev-1', RUNTIME_TYPES.CLAUDE_CODE, 'conv-1', '/proj')).toBe(true);
+			expect((service as any).pendingHandovers.get('team-dev-1')).toMatchObject({ tokens: 23_000, thrashing: true });
+			// Two compactions is ordinary; the orchestrator keeps its size rule only.
+			compactionsSpy.mockReturnValue(2);
+			expect((service as any).closeOversizedConversation('team-dev-2', RUNTIME_TYPES.CLAUDE_CODE, 'conv-1', '/proj')).toBe(false);
+			compactionsSpy.mockReturnValue(9);
+			expect((service as any).closeOversizedConversation('crewly-orc', RUNTIME_TYPES.CLAUDE_CODE, 'conv-1', '/proj')).toBe(false);
+		});
 
 		it('starts a member fresh above the member threshold (400k, over Claude Code\'s 350k auto-compact — crewly#1344) with a handover', () => {
 			tokensSpy.mockReturnValue(450_000);

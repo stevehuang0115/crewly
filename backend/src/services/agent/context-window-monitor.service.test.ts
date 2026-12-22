@@ -324,7 +324,7 @@ describe('ContextWindowMonitorService', () => {
 		});
 
 		it('says nothing when a rescue is not needed or already happened', async () => {
-			for (const reason of ['rescued recently', 'conversation is small', 'clear in progress']) {
+			for (const reason of ['rescued recently', 'not compacting repeatedly', 'clear in progress']) {
 				ContextWindowMonitorService.resetInstance();
 				const { mockSession, notifier } = setup(jest.fn().mockResolvedValue({ rescued: false, reason }));
 				mockSession.emit(NOTICE);
