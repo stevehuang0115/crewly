@@ -12,15 +12,27 @@ TZ_VAL=$(printf '%s' "$INPUT" | jq -r '.timezone // "UTC"')
 TARGET=$(printf '%s' "$INPUT" | jq -r '.targetAgent // empty')
 TEAM=$(printf '%s' "$INPUT" | jq -r '.targetTeamId // empty')
 DESC=$(printf '%s' "$INPUT" | jq -r '.taskDescription // empty')
+WORKFLOW=$(printf '%s' "$INPUT" | jq -c '.workflow // empty')
 require_param "cronExpression" "$CRON"
-require_param "targetAgent" "$TARGET"
 require_param "targetTeamId" "$TEAM"
-require_param "taskDescription" "$DESC"
 
-BODY=$(jq -n \
-  --arg cron "$CRON" --arg tz "$TZ_VAL" \
-  --arg target "$TARGET" --arg team "$TEAM" \
-  --arg desc "$DESC" \
-  '{cronExpression: $cron, timezone: $tz, targetAgent: $target, targetTeamId: $team, taskDescription: $desc, createdBy: "orchestrator"}')
+if [ -n "$WORKFLOW" ]; then
+  # The schedule starts the workflow itself: no agent and no prompt are needed.
+  BODY=$(jq -n \
+    --arg cron "$CRON" --arg tz "$TZ_VAL" \
+    --arg target "$TARGET" --arg team "$TEAM" \
+    --arg desc "$DESC" --argjson workflow "$WORKFLOW" \
+    '{cronExpression: $cron, timezone: $tz, targetTeamId: $team, workflow: $workflow, createdBy: "orchestrator"}
+     + (if $target != "" then {targetAgent: $target} else {} end)
+     + (if $desc != "" then {taskDescription: $desc} else {} end)')
+else
+  require_param "targetAgent" "$TARGET"
+  require_param "taskDescription" "$DESC"
+  BODY=$(jq -n \
+    --arg cron "$CRON" --arg tz "$TZ_VAL" \
+    --arg target "$TARGET" --arg team "$TEAM" \
+    --arg desc "$DESC" \
+    '{cronExpression: $cron, timezone: $tz, targetAgent: $target, targetTeamId: $team, taskDescription: $desc, createdBy: "orchestrator"}')
+fi
 
 api_call POST "/cron-tasks" "$BODY"

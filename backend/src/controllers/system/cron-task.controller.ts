@@ -9,6 +9,40 @@
 
 import type { Request, Response } from 'express';
 import { CronTaskService } from '../../services/workflow/cron-task.service.js';
+import type { CronTaskWorkflow } from '../../types/cron-task.types.js';
+
+/**
+ * Reads the `workflow` field of a create request.
+ *
+ * @param raw - The field as sent
+ * @returns The workflow, undefined when the field is absent, 'bad' when it is not usable
+ */
+function readWorkflow(raw: unknown): CronTaskWorkflow | undefined | 'bad' {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw !== 'object' || Array.isArray(raw)) return 'bad';
+	const { id, inputs } = raw as { id?: unknown; inputs?: unknown };
+	if (typeof id !== 'string' || !id.trim()) return 'bad';
+	const clean = readInputs(inputs);
+	if (clean === 'bad') return 'bad';
+	return { id: id.trim(), ...(clean ? { inputs: clean } : {}) };
+}
+
+/**
+ * Reads input values by input id.
+ *
+ * @param raw - The values as sent
+ * @returns The values, undefined when absent, 'bad' when one is not text
+ */
+function readInputs(raw: unknown): Record<string, string> | undefined | 'bad' {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw !== 'object' || Array.isArray(raw)) return 'bad';
+	const out: Record<string, string> = {};
+	for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+		if (typeof value !== 'string') return 'bad';
+		out[key] = value;
+	}
+	return out;
+}
 
 /**
  * POST /api/cron-tasks — Create a new cron task.
@@ -16,11 +50,19 @@ import { CronTaskService } from '../../services/workflow/cron-task.service.js';
 export async function createCronTask(req: Request, res: Response): Promise<void> {
 	try {
 		const { cronExpression, timezone, targetAgent, targetTeamId, taskDescription, createdBy } = req.body;
+		const workflow = readWorkflow(req.body.workflow);
+		if (workflow === 'bad') {
+			res.status(400).json({ success: false, error: 'workflow must be { id, inputs? } with text values' });
+			return;
+		}
 
-		if (!cronExpression || !targetAgent || !targetTeamId || !taskDescription) {
+		// A workflow schedule starts the workflow itself, so it needs no agent and no prompt.
+		if (!cronExpression || !targetTeamId || (!workflow && (!targetAgent || !taskDescription))) {
 			res.status(400).json({
 				success: false,
-				error: 'Missing required fields: cronExpression, targetAgent, targetTeamId, taskDescription',
+				error: workflow
+					? 'Missing required fields: cronExpression, targetTeamId'
+					: 'Missing required fields: cronExpression, targetAgent, targetTeamId, taskDescription',
 			});
 			return;
 		}
@@ -32,6 +74,7 @@ export async function createCronTask(req: Request, res: Response): Promise<void>
 			targetTeamId,
 			taskDescription,
 			createdBy: createdBy || 'user',
+			...(workflow ? { workflow } : {}),
 		});
 
 		res.status(201).json({ success: true, data: task });
@@ -70,12 +113,18 @@ export async function updateCronTask(req: Request, res: Response): Promise<void>
 	try {
 		const { id } = req.params;
 		const { cronExpression, timezone, taskDescription, enabled } = req.body;
+		const workflowInputs = readInputs(req.body.workflowInputs);
+		if (workflowInputs === 'bad') {
+			res.status(400).json({ success: false, error: 'workflowInputs must be text values by input id' });
+			return;
+		}
 
 		const task = await CronTaskService.getInstance().update(id, {
 			cronExpression,
 			timezone,
 			taskDescription,
 			enabled,
+			...(workflowInputs ? { workflowInputs } : {}),
 		});
 
 		if (!task) {

@@ -10,6 +10,14 @@
 /**
  * A cron task definition stored in ~/.crewly/teams/{teamId}/cron-tasks.json.
  */
+/** A workflow a schedule starts by itself, with the values for its inputs. */
+export interface CronTaskWorkflow {
+	/** Id of the workflow */
+	id: string;
+	/** Values for the workflow's inputs, by input id */
+	inputs?: Record<string, string>;
+}
+
 export interface CronTask {
 	/** Unique identifier (cron-xxxx) */
 	id: string;
@@ -53,6 +61,15 @@ export interface CronTask {
 	 */
 	lastSkipReason?: string;
 	/**
+	 * When set, the schedule starts this workflow for `targetTeamId` itself:
+	 * no agent has to read a prompt and run a command. `targetAgent` is then
+	 * not used (it may be empty) and `taskDescription` is only a label.
+	 * Skip reasons of such a schedule start with `workflow_`.
+	 */
+	workflow?: CronTaskWorkflow;
+	/** Run the schedule started last (workflow schedules only) */
+	lastWorkflowRunId?: string;
+	/**
 	 * Transient-skip retry counter (#611, 2026-05-28). Incremented every
 	 * time `agent_offline_not_ready` / `agent_offline_start_failed` would
 	 * have produced a permanent skip; reset to 0 on any successful run.
@@ -80,10 +97,12 @@ export interface CronTaskStore {
 export interface CreateCronTaskRequest {
 	cronExpression: string;
 	timezone?: string;
-	targetAgent: string;
+	targetAgent?: string;
 	targetTeamId: string;
-	taskDescription: string;
+	taskDescription?: string;
 	createdBy?: 'user' | 'orchestrator';
+	/** Start this workflow for the team instead of sending the description to an agent */
+	workflow?: CronTaskWorkflow;
 }
 
 /**
@@ -95,4 +114,6 @@ export interface UpdateCronTaskRequest {
 	timezone?: string;
 	taskDescription?: string;
 	enabled?: boolean;
+	/** New input values of a workflow schedule (the workflow itself does not change) */
+	workflowInputs?: Record<string, string>;
 }

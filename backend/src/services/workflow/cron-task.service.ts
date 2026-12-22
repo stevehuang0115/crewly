@@ -361,6 +361,25 @@ export type AgentStartCallback = (sessionName: string, teamId: string) => Promis
  * 4. Call `start()` to begin the evaluation loop
  * 5. On startup, call `recalculateAllNextRunTimes()` to self-heal stale values
  */
+/** What starting a schedule's workflow came to. */
+export type WorkflowCronOutcome =
+	| { started: true; runId: string }
+	| { started: false; reason: string };
+
+/**
+ * Starts the workflow of a workflow schedule. Returns why when nothing was
+ * started (the reason is kept on the schedule as `lastSkipReason`).
+ */
+export type WorkflowCronStarter = (task: CronTask) => Promise<WorkflowCronOutcome>;
+
+/** Same workflow and same input values (key order does not matter). */
+function sameWorkflow(a: CronTask['workflow'], b: CronTask['workflow']): boolean {
+	if (!a || !b) return !a && !b;
+	const flat = (w: NonNullable<CronTask['workflow']>) =>
+		JSON.stringify([w.id, Object.entries(w.inputs ?? {}).sort(([x], [y]) => x.localeCompare(y))]);
+	return flat(a) === flat(b);
+}
+
 export class CronTaskService {
 	private static instance: CronTaskService | null = null;
 	private logger: ComponentLogger;
@@ -372,6 +391,7 @@ export class CronTaskService {
 	private executionCallback: ((task: CronTask) => Promise<void>) | null = null;
 	private agentStatusCallback: AgentStatusCallback | null = null;
 	private agentStartCallback: AgentStartCallback | null = null;
+	private workflowStarter: WorkflowCronStarter | null = null;
 
 	constructor(crewlyHome?: string) {
 		this.logger = LoggerService.getInstance().createComponentLogger('CronTaskService');
@@ -511,6 +531,16 @@ export class CronTaskService {
 	 */
 	setExecutionCallback(callback: (task: CronTask) => Promise<void>): void {
 		this.executionCallback = callback;
+	}
+
+	/**
+	 * Set what starts the workflow of a workflow schedule. Without it such a
+	 * schedule is skipped with `workflow_no_starter`.
+	 *
+	 * @param starter - Starts the workflow, or says why it did not
+	 */
+	setWorkflowStarter(starter: WorkflowCronStarter | null): void {
+		this.workflowStarter = starter;
 	}
 
 	/**
@@ -670,6 +700,12 @@ export class CronTaskService {
 	 */
 	async create(request: CreateCronTaskRequest): Promise<CronTask> {
 		const timezone = request.timezone || 'UTC';
+		const workflow = request.workflow?.id
+			? { id: request.workflow.id, ...(request.workflow.inputs ? { inputs: request.workflow.inputs } : {}) }
+			: undefined;
+		// A workflow schedule needs no agent and no prompt: the description is a label.
+		const targetAgent = request.targetAgent ?? '';
+		const taskDescription = request.taskDescription || (workflow ? `Start the workflow "${workflow.id}"` : '');
 		const isOrchestratorTask = request.targetTeamId === ORCHESTRATOR_TEAM_ID;
 
 		// Load the destination store up front so we can both dedup against it
@@ -691,11 +727,12 @@ export class CronTaskService {
 		// the logical key. Genuinely distinct schedules (different time,
 		// timezone, or description) are never collapsed.
 		const existing = store.tasks.find(t =>
-			t.targetAgent === request.targetAgent &&
+			t.targetAgent === targetAgent &&
 			t.targetTeamId === request.targetTeamId &&
 			t.cronExpression === request.cronExpression &&
 			(t.timezone || 'UTC') === timezone &&
-			t.taskDescription === request.taskDescription,
+			t.taskDescription === taskDescription &&
+			sameWorkflow(t.workflow, workflow),
 		);
 		if (existing) {
 			this.logger.info('Cron task create deduplicated — identical task already exists', {
@@ -713,14 +750,15 @@ export class CronTaskService {
 			id: `cron-${uuidv4().slice(0, 8)}`,
 			cronExpression: request.cronExpression,
 			timezone,
-			targetAgent: request.targetAgent,
+			targetAgent,
 			targetTeamId: request.targetTeamId,
-			taskDescription: request.taskDescription,
+			taskDescription,
 			createdBy: request.createdBy || 'user',
 			createdAt: new Date().toISOString(),
 			enabled: true,
 			lastRunAt: null,
 			nextRunAt,
+			...(workflow ? { workflow } : {}),
 		};
 
 		// Orchestrator tasks go to global store; team tasks go to per-team store
@@ -809,6 +847,9 @@ export class CronTaskService {
 			}
 			if (updates.enabled !== undefined) {
 				task.enabled = updates.enabled;
+			}
+			if (updates.workflowInputs !== undefined && task.workflow) {
+				task.workflow = { id: task.workflow.id, inputs: updates.workflowInputs };
 			}
 		};
 
@@ -916,6 +957,35 @@ export class CronTaskService {
 			});
 			task.lastSkippedAt = now.toISOString();
 			task.lastSkipReason = 'team_paused';
+			task.nextRunAt = getNextRunTime(task.cronExpression, task.timezone, now);
+			return true;
+		}
+
+		// A workflow schedule starts the workflow itself: no agent has to be
+		// online to read a prompt, the run wakes the members it needs.
+		if (task.workflow) {
+			let outcome: WorkflowCronOutcome;
+			try {
+				outcome = this.workflowStarter
+					? await this.workflowStarter(task)
+					: { started: false, reason: 'workflow_no_starter' };
+			} catch (error) {
+				this.logger.error('Workflow schedule failed to start its workflow', {
+					id: task.id,
+					workflowId: task.workflow.id,
+					error: error instanceof Error ? error.message : String(error),
+				});
+				outcome = { started: false, reason: 'workflow_start_failed' };
+			}
+			if (outcome.started) {
+				task.lastRunAt = now.toISOString();
+				task.lastWorkflowRunId = outcome.runId;
+				this.logger.info('Workflow schedule started a run', { id: task.id, workflowId: task.workflow.id, runId: outcome.runId });
+			} else {
+				task.lastSkippedAt = now.toISOString();
+				task.lastSkipReason = outcome.reason;
+				this.logger.warn('Workflow schedule skipped its slot', { id: task.id, workflowId: task.workflow.id, reason: outcome.reason });
+			}
 			task.nextRunAt = getNextRunTime(task.cronExpression, task.timezone, now);
 			return true;
 		}
