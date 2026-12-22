@@ -99,6 +99,14 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // machine. Creating, pausing and deleting stay on the machine.
   { method: 'GET', prefix: '/triggers' },
   { method: 'GET', prefix: '/cron-tasks' },
+  // Decision cards: what waits for the owner, and the owner's own answers —
+  // pick an option, "remind me tomorrow", skip. This is how a permission
+  // prompt from an agent at an asking level is answered away from the
+  // machine (specs/2026-12-22-agent-permission-levels.md, phase 2). Asking
+  // (`POST /decisions`), cancelling and skip-all are deliberately NOT here:
+  // agents ask on the machine, and nothing remote clears the whole list.
+  { method: 'GET', prefix: '/decisions', pattern: /^\/decisions(\/[A-Za-z0-9_-]+)?(\?.*)?$/ },
+  { method: 'POST', prefix: '/decisions/', pattern: /^\/decisions\/(?!skip-all\/)[A-Za-z0-9_-]+\/(choose|remind|skip)$/ },
   { method: 'GET', prefix: '/chat/' },      // LAN-parity chat reads (messages incl. ?cursor=)
   // An agent's merged timeline across surfaces (specs/unified-conversations-cloud-store.md
   // §A.5). Already under `/chat/`; listed on its own so narrowing that entry

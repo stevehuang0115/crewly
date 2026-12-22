@@ -362,6 +362,21 @@ describe('allowlist additions — Cloud Portal Marketplace', () => {
     expect(isAllowedMobileApiCall('POST', '/crewly-plugins/clip-board/uninstall')).toBe(true);
   });
 
+  it('lets the owner read and answer decision cards, but not ask, cancel or clear them all', () => {
+    expect(isAllowedMobileApiCall('GET', '/decisions')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/decisions?status=open')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/decisions/dec_8f2c-1')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/choose')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/remind')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/skip')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/decisions')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/skip-all')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/cancel')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/choose/extra')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/decisions/dec_8f2c-1/anything')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/decisions-export')).toBe(false);
+  });
+
   it('lets the portal read schedules, and change none of them', () => {
     expect(isAllowedMobileApiCall('GET', '/triggers')).toBe(true);
     expect(isAllowedMobileApiCall('GET', '/triggers?status=active')).toBe(true);
