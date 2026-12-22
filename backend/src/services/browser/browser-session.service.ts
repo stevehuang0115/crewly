@@ -238,6 +238,8 @@ export interface BrowserSession {
 	controlTakenAt?: number;
 	/** An irreversible action the agent is blocked on, awaiting the owner */
 	pending?: PendingConfirmation;
+	/** The agent asked the owner to take the wheel (a login, a code, a captcha): why, and when (epoch ms) */
+	ownerAsk?: { reason: string; at: number };
 	/** Capture time of the frame currently held, if any (epoch ms) */
 	frameAt?: number;
 	/** Why the last capture attempt failed, if it did */
@@ -928,6 +930,28 @@ export class BrowserSessionService {
 	}
 
 	/**
+	 * The agent cannot go on by itself and asks the owner to take the wheel.
+	 *
+	 * Nothing is locked: the agent still holds the browser until the owner
+	 * takes it. The ask shows on the Browser page and ends when the owner
+	 * takes control or the session ends.
+	 *
+	 * @param agentSession - The asking agent
+	 * @param reason - What it needs the owner for, in the owner's words
+	 * @returns The updated session, or undefined when the agent has no session
+	 */
+	askOwner(agentSession: string, reason: string): BrowserSession | undefined {
+		const session = this.sessions.get(agentSession);
+		if (!session || session.endedAt) return undefined;
+		session.ownerAsk = { reason, at: Date.now() };
+		session.lastAction = `Asked you to take over: ${reason}`;
+		session.lastActionAt = Date.now();
+		this.dirty.add(agentSession);
+		this.logger.info('Agent asked the owner to take the browser', { agentSession });
+		return { ...session };
+	}
+
+	/**
 	 * Hand the wheel to the owner.
 	 *
 	 * @param agentSession - Session to take over
@@ -939,6 +963,8 @@ export class BrowserSessionService {
 		session.control = 'owner';
 		session.controlTakenAt = Date.now();
 		session.status = 'waiting_owner';
+		// They came: the ask is answered.
+		delete session.ownerAsk;
 		this.dirty.add(agentSession);
 		this.logger.info('Owner took control of a browser session', { agentSession });
 		return { ...session };
@@ -985,6 +1011,7 @@ export class BrowserSessionService {
 		session.control = 'agent';
 		delete session.controlTakenAt;
 		delete session.pending;
+		delete session.ownerAsk;
 		if (dropped && this.holdListener) {
 			try {
 				this.holdListener.onDropped(agentSession, dropped);

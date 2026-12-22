@@ -47,6 +47,7 @@ import {
 	getBrowserSession,
 	getBrowserSessionFrame,
 	getBrowserSessionFrameJson,
+	askOwnerForBrowser,
 	stopBrowserSession,
 	takeBrowserControl,
 	releaseBrowserControl,
@@ -188,6 +189,8 @@ export function createBrowserRouter(): Router {
 	// REST passthrough cannot carry raw bytes.
 	router.get('/sessions/:id/frame.json', getBrowserSessionFrameJson);
 	router.post('/sessions/:id/stop', ownerOnly(OWNER_ONLY_BROWSER), stopBrowserSession);
+	// The agent is stuck on something only the owner can do in the page: ask them, with a link that takes control.
+	router.post('/ask-owner', askOwnerForBrowser);
 
 	// Taking the wheel. While the owner holds it the agent is refused, so the
 	// two can never drive the same page at once.

@@ -598,6 +598,17 @@ assert_eq "JSON browser reaches the body" "aaaa1111" "$(request_field 0 body | j
 assert_eq "JSON clear reaches the body" "true" "$(request_field 1 body | jq -r '.clear')"
 scenario_teardown
 
+# Scenario: ask-owner sends the reason, and no tab id (it is not a page action)
+scenario_init "scenario: ask-owner posts the reason to /browser/ask-owner"
+queue_response '{"success":true,"data":{"delivered":true}}'
+start_stub
+export CREWLY_SESSION_NAME="agent-ask"
+"$SKILL" --action ask-owner --text "请输入手机验证码" > /dev/null 2>&1 || true
+assert_contains "ask-owner path" "$(request_field 0 path)" "/browser/ask-owner"
+assert_eq "ask-owner body carries the reason" "请输入手机验证码" "$(request_field 0 body | jq -r '.reason')"
+assert_eq "ask-owner body carries no tab id" "null" "$(request_field 0 body | jq -r '.tabId')"
+scenario_teardown
+
 # ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------

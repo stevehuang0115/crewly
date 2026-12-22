@@ -77,6 +77,7 @@ describe('createBrowserRouter', () => {
 		// Per-tab dispatch (M2)
 		expect(routePaths).toContain('POST /bind');
 		expect(routePaths).toContain('POST /unbind');
+		expect(routePaths).toContain('POST /ask-owner');
 		expect(routePaths).toContain('GET /bindings');
 	});
 
@@ -107,13 +108,13 @@ describe('createBrowserRouter', () => {
 		expect(routePaths).toContain('POST /sessions/:id/input');
 	});
 
-	it('should have exactly 42 routes', () => {
+	it('should have exactly 43 routes', () => {
 		// 27 legacy routes (added /select-option) + 3 per-tab dispatch routes
 		// (bind / unbind / bindings) + 10 live browser view routes (sessions
 		// list / live-endpoint / one / frame / frame.json / stop / take /
 		// release / pending / owner input).
 		const router = createBrowserRouter();
 		const routes = router.stack.filter((layer: any) => layer.route);
-		expect(routes.length).toBe(42);
+		expect(routes.length).toBe(43);
 	});
 });

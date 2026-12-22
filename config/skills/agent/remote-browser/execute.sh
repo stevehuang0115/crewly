@@ -79,6 +79,8 @@
 #   set-file-input      — { selector: string, filePaths: string[] }
 #   bind-tab            — bind a fresh tab for this agent
 #   unbind-tab          — release this agent's bound tab
+#   ask-owner           — the page needs the owner (login, code, captcha): ask them,
+#                         with a link that takes control (--text "what they must do")
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -538,6 +540,13 @@ case "$ACTION" in
     ENDPOINT="/browser/unbind"
     BODY="{}"
     ;;
+  ask-owner)
+    # The page needs the owner (a login, a code, a captcha): Crewly asks them
+    # where your work is discussed, with a link that takes control on arrival.
+    require_param "text (--text): what the owner has to do in the page" "$TEXT"
+    ENDPOINT="/browser/ask-owner"
+    BODY=$(jq -n --arg r "$TEXT" '{reason: $r}')
+    ;;
   *)
     error_exit "Unknown action: $ACTION. Run with --help for supported actions."
     ;;
@@ -550,7 +559,7 @@ esac
 # `tabId` in the body as an explicit override and skips its own binding
 # lookup, so this also covers the cached-tabId fast path.
 case "$ACTION" in
-  status|instances|tabs|bind-tab|unbind-tab|use-browser)
+  status|instances|tabs|bind-tab|unbind-tab|use-browser|ask-owner)
     : # control-plane / read-only — leave BODY alone
     ;;
   *)

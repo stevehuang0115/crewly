@@ -1,7 +1,7 @@
 ---
 name: Remote Browser
 description: "Drive the user's real Chrome browser through the Crewly Chrome Extension. Navigate, click, fill forms, screenshot, read text, run JS, inspect cookies/console. Each agent gets its own bound tab, so concurrent agents never fight over the active tab. Plain HTTP + bash — usable by any agent runtime, not just Claude."
-version: 1.0.0
+version: 1.1.0
 category: browser
 skillType: claude-skill
 assignableRoles:
@@ -201,16 +201,30 @@ bash execute.sh -a done        # close the tab you opened (alias of unbind-tab)
 ## The owner can watch, and take the wheel
 
 Every action you take here appears in the owner's Browser view, with a live
-picture of the page. Send them the link when you start something they will
-want to follow — a form you are filling in on their behalf, a site they have
-to log into, anything where you may need them:
+picture of the page.
+
+**When the page needs the owner** — a login, a code sent to their phone, a
+captcha, a payment only they may confirm — ask them with one command:
+
+```bash
+bash execute.sh -a ask-owner --text "The site wants the code it sent to your phone. Please enter it and hand the browser back."
+```
+
+Write `--text` in the owner's language, one sentence, saying what they have
+to do in the page. Crewly posts it where your work is being discussed, with a
+link that opens this browser on their phone already under their control.
+Then stop and wait: you are told when they hand the browser back. Do not
+paste the link yourself as well, and do not ask twice. If the answer says the
+ask could not be posted, it gives you the link to send yourself.
+
+To let them simply follow along (nothing for them to do), send this link:
 
 ```
-https://crewlyai.com/portal/browser?session=$CREWLY_SESSION_NAME
+https://crewlyai.com/portal/next/browser?session=$CREWLY_SESSION_NAME
 ```
 
-They can open that on a phone. It shows what you see, and gives them two
-buttons: **Take control**, and **Stop the task**.
+It shows what you see, and gives them two buttons: **Take control**, and
+**Stop the task**.
 
 The link is safe to paste into a chat or a Slack channel: it is not a
 credential. Whoever clicks it still has to be signed in to the owner's
