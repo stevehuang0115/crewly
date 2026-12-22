@@ -27,6 +27,8 @@ export interface PrecheckPublisher {
 	createdAt?: string;
 	/** Why the lookup did not answer (absent when it did) */
 	lookupError?: string;
+	/** The name is what the publisher typed and nobody verified it (a marketplace author): it never proves a brand */
+	selfDeclared?: boolean;
 }
 
 /** Text in a skill that reads like an order to the agent to hide something or drop its rules. */
@@ -306,7 +308,7 @@ export function judge(input: JudgeInput): PrecheckResult {
 	const { inspection: ins, publisher } = input;
 	const blocks: string[] = [];
 	const cautions: string[] = [];
-	const brand = checkBrand(input.name, input.description, publisher.login);
+	const brand = checkBrand(input.name, input.description, publisher.selfDeclared ? '' : publisher.login);
 	if (brand && !brand.matches) {
 		if (brand.claimsOfficial) blocks.push(`says it is ${brand.brand}'s own, but its publisher is ${publisher.login}, not ${brand.brand}`);
 		else cautions.push(`names ${brand.brand}, but its publisher is ${publisher.login}, not ${brand.brand}`);
@@ -367,7 +369,9 @@ export function cardBody(input: CardInput): string[] {
 	const { inspection: ins, publisher, result } = input;
 	const cap = ins.capabilities;
 	const days = publisher.createdAt ? Math.floor((input.now - Date.parse(publisher.createdAt)) / 86_400_000) : null;
-	const who = publisher.lookupError
+	const who = publisher.selfDeclared
+		? `${publisher.host} author "${publisher.login}" (the name the publisher typed; not verified)`
+		: publisher.lookupError
 		? `${publisher.host} account ${publisher.login} (could not be looked up: ${publisher.lookupError})`
 		: `${publisher.host} ${publisher.type === 'Organization' ? 'organization' : 'personal account'} ${publisher.login}${days !== null && Number.isFinite(days) ? `, created ${age(days)} ago` : ''}`;
 	const brand = result.brand

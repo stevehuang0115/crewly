@@ -32,6 +32,7 @@ const ERROR_STATUS: Record<SkillInstallError['code'], number> = {
 	owner_approval_not_found: 403,
 	owner_approval_unverifiable: 403,
 	owner_declined: 403,
+	download_failed: 502,
 	invalid_setup: 422,
 };
 
@@ -76,7 +77,7 @@ export function findGuidance(candidates: SkillCandidate[]): string {
 			`${minutes ? ` (about ${minutes} min)` : ''}, then run install-skill --id ${top.id} and continue when the completion message arrives.`
 		);
 	}
-	return `${top.id} is third-party (${top.officialReason}). Ask the owner in chat before installing it; after they say yes run install-skill --id ${top.id} --approved-by-owner.`;
+	return `${top.id} is third-party (${top.officialReason}). Run install-skill --id ${top.id}: it is checked first and the owner answers on a card. Do not ask them again in chat; carry on until their answer arrives.`;
 }
 
 /**
@@ -298,7 +299,9 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 				return;
 			}
 			try {
+				// Both installers register how their held installs are finished.
 				github();
+				jobs();
 				const done = await getInstallPrecheck().override(key, name);
 				res.status(201).json({ success: true, data: { state: 'installed', skillId: done.id, message: done.message } });
 			} catch (error) {
@@ -332,6 +335,21 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 							skillId: result.skill.id,
 							executePath: result.skill.executePath,
 							next: `${result.skill.id} is already installed and set up — use it now${result.skill.executePath ? `: bash ${result.skill.executePath}` : ''}.`,
+						},
+					});
+					return;
+				}
+				if (result.kind === 'held') {
+					const h = result.held;
+					res.status(202).json({
+						success: true,
+						data: {
+							state: 'waiting_for_owner',
+							official: false,
+							...h,
+							next: h.decisionId
+								? `Not installed yet: ${h.skillId} is third-party, so it was checked first (${h.verdict}) and the result is with the owner on card ${h.decisionId}. Do not ask them again in chat and do not retry; you get a message when they answer. Carry on with what does not need this skill.`
+								: `Not installed yet: ${h.skillId} is third-party and its install check (${h.verdict}) is held, but the card could not be posted right now. Tell the owner a skill install waits for them; do not retry in a loop.`,
 						},
 					});
 					return;

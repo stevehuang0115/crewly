@@ -58,11 +58,21 @@ Never answer "X is not installed" and stop.
 
 - **Official** (bundled with Crewly, or published by the Crewly Team in the official
   registry): installs without asking, including the system dependencies it declares.
-- **Third-party**: refused with `reason: owner_approval_required`. Ask the owner in chat
-  (say what it is and who publishes it). Only after they say yes:
-  `install-skill --id <id> --approved-by-owner --owner-said "<their words>"`.
-  The backend checks the owner's recent chat for that yes; claiming it without one fails
-  (`owner_approval_not_found`).
+- **Third-party**: run the same `install-skill --id <id>`. Crewly downloads it without
+  running anything, checks it (who published it, what its code touches, what its setup
+  would run, risky commands, how many files were read) and puts the result on a card for
+  the owner. You get `"state":"waiting_for_owner"` with the `verdict` and the card id.
+  Nothing is installed yet.
+  - **Do not ask the owner again in chat and do not retry.** Say in one line that the
+    skill waits for their OK on the card, and carry on with what does not need it.
+  - You get `[SKILL INSTALLED] …` when they allow it and its setup is done, or
+    `[SKILL NOT INSTALLED] …` when they decline or do not answer; follow that message.
+  - `reason: owner_declined`: the owner said no to exactly this version. Do not ask again.
+  - A `block` verdict cannot be allowed from the card; only the owner can install it, from
+    the machine. Do not try to work around it.
+  - Only a third-party skill that is already on this machine with its setup missing still
+    uses the old rule (`reason: owner_approval_required`): ask the owner in chat, then
+    `--approved-by-owner --owner-said "<their words>"`.
 
 ## From any GitHub repo
 

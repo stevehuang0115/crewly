@@ -51,8 +51,8 @@ Follow `next`:
 - **ready** — use the skill now (`executePath`).
 - **official, not ready** — tell the user in one line that you are installing it
   and roughly how long it takes, then `install-skill --id <id>`.
-- **third-party** (`official:false`) — ask the owner in chat first; install only
-  after they say yes (`install-skill --id <id> --approved-by-owner`).
+- **third-party** (`official:false`) — `install-skill --id <id>`: it is checked first and
+  the owner answers on a card. Do not ask them again in chat; carry on until the answer arrives.
 - **no candidates** — say plainly what you cannot do.
 
 Official = bundled with Crewly, or listed in the official registry by the Crewly Team.
