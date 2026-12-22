@@ -683,6 +683,24 @@ describe('BrowserSessionService', () => {
 		});
 	});
 
+	describe('askOwner', () => {
+		it('keeps the ask on the session, leaves the agent in control, and ends it when the owner takes the wheel', () => {
+			service.noteAction({ agentSession: 'pia', tool: 'navigate', params: { url: 'https://a.test' } });
+
+			const asked = service.askOwner('pia', 'Enter the code sent to your phone.')!;
+
+			expect(asked.ownerAsk?.reason).toBe('Enter the code sent to your phone.');
+			expect(asked.control).toBe('agent');
+			expect(asked.lastAction).toBe('Asked you to take over: Enter the code sent to your phone.');
+			expect(service.takeControl('pia')!.ownerAsk).toBeUndefined();
+			expect(service.getSession('pia')!.ownerAsk).toBeUndefined();
+		});
+
+		it('is refused for an agent with no browser session', () => {
+			expect(service.askOwner('nobody', 'x')).toBeUndefined();
+		});
+	});
+
 	describe('prune', () => {
 		it('forgets sessions that finished long ago, and their frames', async () => {
 			service.setCapturer(okCapturer());

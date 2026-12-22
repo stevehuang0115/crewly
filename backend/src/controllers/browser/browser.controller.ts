@@ -17,6 +17,7 @@ import { getBrowserSessions, matchIrreversible } from '../../services/browser/br
 import { traceBrowserAction } from '../../services/trace/turn-origin.js';
 import { getBoardActivity } from '../../services/board/board-activity.tracker.js';
 import { getBrowserApprovals } from '../../services/browser/browser-approval.service.js';
+import { cleanOwnerAskReason, ownerAskLink, ownerAskMessage } from '../../services/browser/browser-owner-ask.js';
 import {
 	parseOwnerInput,
 	planOwnerInput,
@@ -1939,4 +1940,88 @@ async function tellAgent(agentSession: string, message: string): Promise<void> {
 	} catch {
 		// Best-effort: the UI is the owner's source of truth, not this nudge.
 	}
+}
+
+/** How an owner ask reaches the owner: posted as the agent, where its work is being discussed. */
+export type OwnerAskDeliver = (agentSession: string, content: string) => Promise<{ ok: boolean; error?: string }>;
+
+let ownerAskDeliver: OwnerAskDeliver | null = null;
+
+/**
+ * Replace how an owner ask is delivered (tests), or null for the real way.
+ *
+ * @param next - The delivery, or null
+ */
+export function setOwnerAskDeliver(next: OwnerAskDeliver | null): void {
+	ownerAskDeliver = next;
+}
+
+/**
+ * Post an owner ask the way any reply of that agent is posted.
+ *
+ * Imported when first used: the reply delivery pulls in most of the
+ * messaging stack, which this controller otherwise does not need.
+ *
+ * @param agentSession - The asking agent
+ * @param content - The message
+ * @returns Whether it landed, and why not
+ */
+async function deliverOwnerAsk(agentSession: string, content: string): Promise<{ ok: boolean; error?: string }> {
+	if (ownerAskDeliver) return ownerAskDeliver(agentSession, content);
+	const { deliverReply } = await import('../../services/orc/reply-destination.wiring.js');
+	const delivery = await deliverReply({ session: agentSession, content });
+	return delivery.ok ? { ok: true } : { ok: false, error: delivery.error };
+}
+
+/**
+ * POST /api/browser/ask-owner — the calling agent cannot go on in the page
+ * without the owner (a login, a code, a captcha) and asks them to take the
+ * browser.
+ *
+ * The ask is kept on the session (the Browser page shows it) and posted for
+ * the owner with a link that opens that browser in the portal and takes
+ * control on arrival. Nothing is locked: the agent keeps the browser until
+ * the owner takes it, and is told when it comes back.
+ *
+ * @param req - `{ reason }`, with `X-Agent-Session`
+ * @param res - `{ link, delivered }`, and what to do next
+ */
+export async function askOwnerForBrowser(req: Request, res: Response): Promise<void> {
+	const agentSession = extractAgentSession(req);
+	if (!agentSession) {
+		res.status(400).json({ success: false, error: 'agent_session_required', details: 'X-Agent-Session header (or body.agentSession) is required to ask the owner.' });
+		return;
+	}
+	const reason = cleanOwnerAskReason((req.body as { reason?: unknown } | undefined)?.reason);
+	if (!reason) {
+		res.status(400).json({ success: false, error: 'reason_required', details: 'Say in one sentence what the owner has to do in the page, in their language.' });
+		return;
+	}
+	const session = getBrowserSessions().askOwner(agentSession, reason);
+	if (!session) {
+		res.status(404).json({ success: false, error: 'no_browser_session', details: 'You have no browser session to hand over. Open the page first (bind-tab, navigate), then ask.' });
+		return;
+	}
+	const link = ownerAskLink(agentSession);
+	let delivered = false;
+	let why: string | undefined;
+	try {
+		const result = await deliverOwnerAsk(agentSession, ownerAskMessage(reason, agentSession));
+		delivered = result.ok;
+		why = result.error;
+	} catch (err) {
+		why = err instanceof Error ? err.message : String(err);
+	}
+	if (!delivered) LoggerService.getInstance().createComponentLogger('BrowserController').warn('An owner ask for the browser was not delivered', { agentSession, why });
+	res.json({
+		success: true,
+		data: {
+			link,
+			delivered,
+			...(delivered ? {} : { notDelivered: why ?? 'unknown' }),
+			next: delivered
+				? 'The owner has been asked, with the link. Do not post the link again. Stop and wait: you are told when they give the browser back.'
+				: `The ask could not be posted for you (${why ?? 'unknown'}). Send the owner this link yourself, with what you need: ${link}`,
+		},
+	});
 }

@@ -4866,6 +4866,16 @@ export const BROWSER_SCRIPT_CONSTANTS = {
 } as const;
 
 /**
+ * An agent asking the owner to take the browser (`remote-browser -a ask-owner`).
+ */
+export const BROWSER_OWNER_ASK_CONSTANTS = {
+	/** The portal page the link opens; `session` names the agent and `take=1` takes control on arrival */
+	PORTAL_URL: 'https://crewlyai.com/portal/next/browser',
+	/** Longest reason kept (characters) */
+	REASON_MAX: 300,
+} as const;
+
+/**
  * Owner input into a browser session the owner has taken over
  * (`POST /api/browser/sessions/:id/input`). The owner is usually on a phone,
  * tapping a picture of the page, so every limit here is about keeping one tap
