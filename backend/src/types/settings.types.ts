@@ -86,6 +86,13 @@ export interface GeneralSettings {
   freshConversationPerTask?: boolean;
 
   /**
+   * How much agents may do without asking the owner, for agents and teams
+   * that set no level of their own: `full` (never ask — the default),
+   * `ask-risky` or `ask-all`. See services/agent/permission-level.ts.
+   */
+  agentPermissionLevel?: 'full' | 'ask-risky' | 'ask-all';
+
+  /**
    * Send each team lead a weekly `[USAGE AUDIT]` reminder, and one when its
    * team's daily tokens jump, to run the usage-audit skill.
    * `CREWLY_USAGE_AUDIT_REMINDERS=0` forces it off regardless of this value.
@@ -586,6 +593,10 @@ export function validateSettings(settings: CrewlySettings): SettingsValidationRe
 
   if (settings.general.freshConversationPerTask !== undefined && typeof settings.general.freshConversationPerTask !== 'boolean') {
     errors.push('freshConversationPerTask must be a boolean');
+  }
+
+  if (settings.general.agentPermissionLevel !== undefined && !['full', 'ask-risky', 'ask-all'].includes(settings.general.agentPermissionLevel)) {
+    errors.push('agentPermissionLevel must be full, ask-risky or ask-all');
   }
 
   if (settings.general.usageAuditReminders !== undefined && typeof settings.general.usageAuditReminders !== 'boolean') {

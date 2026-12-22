@@ -347,6 +347,8 @@ export interface MutableTeam {
   paused?: TeamPauseState;
   /** GitHub repo for issues while paused */
   issueRepo?: string;
+  /** Permission level for members that set none (services/agent/permission-level.ts) */
+  permissionLevel?: 'full' | 'ask-risky' | 'ask-all';
   /** Temporary agent headcount (specs/2026-11-26-temp-members-seat-requests.md) */
   tempHeadcount?: number;
 }

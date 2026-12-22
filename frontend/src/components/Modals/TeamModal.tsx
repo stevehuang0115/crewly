@@ -17,6 +17,7 @@ import type { SkillSummary } from '../../types/skill.types';
 import { HierarchyModeConfig } from '../Hierarchy';
 import type { HierarchyConfig } from '../Hierarchy';
 import { getSelectableRuntimes, runtimeOptionLabel } from '../../utils/runtime-options';
+import { PermissionLevelSelect } from '../PermissionLevel/PermissionLevelSelect';
 
 interface TeamRole {
   key: string;
@@ -61,6 +62,7 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose, onSubmit,
     projectPath: '',
     parentTeamId: '',
     issueRepo: '',
+    permissionLevel: '',
   });
   const [members, setMembers] = useState<TeamMember[]>([]);
   const [hierarchyConfig, setHierarchyConfig] = useState<HierarchyConfig>({
@@ -204,6 +206,7 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose, onSubmit,
         projectPath: team.projectIds?.[0] || team.projectPath || '',
         parentTeamId: team.parentTeamId || '',
         issueRepo: team.issueRepo || '',
+        permissionLevel: team.permissionLevel || '',
       });
       setHierarchyConfig({
         hierarchical: team.hierarchical || false,
@@ -357,6 +360,8 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose, onSubmit,
         parentTeamId: formData.parentTeamId || null, // null clears parent
         // Where other agents file issues while the team is paused ('' clears; edit only)
         ...(team ? { issueRepo: formData.issueRepo.trim() } : {}),
+        // How much the team's agents may do without asking ('' follows the global default; edit only)
+        ...(team ? { permissionLevel: formData.permissionLevel } : {}),
         hierarchical: hierarchyConfig.hierarchical,
         leaderId: hierarchyConfig.hierarchical ? hierarchyConfig.leaderId : undefined,
         leaderIds: hierarchyConfig.hierarchical ? hierarchyConfig.leaderIds : undefined,
@@ -472,6 +477,21 @@ export const TeamModal: React.FC<TeamModalProps> = ({ isOpen, onClose, onSubmit,
               />
               <p className="text-xs text-text-secondary-dark mt-1">
                 Optional. While this team is paused, other agents file a GitHub issue here instead of handing it work
+              </p>
+            </div>
+          )}
+
+          {team && (
+            <div data-testid="team-permission-level">
+              <FormLabel>Asks before acting</FormLabel>
+              <PermissionLevelSelect
+                ariaLabel="Team permission level"
+                value={formData.permissionLevel}
+                onChange={(permissionLevel) => setFormData((prev) => ({ ...prev, permissionLevel }))}
+                inheritLabel="Follow the global default"
+              />
+              <p className="text-xs text-text-secondary-dark mt-1">
+                For this team's Claude Code agents that set no level of their own. Takes effect the next time an agent starts.
               </p>
             </div>
           )}
