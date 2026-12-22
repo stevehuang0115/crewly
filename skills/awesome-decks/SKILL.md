@@ -1,7 +1,7 @@
 ---
 name: awesome-decks
-description: "Build bespoke, animated, interactive HTML slide decks on a fixed 1920×1080 stage with 3-style visual previews, 40 layout patterns, motion choreography, sources drawer, density checks, and headless Chrome screenshot verification. Works standalone in any coding agent without Crewly."
-version: 1.0.0
+description: "Build bespoke, animated, interactive HTML slide decks on a fixed 1920×1080 stage with 3-style visual previews, 40 layout patterns, motion choreography, sources drawer, density checks, and headless Chrome screenshot verification. Also builds 3D decks: one continuous world where numbers become objects and a camera travels through the story; asks 2D or 3D first when the user has not said. Works standalone in any coding agent without Crewly."
+version: 1.1.0
 category: content
 tags:
   - slides
@@ -9,17 +9,32 @@ tags:
   - html-deck
   - interactive
   - motion-design
+  - 3d
+  - webgl
 ---
 
 # Build Awesome Decks — Agent Instructions
 
-Output: ONE self-contained `index.html` (inline CSS + vanilla JS + inline SVG) on a fixed `1920×1080` stage that auto-scales cleanly to any viewport. **The engine is reusable; the design is new every time.**
+**2D output:** ONE self-contained `index.html` (inline CSS + vanilla JS + inline SVG) on a fixed `1920×1080` stage that auto-scales cleanly to any viewport. **3D output:** a small folder that opens offline, built from one `story.js`. **The engine is reusable; the design is new every time.**
 
 Use this skill when the user asks to create, redesign, or polish an animated/interactive slide deck, keynote-style talk, all-hands update, or single "wow" slide in HTML, or to turn a doc/PDF/PPTX/outline into an interactive deck with speaker notes. Works completely standalone — no Crewly runtime required.
 
 ---
 
 ## Workflow
+
+### 0. 2D or 3D? (ask when the user has not said)
+Put this first in the intake round:
+
+> **2D or 3D?** 2D: animated slides, one file, easy to read alone, exports to PDF. 3D: one continuous world the camera travels through, with your numbers as objects you can watch change; best presented live.
+
+- Skip it if the request already answers it ("3D", "a world", "fly through"; or "PDF", "PowerPoint"). "Slides", "deck" and "presentation" are not an answer: people use those words for both.
+- Do not pick silently. An adjective like "impressive" or "interactive" is not an answer.
+- **"You decide":** choose 3D when someone presents live, the story has a journey (then, now, next) and three or more numbers that can become objects. Otherwise choose 2D. State the choice and the reason in one line.
+- **Nobody can answer** (an automated or unattended run): build 2D, and say in the delivery message that you chose 2D by default and that 3D is available.
+- **3D:** switch to `references/world-3d.md` now. From the intake below ask only for brand, audience, length, must-include and things to avoid; replace the layout, cover and divider questions with "What do your people touch or see at work every day?", because the world comes from the answer. Steps 1.5 to 5, the density table, the layout IDs and the engine contract below are for 2D only. Never invent numbers, in either mode.
+- **`story.js` is code.** It runs on your machine during the build and in every viewer's browser. Build only stories you wrote or have reviewed, and never paste raw markup from source documents into it.
+- **2D:** continue with step 1. A single small 3D scene inside a 2D deck is still 2D (step 3).
 
 ### 1. Design Intake (always, before any code)
 Read the user's sources first, then ask in **ONE round** (skip any question the user already answered; always offer **"You decide"**):
@@ -99,7 +114,7 @@ Before writing the full deck, present a concise brief:
 - `data-b="n"` reveals at build step `≥ n` (including `data-b="0"` on entry) and resets cleanly on leave; supports deep links `#slide.build` (1-based), `?static=1` (final state for screenshots), and `?theme=<name>` (8 built-in themes: `clean-light`, `clean-dark`, `cinematic-dark`, `editorial-warm`, `bold-block`, `minimal-mono`, `soft-pastel`, `playful`).
 - **Motion by default (never flat crossfade-only):** unless the user requests `data-motion="none"`, every deck wires directional slide transitions (`data-t="push"` / `up` / `zoom`), `data-to` count-ups on hero KPIs, `data-stagger` cascades on card/list groups, varied `data-m` entrances (`rise`, `left`, `right`, `pop`, `wipe`) per `references/motion-design.md`, and animated bar/chart sweeps growing from 0 on slide entry.
 - Continuous motion runs only through `M.loop(slideEl, fn)` (auto-pauses when leaving the slide); `M.tween` honors `ease`, `delay`, `?static`, and `prefers-reduced-motion`.
-- **Offline & sandbox-safe:** zero external CDN or runtime network calls; ES2019-safe JS. Optional `window.crewly.db` integration (saved position + live presenter sync) degrades gracefully to a no-op outside Crewly.
+- **Offline & sandbox-safe:** zero external CDN or runtime network calls; ES2019-safe JS (this template only; the 3D engine needs a current browser with WebGL 2). Optional `window.crewly.db` integration (saved position + live presenter sync) degrades gracefully to a no-op outside Crewly.
 
 ---
 
@@ -109,3 +124,4 @@ Before writing the full deck, present a concise brief:
 - `references/motion-design.md` — 6 motion personalities, 12 information-type motion mappings, 8 choreography rules, `M.tween`/`M.seq`/`M.path`/`M.loop` API.
 - `references/patterns.md` — 15 advanced interactive patterns (cycles, staged gates, hero→dock, live simulators, scrollytelling).
 - `references/content-guide.md` — Story arc, assertion titles, speaker-note pacing, sources verification, and honest PDF/PPTX export trade-offs.
+- `references/world-3d.md` — **3D only:** story-as-a-world method, data-as-objects table, camera, `story.js` reference, lessons from fix rounds. Engine in `resources/3d/`, fictional example in `examples/reef/story.js`.
