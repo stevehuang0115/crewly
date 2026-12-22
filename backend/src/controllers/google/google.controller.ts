@@ -26,7 +26,6 @@ import {
   listHeldSends,
   getHeldSend,
   clearHeldSend,
-  wasSettled,
 } from '../../services/google/gmail-send-gate.js';
 import {
   holdDocComment,
@@ -611,157 +610,6 @@ function attachmentPathsOf(value: unknown): string[] {
 }
 
 /**
- * Build the mail from a request body: the text fields, plus every attachment
- * path checked and read before anything is created.
- *
- * @param body - Request body of a send or draft update
- * @returns The mail, the attachment summary for the response and the loaded files
- * @throws GoogleWorkspaceError(400, validation) for a bad attachment list or an unreadable file
- */
-function readSendInput(body: Partial<GmailSendInput> & { attachmentPaths?: unknown }): {
-  input: GmailSendInput;
-  attached: { attachments?: ReturnType<typeof summarizeAttachments> };
-  attachments: ReturnType<typeof loadGmailAttachments>;
-} {
-  const attachments = loadGmailAttachments(attachmentPathsOf(body.attachmentPaths));
-  const attached = attachments.length ? { attachments: summarizeAttachments(attachments) } : {};
-  const input: GmailSendInput = {
-    to: String(body.to ?? ''),
-    subject: String(body.subject ?? ''),
-    text: String(body.text ?? ''),
-    ...(body.cc ? { cc: String(body.cc) } : {}),
-    ...(body.threadId ? { threadId: String(body.threadId) } : {}),
-    ...(body.inReplyTo ? { inReplyTo: String(body.inReplyTo) } : {}),
-    ...(attachments.length ? { attachments } : {}),
-  };
-  return { input, attached, attachments };
-}
-
-/**
- * The hold for a draft this caller created with gmail-send, or a refusal.
- * Only an agent can own a hold, only its own, and only while the owner has
- * not yet sent or discarded it: any other draft (the owner's own, another
- * agent's, one already sent) is refused with 404/403 and left alone.
- *
- * @param req - Incoming request (`:draftId` param)
- * @param res - Response, used for the refusal
- * @returns The hold, or undefined when a refusal was sent
- */
-function ownHeldDraft(req: Request, res: Response): ReturnType<typeof getHeldSend> {
-  if (isOwnerCaller(req)) {
-    res.status(403).json({ success: false, error: 'Drafts held for the owner are changed by the agent that created them; the owner uses the held-mail route.' });
-    return undefined;
-  }
-  const agentSession = readAgentSessionHeader(req) ?? UNIDENTIFIED_SENDER;
-  const entry = agentSession === UNIDENTIFIED_SENDER ? undefined : getHeldSend(`${agentSession}:${req.params.draftId}`);
-  const account = (typeof req.query.account === 'string' ? req.query.account : req.get('X-Google-Account') ?? '').trim();
-  if (!entry || (entry.account ?? '') !== account) {
-    res.status(404).json({ success: false, error: 'That is not a draft you created with gmail-send that is still waiting on the owner. Nothing was changed.' });
-    return undefined;
-  }
-  // The owner already answered: a send may be reading or sending this draft right now.
-  if (entry.decisionId && wasSettled(entry.decisionId)) {
-    res.status(409).json({ success: false, error: 'The owner has already answered this draft; it can no longer be changed or deleted.' });
-    return undefined;
-  }
-  return entry;
-}
-
-/**
- * PUT /api/google/gmail/drafts/:draftId — replace a pending draft that this
- * agent created with gmail-send; same body as POST /gmail/send. The draft keeps
- * its id. The card the owner was shown is detached first (a Yes on it cannot
- * send), the draft is replaced, the old card is withdrawn and a new card shows
- * the new text. Nothing is sent.
- *
- * @param req - Incoming request
- * @param res - Response
- */
-export async function gmailUpdateDraft(req: Request, res: Response): Promise<void> {
-  try {
-    const entry = ownHeldDraft(req, res);
-    if (!entry) return;
-    const body = (req.body ?? {}) as Partial<GmailSendInput> & { attachmentPaths?: unknown };
-    const { input, attached } = readSendInput(body);
-    const gmail = depsForRequest(req).gmail;
-    const oldCard = sendApproval?.detach(entry.id);
-    let draft;
-    try {
-      draft = await gmail.updateDraft(entry.draftId, input);
-    } catch (err) {
-      // Nothing changed in Gmail: put the owner's question back.
-      if (sendApproval && oldCard) {
-        if (!(await sendApproval.onHeld(entry).catch(() => false))) logger.warn('Could not re-raise the send card after a failed draft update', { id: entry.id });
-        await sendApproval.withdrawCard(oldCard, 'Replaced by a refreshed card.');
-      }
-      throw err;
-    }
-    clearHeldSend(entry.id);
-    const pending = holdGmailSend({
-      agentSession: entry.agentSession,
-      draftId: entry.draftId,
-      to: input.to,
-      subject: input.subject,
-      ...(entry.claim ? { claim: entry.claim } : {}),
-      ...(entry.account ? { account: entry.account } : {}),
-    });
-    if (oldCard) await sendApproval?.withdrawCard(oldCard, 'The agent changed this email; a new card shows the new text.');
-    let carded = false;
-    try {
-      carded = (await sendApproval?.onHeld(pending)) ?? false;
-    } catch (err) {
-      logger.warn('Could not raise the send card for an updated draft', { id: pending.id, error: err instanceof Error ? err.message : String(err) });
-    }
-    res.json({
-      success: true,
-      data: {
-        drafted: true,
-        updated: true,
-        draftId: draft.draftId,
-        threadId: draft.threadId,
-        ...attached,
-        pendingId: pending.id,
-        approvalCard: carded,
-        message: 'The draft was replaced in place and the owner has a new card for the new text. It has NOT been sent.',
-      },
-    });
-  } catch (err) {
-    await sendGoogleError(req, res, err);
-  }
-}
-
-/**
- * DELETE /api/google/gmail/drafts/:draftId — delete a pending draft this agent
- * created with gmail-send (so a replaced draft does not stay in Drafts). Its
- * card is withdrawn and the hold dropped. Any other draft is refused.
- *
- * @param req - Incoming request
- * @param res - Response
- */
-export async function gmailDeleteDraft(req: Request, res: Response): Promise<void> {
-  try {
-    const entry = ownHeldDraft(req, res);
-    if (!entry) return;
-    const oldCard = sendApproval?.detach(entry.id);
-    try {
-      await depsForRequest(req).gmail.deleteDraft(entry.draftId);
-    } catch (err) {
-      // The draft still exists: put the owner's question back.
-      if (sendApproval && oldCard) {
-        if (!(await sendApproval.onHeld(entry).catch(() => false))) logger.warn('Could not re-raise the send card after a failed draft delete', { id: entry.id });
-        await sendApproval.withdrawCard(oldCard, 'Replaced by a refreshed card.');
-      }
-      throw err;
-    }
-    clearHeldSend(entry.id);
-    if (oldCard) await sendApproval?.withdrawCard(oldCard, 'The agent deleted this draft; nothing was sent.');
-    res.json({ success: true, data: { deleted: true, draftId: entry.draftId, message: 'The draft was deleted. Nothing was sent.' } });
-  } catch (err) {
-    await sendGoogleError(req, res, err);
-  }
-}
-
-/**
  * POST /api/google/gmail/send — body `{ to, cc?, subject, text, threadId?,
  * inReplyTo?, attachmentPaths?, dryRun? }`. With `dryRun: true` nothing is
  * sent; the RFC 822 preview comes back as `data.raw` instead. With
@@ -775,7 +623,17 @@ export async function gmailDeleteDraft(req: Request, res: Response): Promise<voi
 export async function gmailSend(req: Request, res: Response): Promise<void> {
   try {
     const body = (req.body ?? {}) as Partial<GmailSendInput> & { dryRun?: boolean; attachmentPaths?: unknown };
-    const { input, attached, attachments } = readSendInput(body);
+    const attachments = loadGmailAttachments(attachmentPathsOf(body.attachmentPaths));
+    const attached = attachments.length ? { attachments: summarizeAttachments(attachments) } : {};
+    const input: GmailSendInput = {
+      to: String(body.to ?? ''),
+      subject: String(body.subject ?? ''),
+      text: String(body.text ?? ''),
+      ...(body.cc ? { cc: String(body.cc) } : {}),
+      ...(body.threadId ? { threadId: String(body.threadId) } : {}),
+      ...(body.inReplyTo ? { inReplyTo: String(body.inReplyTo) } : {}),
+      ...(attachments.length ? { attachments } : {}),
+    };
     if (body.dryRun === true) {
       res.json({ success: true, data: attachments.length ? { dryRun: true, ...attached } : { dryRun: true, raw: buildRfc822(input) } });
       return;

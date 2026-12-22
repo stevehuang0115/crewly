@@ -87,33 +87,103 @@ export function scanSkillText(file: string, content: string): SkillScanFinding[]
 	return out;
 }
 
+/** Why a file was not (fully) read by the scan. */
+export type SkillScanSkipReason = 'too large' | 'binary' | 'unreadable' | 'folder too deep' | 'has lines too long to check';
+
+/** A file the scan did not (fully) read. */
+export interface SkillScanSkip {
+	file: string;
+	reason: SkillScanSkipReason;
+}
+
+/** What a scan covered and what it found. A clean report is only as good as its coverage. */
+export interface SkillScanReport {
+	/** Findings (secrets first), capped */
+	findings: SkillScanFinding[];
+	/** Files in the folder */
+	files: number;
+	/** Files whose every line was checked */
+	scanned: number;
+	/** Files not (fully) checked, and why */
+	skipped: SkillScanSkip[];
+	/** More findings than the cap: the list is cut */
+	truncated: boolean;
+}
+
+/**
+ * Scan every text file of a skill folder and say what was covered.
+ *
+ * @param dir - Skill folder
+ * @param visit - Called with each text file read (path inside the folder, text), for further checks
+ * @returns The report
+ * @throws When the folder itself cannot be read (a scan that did not run is not a clean scan)
+ */
+export async function scanSkillDirReport(dir: string, visit?: (file: string, text: string) => void): Promise<SkillScanReport> {
+	const out: SkillScanFinding[] = [];
+	const skipped: SkillScanSkip[] = [];
+	let files = 0;
+	let scanned = 0;
+	await fs.readdir(dir);
+	const walk = async (sub: string, depth: number): Promise<void> => {
+		let entries;
+		try {
+			entries = await fs.readdir(path.join(dir, sub), { withFileTypes: true });
+		} catch {
+			skipped.push({ file: sub || '.', reason: 'unreadable' });
+			return;
+		}
+		for (const e of entries) {
+			const rel = sub ? `${sub}/${e.name}` : e.name;
+			if (e.isDirectory()) {
+				if (e.name === '.git') continue;
+				if (depth >= 6 || e.name === 'node_modules') {
+					skipped.push({ file: `${rel}/`, reason: 'folder too deep' });
+					continue;
+				}
+				await walk(rel, depth + 1);
+				continue;
+			}
+			if (!e.isFile()) continue;
+			files += 1;
+			const full = path.join(dir, rel);
+			const st = await fs.stat(full).catch(() => null);
+			if (!st) {
+				skipped.push({ file: rel, reason: 'unreadable' });
+				continue;
+			}
+			if (st.size > MAX_SCAN_BYTES) {
+				skipped.push({ file: rel, reason: 'too large' });
+				continue;
+			}
+			const buf = await fs.readFile(full).catch(() => null);
+			if (!buf) {
+				skipped.push({ file: rel, reason: 'unreadable' });
+				continue;
+			}
+			if (buf.subarray(0, 4096).includes(0)) {
+				skipped.push({ file: rel, reason: 'binary' });
+				continue;
+			}
+			const text = buf.toString('utf-8');
+			out.push(...scanSkillText(rel, text));
+			visit?.(rel, text);
+			if (text.split('\n').some((l) => l.length > 4000)) skipped.push({ file: rel, reason: 'has lines too long to check' });
+			else scanned += 1;
+		}
+	};
+	await walk('', 0);
+	const sorted = out.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'secret' ? -1 : 1));
+	return { findings: sorted.slice(0, MAX_FINDINGS), files, scanned, skipped, truncated: sorted.length > MAX_FINDINGS };
+}
+
 /**
  * Scan every text file of a skill folder.
  *
  * @param dir - Skill folder
- * @returns Findings (secrets first), capped
+ * @returns Findings (secrets first), capped; none when the folder cannot be read
  */
 export async function scanSkillDir(dir: string): Promise<SkillScanFinding[]> {
-	const out: SkillScanFinding[] = [];
-	const walk = async (sub: string, depth: number): Promise<void> => {
-		const entries = await fs.readdir(path.join(dir, sub), { withFileTypes: true }).catch(() => []);
-		for (const e of entries) {
-			const rel = sub ? `${sub}/${e.name}` : e.name;
-			if (e.isDirectory()) {
-				if (depth < 6 && e.name !== 'node_modules' && e.name !== '.git') await walk(rel, depth + 1);
-				continue;
-			}
-			if (!e.isFile()) continue;
-			const full = path.join(dir, rel);
-			const st = await fs.stat(full).catch(() => null);
-			if (!st || st.size > MAX_SCAN_BYTES) continue;
-			const buf = await fs.readFile(full).catch(() => null);
-			if (!buf || buf.subarray(0, 4096).includes(0)) continue; // binary
-			out.push(...scanSkillText(rel, buf.toString('utf-8')));
-		}
-	};
-	await walk('', 0);
-	return out.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'secret' ? -1 : 1)).slice(0, MAX_FINDINGS);
+	return (await scanSkillDirReport(dir).catch(() => null))?.findings ?? [];
 }
 
 /**

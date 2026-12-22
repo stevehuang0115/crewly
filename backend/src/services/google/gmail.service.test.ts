@@ -194,19 +194,18 @@ describe('send', () => {
     const body = JSON.parse(init.body as string) as { raw: string; threadId?: string };
     expect(body.threadId).toBe('t1');
     expect(body.raw).toMatch(/^[A-Za-z0-9_-]+$/);
-    const raw = base64UrlDecode(body.raw);
-    expect(raw.startsWith(
+    expect(base64UrlDecode(body.raw)).toBe(
       'To: ann@example.com\r\n' +
       'Cc: bob@example.com\r\n' +
       'Subject: Re: Q3 numbers\r\n' +
       'In-Reply-To: <abc@mail.example.com>\r\n' +
       'References: <abc@mail.example.com>\r\n' +
       'MIME-Version: 1.0\r\n' +
-      'Content-Type: multipart/alternative; boundary="crewly_alt_',
-    )).toBe(true);
-    const [plain, html] = mimeParts(raw);
-    expect(plain.content.toString()).toBe('Looks good.\nThanks!');
-    expect(html.content.toString()).toContain('Looks good.<br>Thanks!');
+      'Content-Type: text/plain; charset="UTF-8"\r\n' +
+      'Content-Transfer-Encoding: base64\r\n' +
+      '\r\n' +
+      Buffer.from('Looks good.\nThanks!', 'utf8').toString('base64'),
+    );
   });
 
   it('omits threadId/Cc/In-Reply-To when not given', async () => {
@@ -234,16 +233,13 @@ describe('buildRfc822 / encoding helpers', () => {
     expect(buildRfc822({ to: 'a@b.c', subject: '第三季度数据', text: '' })).toContain('Subject: =?UTF-8?B?');
   });
 
-  it('wraps each base64 body at 76 columns with CRLF', () => {
+  it('wraps the base64 body at 76 columns with CRLF', () => {
     const raw = buildRfc822({ to: 'a@b.c', subject: 'long', text: 'x'.repeat(200) });
-    expect(raw.split('\r\n').length).toBeGreaterThan(5);
-    for (const line of raw.split('\r\n')) expect(line.length).toBeLessThanOrEqual(76 + 40);
-    const [plain] = mimeParts(raw);
-    expect(plain.headers).toContain('text/plain');
-    const encoded = plain.rawBody.split('\r\n');
-    expect(encoded.length).toBeGreaterThan(1);
-    for (const line of encoded.slice(0, -1)) expect(line.length).toBe(76);
-    expect(plain.content.toString()).toBe('x'.repeat(200));
+    const body = raw.split('\r\n\r\n')[1];
+    const lines = body.split('\r\n');
+    expect(lines.length).toBeGreaterThan(1);
+    for (const line of lines) expect(line.length).toBeLessThanOrEqual(76);
+    expect(Buffer.from(lines.join(''), 'base64').toString('utf8')).toBe('x'.repeat(200));
   });
 
   it('round-trips base64url', () => {
@@ -349,14 +345,13 @@ describe('getDraft / getThread (CREW-257)', () => {
 });
 
 /** Split a multipart message into its parts (headers + decoded bytes). */
-function mimeParts(raw: string): Array<{ headers: string; content: Buffer; rawBody: string }> {
+function mimeParts(raw: string): Array<{ headers: string; content: Buffer }> {
   const boundary = /boundary="([^"]+)"/.exec(raw)![1];
   const segments = raw.split(`--${boundary}`);
   expect(segments[segments.length - 1]).toBe('--');
   return segments.slice(1, -1).map((segment) => {
-    const [headers, ...rest] = segment.slice(2, -2).split('\r\n\r\n');
-    const rawBody = rest.join('\r\n\r\n');
-    return { headers, content: Buffer.from(rawBody, 'base64'), rawBody };
+    const [headers, body] = segment.slice(2, -2).split('\r\n\r\n');
+    return { headers, content: Buffer.from(body, 'base64') };
   });
 }
 
@@ -376,10 +371,8 @@ describe('attachments (CREW-1376)', () => {
     expect(raw).toMatch(/\r\nMIME-Version: 1\.0\r\nContent-Type: multipart\/mixed; boundary="crewly_[0-9a-f]{32}"\r\n\r\n/);
     const parts = mimeParts(raw);
     expect(parts).toHaveLength(3);
-    expect(parts[0].headers).toMatch(/^Content-Type: multipart\/alternative; boundary="crewly_alt_[0-9a-f]{32}"/);
-    const [plain, html] = mimeParts(parts[0].headers + '\r\n\r\n' + parts[0].rawBody);
-    expect(plain.content.toString()).toBe('Both attached.');
-    expect(html.content.toString()).toContain('Both attached.');
+    expect(parts[0].headers).toContain('Content-Type: text/plain; charset="UTF-8"');
+    expect(parts[0].content.toString()).toBe('Both attached.');
     expect(parts[1].headers).toBe(
       'Content-Type: application/pdf; name="contract.pdf"\r\nContent-Disposition: attachment; filename="contract.pdf"\r\nContent-Transfer-Encoding: base64',
     );
@@ -439,124 +432,5 @@ describe('attachments (CREW-1376)', () => {
       ] } },
     }));
     expect((await gmail.getDraft('r1')).attachments).toEqual([{ filename: 'big.pdf', size: 42 }, { filename: 'tiny.txt', size: 0 }]);
-  });
-});
-
-describe('text + HTML body (odd line breaks fix)', () => {
-  const mail = { to: 'a@b.c', subject: 'Hi', text: 'Hello' };
-  /** Decoded text and HTML of a message without attachments. */
-  const bodies = (text: string) => {
-    const [plain, html] = mimeParts(buildRfc822({ ...mail, text }));
-    return { plain: plain.content.toString('utf8'), html: html.content.toString('utf8'), headers: [plain.headers, html.headers] };
-  };
-
-  it.each([
-    ['See <https://x.io/a> now', 'href="https://x.io/a"'],
-    ['请看https://x.io/a。谢谢', 'href="https://x.io/a"'],
-    ['https://x.io/a，然后回复', 'href="https://x.io/a"'],
-    ['https://x.io/a,然后回复', 'href="https://x.io/a"'],
-    ['（https://x.io/a）', 'href="https://x.io/a"'],
-    ['“https://x.io/a”', 'href="https://x.io/a"'],
-    ['看https://x.io/a……好', 'href="https://x.io/a"'],
-    ['https://x.io/a——谢谢', 'href="https://x.io/a"'],
-    ['Go to https://x.io/a?b=1&c=2.', 'href="https://x.io/a?b=1&amp;c=2"'],
-  ])('ends a link at the right place: %s', (text, href) => {
-    const { html } = bodies(text);
-    expect(html).toContain(href);
-    expect(html).not.toMatch(/href="[^"]*(&gt|&lt|[\u3000-\u9fff\uff00-\uffef])/);
-  });
-
-  it('builds multipart/alternative with the text first and the HTML last', () => {
-    const { headers } = bodies('Hello');
-    expect(headers[0]).toContain('Content-Type: text/plain; charset="UTF-8"');
-    expect(headers[1]).toContain('Content-Type: text/html; charset="UTF-8"');
-    expect(buildRfc822(mail)).toMatch(/\r\nMIME-Version: 1\.0\r\nContent-Type: multipart\/alternative; boundary="crewly_alt_[0-9a-f]{32}"\r\n\r\n/);
-  });
-
-  it('escapes < > & and quotes in the HTML, and leaves the text as written', () => {
-    const { plain, html } = bodies('a <b> & "c" \'d\'');
-    expect(plain).toBe('a <b> & "c" \'d\'');
-    expect(html).toContain('a &lt;b&gt; &amp; &quot;c&quot; &#39;d&#39;');
-    expect(html).not.toContain('<b>');
-  });
-
-  it('keeps paragraphs and single line breaks', () => {
-    const { html } = bodies('One\nstill one\n\nTwo');
-    expect(html.match(/<p /g)).toHaveLength(2);
-    expect(html).toContain('One<br>still one</p>');
-    expect(html).toContain('>Two</p>');
-  });
-
-  it('adds no line breaks inside a long paragraph', () => {
-    const long = 'word '.repeat(80).trim();
-    const { plain, html } = bodies(long);
-    expect(plain).toBe(long);
-    expect(html).toContain(long);
-    expect(html).not.toContain('<br>');
-  });
-
-  it('makes links clickable without swallowing trailing punctuation or markup', () => {
-    const { html } = bodies('See https://x.io/a?b=1&c=2. Done');
-    expect(html).toContain('<a href="https://x.io/a?b=1&amp;c=2">https://x.io/a?b=1&amp;c=2</a>. Done');
-    expect(bodies('(https://x.io/a)').html).toContain('<a href="https://x.io/a">https://x.io/a</a>)');
-  });
-
-  it('round-trips Chinese text in both parts', () => {
-    const text = '你好，这是一封测试邮件。\n\n第二段 ✓';
-    const { plain, html } = bodies(text);
-    expect(plain).toBe(text);
-    expect(html).toContain('你好，这是一封测试邮件。');
-    expect(html).toContain('第二段 ✓');
-  });
-
-  it('survives an empty body', () => {
-    const { plain, html } = bodies('');
-    expect(plain).toBe('');
-    expect(html).toBe('<div dir="auto"></div>');
-  });
-
-  it('nests the alternative inside multipart/mixed when there are attachments', () => {
-    const raw = buildRfc822({ ...mail, text: 'Body <x>', attachments: [{ filename: 'a.txt', mimeType: 'text/plain', content: Buffer.from('hi') }] });
-    expect(raw).toMatch(/Content-Type: multipart\/mixed; boundary="crewly_[0-9a-f]{32}"/);
-    const [alt, file] = mimeParts(raw);
-    expect(alt.headers).toContain('multipart/alternative');
-    expect(file.content.toString()).toBe('hi');
-    const [plain, html] = mimeParts(`${alt.headers}\r\n\r\n${alt.rawBody}`);
-    expect(plain.content.toString()).toBe('Body <x>');
-    expect(html.content.toString()).toContain('Body &lt;x&gt;');
-  });
-
-  it('keeps the reply threading headers', () => {
-    const raw = buildRfc822({ ...mail, inReplyTo: '<m@x>' });
-    expect(raw).toContain('In-Reply-To: <m@x>\r\nReferences: <m@x>\r\nMIME-Version: 1.0');
-  });
-});
-
-describe('updateDraft', () => {
-  it('PUTs the new message onto the same draft id, keeping the thread', async () => {
-    fetchMock.mockResolvedValueOnce(response(200, { id: 'r1', message: { id: 'm2', threadId: 't1' } }));
-    const out = await gmail.updateDraft('r1', { to: 'a@b.c', subject: 'Hi', text: 'new text', threadId: 't1' });
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(`${BASE}/drafts/r1`);
-    expect(init.method).toBe('PUT');
-    const body = JSON.parse(init.body as string);
-    expect(body.id).toBe('r1');
-    expect(body.message.threadId).toBe('t1');
-    expect(base64UrlDecode(body.message.raw)).toContain('multipart/alternative');
-    expect(out).toMatchObject({ draftId: 'r1', threadId: 't1' });
-  });
-
-  it('with files, PUTs to the upload endpoint of that draft', async () => {
-    fetchMock.mockResolvedValueOnce(response(200, { id: 'r1', message: { id: 'm2', threadId: 't1' } }));
-    await gmail.updateDraft('r1', { to: 'a@b.c', subject: 'Files', text: 'Both attached.', attachments: [{ filename: 'contract.pdf', mimeType: 'application/pdf', content: Buffer.from('%PDF-1.4 x') }] });
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://gmail.googleapis.com/upload/gmail/v1/users/me/drafts/r1?uploadType=multipart');
-    expect(init.method).toBe('PUT');
-    expect(init.body as string).toContain('filename="contract.pdf"');
-  });
-
-  it('refuses without a draft id and calls nothing', async () => {
-    await expect(gmail.updateDraft('', { to: 'a@b.c', subject: 'Hi', text: 'x' })).rejects.toMatchObject({ status: 400 });
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

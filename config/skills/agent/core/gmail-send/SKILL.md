@@ -1,7 +1,7 @@
 ---
 name: Gmail Send
 description: Compose an email from the owner's Gmail account, with local files attached if needed. Your call leaves a real draft in the owner's Drafts and stops there — only the owner can send it. Supports in-thread replies.
-version: 1.3.0
+version: 1.2.0
 category: communication
 skillType: claude-skill
 assignableRoles:
@@ -30,7 +30,7 @@ execution:
 
 # Gmail Send
 
-Composes an email (a plain-text part plus an HTML part made from the same text) (optionally with attached files) **as the owner** and leaves it in their Gmail
+Composes a plain-text email (optionally with attached files) **as the owner** and leaves it in their Gmail
 Drafts. **You cannot send it. Calling this does not send anything.**
 
 The owner sends it: normally by tapping **Yes** on the "Send this to …?" decision card Crewly
@@ -84,24 +84,6 @@ bash execute.sh --to ann@example.com --subject "Contract" --text "Both PDFs atta
   --attach ./contract.pdf --attach ./price-list.pdf
 ```
 
-## Writing the body
-
-Write paragraphs as paragraphs: one blank line between them, and **no manual line wrapping** inside a paragraph. The mail goes out with a plain-text part and an HTML part built from your text (text escaped, paragraphs kept, single line breaks kept, links clickable), so Gmail shows it as written instead of re-wrapping it at about 70 characters. Use a single line break only where you mean one (a list, a signature).
-
-## Changing or deleting a draft you made
-
-```bash
-bash execute.sh --update-draft <draftId> --to ann@example.com --subject "Re: Q3" --text "Corrected text"
-bash execute.sh --delete-draft <draftId>
-```
-
-`draftId` is the one your earlier call returned. Update takes the same options as a new draft and replaces the whole content in place (give every field again, attachments included).
-
-- Only a draft **this skill created** can be updated or deleted. Any other draft, including every draft the owner wrote, is refused (`404`), and nothing in the mailbox changes.
-- Update withdraws the owner's old Send card and raises a new one for the new version; a Yes on the old card sends nothing. The owner never sends a version older than the one they were shown. The result carries the new `pendingId`.
-- Delete removes the draft and withdraws its card. Nothing is sent.
-- `--dry-run` previews and makes no request.
-
 ## Attachments
 
 Repeat `--attach <path>` once per file (JSON input: `"attach": ["a.pdf","b.pdf"]`). A relative path is resolved against your current directory. The content type comes from the extension; non-ASCII file names are kept.
@@ -133,8 +115,6 @@ A refusal looks like `{"success":false,"reason":…,"message":"Refusing to attac
 | `--attach` (`attach`) | no | Local file to attach; repeatable (25 MB total) |
 | `--thread-id` (`threadId`) | no | Gmail thread to reply in (from `gmail-search`) |
 | `--in-reply-to` (`inReplyTo`) | no | `messageId` of the message being answered (from `gmail-read`) |
-| `--update-draft` | no | `draftId` of a draft you made: replace its content (see above) |
-| `--delete-draft` | no | `draftId` of a draft you made: delete it; no other options needed |
 | `--dry-run` | no | Print the preview locally; create no draft either |
 
 `CREWLY_GMAIL_SEND_DRY_RUN=1` in the environment forces dry-run for every

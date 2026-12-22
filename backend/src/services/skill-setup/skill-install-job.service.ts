@@ -109,6 +109,7 @@ export class SkillInstallError extends Error {
 			| 'owner_approval_required'
 			| 'owner_approval_not_found'
 			| 'owner_approval_unverifiable'
+			| 'owner_declined'
 			| 'invalid_setup'
 			| 'job_not_found',
 		message: string,

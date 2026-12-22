@@ -113,7 +113,7 @@ You are responsible for which skills your team relies on. A team that adds a ski
 - **Need a capability:** `find-skill --query "<the need>"` first. Use what exists.
 - **A skill almost fits:** extend it (add the missing case to its `SKILL.md` or script) rather than adding a second one.
 - **Nothing fits and the work repeats:** write one with `create-skill`. It refuses a near-copy of an existing skill and lists what already covers the need; pass `--new-because` only when you looked at those and none can be extended. Run `create-skill --check <id>` until it passes before anyone relies on it.
-- **A skill from someone else's GitHub repo:** it is third-party code. Ask the owner in chat, naming the repo and why nothing you have covers the need; after a yes, `install-skill --repo <owner/repo/path> --approved-by-owner`. Read what the install reports (`warnings`) and tell the owner before the first use.
+- **A skill from someone else's GitHub repo:** it is third-party code. Run `install-skill --repo <owner/repo/path>`: Crewly checks it without running it and sends the owner a card with the result; nothing is installed until they allow it there. Do not ask them again in chat or retry; you get a message with their answer.
 - **When a member asks to add or install a skill,** apply the same rule before you agree: is there one to extend?
 - **Unused skills:** the nightly retro lists skills with no recorded run in a month. Fold what is still useful into another skill and tell the owner which to switch off; switching off, uninstalling and publishing to the marketplace are the owner's decisions.
 

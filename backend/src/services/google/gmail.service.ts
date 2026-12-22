@@ -286,64 +286,16 @@ export function buildRfc822(input: GmailSendInput): string {
     headers.push(`In-Reply-To: ${ref}`, `References: ${ref}`);
   }
   headers.push('MIME-Version: 1.0');
-  const text = input.text ?? '';
-  const textPart = `Content-Type: text/plain; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(Buffer.from(text, 'utf8').toString('base64'))}`;
-  const htmlPart = `Content-Type: text/html; charset="UTF-8"\r\nContent-Transfer-Encoding: base64\r\n\r\n${wrapBase64(Buffer.from(textToHtml(text), 'utf8').toString('base64'))}`;
-  // `_` is not in the base64 alphabet, so a boundary cannot occur in a body.
-  const altBoundary = `crewly_alt_${randomBytes(16).toString('hex')}`;
-  const alternative = `Content-Type: multipart/alternative; boundary="${altBoundary}"\r\n\r\n--${altBoundary}\r\n${textPart}\r\n--${altBoundary}\r\n${htmlPart}\r\n--${altBoundary}--`;
+  const textHeaders = ['Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64'];
+  const body = wrapBase64(Buffer.from(input.text ?? '', 'utf8').toString('base64'));
   if (!input.attachments?.length) {
-    // Plain text first, HTML last: clients show the last part they understand.
-    return `${headers.join('\r\n')}\r\n${alternative}`;
+    return `${[...headers, ...textHeaders].join('\r\n')}\r\n\r\n${body}`;
   }
+  // `_` is not in the base64 alphabet, so the boundary cannot occur in a body.
   const boundary = `crewly_${randomBytes(16).toString('hex')}`;
   headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
-  const parts = [alternative, ...input.attachments.map(attachmentPart)];
+  const parts = [`${textHeaders.join('\r\n')}\r\n\r\n${body}`, ...input.attachments.map(attachmentPart)];
   return `${headers.join('\r\n')}\r\n\r\n${parts.map((p) => `--${boundary}\r\n${p}\r\n`).join('')}--${boundary}--`;
-}
-
-/**
- * Escape text for an HTML body.
- *
- * @param value - Raw text
- * @returns Text safe to place between tags or in a quoted attribute
- */
-function escapeHtml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-/**
- * A URL in already-escaped text. It ends at whitespace, an escaped angle
- * bracket or quote (`&gt;` `&lt;` `&quot;`), and at CJK text or punctuation
- * (kana, ideographs, CJK and full-width punctuation) and at General Punctuation
- * dashes, curly quotes and ellipsis (U+2010 to U+2027), so links inside Chinese
- * or Japanese sentences do not swallow the words around them.
- */
-const URL_PATTERN = /https?:\/\/(?:(?!&gt;|&lt;|&quot;)[^\s<\u2010-\u2027\u3000-\u30ff\u3400-\u9fff\uff00-\uffef])+/g;
-
-/**
- * Build the HTML twin of a plain-text email body. Paragraphs (blank-line
- * separated) become `<p>`, single newlines become `<br>`, http(s) links become
- * anchors. No line is wrapped, so the reader's window decides where lines
- * break instead of Gmail hard-wrapping the text at about 70 characters.
- *
- * @param text - The body as written
- * @returns An HTML document body fragment
- */
-export function textToHtml(text: string): string {
-  const paragraphs = text.replace(/\r\n?/g, '\n').trim().split(/\n{2,}/);
-  const body = paragraphs
-    .filter((p) => p.length > 0)
-    .map((p) => {
-      const html = escapeHtml(p).replace(URL_PATTERN, (url) => {
-        const trail = url.match(/(?:&(?:amp|quot|#39);|[.,;:!?)\]])+$/)?.[0] ?? '';
-        const href = trail ? url.slice(0, url.length - trail.length) : url;
-        return `<a href="${href}">${href}</a>${trail}`;
-      });
-      return `<p style="margin:0 0 1em 0">${html.replace(/\n/g, '<br>')}</p>`;
-    })
-    .join('\n');
-  return `<div dir="auto">${body}</div>`;
 }
 
 /**
@@ -628,10 +580,9 @@ export class GmailService {
    * @param resource - `drafts` or `messages/send`
    * @param metadata - The request's JSON part
    * @param mime - The RFC 822 message
-   * @param method - POST to create, PUT to replace a draft
    * @returns Gmail's response
    */
-  private async uploadMessage<T>(resource: string, metadata: object, mime: string, method: 'POST' | 'PUT' = 'POST'): Promise<T> {
+  private async uploadMessage<T>(resource: string, metadata: object, mime: string): Promise<T> {
     const boundary = `crewly_upload_${randomBytes(16).toString('hex')}`;
     const body = [
       `--${boundary}`,
@@ -645,7 +596,7 @@ export class GmailService {
       `--${boundary}--`,
     ].join('\r\n');
     return googleRequest<T>(this.deps, buildGoogleUrl(`${GOOGLE_WORKSPACE_CONSTANTS.GMAIL_UPLOAD_BASE}/${resource}`, { uploadType: 'multipart' }), {
-      method,
+      method: 'POST',
       rawBody: body,
       contentType: `multipart/related; boundary=${boundary}`,
       timeoutMs: GOOGLE_WORKSPACE_CONSTANTS.GMAIL_UPLOAD_TIMEOUT_MS,
@@ -682,35 +633,6 @@ export class GmailService {
       });
     return {
       draftId: draft.id,
-      ...(draft.message?.id ? { id: draft.message.id } : {}),
-      ...(draft.message?.threadId ? { threadId: draft.message.threadId } : {}),
-    };
-  }
-
-  /**
-   * `drafts.update` — replace a draft's content in place. The draft keeps its
-   * id, so the owner's Drafts folder shows one draft, not two.
-   *
-   * @param draftId - The draft to replace
-   * @param input - The full new message (same shape as {@link createDraft})
-   * @returns The draft id plus the underlying message ids
-   * @throws GoogleWorkspaceError(400, validation) for a missing id, to or subject; 404 when the draft is gone
-   */
-  async updateDraft(draftId: string, input: GmailSendInput): Promise<GmailDraftResult> {
-    const id = draftId?.trim();
-    if (!id) throw new GoogleWorkspaceError(400, GOOGLE_WORKSPACE_CONSTANTS.ERROR_CODES.VALIDATION, 'draft id is required');
-    const mime = buildRfc822(input);
-    const threadId = input.threadId?.trim();
-    const meta: { threadId?: string } = threadId ? { threadId } : {};
-    type Updated = { id: string; message?: GmailWireMessage };
-    const draft = input.attachments?.length
-      ? await this.uploadMessage<Updated>(`drafts/${encodeURIComponent(id)}`, { id, message: meta }, mime, 'PUT')
-      : await googleRequest<Updated>(this.deps, `${this.base}/drafts/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        body: { id, message: { raw: base64UrlEncode(mime), ...meta } },
-      });
-    return {
-      draftId: draft.id ?? id,
       ...(draft.message?.id ? { id: draft.message.id } : {}),
       ...(draft.message?.threadId ? { threadId: draft.message.threadId } : {}),
     };

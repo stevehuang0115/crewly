@@ -19,9 +19,10 @@
 #   bash execute.sh '{"id":"pdf-tools","resume":"…"}'
 #
 # From any GitHub repo (a folder that holds a SKILL.md), pinned to a commit.
-# Always third-party: ask the owner first and name the repo, then:
-#   bash execute.sh --repo anthropics/skills/skills/pdf@main --approved-by-owner
-#   bash execute.sh --repo https://github.com/owner/repo/tree/main/skills/x --approved-by-owner
+# Always third-party: it is checked without being run and the owner answers on a
+# card; nothing is installed until they allow it there.
+#   bash execute.sh --repo anthropics/skills/skills/pdf@main
+#   bash execute.sh --repo https://github.com/owner/repo/tree/main/skills/x
 # Backed by POST /api/skill-setup/install-github.
 # =============================================================================
 set -euo pipefail
@@ -33,7 +34,7 @@ print_usage() {
 Usage:
   bash execute.sh --id <skill-id> [--resume "what you were doing"] [--approved-by-owner --owner-said "…"] [--force]
   bash execute.sh '{"id":"…","resume":"…","approvedByOwner":false}'
-  bash execute.sh --repo <owner/repo/path-to-skill-folder[@ref] | github.com URL> --approved-by-owner
+  bash execute.sh --repo <owner/repo/path-to-skill-folder[@ref] | github.com URL>   (checked first; the owner answers on a card)
 
 Options:
   --id                 Skill id from find-skill (required unless --repo)

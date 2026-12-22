@@ -9,10 +9,15 @@
  * setup itself downloads). The person at the terminal is the owner, so there
  * is no trust gate here.
  *
+ * `crewly skills allow <id> --name <skill name>` — install a skill the install
+ * check holds (a blocked one), naming it. It asks the running backend, as the
+ * owner: an agent running this is refused.
+ *
  * @module cli/commands/skills
  */
 
 import chalk from 'chalk';
+import { DEFAULT_WEB_PORT } from '../constants.js';
 import { SkillDiscoveryService, type ResolvedSkill } from '../../../backend/src/services/skill-setup/skill-discovery.service.js';
 import {
 	SkillSetupRunner,
@@ -25,6 +30,8 @@ import {
 export interface SkillsSetupOptions {
 	/** Only check; install nothing */
 	check?: boolean;
+	/** `allow`: the skill's name, typed to confirm */
+	name?: string;
 }
 
 /** Injectable dependencies (tests). */
@@ -32,6 +39,8 @@ export interface SkillsCommandDeps {
 	discovery?: Pick<SkillDiscoveryService, 'resolveLocal'>;
 	runner?: Pick<SkillSetupRunner, 'runSetup'>;
 	log?: (line: string) => void;
+	/** Call the local backend (tests) */
+	post?: (apiPath: string, body: unknown) => Promise<{ status: number; body: { success?: boolean; error?: string; data?: { skillId?: string; message?: string } } }>;
 }
 
 /** Symbol + colour per final step status. */
@@ -139,8 +148,33 @@ export async function skillsSetupCommand(id: string, options: SkillsSetupOptions
  */
 export async function skillsCommand(action: string, id: string | undefined, options: SkillsSetupOptions = {}, deps: SkillsCommandDeps = {}): Promise<number> {
 	const log = deps.log ?? ((line: string) => console.log(line));
+	if (action === 'allow') {
+		if (!id || !options.name) {
+			log(chalk.red('Use: crewly skills allow <id from the card> --name "<skill name>"'));
+			return 2;
+		}
+		const post =
+			deps.post ??
+			(async (apiPath: string, body: unknown) => {
+				const port = Number(process.env.WEB_PORT) || DEFAULT_WEB_PORT;
+				const res = await fetch(`http://localhost:${port}${apiPath}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+				return { status: res.status, body: (await res.json().catch(() => ({}))) as { success?: boolean; error?: string; data?: { skillId?: string; message?: string } } };
+			});
+		try {
+			const res = await post('/api/skill-setup/allow-held', { key: id, name: options.name });
+			if (res.status === 201 && res.body.success) {
+				log(chalk.green(`Installed ${res.body.data?.skillId ?? options.name}. ${res.body.data?.message ?? ''}`.trim()));
+				return 0;
+			}
+			log(chalk.red(res.body.error ?? `Crewly answered ${res.status}`));
+			return 1;
+		} catch (error) {
+			log(chalk.red(`Could not reach Crewly on this machine (${error instanceof Error ? error.message : String(error)}). Is it running?`));
+			return 1;
+		}
+	}
 	if (action !== 'setup' && action !== 'check') {
-		log(chalk.red(`Unknown action "${action}". Use: crewly skills setup <id> [--check]`));
+		log(chalk.red(`Unknown action "${action}". Use: crewly skills setup <id> [--check], or crewly skills allow <id> --name "<skill name>"`));
 		return 2;
 	}
 	if (!id) {

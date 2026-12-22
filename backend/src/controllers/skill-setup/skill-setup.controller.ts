@@ -20,6 +20,7 @@ import {
 } from '../../services/skill-setup/skill-install-job.service.js';
 import { uninstallItem } from '../../services/marketplace/marketplace-installer.service.js';
 import { getGithubSkillInstallerService, type GithubSkillInstallerService } from '../../services/skill-setup/github-skill-installer.service.js';
+import { getInstallPrecheck } from '../../services/install-precheck/install-precheck.wiring.js';
 import type { MarketplaceOperationResult } from '../../types/marketplace.types.js';
 import { getSkillAuthoringService, SkillAuthoringError, type SkillAuthoringService } from '../../services/skill-setup/skill-authoring.service.js';
 
@@ -30,6 +31,7 @@ const ERROR_STATUS: Record<SkillInstallError['code'], number> = {
 	owner_approval_required: 403,
 	owner_approval_not_found: 403,
 	owner_approval_unverifiable: 403,
+	owner_declined: 403,
 	invalid_setup: 422,
 };
 
@@ -38,6 +40,7 @@ export interface SkillSetupController {
 	find(req: Request, res: Response): Promise<void>;
 	install(req: Request, res: Response): Promise<void>;
 	installGithub(req: Request, res: Response): Promise<void>;
+	allowHeld(req: Request, res: Response): Promise<void>;
 	create(req: Request, res: Response): Promise<void>;
 	check(req: Request, res: Response): Promise<void>;
 	getJob(req: Request, res: Response): Promise<void>;
@@ -221,19 +224,46 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 		},
 
 		/**
-		 * POST /install-github { source, approvedByOwner? } — install a skill
-		 * folder from any GitHub repo, pinned to a commit. Always third-party:
-		 * the owner's dashboard, or an agent with the owner's yes in chat.
+		 * POST /install-github { source, confirm?, confirmName? } — check a skill
+		 * folder from any GitHub repo, pinned to a commit, and install it once
+		 * the owner has allowed exactly that content. Always third-party: an
+		 * agent's request puts the check on a card for the owner (202); the
+		 * owner gets the check back and confirms with its checksum.
 		 */
 		async installGithub(req, res) {
-			const body = (req.body ?? {}) as { source?: unknown; approvedByOwner?: unknown };
+			const body = (req.body ?? {}) as { source?: unknown; confirm?: unknown; confirmName?: unknown };
 			const source = typeof body.source === 'string' ? body.source.trim() : '';
 			if (!source) {
 				res.status(400).json({ success: false, error: 'source is required: owner/repo/path-to-skill-folder[@ref] or a github.com URL' });
 				return;
 			}
 			try {
-				const r = await github().install({ source, ownerDashboard: isOwnerDashboardRequest(req), approvedByOwner: body.approvedByOwner === true });
+				const owner = isOwnerDashboardRequest(req);
+				const session = readAgentSessionHeader(req);
+				const r = await github().install({
+					source,
+					ownerDashboard: owner,
+					...(session ? { requesterSession: session } : {}),
+					...(owner && typeof body.confirm === 'string' ? { confirm: body.confirm.replace(/^sha256:/, '') } : {}),
+					...(owner && typeof body.confirmName === 'string' ? { confirmName: body.confirmName } : {}),
+				});
+				if ('held' in r) {
+					res.status(202).json({
+						success: true,
+						data: {
+							state: 'waiting_for_owner',
+							...r,
+							next: owner
+								? r.verdict === 'block'
+									? `Not installed: the check blocks ${r.name}. Read "check". To install it anyway, send this again with confirm "${r.checksum}" and confirmName "${r.name}".`
+									: `Not installed yet. Read "check", then send this again with confirm "${r.checksum}" to install exactly this content.`
+								: r.decisionId
+									? `Not installed yet: the install check (${r.verdict}) is with the owner on card ${r.decisionId}. Do not ask them again in chat and do not retry; you get a message when they answer. Carry on with what does not need this skill.`
+									: `Not installed yet: the install check (${r.verdict}) is held and the card could not be posted right now. Tell the owner a skill install waits for them; do not retry in a loop.`,
+						},
+					});
+					return;
+				}
 				res.status(201).json({
 					success: true,
 					data: {
@@ -248,6 +278,31 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 				});
 			} catch (error) {
 				sendError(res, error);
+			}
+		},
+
+		/**
+		 * POST /allow-held { key, name } — the owner installs content the check
+		 * holds (a blocked skill), naming it. Owner only.
+		 */
+		async allowHeld(req, res) {
+			if (!isOwnerDashboardRequest(req)) {
+				res.status(403).json({ success: false, error: 'Only the owner can install content the install check holds.' });
+				return;
+			}
+			const body = (req.body ?? {}) as { key?: unknown; name?: unknown };
+			const key = typeof body.key === 'string' ? body.key.trim().replace(/^sha256:/, '') : '';
+			const name = typeof body.name === 'string' ? body.name : '';
+			if (!key || !name) {
+				res.status(400).json({ success: false, error: 'key (the id on the card) and name (the skill name) are required' });
+				return;
+			}
+			try {
+				github();
+				const done = await getInstallPrecheck().override(key, name);
+				res.status(201).json({ success: true, data: { state: 'installed', skillId: done.id, message: done.message } });
+			} catch (error) {
+				res.status(422).json({ success: false, error: error instanceof Error ? error.message : 'Install failed' });
 			}
 		},
 
