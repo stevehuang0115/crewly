@@ -284,6 +284,8 @@ export interface PrebuiltAsk {
   deadline: Date;
   sensitive?: DecisionSensitiveKind;
   browser?: OwnerDecision['browser'];
+  /** The tool call an agent is waiting on (kind `tool_permission`) */
+  permission?: OwnerDecision['permission'];
   gmail?: OwnerDecision['gmail'];
   /** The held reply the owner may post into the room (kind `private_share`) */
   privateShare?: OwnerDecision['privateShare'];
@@ -740,6 +742,7 @@ export class DecisionService {
       deadline: ask.deadline.toISOString(),
       ...(ask.sensitive ? { sensitive: ask.sensitive } : {}),
       ...(ask.browser ? { browser: ask.browser } : {}),
+      ...(ask.permission ? { permission: ask.permission } : {}),
       ...(ask.gmail ? { gmail: ask.gmail } : {}),
       ...(ask.privateShare ? { privateShare: ask.privateShare } : {}),
       ...(ask.sharedSend ? { sharedSend: ask.sharedSend } : {}),

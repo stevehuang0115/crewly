@@ -16,6 +16,7 @@ import { TicketThreadStore } from './ticket-thread-store.js';
 import type { ComponentLogger } from '../core/logger.service.js';
 import type { SlackOutgoingMessage, SlackBlock } from '../../types/slack.types.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
+import { PermissionAskService, type PermissionAnswer } from '../permissions/permission-ask.service.js';
 
 const quiet = (): ComponentLogger => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }) as unknown as ComponentLogger;
 const HOUR = 60 * 60 * 1000;
@@ -1903,5 +1904,161 @@ describe('owner wording (crewly#1367, crewly#1369 §3)', () => {
     expect(header.text?.text).toBe('Gmail approve card — Ship it?');
     expect(JSON.stringify(card.blocks)).not.toMatch(/CREW-646|APP-12|GOAL:/);
     expect(JSON.stringify(card.blocks)).toContain('Details: PR #1138');
+  });
+});
+
+describe('tool_permission cards (specs/2026-12-22-agent-permission-levels.md)', () => {
+  const PROMPT = ['Do you want to proceed?', '❯ 1. Yes', '  2. No', '', 'Esc to cancel'].join('\n');
+  const pushAsk = { agentSession: 'dev-ann', kind: 'permission' as const, toolName: 'Bash', toolInput: { command: 'git push origin main' } };
+  const questionAsk = {
+    agentSession: 'dev-ann',
+    kind: 'question' as const,
+    toolName: 'AskUserQuestion',
+    toolInput: { questions: [{ question: 'Which database should the app use?', options: [{ label: 'Postgres' }, { label: 'SQLite' }] }] },
+  };
+
+  /** The real permission-ask service on the real decision service. */
+  async function wired() {
+    const h = await harness();
+    const keys: string[] = [];
+    const grants: string[] = [];
+    const asks = new PermissionAskService({
+      decisions: () => h.service,
+      grants: { covers: async () => false, add: async (_s, tool, rule) => (grants.push(`${tool}:${rule}`), { tool, rule, grantedAt: '' }) },
+      captureScreen: () => PROMPT,
+      sendKey: async (_s, key) => void keys.push(key),
+      agentNameOf: async () => 'Ann',
+      now: () => h.clock.now.getTime(),
+      logger: quiet(),
+    });
+    DecisionService.registerKindHandler('tool_permission', asks);
+    // Load the store once before anything polls it while a card is being created.
+    await h.service.list('all');
+    const open = async (): Promise<OwnerDecision> => {
+      for (let i = 0; i < 400; i++) {
+        const [d] = (await h.service.list('open')).filter((x) => x.kind === 'tool_permission' && x.card);
+        if (d) return d;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error('no permission card was posted');
+    };
+    return { h, asks, keys, grants, open };
+  }
+  afterEach(() => DecisionService.registerKindHandler('tool_permission', null));
+
+  it('stores what the card is about and posts it from the agent\'s own bot', async () => {
+    const { h, asks, open } = await wired();
+    void asks.ask(pushAsk);
+    const d = await open();
+    expect(d.permission).toMatchObject({ agentSession: 'dev-ann', agentName: 'Ann', tool: 'Bash', what: 'push code', detail: 'git push origin main' });
+    expect(d.sensitive).toBeUndefined();
+    expect(d.card).toMatchObject({ slackChannelId: 'C-TEAM', ownBot: true });
+    const text = JSON.stringify(h.slack.sent[0].blocks);
+    expect(text).toContain('Ann is waiting for your OK');
+    expect(text).toContain('Ann wants to push code: git push origin main');
+    for (const label of ['Allow once', 'Always allow this', "Don't allow"]) expect(text).toContain(label);
+  });
+
+  it('a tap on Allow once answers the waiting hook, and the agent gets no extra note', async () => {
+    const { h, asks, keys, open } = await wired();
+    const pending = asks.ask(pushAsk);
+    await h.service.handleInteraction(click(await open(), 'a'));
+    expect(await pending).toEqual({ behavior: 'allow' });
+    expect(h.delivered).toEqual([]);
+    expect(keys).toEqual([]);
+  });
+
+  it('a tap on Always allow this stores the grant', async () => {
+    const { h, asks, grants, open } = await wired();
+    const pending = asks.ask(pushAsk);
+    await h.service.handleInteraction(click(await open(), 'b'));
+    expect(await pending).toEqual({ behavior: 'allow' });
+    expect(grants).toEqual(['Bash:git push']);
+  });
+
+  it('"yes" in the thread allows; words that choose nothing deny with those words', async () => {
+    const yes = await wired();
+    const allowed = yes.asks.ask(pushAsk);
+    const a = await yes.open();
+    await yes.h.service.handleThreadReply({ channelId: a.card!.slackChannelId, threadTs: a.card!.threadTs ?? a.card!.messageTs, ts: '300.1', text: 'yes', userId: OWNER });
+    expect(await allowed).toEqual({ behavior: 'allow' });
+    DecisionService.registerKindHandler('tool_permission', null);
+
+    const words = await wired();
+    const denied = words.asks.ask(pushAsk);
+    const b = await words.open();
+    await words.h.service.handleThreadReply({ channelId: b.card!.slackChannelId, threadTs: b.card!.threadTs ?? b.card!.messageTs, ts: '300.2', text: 'open a pull request for this one', userId: OWNER });
+    expect(await denied).toEqual({ behavior: 'deny', message: 'The owner said not to do this. The owner wrote: "open a pull request for this one"' });
+  });
+
+  it('is answered "Don\'t allow" at its 24-hour deadline', async () => {
+    const { h, asks, open } = await wired();
+    const pending = asks.ask(pushAsk);
+    const d = await open();
+    h.clock.now = new Date(h.clock.now.getTime() + 23 * HOUR);
+    expect(await h.service.tick()).not.toContain(d.id);
+    h.clock.now = new Date(h.clock.now.getTime() + 2 * HOUR);
+    expect(await h.service.tick()).toContain(d.id);
+    expect(await pending).toEqual({ behavior: 'deny', message: 'The owner did not answer in time, so the answer is no.' });
+  });
+
+  it('a skip is a no', async () => {
+    const { h, asks, open } = await wired();
+    const pending = asks.ask(pushAsk);
+    await h.service.skipFromDashboard((await open()).id);
+    expect(((await pending) as PermissionAnswer).behavior).toBe('deny');
+  });
+
+  it('a detached card that is allowed later presses Enter and sends the agent nothing', async () => {
+    const { h, asks, keys, open } = await wired();
+    expect(await asks.ask({ ...pushAsk, waitMs: 100 })).toBeNull();
+    const d = await open();
+    await h.service.chooseFromDashboard(d.id, 'a');
+    expect(keys).toEqual(['enter']);
+    expect(h.delivered).toEqual([]);
+  });
+
+  it('a detached card that is refused later presses Escape and tells the agent', async () => {
+    const { h, asks, keys, open } = await wired();
+    expect(await asks.ask({ ...pushAsk, waitMs: 100 })).toBeNull();
+    await h.service.chooseFromDashboard((await open()).id, 'c');
+    expect(keys).toEqual(['escape']);
+    expect(h.delivered).toEqual([{ session: 'dev-ann', text: '[PERMISSION] The owner said not to do this: git push origin main. Do not work around it; say what you will do instead, or ask.' }]);
+  });
+
+  it('abandon withdraws the card', async () => {
+    const { h, asks, open } = await wired();
+    let askId = '';
+    const pending = asks.ask({ ...pushAsk, onOpen: (id) => (askId = id) });
+    const d = await open();
+    for (let i = 0; i < 400 && !askId; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(await asks.abandon(askId)).toBe(true);
+    expect(await pending).toBeNull();
+    const [after] = (await h.service.list('all')).filter((x) => x.id === d.id);
+    expect(after).toMatchObject({ status: 'cancelled', closedReason: "Answered in the agent's terminal, or the agent stopped." });
+    expect(h.delivered).toEqual([]);
+  });
+
+  it('a question card answers with the chosen label and never picks one at the deadline', async () => {
+    const first = await wired();
+    const answered = first.asks.ask(questionAsk);
+    const q = await first.open();
+    expect(q.defaultKey).toBe(DECISION_CONSTANTS.WAIT_DEFAULT);
+    await first.h.service.handleInteraction(click(q, 'b'));
+    expect(await answered).toEqual({ behavior: 'answer', question: 'Which database should the app use?', label: 'SQLite' });
+    DecisionService.registerKindHandler('tool_permission', null);
+
+    const second = await wired();
+    let settled = false;
+    void second.asks.ask(questionAsk).then(() => (settled = true));
+    const late = await second.open();
+    second.h.clock.now = new Date(second.h.clock.now.getTime() + 30 * HOUR);
+    await second.h.service.tick();
+    await new Promise((r) => setTimeout(r, 50));
+    const [after] = (await second.h.service.list('all')).filter((x) => x.id === late.id);
+    expect(after.chosenKey).toBeUndefined();
+    expect(after.status).toBe('open');
+    expect(settled).toBe(false);
+    await second.asks.abandon(after.permission!.askId);
   });
 });

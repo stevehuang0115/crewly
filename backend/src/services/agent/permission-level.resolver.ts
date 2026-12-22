@@ -8,7 +8,7 @@
 import { ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import { StorageService } from '../core/storage.service.js';
 import { getSettingsService } from '../settings/settings.service.js';
-import { DEFAULT_PERMISSION_LEVEL, resolvePermissionLevel, type AgentPermissionLevel } from './permission-level.js';
+import { DEFAULT_PERMISSION_LEVEL, effectivePermissionLevel, resolvePermissionLevel, type AgentPermissionLevel } from './permission-level.js';
 
 /**
  * The permission level chosen for a session.
@@ -34,5 +34,24 @@ export async function resolvePermissionLevelForSession(sessionName: string): Pro
 		return resolvePermissionLevel({ member: found?.member.permissionLevel, team: found?.team.permissionLevel, global });
 	} catch {
 		return resolvePermissionLevel({ global }) ?? DEFAULT_PERMISSION_LEVEL;
+	}
+}
+
+/**
+ * The permission level a running session is really at: the chosen level when
+ * its runtime can ask, `full` otherwise (and for a session that is not a team
+ * member, whose runtime is not known here).
+ *
+ * @param sessionName - A running session
+ * @returns The level in effect
+ */
+export async function resolveEffectivePermissionLevelForSession(sessionName: string): Promise<AgentPermissionLevel> {
+	const chosen = await resolvePermissionLevelForSession(sessionName);
+	if (chosen === 'full') return 'full';
+	try {
+		const found = await StorageService.getInstance().findMemberBySessionName(sessionName);
+		return found ? effectivePermissionLevel(chosen, found.member.runtimeType) : 'full';
+	} catch {
+		return 'full';
 	}
 }

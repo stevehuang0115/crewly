@@ -572,6 +572,9 @@ echo "second command"
 				const [, commands] = send.mock.calls[0] as [string, string[]];
 				expect(commands[0]).toContain('--dangerously-skip-permissions');
 				expect(commands[0]).not.toContain('--permission-mode');
+				// No ask hook at full: nothing may create permission cards.
+				const settings = JSON.parse(realFs.readFileSync(/--settings "([^"]+)"/.exec(commands[0])![1], 'utf-8'));
+				expect(JSON.stringify(settings.hooks)).not.toContain('agent-permission/ask.sh');
 			});
 
 			it('ask-risky: swaps the flag, keeps the guard and the other flags, and writes the rules next to the guard\'s', async () => {
@@ -588,6 +591,11 @@ echo "second command"
 				// The guards are still there.
 				expect(settings.permissions.deny).toContain('Edit(//test/path/.claude/agents/**)');
 				expect(settings.hooks.PreToolUse[0].matcher).toBe('Bash');
+				// The owner can answer from a card: the ask hook is registered after the hooks already there.
+				const askHook = { type: 'command', command: expect.stringMatching(/^bash '.*\/config\/hooks\/agent-permission\/ask\.sh'$/), timeout: 1620 };
+				expect(settings.hooks.PermissionRequest.at(-1)).toEqual({ matcher: '', hooks: [askHook] });
+				expect(settings.hooks.PreToolUse.at(-1)).toEqual({ matcher: 'AskUserQuestion', hooks: [askHook] });
+				expect(settings.hooks.PermissionRequest.length).toBeGreaterThan(1);
 			});
 
 			it('ask-all: runs the runtime\'s own default mode with the guard still attached', async () => {
@@ -599,6 +607,8 @@ echo "second command"
 				const settings = JSON.parse(realFs.readFileSync(/--settings "([^"]+)"/.exec(commands[0])![1], 'utf-8'));
 				expect(settings.permissions.ask).toBeUndefined();
 				expect(settings.permissions.deny.length).toBeGreaterThan(0);
+				expect(settings.hooks.PermissionRequest.at(-1).hooks[0].command).toContain('config/hooks/agent-permission/ask.sh');
+				expect(settings.hooks.PreToolUse.at(-1).matcher).toBe('AskUserQuestion');
 			});
 
 			it('ask-risky with the guard switched off asks for everything rather than nothing', async () => {
