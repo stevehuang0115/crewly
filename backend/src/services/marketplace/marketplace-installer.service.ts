@@ -13,7 +13,7 @@
 
 import path from 'path';
 import { homedir } from 'os';
-import { mkdir, rm, copyFile, readFile, writeFile, rename, chmod } from 'fs/promises';
+import { mkdir, rm, copyFile, readFile, writeFile, rename, chmod, cp } from 'fs/promises';
 import { existsSync } from 'fs';
 import { createHash } from 'crypto';
 import { treeHash } from '../../../../config/plugins/tree-hash.js';
@@ -158,6 +158,56 @@ export async function installItem(
     await rm(installPath, { recursive: true, force: true }).catch(() => {});
     const msg = error instanceof Error ? error.message : String(error);
     return { success: false, message: `Installation failed: ${msg}` };
+  }
+}
+
+/**
+ * Download an item into a folder and stop there: the manifest, the common
+ * libs and the agents' catalog are not touched. Used by the install check,
+ * which reads the folder before anything is installed.
+ *
+ * @param item - The marketplace item
+ * @param dir - Folder to download into (created)
+ * @returns Operation result; on failure the folder is removed
+ */
+export async function downloadItemTo(item: MarketplaceItem, dir: string): Promise<MarketplaceOperationResult> {
+  try {
+    const assetPath = item.assets.archive || item.assets.model;
+    if (!assetPath) return { success: false, message: `No downloadable asset for ${item.id}` };
+    const isGitHubSource = assetPath.startsWith('config/skills/') && !assetPath.endsWith('.tar.gz');
+    const res = isGitHubSource ? await installFromGitHub(item, dir, assetPath) : await downloadAndExtractAsset(item, dir, assetPath);
+    if (!res.success) await rm(dir, { recursive: true, force: true }).catch(() => {});
+    return res;
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    return { success: false, message: `Download failed: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/**
+ * Install an item from a folder that already holds its files (see
+ * {@link downloadItemTo}): the folder is moved into the item's install path,
+ * then the usual post-install steps run.
+ *
+ * @param item - The marketplace item
+ * @param dir - Folder holding the files; gone afterwards
+ * @param options - Extra behaviour
+ * @returns Operation result
+ */
+export async function installItemFromDir(item: MarketplaceItem, dir: string, options: InstallItemOptions = {}): Promise<MarketplaceOperationResult> {
+  const installPath = getInstallPath(item.type, item.id);
+  try {
+    await rm(installPath, { recursive: true, force: true });
+    await mkdir(path.dirname(installPath), { recursive: true });
+    await rename(dir, installPath).catch(async (err: NodeJS.ErrnoException) => {
+      if (err.code !== 'EXDEV') throw err;
+      await cp(dir, installPath, { recursive: true });
+      await rm(dir, { recursive: true, force: true });
+    });
+    return await finalizeInstall(item, installPath, options);
+  } catch (error) {
+    await rm(installPath, { recursive: true, force: true }).catch(() => {});
+    return { success: false, message: `Installation failed: ${error instanceof Error ? error.message : String(error)}` };
   }
 }
 

@@ -59,7 +59,8 @@ describe('SkillsReferenceModule', () => {
 			expect(result).toContain('tell the user in ONE line that you are installing it');
 			expect(result).toContain('[SKILL INSTALLED]');
 			expect(result).toContain('[SKILL INSTALL FAILED]');
-			expect(result).toContain('--approved-by-owner');
+			expect(result).toContain('waiting_for_owner');
+			expect(result).not.toContain('--approved-by-owner');
 			expect(result).toContain('`transcribe-audio`');
 			expect(result).toContain('`pdf-tools`');
 		});

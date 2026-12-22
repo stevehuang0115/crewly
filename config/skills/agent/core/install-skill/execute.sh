@@ -9,13 +9,12 @@
 # Backed by POST /api/skill-setup/install.
 #
 # Only official skills (bundled with Crewly, or published by the Crewly Team in
-# the official registry) install without asking. A third-party skill needs the
-# owner's yes in chat first; then pass --approved-by-owner (it is checked
-# against the owner's chat history — claiming it without their yes fails).
+# the official registry) install without asking. A third-party skill is
+# downloaded without being run and checked; the owner answers on a card and
+# nothing is installed until they allow it there (state: waiting_for_owner).
 #
 # Usage:
 #   bash execute.sh --id transcribe-audio --resume "transcribe clip.m4a for Steve"
-#   bash execute.sh --id some-skill --approved-by-owner --owner-said "好的，装 some-skill"
 #   bash execute.sh '{"id":"pdf-tools","resume":"…"}'
 #
 # From any GitHub repo (a folder that holds a SKILL.md), pinned to a commit.

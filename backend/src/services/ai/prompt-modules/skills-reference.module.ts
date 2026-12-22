@@ -148,8 +148,9 @@ export class SkillsReferenceModule implements PromptModule {
 			`   \`${p}/install-skill/execute.sh --id <id> --resume "<what you were doing>"\`. It runs in the background.`,
 			'3. When `[SKILL INSTALLED]` arrives, do the original task right away and deliver the result.',
 			'   On `[SKILL INSTALL FAILED]`, tell the user what is missing and the fix it names.',
-			'- Third-party (`official:false`): ask the owner first; only after their yes add',
-			'  `--approved-by-owner --owner-said "<their words>"`.',
+			'- Third-party (`official:false`): run the same `install-skill --id <id>`. It is checked first and the owner',
+			'  answers on a card (`"state":"waiting_for_owner"`): do not ask them again in chat, do not retry; carry on',
+			'  with what does not need it until `[SKILL INSTALLED]` or `[SKILL NOT INSTALLED]` arrives.',
 			'- Audio/video (voice messages) → `transcribe-audio`. PDFs (read, make, merge) → `pdf-tools`.',
 		].join('\n');
 	}

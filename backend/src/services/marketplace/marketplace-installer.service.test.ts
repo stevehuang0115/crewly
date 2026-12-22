@@ -54,7 +54,7 @@ jest.mock('../skill/skill-catalog.service.js', () => ({
 }));
 
 // We import after mocks are set up
-import { installItem, uninstallItem, updateItem, ensureCommonLibs, resolveInstallFile } from './marketplace-installer.service.js';
+import { installItem, uninstallItem, updateItem, ensureCommonLibs, resolveInstallFile, downloadItemTo, installItemFromDir } from './marketplace-installer.service.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -325,6 +325,41 @@ describe('marketplace-installer.service', () => {
       const result = await updateItem(itemV2);
       expect(result.success).toBe(true);
       expect(result.message).toContain('v2.0.0');
+    });
+
+    it('downloads into a folder without installing, then installs from that folder (the install check)', async () => {
+      const item = makeFakeItem({ id: 'held-skill', name: 'Held Skill', version: '1.0.0', assets: { archive: 'config/skills/agent/marketplace/held-skill' }, metadata: { files: ['SKILL.md', 'execute.sh'] } });
+      const fetchMock = jest.fn(async (url: string) => ({ ok: true, arrayBuffer: () => Promise.resolve(toArrayBuffer(`${path.basename(url)} body`)) }));
+      global.fetch = fetchMock as unknown as typeof fetch;
+      const hold = path.join(tempDir, 'hold', 'abc');
+      const finalPath = path.join(tempDir, 'marketplace', 'skills', 'held-skill');
+
+      const down = await downloadItemTo(item, hold);
+      expect(down.success).toBe(true);
+      expect(await readFile(path.join(hold, 'SKILL.md'), 'utf-8')).toBe('SKILL.md body');
+      // Nothing is installed or recorded yet.
+      expect(existsSync(finalPath)).toBe(false);
+      const { loadManifest } = jest.requireMock('./marketplace.service.js') as { loadManifest: () => Promise<{ items: Array<{ id: string }> }> };
+      expect((await loadManifest()).items.find((i) => i.id === 'held-skill')).toBeUndefined();
+
+      const calls = fetchMock.mock.calls.length;
+      const done = await installItemFromDir(item, hold);
+      expect(done.success).toBe(true);
+      expect(done.item?.installPath).toBe(finalPath);
+      expect(await readFile(path.join(finalPath, 'execute.sh'), 'utf-8')).toBe('execute.sh body');
+      expect(existsSync(hold)).toBe(false);
+      // Installed from the folder: nothing was downloaded a second time.
+      expect(fetchMock.mock.calls.length).toBe(calls);
+      expect((await loadManifest()).items.find((i) => i.id === 'held-skill')).toBeDefined();
+    });
+
+    it('removes the folder when a download into it fails', async () => {
+      const item = makeFakeItem({ id: 'held-skill', assets: { archive: 'config/skills/agent/marketplace/held-skill' }, metadata: { files: ['SKILL.md'] } });
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' });
+      const hold = path.join(tempDir, 'hold', 'gone');
+      const down = await downloadItemTo(item, hold);
+      expect(down).toEqual({ success: false, message: 'Failed to download SKILL.md: 404 Not Found' });
+      expect(existsSync(hold)).toBe(false);
     });
 
     it('keeps the final directory and manifest path after a GitHub-source update (no -update-tmp wipe)', async () => {

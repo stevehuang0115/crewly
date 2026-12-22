@@ -196,8 +196,8 @@ export const handleRefresh = asyncHandler(async (_req: Request, res: Response): 
 /**
  * The trust rule of the skill installer, for the direct marketplace routes:
  * an official item installs for any caller; a third-party item only for the
- * owner. An agent is pointed at `install-skill`, which checks the owner's yes
- * in chat (specs/skill-auto-install.md). Without this an agent could install
+ * owner. An agent is pointed at `install-skill`, which checks the item first
+ * and asks the owner on a card. Without this an agent could install
  * any third-party item by calling this route.
  *
  * @param req - Request
@@ -213,8 +213,8 @@ function refuseThirdPartyForNonOwner(req: Request, res: Response, item: Marketpl
     success: false,
     code: 'owner_approval_required',
     error:
-      `"${item.id}" is a third-party item (${reason}), so only the owner installs it here. Ask the owner in chat whether to install it; ` +
-      `after they say yes run: install-skill --id ${item.id} --approved-by-owner`,
+      `"${item.id}" is a third-party item (${reason}), so only the owner installs it here. ` +
+      `Run: install-skill --id ${item.id} — it is checked first and the owner answers on a card.`,
   });
 }
 

@@ -29,13 +29,19 @@
 
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as path from 'path';
 import { SKILL_SETUP_CONSTANTS, MESSAGE_SOURCES } from '../../constants.js';
 import type { EnqueueMessageInput } from '../../types/messaging.types.js';
 import type { MarketplaceItem, MarketplaceOperationResult } from '../../types/marketplace.types.js';
 import { LoggerService } from '../core/logger.service.js';
 import { getInstallPath } from '../marketplace/marketplace.service.js';
-import { installItem } from '../marketplace/marketplace-installer.service.js';
+import { downloadItemTo, installItem, installItemFromDir } from '../marketplace/marketplace-installer.service.js';
+import { openHeldFolder, sealHeldFolder, type HeldFile } from '../install-precheck/held-folder.js';
+import type { InstallPrecheckService } from '../install-precheck/install-precheck.service.js';
+import { getInstallPrecheck, precheckHoldRoot } from '../install-precheck/install-precheck.wiring.js';
+import { cardBody, type PrecheckVerdict } from '../install-precheck/precheck.rules.js';
+import type { PrecheckPending } from '../install-precheck/precheck.store.js';
 import { getMessageQueueInstance } from '../messaging/index.js';
 import { containsApprovalToken } from '../orchestrator/commitment-approval-guard.js';
 import { getChatV2Service } from '../chat-v2/chat-v2.singleton.js';
@@ -75,7 +81,31 @@ export interface SkillInstallJob {
 /** Result of asking for an install. */
 export type StartInstallResult =
 	| { kind: 'job'; job: SkillInstallJob }
+	| { kind: 'held'; held: SkillInstallHeld }
 	| { kind: 'already-ready'; skill: { id: string; executePath?: string; officialReason: string } };
+
+/** A third-party skill that was downloaded and checked, and waits for the owner's answer. Nothing is installed. */
+export interface SkillInstallHeld {
+	skillId: string;
+	name: string;
+	/** Checksum of the held content; the owner's answer stands for it */
+	checksum: string;
+	verdict: PrecheckVerdict;
+	reasons: string[];
+	/** The check as the owner's card shows it */
+	check: string[];
+	/** The owner's card (null when it could not be posted) */
+	decisionId: string | null;
+}
+
+/** What a held marketplace install needs to be finished (stored with the card). */
+interface HeldMarketplaceInstall {
+	item: MarketplaceItem;
+	files: HeldFile[];
+	officialReason: string;
+	estimatedMinutes: number;
+	resumeNote?: string;
+}
 
 /** Input to {@link SkillInstallJobService.startInstall}. */
 export interface StartInstallInput {
@@ -99,7 +129,7 @@ export interface StartInstallInput {
 export class SkillInstallError extends Error {
 	/**
 	 * @param code - `not_found`, `owner_approval_required`, `owner_approval_not_found`,
-	 *   `owner_approval_unverifiable`, `invalid_setup`, `job_not_found`
+	 *   `owner_approval_unverifiable`, `owner_declined`, `download_failed`, `invalid_setup`, `job_not_found`
 	 * @param message - Human-readable message, written for the agent
 	 * @param details - Extra fields for the response
 	 */
@@ -110,6 +140,7 @@ export class SkillInstallError extends Error {
 			| 'owner_approval_not_found'
 			| 'owner_approval_unverifiable'
 			| 'owner_declined'
+			| 'download_failed'
 			| 'invalid_setup'
 			| 'job_not_found',
 		message: string,
@@ -126,6 +157,14 @@ export interface SkillInstallJobDeps {
 	runner?: SkillSetupRunner;
 	installMarketplaceItem?: (item: MarketplaceItem) => Promise<MarketplaceOperationResult>;
 	installPathFor?: (item: MarketplaceItem) => string;
+	/** Download an item into a folder without installing it */
+	downloadTo?: (item: MarketplaceItem, dir: string) => Promise<MarketplaceOperationResult>;
+	/** Install an item from a folder that holds its files */
+	installFromDir?: (item: MarketplaceItem, dir: string) => Promise<MarketplaceOperationResult>;
+	/** The install check */
+	precheck?: () => InstallPrecheckService;
+	/** Where downloads wait for the owner */
+	holdRoot?: () => string;
 	/** Owner-authored chat messages since a time (throws when chat is unreadable) */
 	recentOwnerMessages?: (sinceMs: number) => string[];
 	/** Enqueue a message for an agent (null queue = cannot notify) */
@@ -133,6 +172,9 @@ export interface SkillInstallJobDeps {
 	now?: () => number;
 	idFactory?: () => string;
 }
+
+/** Installer kind of a marketplace skill at the install check. */
+export const MARKETPLACE_KIND = 'marketplace';
 
 /** Internal record. */
 interface JobRecord extends SkillInstallJob {
@@ -226,6 +268,10 @@ export class SkillInstallJobService {
 	private readonly runner: SkillSetupRunner;
 	private readonly installMarketplaceItem: (item: MarketplaceItem) => Promise<MarketplaceOperationResult>;
 	private readonly installPathFor: (item: MarketplaceItem) => string;
+	private readonly downloadTo: (item: MarketplaceItem, dir: string) => Promise<MarketplaceOperationResult>;
+	private readonly installFromDir: (item: MarketplaceItem, dir: string) => Promise<MarketplaceOperationResult>;
+	private readonly precheck: () => InstallPrecheckService;
+	private readonly holdRoot: () => string;
 	private readonly recentOwnerMessages: (sinceMs: number) => string[];
 	private readonly enqueue: (() => ((input: EnqueueMessageInput) => void) | null);
 	private readonly now: () => number;
@@ -241,6 +287,10 @@ export class SkillInstallJobService {
 		this.runner = deps.runner ?? getSkillSetupRunner();
 		this.installMarketplaceItem = deps.installMarketplaceItem ?? installItem;
 		this.installPathFor = deps.installPathFor ?? ((item) => getInstallPath(item.type, item.id));
+		this.downloadTo = deps.downloadTo ?? downloadItemTo;
+		this.installFromDir = deps.installFromDir ?? installItemFromDir;
+		this.precheck = deps.precheck ?? getInstallPrecheck;
+		this.holdRoot = deps.holdRoot ?? (() => precheckHoldRoot());
 		this.recentOwnerMessages = deps.recentOwnerMessages ?? ((since) => getChatV2Service().getRecentOwnerMessageContents(since));
 		// Resolved per job: the queue is created after this service at startup.
 		this.enqueue =
@@ -291,6 +341,11 @@ export class SkillInstallJobService {
 			}
 		}
 
+		// A third-party skill an agent asks for is downloaded and checked first; the owner answers on a card.
+		if (!skill.official && !input.ownerDashboard && skill.registryItem && (!skill.installed || !skill.skillDir)) {
+			return this.checkThenInstall(skill, skill.registryItem, input);
+		}
+
 		const evidence = this.checkTrust(skill, input);
 		if (skill.manifestError) {
 			throw new SkillInstallError('invalid_setup', `The setup block of ${skill.id} is invalid, so it was not run: ${skill.manifestError}`);
@@ -321,6 +376,160 @@ export class SkillInstallJobService {
 		this.logger.info('Skill install started', { jobId: record.jobId, skillId: skill.id, official: skill.official, requesters: record.requesterSessions });
 		record.done = this.execute(record, skill);
 		return { kind: 'job', job: this.toPublic(record) };
+	}
+
+	/**
+	 * Download a third-party marketplace skill to a holding folder, check it,
+	 * and install it only when the owner has allowed exactly that content.
+	 *
+	 * @param skill - Resolved skill (not installed)
+	 * @param item - Its registry entry
+	 * @param input - Request
+	 * @returns A job (the owner allowed this content before), or `held` (a card is with the owner)
+	 * @throws SkillInstallError `download_failed`, `owner_declined`
+	 */
+	private async checkThenInstall(skill: ResolvedSkill, item: MarketplaceItem, input: StartInstallInput): Promise<StartInstallResult> {
+		const root = this.holdRoot();
+		const tmp = path.join(root, `${skill.id}.${process.pid}.${this.now()}.tmp`);
+		await fsp.mkdir(root, { recursive: true });
+		let used = item;
+		let res = await this.downloadTo(item, tmp);
+		if (!res.success && item.fallback) {
+			used = item.fallback;
+			res = await this.downloadTo(item.fallback, tmp);
+		}
+		if (!res.success) {
+			await fsp.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+			throw new SkillInstallError('download_failed', `${skill.id} could not be downloaded from the marketplace, so nothing was checked or installed: ${res.message}`);
+		}
+		let sealed;
+		try {
+			sealed = await sealHeldFolder(tmp);
+		} catch (error) {
+			await fsp.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+			throw new SkillInstallError('download_failed', `${skill.id} was downloaded but could not be read, so it was not installed: ${error instanceof Error ? error.message : String(error)}`);
+		}
+		const precheck = this.precheck();
+		const dir = path.join(root, sealed.checksum);
+		// The same content already waits (another agent asked): keep that folder, it is what the card stands for.
+		if (precheck.isWaiting(sealed.checksum) && fs.existsSync(dir)) await fsp.rm(tmp, { recursive: true, force: true });
+		else {
+			await fsp.rm(dir, { recursive: true, force: true });
+			await fsp.rename(tmp, dir);
+		}
+		const install: HeldMarketplaceInstall = {
+			item: used,
+			files: sealed.files,
+			officialReason: skill.officialReason,
+			estimatedMinutes: skill.setup.estimatedMinutes ?? SKILL_SETUP_CONSTANTS.DEFAULT_ESTIMATED_MINUTES,
+			...(input.resumeNote ? { resumeNote: input.resumeNote } : {}),
+		};
+		const name = used.name || skill.name || skill.id;
+		const description = used.description || skill.description || '';
+		const source = `the Crewly marketplace (${skill.id} v${used.version})`;
+		const publisher = { login: used.author || 'unknown', host: 'Marketplace', selfDeclared: true };
+		const drop = async (): Promise<void> => {
+			if (!precheck.isWaiting(sealed.checksum)) await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+		};
+		let out;
+		try {
+			out = await precheck.submit({
+				kind: MARKETPLACE_KIND,
+				checksum: sealed.checksum,
+				id: skill.id,
+				name,
+				description,
+				source,
+				publisher,
+				dir,
+				leftOut: sealed.leftOut,
+				install: install as unknown as Record<string, unknown>,
+				...(input.requesterSession ? { requesterSession: input.requesterSession } : {}),
+			});
+		} catch (error) {
+			await drop();
+			throw error;
+		}
+		if (out.state === 'declined') {
+			await drop();
+			throw new SkillInstallError('owner_declined', `The owner declined this version of ${skill.id} on ${out.at.slice(0, 10)}, so it was not installed. Do not ask again for the same version; tell the user and carry on without it.`, {
+				official: false,
+				verdict: out.result.verdict,
+			});
+		}
+		if (out.state === 'allowed') {
+			const job = await this.startHeldJob(skill.id, dir, sealed.checksum, install, input.requesterSession ? [input.requesterSession] : [], `Third-party skill; the owner allowed this content before (${out.by}).\n`);
+			return { kind: 'job', job };
+		}
+		return {
+			kind: 'held',
+			held: {
+				skillId: skill.id,
+				name,
+				checksum: sealed.checksum,
+				verdict: out.result.verdict,
+				reasons: out.result.reasons,
+				check: cardBody({ name, description, publisher, inspection: out.inspection, leftOut: sealed.leftOut, now: this.now(), source, result: out.result }),
+				decisionId: out.decisionId,
+			},
+		};
+	}
+
+	/**
+	 * The owner allowed a held marketplace skill: install it from its holding
+	 * folder and run its setup in the background. The agents that asked get
+	 * the job's own message when setup ends.
+	 *
+	 * @param pending - What waits
+	 * @param checksum - Its checksum
+	 * @returns What to tell whoever allowed it
+	 * @throws When the held files no longer match what was checked
+	 */
+	async finishHeld(pending: PrecheckPending, checksum: string): Promise<{ message: string; quiet: boolean }> {
+		const install = pending.install as unknown as HeldMarketplaceInstall;
+		const job = await this.startHeldJob(pending.id, pending.dir, checksum, install, pending.sessions, 'Third-party skill allowed by the owner on the install check card.\n');
+		return { message: `Installing ${pending.id} now (job ${job.jobId}, about ${job.estimatedMinutes} min with its setup).`, quiet: true };
+	}
+
+	/**
+	 * Verify a holding folder and start the job that installs from it.
+	 *
+	 * @param skillId - Skill id
+	 * @param dir - Holding folder
+	 * @param checksum - The checksum it was checked under
+	 * @param install - What was stored with the check
+	 * @param sessions - Agents to tell when it ends
+	 * @param logLine - First line of the job log
+	 * @returns The job
+	 * @throws When the folder no longer matches the checksum
+	 */
+	private async startHeldJob(skillId: string, dir: string, checksum: string, install: HeldMarketplaceInstall, sessions: readonly string[], logLine: string): Promise<SkillInstallJob> {
+		this.pruneFinished();
+		const running = [...this.jobs.values()].find((j) => j.skillId === skillId && j.state === 'running');
+		if (running) {
+			for (const s of sessions) if (!running.requesterSessions.includes(s)) running.requesterSessions.push(s);
+			return this.toPublic(running);
+		}
+		await openHeldFolder(dir, install.files, checksum);
+		const record: JobRecord = {
+			jobId: this.idFactory(),
+			skillId,
+			state: 'running',
+			official: false,
+			officialReason: install.officialReason,
+			estimatedMinutes: install.estimatedMinutes,
+			startedAt: new Date(this.now()).toISOString(),
+			requesterSessions: [...sessions],
+			...(install.resumeNote ? { resumeNote: install.resumeNote } : {}),
+			log: logLine,
+			notified: false,
+			finishedAtMs: null,
+			done: null,
+		};
+		this.jobs.set(record.jobId, record);
+		this.logger.info('Checked skill install started', { jobId: record.jobId, skillId, checksum: checksum.slice(0, 12), requesters: record.requesterSessions });
+		record.done = this.execute(record, { id: skillId, installed: false, registryItem: install.item } as ResolvedSkill, dir);
+		return this.toPublic(record);
 	}
 
 	/**
@@ -396,8 +605,9 @@ export class SkillInstallJobService {
 	 *
 	 * @param record - Job record (mutated)
 	 * @param skill - Resolved skill
+	 * @param heldDir - Holding folder with the files that were checked (install from it instead of downloading)
 	 */
-	private async execute(record: JobRecord, skill: ResolvedSkill): Promise<void> {
+	private async execute(record: JobRecord, skill: ResolvedSkill, heldDir?: string): Promise<void> {
 		const started = this.now();
 		let setup: SetupResult | null = null;
 		try {
@@ -406,10 +616,10 @@ export class SkillInstallJobService {
 			if (!skill.installed || !skillDir) {
 				const item = skill.registryItem;
 				if (!item) throw new Error('not installed and not in the registry');
-				this.append(record, `Downloading ${item.name} v${item.version} from the marketplace…\n`);
+				this.append(record, heldDir ? `Installing ${item.name} v${item.version} from the files that were checked…\n` : `Downloading ${item.name} v${item.version} from the marketplace…\n`);
 				let installed = item;
-				let res = await this.installMarketplaceItem(item);
-				if (!res.success && item.fallback) {
+				let res = heldDir ? await this.installFromDir(item, heldDir) : await this.installMarketplaceItem(item);
+				if (!heldDir && !res.success && item.fallback) {
 					// The public archive can be unavailable; the Cloud copy of the same skill (same id, never paid) may still install.
 					this.append(record, `${res.message}; trying the Crewly Cloud copy…\n`);
 					installed = item.fallback;
@@ -552,6 +762,10 @@ let jobServiceSingleton: SkillInstallJobService | null = null;
  * @returns The service
  */
 export function getSkillInstallJobService(): SkillInstallJobService {
-	if (!jobServiceSingleton) jobServiceSingleton = new SkillInstallJobService();
+	if (!jobServiceSingleton) {
+		const svc = new SkillInstallJobService();
+		getInstallPrecheck().registerFinisher(MARKETPLACE_KIND, (pending, checksum) => svc.finishHeld(pending, checksum));
+		jobServiceSingleton = svc;
+	}
 	return jobServiceSingleton;
 }

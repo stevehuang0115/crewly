@@ -45,7 +45,11 @@ export interface PrecheckDecisionApi {
 }
 
 /** Finishes an install the owner allowed, from the holding folder. */
-export type PrecheckFinisher = (pending: PrecheckPending, checksum: string) => Promise<{ message: string }>;
+export type PrecheckFinisher = (pending: PrecheckPending, checksum: string) => Promise<{
+	message: string;
+	/** The installer tells the agents itself when it is done (a setup that runs for minutes) */
+	quiet?: boolean;
+}>;
 
 /** Dependencies. */
 export interface InstallPrecheckDeps {
@@ -171,7 +175,7 @@ export class InstallPrecheckService {
 		const [checksum, pending] = pendings[0];
 		if (name.trim() !== pending.name) throw new Error(`The name does not match. Type the skill's name exactly: ${pending.name}`);
 		const done = await this.finish(checksum, pending, 'owner');
-		return { id: pending.id, message: done };
+		return { id: pending.id, message: done.message };
 	}
 
 	/**
@@ -191,8 +195,8 @@ export class InstallPrecheckService {
 		const label = d.status === 'resolved' ? d.options.find((o) => o.key === d.chosenKey)?.label : undefined;
 		if (label === PRECHECK_OPTIONS.INSTALL && pending.verdict !== 'block') {
 			try {
-				const message = await this.finish(checksum, pending, d.id);
-				this.tell(pending.sessions, `[SKILL INSTALLED] The owner allowed ${pending.name} (${pending.id}). ${message}\nNext: carry on with the task you paused.`);
+				const { message, quiet } = await this.finish(checksum, pending, d.id);
+				if (!quiet) this.tell(pending.sessions, `[SKILL INSTALLED] The owner allowed ${pending.name} (${pending.id}). ${message}\nNext: carry on with the task you paused.`);
 			} catch (err) {
 				const error = err instanceof Error ? err.message : String(err);
 				this.logger.error('Install after the owner allowed it failed', { id: pending.id, error });
@@ -245,17 +249,17 @@ export class InstallPrecheckService {
 	}
 
 	/** Install from the holding folder and record the answer. */
-	private async finish(checksum: string, pending: PrecheckPending, by: string): Promise<string> {
+	private async finish(checksum: string, pending: PrecheckPending, by: string): Promise<{ message: string; quiet: boolean }> {
 		const finisher = this.finishers.get(pending.kind);
 		if (!finisher) throw new Error(`no installer for "${pending.kind}"`);
-		const { message } = await finisher(pending, checksum);
+		const { message, quiet } = await finisher(pending, checksum);
 		this.deps.store.update((s) => {
 			delete s.pending[checksum];
 			delete s.declined[checksum];
 		});
 		this.remember('approved', checksum, { id: pending.id, name: pending.name, source: pending.source, verdict: pending.verdict, decisionId: by });
 		this.logger.info('Checked content installed', { id: pending.id, checksum: checksum.slice(0, 12), verdict: pending.verdict, by });
-		return message;
+		return { message, quiet: quiet === true };
 	}
 
 	/** Record an answer. */
@@ -282,7 +286,8 @@ export class InstallPrecheckService {
 					reasons: result.reasons.slice(0, 8),
 					decisionId,
 					dir: sub.dir,
-					install: sub.install,
+					// The first request's details stand (what it paused, for the message when it is ready).
+					install: p?.install ?? sub.install,
 					sessions,
 					createdAt: p?.createdAt ?? new Date(this.now()).toISOString(),
 				};

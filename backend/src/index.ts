@@ -7941,6 +7941,11 @@ void (async () => {
 			try {
 				const { startInstallPrecheck } = await import('./services/install-precheck/install-precheck.wiring.js');
 				startInstallPrecheck(decisions);
+				// A card answered after a restart needs the installers that finish it.
+				const { getGithubSkillInstallerService } = await import('./services/skill-setup/github-skill-installer.service.js');
+				const { getSkillInstallJobService } = await import('./services/skill-setup/skill-install-job.service.js');
+				getGithubSkillInstallerService();
+				getSkillInstallJobService();
 			} catch (err) {
 				this.logger.error('Install check cards not wired; third-party skills stay held', { error: err instanceof Error ? err.message : String(err) });
 			}

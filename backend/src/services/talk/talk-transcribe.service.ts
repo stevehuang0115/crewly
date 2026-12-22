@@ -730,6 +730,7 @@ function defaultDeps(): TalkTranscribeDeps {
 			const { getSkillInstallJobService } = await import('../skill-setup/skill-install-job.service.js');
 			const started = await getSkillInstallJobService().startInstall({ skillId: C.SKILL_ID, ownerDashboard: true });
 			if (started.kind === 'already-ready') return { state: 'succeeded', message: 'Whisper is ready' };
+			if (started.kind === 'held') return { state: 'failed', message: 'The speech model waits for the install check' };
 			return { state: started.job.state, jobId: started.job.jobId, ...(started.job.message ? { message: started.job.message } : {}) };
 		},
 		setupJob: async (jobId: string) => {

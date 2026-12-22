@@ -952,7 +952,7 @@ describe('MarketplaceController', () => {
       await handleInstall(agent({ params: { id: item.id } }), mockRes as any, next);
       expect(mockInstallItem).not.toHaveBeenCalled();
       expect(mockRes.status).toHaveBeenCalledWith(403);
-      expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, code: 'owner_approval_required', error: expect.stringContaining(`install-skill --id ${item.id} --approved-by-owner`) }));
+      expect(mockRes.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, code: 'owner_approval_required', error: expect.stringContaining(`install-skill --id ${item.id} — it is checked first`) }));
     });
 
     it('refuses an agent updating a third-party item, and lets the owner install it', async () => {

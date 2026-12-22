@@ -117,6 +117,25 @@ describe('skill-setup controller', () => {
 		expect(res.body.data).toMatchObject({ state: 'already-ready', next: 'transcribe-audio is already installed and set up — use it now: bash /x/execute.sh.' });
 	});
 
+	it('POST /install answers 202 waiting_for_owner when a third-party skill was checked and waits on a card', async () => {
+		const held = { skillId: 'shady-ocr', name: 'Shady OCR', checksum: 'abc', verdict: 'careful', reasons: ['uses sudo (x.sh:1)'], check: ['*Verdict: Careful*'], decisionId: 'D-3' };
+		const { app: a } = app(async () => ({ kind: 'held', held }));
+		const res = await request(a).post('/api/skill-setup/install').set('X-Agent-Session', 'dev-1').send({ id: 'shady-ocr' });
+		expect(res.status).toBe(202);
+		expect(res.body.data).toEqual(expect.objectContaining({ state: 'waiting_for_owner', official: false, skillId: 'shady-ocr', verdict: 'careful', decisionId: 'D-3' }));
+		expect(res.body.data.next).toContain('on card D-3. Do not ask them again in chat and do not retry');
+		expect(res.body.data.jobId).toBeUndefined();
+	});
+
+	it('POST /install answers 502 when the skill could not be downloaded for its check', async () => {
+		const { app: a } = app(async () => {
+			throw new SkillInstallError('download_failed', 'could not be downloaded');
+		});
+		const res = await request(a).post('/api/skill-setup/install').set('X-Agent-Session', 'dev-1').send({ id: 'shady-ocr' });
+		expect(res.status).toBe(502);
+		expect(res.body).toEqual(expect.objectContaining({ success: false, code: 'download_failed' }));
+	});
+
 	it('POST /install maps trust refusals to 403 with the code', async () => {
 		const { app: a } = app(async () => {
 			throw new SkillInstallError('owner_approval_required', 'Ask the owner', { official: false });
@@ -147,7 +166,7 @@ describe('skill-setup controller', () => {
 describe('findGuidance', () => {
 	it('covers ready, third-party and no-match', () => {
 		expect(findGuidance([{ ...candidate, ready: true }])).toBe('transcribe-audio is installed and ready — use it now: bash /pkg/transcribe-audio/execute.sh');
-		expect(findGuidance([{ ...candidate, official: false, officialReason: 'third-party: author "x"' }])).toMatch(/Ask the owner in chat before installing/);
+		expect(findGuidance([{ ...candidate, official: false, officialReason: 'third-party: author "x"' }])).toMatch(/Run install-skill --id .* checked first and the owner answers on a card/);
 		expect(findGuidance([])).toMatch(/^No skill matches/);
 	});
 });

@@ -125,7 +125,7 @@ export interface SkillSetupInstallerDeps<S extends { installed: boolean; ready?:
   /** SkillInstallJobService: install + setup as a job */
   jobs: {
     startInstall(input: { skillId: string; ownerDashboard?: boolean; resumeNote?: string }): Promise<
-      { kind: 'already-ready' } | { kind: 'job'; job: { jobId: string } }
+      { kind: 'already-ready' } | { kind: 'job'; job: { jobId: string } } | { kind: 'held' }
     >;
     waitForJob(jobId: string): Promise<{ state: string; log: string }>;
   };
@@ -166,6 +166,8 @@ export function createSkillSetupInstaller<S extends { installed: boolean; ready?
       }
       const started = await deps.jobs.startInstall({ skillId, ownerDashboard: true, resumeNote: 'solution bundle deploy' });
       if (started.kind === 'already-ready') return { ok: true, message: `${skillId} already set up` };
+      // Only an agent's request is held; the owner's deploy is not. Said plainly should it ever happen.
+      if (started.kind === 'held') return { ok: false, message: `${skillId} waits for the owner's answer on its install check` };
       const job = await deps.jobs.waitForJob(started.job.jobId);
       const tail = job.log.trim().split('\n').slice(-3).join(' | ');
       return job.state === 'succeeded'
