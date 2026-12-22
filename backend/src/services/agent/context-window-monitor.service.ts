@@ -119,7 +119,7 @@ interface SessionSubscription {
 }
 
 /** Reasons a compact-thrash rescue did not run that need no owner notice (it will not help, or one is already under way). */
-const QUIET_THRASH_REASONS = new Set(['clear in progress', 'rescued recently', 'orchestrator', 'not Claude Code', 'delivery in progress', 'conversation is small']);
+const QUIET_THRASH_REASONS = new Set(['clear in progress', 'rescued recently', 'orchestrator', 'not Claude Code', 'delivery in progress', 'not compacting repeatedly']);
 
 // =============================================================================
 // Regex patterns for detecting context usage percentages in PTY output

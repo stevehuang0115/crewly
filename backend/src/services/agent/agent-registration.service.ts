@@ -61,6 +61,7 @@ import {
 	GEMINI_ERROR_STATE_CONSTANTS,
 	REGISTRATION_DELIVERY_CONSTANTS,
 	ORC_CONVERSATION_CONSTANTS,
+	FRESH_TASK_CONVERSATION_CONSTANTS,
 	SLACK_THREAD_KEY_CONSTANTS,
 	OPEN_ITEMS_CONSTANTS,
 	BROWSER_PRIORITY_CONSTANTS,
@@ -143,6 +144,7 @@ import {
 	defaultClaudeHome,
 	writeRestartHandover,
 	lastTurnContextTokens,
+	recentAutoCompactions,
 	orcFreshContextTokens,
 	memberFreshContextTokens,
 	planRuntimeSessionFlags,
@@ -1254,7 +1256,20 @@ export class AgentRegistrationService {
 		const transcript = claudeTranscriptPath({ sessionId: storedSessionId, cwd, ...this.claudeHomeOverride(sessionName, runtimeType) });
 		const tokens = lastTurnContextTokens(transcript);
 		const threshold = isOrc ? orcFreshContextTokens() : memberFreshContextTokens();
-		if (tokens === null || tokens < threshold) return false;
+		// A member whose conversation ended compacting over and over (it refilled
+		// right after each compact) would resume into the same loop: start fresh
+		// whatever its size. The orchestrator keeps its own size rule only.
+		const compactions = isOrc
+			? 0
+			: recentAutoCompactions(transcript, {
+					windowMs: FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_WINDOW_MS,
+					tailBytes: FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_TAIL_BYTES,
+				});
+		const thrashing = compactions >= FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_MIN_COMPACTIONS;
+		if (!thrashing && (tokens === null || tokens < threshold)) return false;
+		const closedBecause = thrashing
+			? `kept filling up right after each compaction (${compactions} automatic compactions in its last ${FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_WINDOW_MS / 60_000} minutes) and was closed at a restart. Something read or printed was too large: read big files in parts, send long command output to a file, and keep generated data in files.`
+			: `had grown to ${(tokens ?? 0).toLocaleString('en-US')} tokens per turn and was closed at a restart.`;
 		try {
 			const dir = path.join(getCrewlyHomePath(), ORC_CONVERSATION_CONSTANTS.HANDOVER_DIR);
 			fsSync.mkdirSync(dir, { recursive: true });
@@ -1265,7 +1280,7 @@ export class AgentRegistrationService {
 				[
 					`# Handover from your previous conversation`,
 					``,
-					`Your previous conversation (${storedSessionId}) had grown to ${tokens.toLocaleString('en-US')} tokens per turn and was closed at a restart.`,
+					`Your previous conversation (${storedSessionId}) ${closedBecause}`,
 					`Everything Crewly tracks — tasks, teams, OKRs, wiki — is still there; this file keeps only the end of what was said.`,
 					`The full transcript: ${transcript}`,
 					``,
@@ -1274,11 +1289,12 @@ export class AgentRegistrationService {
 				].join('\n'),
 				'utf-8',
 			);
-			this.pendingHandovers.set(sessionName, { path: file, tokens });
-			this.logger.info('Conversation too big to resume — starting fresh with a handover', {
+			this.pendingHandovers.set(sessionName, { path: file, tokens: tokens ?? 0, ...(thrashing ? { thrashing: true } : {}) });
+			this.logger.info(thrashing ? 'Conversation was compacting over and over — starting fresh with a handover' : 'Conversation too big to resume — starting fresh with a handover', {
 				sessionName,
 				tokens,
 				threshold,
+				compactions,
 				handover: file,
 			});
 			return true;
@@ -1525,7 +1541,7 @@ export class AgentRegistrationService {
 	 */
 	private readonly resumedSessions = new Map<string, string>();
 	/** Handover file for an orchestrator that was just given a fresh conversation, by session. */
-	private readonly pendingHandovers = new Map<string, { path: string; tokens: number }>();
+	private readonly pendingHandovers = new Map<string, { path: string; tokens: number; thrashing?: boolean }>();
 	/** Kickoff note for a session that restarted into a fresh conversation, with the handover to read (given the way a runtime-switch note is). */
 	private readonly pendingRestartNotes = new Map<string, string>();
 
@@ -4963,7 +4979,7 @@ Loop until done, blocked, or explicitly reassigned:
 						: agentName
 							? CLAUDE_AGENT_KICKOFF +
 								(handover
-									? ` This is a fresh conversation: your previous one had grown to ${handover.tokens} tokens and was closed. After registering, read ${handover.path} once — it holds the end of what was said before.`
+									? ` This is a fresh conversation: your previous one ${handover.thrashing ? 'kept filling up right after each compaction (something read or printed was too large — read big files in parts and keep long output in files)' : `had grown to ${handover.tokens} tokens`} and was closed. After registering, read ${handover.path} once — it holds the end of what was said before.`
 									: '')
 							: await this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType);
 					claudeStream.handleMessage(switchNote ? `${base}\n\n${switchNote}` : base).catch((promptError) => {
@@ -8070,7 +8086,7 @@ Loop until done, blocked, or explicitly reassigned:
 			: isClaudeCode
 				? CLAUDE_AGENT_KICKOFF +
 					(handover
-						? ` This is a fresh conversation: your previous one had grown to ${handover.tokens} tokens and was closed. After registering, read ${handover.path} once — it holds the end of what was said before.`
+						? ` This is a fresh conversation: your previous one ${handover.thrashing ? 'kept filling up right after each compaction (something read or printed was too large — read big files in parts and keep long output in files)' : `had grown to ${handover.tokens} tokens`} and was closed. After registering, read ${handover.path} once — it holds the end of what was said before.`
 						: '')
 				: `Read the file at ${promptFilePath} and follow all instructions in it.`;
 		// After a runtime switch (usage limit) the kickoff carries the handover

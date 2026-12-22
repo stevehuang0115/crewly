@@ -762,9 +762,16 @@ describe('FreshTaskConversationService', () => {
       startedAt: new Date(0).toISOString(),
     } as WorkItem;
 
-    const transcriptOf = (tokens: number) =>
+    /** A transcript with `compactions` automatic compactions, the last one `agoMs` before the clock. */
+    const transcriptOf = (tokens: number, compactions = 4, agoMs = 60_000) =>
       writeTranscript(OLD_ID, [
         { type: 'user', timestamp: 't1', message: { content: 'Build the canvas' } },
+        ...Array.from({ length: compactions }, (_, i) => ({
+          type: 'system',
+          subtype: 'compact_boundary',
+          timestamp: new Date(clock - agoMs - (compactions - 1 - i) * 180_000).toISOString(),
+          compactMetadata: { trigger: 'auto', preTokens: 119_000, postTokens: 23_000 },
+        })),
         {
           type: 'assistant',
           timestamp: 't2',
@@ -773,7 +780,8 @@ describe('FreshTaskConversationService', () => {
       ]);
 
     beforeEach(() => {
-      transcriptOf(340_000);
+      clock = Date.parse('2026-12-22T21:10:00Z');
+      transcriptOf(23_000);
       deps.getActiveItems = jest.fn(async () => [ACTIVE]);
     });
 
@@ -813,15 +821,15 @@ describe('FreshTaskConversationService', () => {
       await settle();
     });
 
-    it('a small conversation is not thrashing (the notice was quoted text)', async () => {
-      transcriptOf(20_000);
+    it('the transcript must show repeated compactions (the notice can be quoted text)', async () => {
+      // Big, but it compacted only twice: not thrashing.
+      transcriptOf(340_000, 2);
       const svc = FreshTaskConversationService.createForTesting(deps);
-      expect(await svc.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'conversation is small' });
+      expect(await svc.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'not compacting repeatedly' });
+      // Four compactions, but an hour ago: not thrashing now.
+      transcriptOf(340_000, 4, 60 * 60_000);
+      expect(await svc.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'not compacting repeatedly' });
       expect(deps.writeToSession).not.toHaveBeenCalled();
-      // Just after a compact on a 200k window: still rescued.
-      transcriptOf(60_000);
-      expect((await svc.rescueCompactThrash(SESSION)).rescued).toBe(true);
-      await settle();
     });
 
     it('at most one attempt per 20 minutes, failed attempts included', async () => {

@@ -65,6 +65,7 @@ import {
   defaultClaudeHome,
   findClaudeTranscript,
   lastTurnContextTokens,
+  recentAutoCompactions,
   memberFreshContextTokens,
 } from './runtime-session-recovery.js';
 import { getOwnerThreadSentinel } from '../messaging/owner-thread-sentinel.service.js';
@@ -984,11 +985,17 @@ export class FreshTaskConversationService {
     }
     if (!info.cwd || !info.sessionId) return { rescued: false, reason: 'conversation id unknown' };
     if (this.isDelivering(sessionName)) return { rescued: false, reason: 'delivery in progress' };
-    // The notice can be quoted text; a small conversation is not thrashing.
+    // The notice can be quoted text: the transcript must show the compactions.
     const transcript = this.transcriptOf(sessionName, info.sessionId, info.cwd);
-    const contextTokens = fs.existsSync(transcript) ? lastTurnContextTokens(transcript) : null;
-    if (contextTokens !== null && contextTokens < FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_MIN_CONTEXT_TOKENS) {
-      return { rescued: false, reason: 'conversation is small' };
+    if (fs.existsSync(transcript)) {
+      const compactions = recentAutoCompactions(transcript, {
+        windowMs: FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_WINDOW_MS,
+        until: this.deps.now(),
+        tailBytes: FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_TAIL_BYTES,
+      });
+      if (compactions < FRESH_TASK_CONVERSATION_CONSTANTS.COMPACT_THRASH_MIN_COMPACTIONS) {
+        return { rescued: false, reason: 'not compacting repeatedly' };
+      }
     }
     this.lastThrashRescueAt.set(sessionName, this.deps.now());
 
