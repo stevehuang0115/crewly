@@ -814,10 +814,14 @@ describe('FreshTaskConversationService', () => {
     });
 
     it('a small conversation is not thrashing (the notice was quoted text)', async () => {
-      transcriptOf(40_000);
+      transcriptOf(20_000);
       const svc = FreshTaskConversationService.createForTesting(deps);
       expect(await svc.rescueCompactThrash(SESSION)).toEqual({ rescued: false, reason: 'conversation is small' });
       expect(deps.writeToSession).not.toHaveBeenCalled();
+      // Just after a compact on a 200k window: still rescued.
+      transcriptOf(60_000);
+      expect((await svc.rescueCompactThrash(SESSION)).rescued).toBe(true);
+      await settle();
     });
 
     it('at most one attempt per 20 minutes, failed attempts included', async () => {
