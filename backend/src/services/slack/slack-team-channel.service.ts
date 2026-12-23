@@ -1435,6 +1435,9 @@ export class SlackTeamChannelService {
    * channel unless `slackChannelId` names an existing channel to link.
    * Idempotent: an existing mapping is returned after a roster sync.
    *
+   * Linking a channel this machine already maps follows the same two rules
+   * as below (a room becomes the team channel; another team's is refused).
+   *
    * A channel that already exists under the team's derived name is used, but
    * never as one Crewly created (`autoCreated: false`): it is not renamed with
    * the team and not archived with it. When that channel is one of this
@@ -1467,6 +1470,13 @@ export class SlackTeamChannelService {
       let derived: string | undefined;
       let ownerInvited = false;
       if (options.slackChannelId) {
+        // A channel this machine already maps keeps one mapping: a room
+        // becomes the team's channel, another team's channel is refused.
+        const linked = (await this.load()).mappings.find((m) => m.slackChannelId === options.slackChannelId);
+        if (linked && !isAdhocMapping(linked)) {
+          throw new Error(`#${linked.slackChannelName} is already the channel of another team`);
+        }
+        if (linked) return this.convertRoomToTeamChannel(linked, team);
         const info = await this.deps.slack.getChannelInfo(options.slackChannelId);
         if (!info) throw new Error(`Slack channel not found: ${options.slackChannelId}`);
         if (info.isArchived) throw new Error(`Slack channel is archived: ${info.name}`);

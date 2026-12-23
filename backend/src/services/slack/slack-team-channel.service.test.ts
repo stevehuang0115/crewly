@@ -6319,6 +6319,22 @@ describe('a team whose channel name already exists', () => {
     expect(mapping.slackChannelId).toBe(room.slackChannelId);
   });
 
+  it('linking a room by its channel id converts it the same way, whatever the team is called', async () => {
+    const room = await service.ensureAgentChannel({ name: 'mini-ce-posts', purpose: '', memberSessions: ROOM, applyPrefix: false });
+    const sentBefore = slack.sent.length;
+
+    const mapping = await service.ensureTeamChannel(team({ members: [] }), { slackChannelId: room.slackChannelId });
+
+    expect(await service.listMappings()).toEqual([expect.objectContaining({ teamId: 'team-alpha', slackChannelId: room.slackChannelId, chatChannelId: room.chatChannelId, autoCreated: false })]);
+    expect(mapping.members).toBeUndefined();
+    expect(slack.sent).toHaveLength(sentBefore);
+    expect(slack.created).toEqual(['mini-ce-posts']);
+
+    // Linking a channel that is a team's already is refused.
+    await expect(service.ensureTeamChannel(team({ id: 'team-b', name: 'B' }), { slackChannelId: room.slackChannelId })).rejects.toThrow(/already the channel of another team/);
+    expect(await service.listMappings()).toHaveLength(1);
+  });
+
   it('refuses a name that is another team\'s channel instead of mapping it twice', async () => {
     const first = await service.ensureTeamChannel(team());
     slack.createChannel = async () => ({ ...slack.channels.get(first.slackChannelId)!, existed: true });

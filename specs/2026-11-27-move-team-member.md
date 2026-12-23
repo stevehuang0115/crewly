@@ -124,6 +124,10 @@ name already exists:
 - **It exists in Slack but is not mapped here**: it is linked.
 - **It is another team's channel**: refused, the team gets no channel.
 
+`POST /api/slack/team-channels { teamId, slackChannelId }` follows the same
+rules for a channel this machine already maps, so a room can be handed to a
+team by its channel id when the names do not line up.
+
 In the first two cases the mapping is stored with `autoCreated: false`. Such a
 channel is not Crewly's: it is not renamed when the team is renamed, its
 purpose is not rewritten, and it is **not archived** when the team is archived
