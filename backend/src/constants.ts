@@ -11621,6 +11621,19 @@ export const RECURRING_CHANGE_HANDOFF_CONSTANTS = {
  * in the receiving agent's project inbox.
  */
 /**
+ * The owner's reply to a Slack thread from the Cloud portal
+ * (services/slack/slack-thread-reply.service.ts).
+ */
+export const SLACK_THREAD_REPLY_CONSTANTS = {
+	/** Longest reply, the same cap Cloud Talk has */
+	MAX_TEXT_LENGTH: 8000,
+	/** A repeat of the same portal message id within this time is answered from the first (ms) */
+	REPEAT_WINDOW_MS: 10 * 60 * 1000,
+	/** How many portal message ids are remembered */
+	REPEAT_MAX: 500,
+} as const;
+
+/**
  * Opening a message's file from the Cloud portal: the machine uploads that one
  * file as a short-lived handoff and the portal plays or shows it.
  */

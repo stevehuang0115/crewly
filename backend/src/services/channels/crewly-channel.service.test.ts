@@ -305,6 +305,21 @@ describe('CrewlyChannelService — Slack connected', () => {
     expect(slack.kicks.map((k) => k[1]).sort()).toEqual(['UATLAS', 'UELLA']);
   });
 
+  it('knows a team\'s own Slack room, which the owner may read, from a channel and from an archived room', () => {
+    const svc = makeService();
+    const byRoom: Record<string, unknown> = {
+      'room-team': { teamId: 'team-1', chatChannelId: 'room-team' },
+      'room-gone': { teamId: 'team-2', chatChannelId: 'room-gone', slackArchived: true },
+      'room-adhoc': { teamId: 'adhoc:x', chatChannelId: 'room-adhoc', members: ['a'] },
+    };
+    const spy = jest.spyOn(rooms as SlackTeamChannelService, 'findByChatChannelId').mockImplementation((id: string) => (byRoom[id] ?? null) as never);
+    expect(svc.isTeamSlackRoom('room-team')).toBe(true);
+    expect(svc.isTeamSlackRoom('room-gone')).toBe(false);
+    expect(svc.isTeamSlackRoom('room-adhoc')).toBe(false);
+    expect(svc.isTeamSlackRoom('nothing')).toBe(false);
+    spy.mockRestore();
+  });
+
   it('resolves by id, #name, name and Slack channel id', async () => {
     const ch = await service.create({ name: 'brief', memberSessions: ['research-ella'] });
     for (const ref of [ch.id, '#brief', 'BRIEF', 'CNEW1']) expect((await service.get(ref)).id).toBe(ch.id);
