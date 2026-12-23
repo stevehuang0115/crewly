@@ -19,6 +19,7 @@ import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
 import * as path from 'path';
 import { SLACK_TYPING_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
+import { timeoutNoticeText, type TimeoutNoticeContext } from './slack-typing-timeout-notice.js';
 
 /**
  * Whether an agent message is an interim note ("got it — here is my plan")
@@ -134,6 +135,13 @@ export interface SlackTypingPlaceholderDeps {
   isAgentMidTurn?: (agentSession: string) => boolean;
   /** Override for {@link SLACK_TYPING_CONSTANTS.REPLACE_BY_EDIT} (tests). */
   replaceByEdit?: boolean;
+  /**
+   * What the timeout note can say beyond the plain line: the language of the
+   * person the placeholder answers, and what the agent is doing. Absent,
+   * failing or slower than {@link SLACK_TYPING_CONSTANTS.TIMEOUT_CONTEXT_WAIT_MS}
+   * = the plain English line.
+   */
+  timeoutContext?: (agentSession: string, placeholder: TypingPlaceholder) => Promise<TimeoutNoticeContext | null>;
 }
 
 /**
@@ -177,11 +185,16 @@ const HOLDING_TEXT_PATTERNS = [
   SLACK_TYPING_CONSTANTS.QUEUED_TEXT,
   SLACK_TYPING_CONSTANTS.USAGE_LIMITED_TEXT,
   SLACK_TYPING_CONSTANTS.TIMEOUT_TEXT,
+  SLACK_TYPING_CONSTANTS.TIMEOUT_TASK_TEXT,
+  SLACK_TYPING_CONSTANTS.TIMEOUT_WAITING_TEXT,
+  SLACK_TYPING_CONSTANTS.TIMEOUT_TEXT_ZH,
+  SLACK_TYPING_CONSTANTS.TIMEOUT_TASK_TEXT_ZH,
+  SLACK_TYPING_CONSTANTS.TIMEOUT_WAITING_TEXT_ZH,
 ].map((text) => {
   // Slack returns the leading emoji as a shortcode (":gear:"), so only the
-  // words after the name are matched.
+  // words after the name are matched. `{task}` / `{who}` stand for any text.
   const tail = text.slice(text.indexOf('{name}') + '{name}'.length);
-  return new RegExp('.+' + tail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$');
+  return new RegExp('.+' + tail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\{[a-z]+\\\}/g, '.+') + '$');
 });
 
 /**
@@ -522,7 +535,7 @@ export class SlackTypingPlaceholderService {
       const unref = (t: ReturnType<typeof setTimeout>): void => {
         if (typeof (t as { unref?: () => void }).unref === 'function') (t as { unref: () => void }).unref();
       };
-      const timer = setTimer(() => void this.expire(k), this.deps.timeoutMs ?? SLACK_TYPING_CONSTANTS.TIMEOUT_MS);
+      const timer = setTimer(() => void this.expire(k, key.agentSession), this.deps.timeoutMs ?? SLACK_TYPING_CONSTANTS.TIMEOUT_MS);
       unref(timer);
       const entry: { placeholder: TypingPlaceholder; timer: ReturnType<typeof setTimeout>; slowTimer?: ReturnType<typeof setTimeout>; startedAt: number } = { placeholder, timer, startedAt: Date.now() };
       if (phase === 'waking') {
@@ -1144,7 +1157,32 @@ export class SlackTypingPlaceholderService {
     return this.pending.size;
   }
 
-  private async expire(k: string): Promise<void> {
+  /**
+   * What the timeout note is written from, never throwing and never holding
+   * the note up for long.
+   *
+   * @param agentSession - The agent
+   * @param placeholder - Its placeholder
+   * @returns The context (empty when unknown)
+   */
+  private async timeoutContextOf(agentSession: string, placeholder: TypingPlaceholder): Promise<TimeoutNoticeContext> {
+    if (!this.deps.timeoutContext) return {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const late = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), SLACK_TYPING_CONSTANTS.TIMEOUT_CONTEXT_WAIT_MS);
+        if (typeof timer.unref === 'function') timer.unref();
+      });
+      return (await Promise.race([this.deps.timeoutContext(agentSession, placeholder), late])) ?? {};
+    } catch (err) {
+      this.logger.debug('Typing placeholder timeout context failed; using the plain note', { error: err instanceof Error ? err.message : String(err) });
+      return {};
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async expire(k: string, agentSession: string): Promise<void> {
     const entry = this.pending.get(k);
     if (!entry) return;
     this.pending.delete(k);
@@ -1154,11 +1192,14 @@ export class SlackTypingPlaceholderService {
     this.persist();
     // Do not overwrite an honest usage-limit pause note with "still working on this".
     if (placeholder.phase === 'usage_limited') return;
+    const context = await this.timeoutContextOf(agentSession, placeholder);
+    // The reply (or a settle) came while the context was looked up: nothing to edit.
+    if (this.expired.get(k)?.placeholder !== placeholder) return;
     try {
       await this.deps.slack.updateMessage(
         placeholder.slackChannelId,
         placeholder.ts,
-        SLACK_TYPING_CONSTANTS.TIMEOUT_TEXT.replace('{name}', placeholder.displayName),
+        timeoutNoticeText(placeholder.displayName, context),
         undefined,
         placeholder.botToken,
       );

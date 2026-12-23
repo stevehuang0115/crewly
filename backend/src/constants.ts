@@ -2595,6 +2595,20 @@ export const SLACK_TYPING_CONSTANTS = {
 	FAILED_TEXT: "⚠️ {name} couldn't take this message just now — Crewly will keep trying and the reply will follow here if it gets through.",
 	/** What the placeholder becomes when the agent has not replied in time */
 	TIMEOUT_TEXT: '⏱ {name} is still working on this — the reply will follow.',
+	/** TIMEOUT_TEXT when the agent's running task is known */
+	TIMEOUT_TASK_TEXT: '⏱ {name} is still working on this (now on: {task}) — the reply will follow.',
+	/** TIMEOUT_TEXT when the agent handed this thread's work to teammates and is waiting for them */
+	TIMEOUT_WAITING_TEXT: '⏱ {name} is still working on this (waiting for {who}) — the reply will follow.',
+	/** The three timeout notes for a person who writes Chinese (shown to that person in Slack) */
+	TIMEOUT_TEXT_ZH: '⏱ {name} 还在处理这件事，稍后回复。',
+	TIMEOUT_TASK_TEXT_ZH: '⏱ {name} 还在处理这件事（正在做：{task}），稍后回复。',
+	TIMEOUT_WAITING_TEXT_ZH: '⏱ {name} 还在处理这件事（在等 {who}），稍后回复。',
+	/** Most teammates named in a "waiting for" timeout note */
+	TIMEOUT_WAITING_MAX_NAMES: 3,
+	/** Follow-up prefixes of a task title that are not shown in a timeout note */
+	TIMEOUT_TASK_TITLE_PREFIX: /^(?:\s*(?:Verify|Review|Retry\s+\d+\s*\/\s*\d+(?:\s*\([^)]*\))?)\s*:\s*)+/i,
+	/** How long the timeout note waits for its language and activity lookups before going out plain (ms) */
+	TIMEOUT_CONTEXT_WAIT_MS: 3 * 1000,
 	/** How long a placeholder waits for the reply before it is edited to TIMEOUT_TEXT */
 	TIMEOUT_MS: 5 * 60 * 1000,
 	/** Slack errors meaning the agent's bot cannot post in that channel at all (not a member of a private channel, or gone) */

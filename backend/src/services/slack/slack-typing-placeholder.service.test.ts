@@ -207,6 +207,61 @@ describe('SlackTypingPlaceholderService — a placeholder that cannot be posted'
     expect(String(warnings[0]!['error'])).toContain('API error');
   });
 
+  it('the timeout note follows the owner\'s language and says what the agent is doing', async () => {
+    const { slack, updated } = makeSlack();
+    const fire: Array<() => void> = [];
+    const asked: Array<{ agentSession: string; sourceTs?: string }> = [];
+    const svc = new SlackTypingPlaceholderService({
+      slack,
+      setTimer: (fn) => { fire.push(fn); return 0 as unknown as ReturnType<typeof setTimeout>; },
+      clearTimer: () => undefined,
+      timeoutContext: async (agentSession, p) => {
+        asked.push({ agentSession, sourceTs: p.sourceTs });
+        return { language: 'zh', activity: { kind: 'waiting', names: ['Kai'] } };
+      },
+    });
+    await svc.begin(key, ella, 'typing', '5.5');
+    fire[0]();
+    await new Promise((r) => setImmediate(r));
+    expect(asked).toEqual([{ agentSession: 'mk-ella', sourceTs: '5.5' }]);
+    expect(updated).toEqual([{ channelId: 'D1', ts: 'ts-1', text: '⏱ Ella 还在处理这件事（在等 Kai），稍后回复。', botToken: 'xoxb-ella' }]);
+  });
+
+  it('the timeout note is the plain line when its context cannot be read', async () => {
+    const { slack, updated } = makeSlack();
+    const fire: Array<() => void> = [];
+    const svc = new SlackTypingPlaceholderService({
+      slack,
+      setTimer: (fn) => { fire.push(fn); return 0 as unknown as ReturnType<typeof setTimeout>; },
+      clearTimer: () => undefined,
+      timeoutContext: async () => { throw new Error('pool unreadable'); },
+    });
+    await svc.begin(key, ella);
+    fire[0]();
+    await new Promise((r) => setImmediate(r));
+    expect(updated.map((u) => u.text)).toEqual(['⏱ Ella is still working on this — the reply will follow.']);
+  });
+
+  it('a reply that lands while the timeout context is read is not followed by a "still working" edit', async () => {
+    const { slack, updated } = makeSlack({ deleteMessage: async () => undefined });
+    const fire: Array<() => void> = [];
+    let release: (() => void) | undefined;
+    const svc = new SlackTypingPlaceholderService({
+      slack,
+      setTimer: (fn) => { fire.push(fn); return 0 as unknown as ReturnType<typeof setTimeout>; },
+      clearTimer: () => undefined,
+      replaceByEdit: false,
+      timeoutContext: () => new Promise((resolve) => { release = () => resolve({ language: 'zh' }); }),
+    });
+    await svc.begin(key, ella);
+    fire[0]();
+    await new Promise((r) => setImmediate(r));
+    await svc.resolve(key, 'done', ella);
+    release?.();
+    await new Promise((r) => setImmediate(r));
+    expect(updated).toEqual([]);
+  });
+
   it('a reply that comes after the timeout still removes the "still working" placeholder (2026-09-25)', async () => {
     const deleted: string[] = [];
     const { slack, sent, updated } = makeSlack({ deleteMessage: async (_c, ts) => { deleted.push(ts); } });
