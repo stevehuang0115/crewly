@@ -136,7 +136,18 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // The owner's reply to a Slack thread shown in the portal: posted into that
   // thread and handed to the agent as the owner's Slack message.
   { method: 'POST', prefix: '/slack/thread-reply', exact: true },
+  // Agent avatars: the portal reads every avatar of this machine in one call
+  // and the owner sets one agent's (an emoji, a colour or a small picture).
+  // Exact, so nothing else opens under the name.
+  { method: 'GET', prefix: '/agent-avatars', exact: true },
+  { method: 'POST', prefix: '/agent-avatars', exact: true },
   { method: 'POST', prefix: '/slack/cloud/agents/sync' },
+  // Crewly channels (rooms of agents from any team, matched to Slack
+  // channels): the portal's menu lists them beside the teams. The list only —
+  // one channel by ref, and every change (create, rename, members, archive),
+  // stay on the machine. What is said in one is read and written through the
+  // `/chat/channels/<uuid>/messages` entries above.
+  { method: 'GET', prefix: '/channels', pattern: /^\/channels(\?[^/]*)?$/ },
   // Live browser view. Reads let an owner who is not at this machine see
   // what an agent is doing in a browser; the writes under /browser/sessions
   // are the owner-side controls only — stop, take the wheel, give it back,
@@ -262,6 +273,10 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // the owner is rarely at the machine. Both actions are graceful (agents
   // finish their turn), always come back, and refuse agent sessions; the
   // relay carries only the Cloud-authenticated owner's calls.
+  // Usage on the portal's Limits page: tokens and their cost at API list
+  // prices, by agent / team / login / model / task. One owner-only read; the
+  // caps, boosts and backfill under /system/usage stay on the machine.
+  { method: 'GET', prefix: '/usage/breakdown', pattern: /^\/usage\/breakdown(\?[A-Za-z0-9=&_-]*)?$/ },
   { method: 'GET', prefix: '/system/update-status' },
   { method: 'POST', prefix: '/system/upgrade' },
   { method: 'POST', prefix: '/system/restart' },

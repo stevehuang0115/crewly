@@ -19,7 +19,7 @@ jest.mock('../core/logger.service.js', () => ({
 import { OWNER_HOOK_MESSAGE_CONSTANTS as C } from '../../constants.js';
 import { SubAgentMessageQueue, withSurfacedNotice } from './sub-agent-message-queue.service.js';
 import { AgentPostLog, answersConversation, type QueueMessageMeta } from './queue-priority.js';
-import { HOOK_NOTE_JOIN_RESERVE, buildOwnerHookNote, defaultOverflowWriter, joinHookNotes, ownerHookNoteFor } from './owner-hook-message.js';
+import { HOOK_NOTE_JOIN_RESERVE, buildOwnerHookNote, defaultOverflowWriter, joinHookNotes, ownerHookNoteFor, takeOwnerHookMessage } from './owner-hook-message.js';
 
 const AGENT = 'crewly-orc';
 const DM: QueueMessageMeta = { owner: true, ref: 'chat:dm-1:m1', where: { chatChannelId: 'dm-1' } };
@@ -221,6 +221,45 @@ describe('owner message at the next tool boundary', () => {
 
 		it('says it is a reminder the second time', () => {
 			expect(buildOwnerHookNote({ data: 'hi', queuedAt: 1, surfaceCount: 2 })).toMatch(/^\[OWNER MESSAGE\] Reminder:/);
+		});
+
+		it('a team lead gets its own opening (stop, answer now, who is free) in place of the usual one, first time and reminder', () => {
+			const lead = 'You are the team lead: stop and answer the owner now. Free now: Mia (developer, idle).';
+			const first = buildOwnerHookNote({ data: 'owner: status?', queuedAt: 1, surfaceCount: 1 }, C.MAX_CONTEXT_CHARS, { leadNote: lead });
+			expect(first).toBe(`${C.TAG} ${lead}\n\nowner: status?`);
+			const again = buildOwnerHookNote({ data: 'owner: status?', queuedAt: 1, surfaceCount: 2 }, C.MAX_CONTEXT_CHARS, { leadNote: 'Second notice. Stop your other work now.' });
+			expect(again).toBe(`${C.TAG} Second notice. Stop your other work now.\n\nowner: status?`);
+			// The owner's text still fits the room with the longer opening.
+			const tight = buildOwnerHookNote({ data: 'owner: status?', queuedAt: 1, surfaceCount: 1 }, 400, { leadNote: lead });
+			expect(tight.length).toBeLessThanOrEqual(400);
+			expect(tight).toContain('owner: status?');
+		});
+
+		it('a Drive mode message keeps its quick-ack opening for a team lead too', () => {
+			const note = buildOwnerHookNote({ data: '[CHAT:dm-1] [Drive mode · session drv_abcdefghijkl] hi', queuedAt: 1, surfaceCount: 1 }, C.MAX_CONTEXT_CHARS, { leadNote: 'You are the team lead.' });
+			expect(note).toMatch(/^\[OWNER MESSAGE\] The owner is in Drive mode/);
+			expect(note).not.toContain('You are the team lead.');
+		});
+
+		it('takeOwnerHookMessage hands over the message without its note, once per wait, and obeys the kill switch', () => {
+			queue.enqueue(AGENT, 'owner in the DM', { queueMeta: DM });
+			const noted: string[] = [];
+			expect(takeOwnerHookMessage(AGENT, { [C.KILL_SWITCH_ENV]: C.KILL_SWITCH_OFF_VALUE }, queue, (_s, t) => noted.push(t))).toBeNull();
+			expect(takeOwnerHookMessage(AGENT, {}, queue, (_s, t) => noted.push(t))).toMatchObject({ data: 'owner in the DM', surfaceCount: 1 });
+			expect(noted).toEqual(['owner in the DM']);
+			// Still queued (unanswered), but not shown again before the wait is over.
+			expect(queue.peek(AGENT)).toHaveLength(1);
+			expect(takeOwnerHookMessage(AGENT, {}, queue, () => undefined)).toBeNull();
+		});
+
+		it('the follow-up for an unanswered owner message is one reminder after 5 minutes', () => {
+			expect(C.RESURFACE_AFTER_MS).toBe(5 * 60 * 1000);
+			expect(C.MAX_SURFACES).toBe(2);
+			queue.enqueue(AGENT, 'owner in the DM', { queueMeta: DM });
+			expect(queue.takeOwnerMessageForHook(AGENT, now)?.surfaceCount).toBe(1);
+			expect(queue.takeOwnerMessageForHook(AGENT, now + C.RESURFACE_AFTER_MS - 1)).toBeNull();
+			expect(queue.takeOwnerMessageForHook(AGENT, now + C.RESURFACE_AFTER_MS)?.surfaceCount).toBe(2);
+			expect(queue.takeOwnerMessageForHook(AGENT, now + 10 * C.RESURFACE_AFTER_MS)).toBeNull();
 		});
 
 		it('a Drive mode message asks for the quick ack now (the owner is listening)', () => {

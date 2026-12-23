@@ -320,6 +320,13 @@ type WorktreeHintResolver = {
   resolveHint: (workItem: Pick<WorkItem, 'id' | 'target' | 'metadata'>) => Promise<{ workdir: string; branch: string } | null>;
 };
 
+/**
+ * The note for a scheduled job (cron task or trigger) delivered to a team
+ * lead with a member free: hand it to a member and review the result
+ * (`TlDelegationService.scheduledWorkNoteFor`). Null for everyone else.
+ */
+type ScheduledLeadNoteResolver = (target: string, workItemId: string) => Promise<string | null>;
+
 /** Loopback API used by {@link tl-auto-verify.service.ts} et al. */
 
 /**
@@ -476,6 +483,13 @@ export class WorkItemDispatchSubscriber {
    */
   private worktreeHintResolver: WorktreeHintResolver | null = null;
 
+  /**
+   * Scheduled-job note for a team lead, asked right before a scheduled
+   * brief is written. `null` (default) until the backend boot path wires it
+   * with {@link setScheduledLeadNoteResolver}: no note until then.
+   */
+  private scheduledLeadNoteResolver: ScheduledLeadNoteResolver | null = null;
+
   private constructor() {
     this.logger = LoggerService.getInstance().createComponentLogger(SERVICE_NAME);
   }
@@ -510,6 +524,37 @@ export class WorkItemDispatchSubscriber {
    */
   setWorktreeHintResolver(resolver: WorktreeHintResolver | null): void {
     this.worktreeHintResolver = resolver;
+  }
+
+  /**
+   * Wire (or disable with `null`) the note added to a scheduled job (cron
+   * task or trigger) delivered to a team lead with a member free. The job
+   * stays targeted at the lead; the note asks it to hand the work on.
+   *
+   * @param resolver - Resolver, or null for no note
+   */
+  setScheduledLeadNoteResolver(resolver: ScheduledLeadNoteResolver | null): void {
+    this.scheduledLeadNoteResolver = resolver;
+  }
+
+  /**
+   * The scheduled-job note for this WorkItem's target, or null: only a
+   * scheduled item, only when a resolver is wired. Never throws.
+   *
+   * @param workItem - WI about to be dispatched
+   * @returns The note, or null
+   */
+  private async resolveScheduledLeadNote(workItem: WorkItem): Promise<string | null> {
+    if (!this.scheduledLeadNoteResolver || !workItem.target || !isScheduledWorkItem(workItem)) return null;
+    try {
+      return (await this.scheduledLeadNoteResolver(workItem.target, workItem.id)) || null;
+    } catch (err) {
+      this.logger.debug('Scheduled-job lead note failed (non-fatal)', {
+        workItemId: workItem.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return null;
+    }
   }
 
   /**
@@ -769,7 +814,7 @@ export class WorkItemDispatchSubscriber {
     const worktreeHint = await this.resolveWorktreeHint(workItem);
     const message = handOverText
       ? [freshNote, handOverText].filter(Boolean).join('\n')
-      : this.buildDispatchMessage(workItem, freshNote, worktreeHint);
+      : this.buildDispatchMessage(workItem, freshNote, worktreeHint, await this.resolveScheduledLeadNote(workItem));
 
     // The brief was prepared from a snapshot taken before the (slow) steps above.
     // An agent that finished the item meanwhile has nothing to be briefed on, and
@@ -1432,6 +1477,7 @@ export class WorkItemDispatchSubscriber {
     workItem: WorkItem,
     freshNote: string | null = null,
     worktreeHint: { workdir: string; branch: string } | null = null,
+    leadNote: string | null = null,
   ): string {
     const titleSnippet = workItem.title.length > 80
       ? workItem.title.substring(0, 77) + '...'
@@ -1453,6 +1499,7 @@ export class WorkItemDispatchSubscriber {
           ]
         : []),
       ...(timing ? [`  ${timing}`] : []),
+      ...(leadNote ? [`  ${leadNote}`] : []),
       '  Run poll-tasks to claim:',
       `    bash $AGENT_SKILLS_PATH/core/poll-tasks/execute.sh '{"sessionName":"${workItem.target}"}'`,
       '',

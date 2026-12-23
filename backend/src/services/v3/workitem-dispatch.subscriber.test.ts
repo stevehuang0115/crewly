@@ -14,7 +14,8 @@ import { setSpendCapGate, type SpendStop } from '../spend/spend-cap.gate.js';
 import { TaskPoolService } from '../task-pool/task-pool.service.js';
 import { createWorkItem } from '../../types/v2/index.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
-import { AUTORUN_CONSTANTS } from '../../constants.js';
+import { AUTORUN_CONSTANTS, WORK_ITEM_DESTINATION_CONSTANTS } from '../../constants.js';
+import { buildTriggerOrigin } from '../orc/work-item-destination.js';
 import { EventBusService } from '../event-bus/event-bus.service.js';
 import { FreshTaskConversationService } from '../agent/fresh-task-conversation.service.js';
 import { prepareWorkItemHandOver } from '../../controllers/monitoring/terminal.controller.js';
@@ -956,6 +957,49 @@ describe('WorkItemDispatchSubscriber', () => {
       await svc.redispatchMany([makeWorkItem({ id: 'wi-1' }), makeWorkItem({ id: 'wi-2' })]);
       expect(prepareForTask).not.toHaveBeenCalled();
       expect(mockedAxios.post).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('scheduled job delivered to a team lead', () => {
+    const NOTE = '[TEAM] This is a routine scheduled job, and you are the team lead. Free now: Mia (developer, idle).';
+    const scheduled = (id: string) =>
+      makeWorkItem({
+        id,
+        type: 'cron_run',
+        metadata: { [WORK_ITEM_DESTINATION_CONSTANTS.METADATA_KEY]: buildTriggerOrigin({ cronTaskId: 'cron-1', teamId: 'ce', topic: 'Run daily ops' }) },
+      });
+
+    it('adds the note to a scheduled brief, before the claim command, and keeps the target', async () => {
+      const svc = WorkItemDispatchSubscriber.getInstance();
+      const resolver = jest.fn(async () => NOTE);
+      svc.setScheduledLeadNoteResolver(resolver);
+      const wi = scheduled('cron-a');
+      expect(await svc.dispatchTo(wi)).toBe(true);
+      expect(resolver).toHaveBeenCalledWith(wi.target, 'cron-a');
+      expect(String(mockedAxios.post.mock.calls[0][0])).toContain(String(wi.target));
+      const body = (mockedAxios.post.mock.calls[0][1] as { data: string }).data;
+      expect(body).toContain(`  ${NOTE}`);
+      expect(body.indexOf(NOTE)).toBeLessThan(body.indexOf('Run poll-tasks to claim:'));
+    });
+
+    it('does not ask for work that is not scheduled', async () => {
+      const svc = WorkItemDispatchSubscriber.getInstance();
+      const resolver = jest.fn(async () => NOTE);
+      svc.setScheduledLeadNoteResolver(resolver);
+      await svc.dispatchTo(makeWorkItem({ id: 'wi-plain' }));
+      expect(resolver).not.toHaveBeenCalled();
+      expect((mockedAxios.post.mock.calls[0][1] as { data: string }).data).not.toContain('[TEAM]');
+    });
+
+    it('adds nothing when the resolver gives null (not a lead, or nobody free), throws, or is not wired', async () => {
+      const svc = WorkItemDispatchSubscriber.getInstance();
+      svc.setScheduledLeadNoteResolver(jest.fn(async () => null));
+      expect(await svc.dispatchTo(scheduled('cron-b'))).toBe(true);
+      svc.setScheduledLeadNoteResolver(jest.fn(async () => { throw new Error('boom'); }));
+      expect(await svc.dispatchTo(scheduled('cron-c'))).toBe(true);
+      svc.setScheduledLeadNoteResolver(null);
+      expect(await svc.dispatchTo(scheduled('cron-d'))).toBe(true);
+      for (const call of mockedAxios.post.mock.calls) expect((call[1] as { data: string }).data).not.toContain('[TEAM]');
     });
   });
 

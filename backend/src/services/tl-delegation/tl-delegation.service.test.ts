@@ -9,8 +9,10 @@ import * as path from 'path';
 import { TL_DELEGATION_CONSTANTS } from '../../constants.js';
 import type { Team, TeamMember } from '../../types/index.js';
 import {
+  buildLeadOwnerNote,
   buildNudgeText,
   buildRosterBlock,
+  buildScheduledWorkNote,
   buildShellNudgeText,
   freeMembers,
   leadContextFromTeams,
@@ -85,8 +87,8 @@ describe('TlDelegationService', () => {
       return last;
     };
 
-    it('needs 40 commands in 20 minutes', () => {
-      expect(T).toBe(40);
+    it('needs 20 commands in 20 minutes (one a minute, sustained)', () => {
+      expect(T).toBe(20);
       expect(TL_DELEGATION_CONSTANTS.WINDOW_MS).toBe(20 * MIN);
     });
 
@@ -214,6 +216,101 @@ describe('TlDelegationService', () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+  });
+
+  describe('a lead as dispatcher: owner message mid-turn, scheduled job', () => {
+    const TEAM: LeadContext = {
+      teamId: 'ce',
+      teamName: 'CE',
+      members: [
+        { name: 'Mia', role: 'developer', availability: 'idle', sessions: ['ce-mia'] },
+        { name: 'Dex', role: 'developer', availability: 'working', sessions: ['ce-dex'] },
+        { name: 'Ivy', role: 'designer', availability: 'idle', sessions: ['ce-ivy'] },
+      ],
+    };
+    let log: { info: jest.Mock; warn: jest.Mock; debug: jest.Mock; error: jest.Mock };
+    const withLive = (live: string[] = [], ctx: jest.Mock = leadContext) =>
+      new TlDelegationService({ leadContext: ctx, liveWorkTargets: async () => new Set(live), statePath: path.join(dir, 'd.json'), now: () => now, logger: log as never });
+
+    beforeEach(() => {
+      log = { info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() };
+      leadContext = jest.fn(async (s: string) => (s === 'ce-owen' ? TEAM : null));
+    });
+
+    it('tells a lead to stop and answer the owner now, naming the free members', async () => {
+      const note = await withLive().ownerAnswerNoteFor('ce-owen', { surfaceCount: 1, queuedAt: now - MIN });
+      expect(note).toBe(
+        'The owner wrote to you while you were working. ' +
+          'You are the team lead: stop and answer the owner now, in the conversation the message came from, before you go back to your other work. ' +
+          'Give a real answer. Or hand the request to a free member with delegate-task --thread <key>, then tell the owner who has it, for example "Mia is on it". ' +
+          'Free now: Mia (developer, idle), Ivy (designer, idle).',
+      );
+      expect(log.info).toHaveBeenCalledWith('Team lead told to answer the owner now', { session: 'ce-owen', teamId: 'ce', free: 2 });
+    });
+
+    it('sends a firmer reminder the second time, with the wait, and logs it', async () => {
+      const note = await withLive().ownerAnswerNoteFor('ce-owen', { surfaceCount: 2, queuedAt: now - 7 * MIN });
+      expect(note).toBe(
+        'Second notice. The owner has waited 7 minutes and you have not answered this message. ' +
+          'Stop your other work now. Your next step must be a reply to the owner, in the conversation the message came from. ' +
+          'Say what you know in one or two sentences. Or hand the request to a free member with delegate-task --thread <key> and tell the owner who has it, for example "Mia is on it". ' +
+          'Free now: Mia (developer, idle), Ivy (designer, idle). Do nothing else first.',
+      );
+      expect(log.info).toHaveBeenCalledWith('Team lead reminded: owner message still unanswered', { session: 'ce-owen', teamId: 'ce', waitedMinutes: 7, surfaceCount: 2, free: 2 });
+    });
+
+    it('a member holding live work is not named; with nobody free the lead is still told to answer', async () => {
+      expect(await withLive(['ce-mia']).ownerAnswerNoteFor('ce-owen', { surfaceCount: 1, queuedAt: now })).toContain('Free now: Ivy (designer, idle).');
+      const none = await withLive(['ce-mia', 'ce-ivy']).ownerAnswerNoteFor('ce-owen', { surfaceCount: 1, queuedAt: now });
+      expect(none).toContain('stop and answer the owner now');
+      expect(none).toContain('Give a real answer, even a short one.');
+      expect(none).not.toContain('Free now');
+      expect(none).not.toContain('delegate-task');
+      const reminder = buildLeadOwnerNote([], { reminder: true, waitedMinutes: 1 });
+      expect(reminder).toContain('waited 1 minute and');
+      expect(reminder).not.toContain('delegate-task');
+    });
+
+    it('gives nothing to an agent that is not a lead, or a lead with no members', async () => {
+      expect(await withLive().ownerAnswerNoteFor('ce-mia', { surfaceCount: 1, queuedAt: now })).toBeNull();
+      expect(await withLive().scheduledWorkNoteFor('ce-mia')).toBeNull();
+      const solo = jest.fn(async () => ({ ...TEAM, members: [] }));
+      expect(await withLive([], solo as never).ownerAnswerNoteFor('ce-owen', { surfaceCount: 2, queuedAt: now })).toBeNull();
+      expect(await withLive([], solo as never).scheduledWorkNoteFor('ce-owen')).toBeNull();
+      expect(log.info).not.toHaveBeenCalled();
+    });
+
+    it('asks a lead to hand a scheduled job to a free member', async () => {
+      const note = await withLive().scheduledWorkNoteFor('ce-owen', 'cron-1');
+      expect(note).toBe(
+        '[TEAM] This is a routine scheduled job, and you are the team lead. ' +
+          'Claim it, then hand the work to a member with delegate-task and review the result. ' +
+          'Free now: Mia (developer, idle), Ivy (designer, idle). ' +
+          'Do it yourself only if it takes a few minutes or truly needs you.',
+      );
+      expect(note).toBe(buildScheduledWorkNote([TEAM.members[0], TEAM.members[2]]));
+      expect(log.info).toHaveBeenCalledWith('Scheduled job for a lead: delegation note added', { session: 'ce-owen', teamId: 'ce', workItemId: 'cron-1', free: 2 });
+    });
+
+    it('adds no scheduled-job note when no member is free', async () => {
+      expect(await withLive(['ce-mia', 'ce-ivy']).scheduledWorkNoteFor('ce-owen')).toBeNull();
+    });
+
+    it('has no cooldown: every owner message and every scheduled job gets its note', async () => {
+      const s = withLive();
+      expect(await s.scheduledWorkNoteFor('ce-owen')).not.toBeNull();
+      expect(await s.scheduledWorkNoteFor('ce-owen')).not.toBeNull();
+      expect(await s.ownerAnswerNoteFor('ce-owen', { surfaceCount: 1, queuedAt: now })).not.toBeNull();
+      expect(await s.ownerAnswerNoteFor('ce-owen', { surfaceCount: 1, queuedAt: now })).not.toBeNull();
+    });
+
+    it('never throws: a failing lookup means no note', async () => {
+      const failing = jest.fn(async () => {
+        throw new Error('storage down');
+      });
+      expect(await withLive([], failing as never).ownerAnswerNoteFor('ce-owen', { surfaceCount: 1, queuedAt: now })).toBeNull();
+      expect(await withLive([], failing as never).scheduledWorkNoteFor('ce-owen')).toBeNull();
     });
   });
 
