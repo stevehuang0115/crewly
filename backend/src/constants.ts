@@ -2070,6 +2070,14 @@ export const WIKI_KB_CONSTANTS = {
 	/** Retrieval ledger (JSONL): every query, what it read, and misses. */
 	USAGE_FILENAME: 'usage.jsonl',
 	USAGE_WINDOW_DAYS: 7,
+	/** `via` of a ledger line that records a write (a page or a log entry), not a read. */
+	USAGE_WRITE_VIA: 'write',
+	/** Most pages listed as an agent's top pages in the usage report. */
+	USAGE_TOP_PAGES: 20,
+	/** A page whose file has not changed for this many days counts as stale in the usage report. */
+	STALE_AFTER_DAYS: 90,
+	/** How long the usage report reuses the list of a vault's pages and their change times (ms). */
+	USAGE_PAGE_STATS_TTL_MS: 60 * 1000,
 	USAGE_MAX_BYTES: 4 * 1024 * 1024,
 	/** Pages written by `proposed_only` roles wait here until a canonical role accepts. */
 	PROPOSED_DIR: 'llm-curated/_proposed',

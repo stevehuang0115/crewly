@@ -516,6 +516,14 @@ write_policy:
     const usage = await request(app).get('/api/wiki/usage').query({ vaultPath: vault });
     expect(usage.body.report.queries).toBe(2);
     expect(usage.body.report.byAgent[0]).toEqual({ agent: 'dev-1', queries: 2 });
+    // Page counts come with every report; an agent filter adds that agent's part.
+    expect(typeof usage.body.report.unreadCount).toBe('number');
+    expect(typeof usage.body.report.staleCount).toBe('number');
+    expect(usage.body.report.agent).toBeUndefined();
+    const mine = await request(app).get('/api/wiki/usage').query({ vaultPath: vault, agent: 'dev-1' });
+    // dev-1 wrote the (proposed) page above: one write, never counted as a query.
+    expect(mine.body.report.agent).toMatchObject({ session: 'dev-1', queries: 2, written: 1, writtenPages: 1 });
+    expect(mine.body.report.queries).toBe(2);
   });
 
   it('supersede (TL only), history, and index rebuild', async () => {
