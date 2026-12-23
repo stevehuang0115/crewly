@@ -28,6 +28,7 @@ import type {
   DecisionAnswerFile,
   DecisionAnswerVia,
   DecisionChoice,
+  DecisionFollowUp,
   DecisionKind,
   DecisionLanguage,
   DecisionOption,
@@ -453,6 +454,18 @@ function threadReplyFingerprint(m: ThreadReplyMessage): string {
   return [m.userId ?? '', m.authorAgentSession ?? '', m.handoffTo ?? '', String(m.files?.length ?? 0), m.text ?? ''].join('\u0000');
 }
 
+/** How a dashboard answer is taken. */
+export interface AnswerOptions {
+  /**
+   * Return as soon as the answer is stored; redraw the card, close sibling
+   * cards, log the ticket and tell the asker afterwards. Telling a stopped
+   * agent takes longer than an HTTP caller waits (the portal relay gave up
+   * after 10 s). The stored decision carries {@link OwnerDecision.followUp}
+   * until that work is done, and the tick finishes it after a restart.
+   */
+  background?: boolean;
+}
+
 /** Why a decision was withdrawn because its team moved to another machine. */
 const MOVED_REASON = 'The team moved to another machine';
 
@@ -481,6 +494,13 @@ export class DecisionService {
   private startedAt: number | null = null;
   /** Last time open cards were checked for what they track having closed (epoch ms) */
   private lastMootCheck = 0;
+  /**
+   * Follow-ups of answers taken with `background` that are still running in
+   * this process, by decision id. The tick resumes a decision whose
+   * {@link OwnerDecision.followUp} mark is set and that is NOT in here — one
+   * a restart interrupted.
+   */
+  private readonly followUps = new Map<string, Promise<void>>();
 
   /**
    * @param deps - Collaborators
@@ -1383,14 +1403,17 @@ export class DecisionService {
    *
    * @param id - Decision id
    * @param optionKey - Option key (or label / number)
+   * @param via - How it arrived
+   * @param opts - `background`: return once the answer is stored ({@link AnswerOptions})
    * @returns The resolved decision
    * @throws DecisionError(404/409/400)
    */
-  async chooseFromDashboard(id: string, optionKey: string, via: 'dashboard' | 'voice' = 'dashboard'): Promise<OwnerDecision> {
+  async chooseFromDashboard(id: string, optionKey: string, via: 'dashboard' | 'voice' = 'dashboard', opts: AnswerOptions = {}): Promise<OwnerDecision> {
     const decision = await this.requirePending(id);
     const opt = decision.options.find((o) => o.key === optionKey) ?? decision.options.find((o) => o.label.toLowerCase() === String(optionKey).toLowerCase());
     if (!opt) throw new DecisionError(400, `"${optionKey}" is not an option of ${id} (${decision.options.map((o) => o.key).join(', ')})`);
-    const out = await this.apply(decision, { kind: 'option', key: opt.key }, via, this.deps.ownerUserId?.() ?? undefined);
+    const out = await this.apply(decision, { kind: 'option', key: opt.key }, via, this.deps.ownerUserId?.() ?? undefined, undefined, [], opts);
+    if (opts.background && !out.handled) throw new DecisionError(409, `Decision ${id} is already settled`);
     return out.decision ?? decision;
   }
 
@@ -1419,11 +1442,12 @@ export class DecisionService {
    * "Remind me tomorrow" from the dashboard.
    *
    * @param id - Decision id
+   * @param opts - `background`: return once the snooze is stored ({@link AnswerOptions})
    * @returns The snoozed decision
    */
-  async remindFromDashboard(id: string): Promise<OwnerDecision> {
+  async remindFromDashboard(id: string, opts: AnswerOptions = {}): Promise<OwnerDecision> {
     const decision = await this.requirePending(id);
-    const out = await this.apply(decision, { kind: 'remind' }, 'dashboard', this.deps.ownerUserId?.() ?? undefined);
+    const out = await this.apply(decision, { kind: 'remind' }, 'dashboard', this.deps.ownerUserId?.() ?? undefined, undefined, [], opts);
     return out.decision ?? decision;
   }
 
@@ -1431,11 +1455,14 @@ export class DecisionService {
    * "Skip" from the dashboard (sensitive / system cards: their safe "no").
    *
    * @param id - Decision id
+   * @param opts - `background`: return once the skip is stored ({@link AnswerOptions})
    * @returns The settled decision
+   * @throws DecisionError(404/409)
    */
-  async skipFromDashboard(id: string): Promise<OwnerDecision> {
+  async skipFromDashboard(id: string, opts: AnswerOptions = {}): Promise<OwnerDecision> {
     const decision = await this.requirePending(id);
-    const out = await this.apply(decision, skipChoice(decision), 'dashboard', this.deps.ownerUserId?.() ?? undefined);
+    const out = await this.apply(decision, skipChoice(decision), 'dashboard', this.deps.ownerUserId?.() ?? undefined, undefined, [], opts);
+    if (opts.background && !out.handled) throw new DecisionError(409, `Decision ${id} is already settled`);
     return out.decision ?? decision;
   }
 
@@ -1689,9 +1716,11 @@ export class DecisionService {
     user: string | undefined,
     batchNotes?: Map<string, string[]>,
     files: DecisionAnswerFile[] = [],
+    opts: AnswerOptions = {},
   ): Promise<InteractionOutcome> {
     const now = this.now();
-    if (choice.kind === 'skip') return this.applySkip(decision, via, user, batchNotes);
+    const background = opts.background === true;
+    if (choice.kind === 'skip') return this.applySkip(decision, via, user, batchNotes, background);
     if (choice.kind === 'remind' && !canRemind(decision)) {
       return { handled: false, reason: 'remind is not offered on this card', decision };
     }
@@ -1714,8 +1743,13 @@ export class DecisionService {
           : null,
       );
       if (!updated) return { handled: false, reason: 'already settled', decision };
-      await this.refreshCard(updated);
-      if (updated.ticket) await this.logTicket(updated, `owner decision ${updated.id}: remind tomorrow (${via})`, false);
+      const after = async (): Promise<void> => {
+        await this.refreshCard(updated);
+        if (updated.ticket) await this.logTicket(updated, `owner decision ${updated.id}: remind tomorrow (${via})`, false);
+      };
+      // A snooze has nothing to deliver: its card redraw is not marked for resume.
+      if (background) this.inBackground(updated.id, after);
+      else await after();
       this.logger.info('Owner decision snoozed to tomorrow', { decisionId: decision.id, via });
       return { handled: true, reason: 'snoozed', decision: updated };
     }
@@ -1729,45 +1763,146 @@ export class DecisionService {
     if (files.length > 0 && choice.kind !== 'thread') patch.answerFiles = files;
     const resolved = await this.deps.store.update(decision.id, (cur) =>
       PENDING_DECISION_STATUSES.has(cur.status)
-        ? { ...patch, answeredVia: via, ...(user ? { answeredBy: user } : {}), resolvedAt: now.toISOString(), remindAt: undefined }
+        ? { ...patch, answeredVia: via, ...(user ? { answeredBy: user } : {}), resolvedAt: now.toISOString(), remindAt: undefined, ...(background ? { followUp: 'pending' as const } : {}) }
         : null,
     );
     if (!resolved) return { handled: false, reason: 'already settled', decision };
-    await this.refreshCard(resolved);
-    const siblings = await this.closeSiblings(resolved);
-    const answer = resolved.chosenKey
-      ? optionLabel(resolved, resolved.chosenKey)
-      : resolved.answeredVia === 'thread'
-        ? `answered in the thread with ${describeAnswerFiles(resolved.answerFiles ?? [])}`
-        : `“${resolved.answerText}”`;
-    if (resolved.ticket) await this.logTicket(resolved, `owner decision ${resolved.id}: ${answer} (${via})`, true);
-    const handedOff = await this.deps.handOffChange?.(resolved).catch(() => null);
-    await this.notifyAsker(resolved, `${this.answerNote(resolved)}${siblingsLine(siblings)}${handedOff ? ` ${handedOff}` : ''}`, batchNotes, { owner: true });
-    this.closeWatchdog(resolved);
-    this.logger.info('Owner decision resolved', { decisionId: resolved.id, via, chosen: resolved.chosenKey ?? 'text' });
-    this.audit(resolved, 'decision.resolved', { type: 'owner', ...(user ? { id: user } : {}), via }, answer);
+    if (background) this.inBackground(resolved.id, () => this.followUpSettled(resolved));
+    else await this.followUpSettled(resolved, batchNotes);
     return { handled: true, reason: 'resolved', decision: resolved };
+  }
+
+  /**
+   * Everything that follows a stored answer or skip: redraw the card, close
+   * sibling cards, log the ticket, hand a recurring change off, tell the
+   * asker, close the watchdog entry. Reads only the stored decision, so the
+   * tick can run it again for an answer a restart interrupted.
+   *
+   * With a {@link OwnerDecision.followUp} mark (an answer taken in the
+   * background) the mark moves to `notifying` before the asker is told and is
+   * cleared at the end.
+   *
+   * @param d - The settled decision (`resolved` or `skipped`)
+   * @param batchNotes - Bulk skip: collect the asker's note instead of sending it
+   * @param resumed - The mark this run resumes from, after a restart
+   */
+  private async followUpSettled(d: OwnerDecision, batchNotes?: Map<string, string[]>, resumed?: DecisionFollowUp): Promise<void> {
+    const via = d.answeredVia ?? 'dashboard';
+    const user = d.answeredBy;
+    const skipped = d.status === 'skipped';
+    const marked = d.followUp !== undefined;
+    await this.refreshCard(d);
+    const siblings = await this.closeSiblings(d);
+    const answer = skipped
+      ? undefined
+      : d.chosenKey
+        ? optionLabel(d, d.chosenKey)
+        : d.answeredVia === 'thread'
+          ? `answered in the thread with ${describeAnswerFiles(d.answerFiles ?? [])}`
+          : `“${d.answerText}”`;
+    // A run that already reached `notifying` logged the ticket and handed the change off.
+    const early = resumed !== 'notifying';
+    if (d.ticket && early) await this.logTicket(d, skipped ? `owner decision ${d.id}: skipped by the owner (${via})` : `owner decision ${d.id}: ${answer} (${via})`, true);
+    const handedOff = skipped || !early ? null : await this.deps.handOffChange?.(d).catch(() => null);
+    if (marked) await this.deps.store.update(d.id, (cur) => (cur.followUp === 'pending' ? { followUp: 'notifying' } : null)).catch(() => null);
+    // A kind handler ACTS on the answer (sends the email, clicks the button):
+    // it is never run a second time for an answer whose first run may have reached it.
+    if (resumed === 'notifying' && d.kind && KIND_HANDLERS.has(d.kind)) {
+      this.logger.error('A restart interrupted this answer while it was being applied — not applied again', { decisionId: d.id, kind: d.kind, asker: d.asker });
+    } else {
+      const note = skipped ? `${this.skipNote(d)}${siblingsLine(siblings)}` : `${this.answerNote(d)}${siblingsLine(siblings)}${handedOff ? ` ${handedOff}` : ''}`;
+      await this.notifyAsker(d, note, batchNotes, { owner: true });
+    }
+    this.closeWatchdog(d);
+    if (marked) await this.deps.store.update(d.id, (cur) => (cur.followUp ? { followUp: undefined } : null)).catch(() => null);
+    if (resumed) {
+      this.logger.info('Finished an owner answer a restart had interrupted', { decisionId: d.id, from: resumed });
+      return;
+    }
+    if (skipped) {
+      this.logger.info('Owner decision skipped', { decisionId: d.id, via });
+      this.audit(d, 'decision.skipped', { type: 'owner', ...(user ? { id: user } : {}), via });
+    } else {
+      this.logger.info('Owner decision resolved', { decisionId: d.id, via, chosen: d.chosenKey ?? 'text' });
+      this.audit(d, 'decision.resolved', { type: 'owner', ...(user ? { id: user } : {}), via }, answer);
+    }
+  }
+
+  /**
+   * Run a follow-up without making the caller wait: errors are logged, and
+   * the run is tracked so the tick does not start it a second time.
+   *
+   * @param id - Decision id
+   * @param run - The follow-up
+   */
+  private inBackground(id: string, run: () => Promise<void>): void {
+    const p = Promise.resolve()
+      .then(run)
+      .catch((err) => this.logger.error('The follow-up of an owner answer failed — the tick retries it', { decisionId: id, error: errText(err) }))
+      .finally(() => {
+        if (this.followUps.get(id) === p) this.followUps.delete(id);
+      });
+    this.followUps.set(id, p);
+  }
+
+  /**
+   * Wait for the background follow-ups running now (shutdown, tests).
+   *
+   * @returns When they have all finished
+   */
+  async followUpsIdle(): Promise<void> {
+    while (this.followUps.size > 0) await Promise.all([...this.followUps.values()]);
+  }
+
+  /**
+   * Finish answers whose background follow-up never completed — the process
+   * restarted, or the run threw. Called on every tick.
+   *
+   * @returns Ids finished
+   */
+  private async resumeFollowUps(): Promise<string[]> {
+    const due = await this.deps.store.list((d) => d.followUp !== undefined && !this.followUps.has(d.id) && (d.status === 'resolved' || d.status === 'skipped'));
+    const done: string[] = [];
+    for (const d of due) {
+      try {
+        await this.followUpSettled(d, undefined, d.followUp);
+        done.push(d.id);
+      } catch (err) {
+        this.logger.warn('Could not finish an interrupted owner answer', { decisionId: d.id, error: errText(err) });
+      }
+    }
+    return done;
   }
 
   /**
    * The owner skipped a card: settle it as `skipped`, show who skipped it,
    * close what it tracks, and tell the asker once to drop it.
    */
-  private async applySkip(decision: OwnerDecision, via: DecisionAnswerVia, user: string | undefined, batchNotes?: Map<string, string[]>): Promise<InteractionOutcome> {
+  private async applySkip(
+    decision: OwnerDecision,
+    via: DecisionAnswerVia,
+    user: string | undefined,
+    batchNotes?: Map<string, string[]>,
+    background = false,
+  ): Promise<InteractionOutcome> {
     const now = this.now();
     const skipped = await this.deps.store.update(decision.id, (cur) =>
       PENDING_DECISION_STATUSES.has(cur.status)
-        ? { status: 'skipped', chosenKey: undefined, answerText: undefined, answeredVia: via, ...(user ? { answeredBy: user } : {}), resolvedAt: now.toISOString(), remindAt: undefined }
+        ? {
+            status: 'skipped',
+            chosenKey: undefined,
+            answerText: undefined,
+            answeredVia: via,
+            ...(user ? { answeredBy: user } : {}),
+            resolvedAt: now.toISOString(),
+            remindAt: undefined,
+            ...(background ? { followUp: 'pending' as const } : {}),
+          }
         : null,
     );
     if (!skipped) return { handled: false, reason: 'already settled', decision };
-    await this.refreshCard(skipped);
-    const siblings = await this.closeSiblings(skipped);
-    if (skipped.ticket) await this.logTicket(skipped, `owner decision ${skipped.id}: skipped by the owner (${via})`, true);
-    await this.notifyAsker(skipped, `${this.skipNote(skipped)}${siblingsLine(siblings)}`, batchNotes, { owner: true });
-    this.closeWatchdog(skipped);
-    this.logger.info('Owner decision skipped', { decisionId: skipped.id, via });
-    this.audit(skipped, 'decision.skipped', { type: 'owner', ...(user ? { id: user } : {}), via });
+    if (background) this.inBackground(skipped.id, () => this.followUpSettled(skipped));
+    else await this.followUpSettled(skipped, batchNotes);
     return { handled: true, reason: 'skipped', decision: skipped };
   }
 
@@ -1864,6 +1999,7 @@ export class DecisionService {
       }
       acted.push(...(await this.postWaitReminders(reminders, now)));
       acted.push(...(await this.retryCardSync(now)));
+      acted.push(...(await this.resumeFollowUps()));
       acted.push(...(await this.withdrawMootCards(now)));
       await this.deps.store.prune().catch(() => 0);
     } finally {

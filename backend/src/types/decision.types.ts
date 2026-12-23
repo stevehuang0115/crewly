@@ -338,6 +338,9 @@ export type DecisionStatus =
  */
 export type DecisionAnswerVia = 'button' | 'reaction' | 'reply' | 'thread' | 'dashboard' | 'deadline' | 'bulk' | 'voice';
 
+/** Where the work after a stored answer stands ({@link OwnerDecision.followUp}). */
+export type DecisionFollowUp = 'pending' | 'notifying';
+
 /** A file the owner answered with in a card's thread. */
 export interface DecisionAnswerFile {
   name: string;
@@ -448,6 +451,14 @@ export interface OwnerDecision {
    * buttons on a closed decision). Retried on the tick until Slack takes it.
    */
   cardSyncPending?: boolean;
+  /**
+   * The owner's answer is stored but what follows it is not finished yet
+   * (the answer was taken without making the caller wait): `pending` — the
+   * card redraw, sibling cards, ticket log and hand-off are still to do;
+   * `notifying` — those are done and the asker is being told. Absent once
+   * everything is done. A mark that outlives a restart is finished on the tick.
+   */
+  followUp?: DecisionFollowUp;
   /**
    * Response only, never stored: an ask that matched an open card from the
    * same asker in the same place returns that card instead of posting a new one.

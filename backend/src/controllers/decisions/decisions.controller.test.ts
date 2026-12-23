@@ -95,8 +95,21 @@ describe('decisions API', () => {
     expect((await request(a).post('/api/decisions/D-1/choose').send({})).status).toBe(400);
     const ok = await request(a).post('/api/decisions/D-1/choose').send({ option: 'a' });
     expect(ok.status).toBe(200);
-    expect(svc.chooseFromDashboard).toHaveBeenCalledWith('D-1', 'a');
+    // Answered once the answer is stored; the card redraw and the note to the asker follow.
+    expect(svc.chooseFromDashboard).toHaveBeenCalledWith('D-1', 'a', 'dashboard', { background: true });
     expect((await request(a).post('/api/decisions/D-1/remind')).status).toBe(200);
+    expect(svc.remindFromDashboard).toHaveBeenCalledWith('D-1', { background: true });
+    expect((await request(a).post('/api/decisions/D-1/skip')).status).toBe(200);
+    expect(svc.skipFromDashboard).toHaveBeenCalledWith('D-1', { background: true });
+  });
+
+  it('choose / skip keep 404 and 409 from the service', async () => {
+    const svc = fakeService();
+    const { app: a } = app(svc);
+    svc.chooseFromDashboard.mockRejectedValueOnce(new DecisionError(409, 'Decision D-1 is already resolved'));
+    expect((await request(a).post('/api/decisions/D-1/choose').send({ option: 'a' })).status).toBe(409);
+    svc.skipFromDashboard.mockRejectedValueOnce(new DecisionError(404, 'Decision D-9 not found'));
+    expect((await request(a).post('/api/decisions/D-9/skip')).status).toBe(404);
   });
 
   it('cancel: no agent can cancel the auto-run approval card, not even its asker', async () => {
