@@ -544,7 +544,16 @@ export class CrewlyChannelService {
     }
     const linked = new Set(mappings.map((m) => m.chatChannelId));
     for (const rec of store.channels) {
-      if (rec.archivedAt || !rec.slackChannelId || linked.has(rec.id)) continue;
+      if (rec.archivedAt || linked.has(rec.id)) continue;
+      // The room became a team's channel (its huddle is that team's now): it
+      // leaves this list for good. Left as an unlinked channel it would be
+      // linked again, onto the team's own Slack channel.
+      if (this.isTeamSlackRoom(rec.id)) {
+        rec.archivedAt = this.nowIso();
+        changed = true;
+        continue;
+      }
+      if (!rec.slackChannelId) continue;
       const huddle = this.deps.chat.getChannelForBridge(rec.id);
       if (!huddle || huddle.archivedAt) rec.archivedAt = this.nowIso();
       else delete rec.slackChannelId;

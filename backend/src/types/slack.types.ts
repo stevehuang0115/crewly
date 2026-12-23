@@ -710,7 +710,11 @@ export interface SlackTeamChannelMapping {
   chatChannelId: string;
   /** ISO timestamp the mapping was created */
   createdAt: string;
-  /** True when Crewly created the Slack channel (vs. linked an existing one) */
+  /**
+   * True when Crewly created the Slack channel for this mapping. False for a
+   * channel that was linked, or that already existed under the name Crewly
+   * asked for: that one is never renamed or archived with its team.
+   */
   autoCreated: boolean;
   /**
    * The channel name Crewly last derived from the team name.
@@ -724,6 +728,22 @@ export interface SlackTeamChannelMapping {
   derivedName?: string;
   /** Ad-hoc channels only: the local agents @'d there so far (the huddle roster). */
   members?: string[];
+  /**
+   * Team channels only: agents in the channel that are not members of its
+   * team (for example the parent team's lead in a room that became a child
+   * team's channel). The huddle roster is the team's members plus these, so a
+   * team save does not take them out. They hear the channel, can be @'d and
+   * answer there; the channel's lead is still the team's. An entry is dropped
+   * when its agent joined the team, or after `guestMisses` says it is gone.
+   */
+  guestSessions?: string[];
+  /**
+   * Team channels only: for each guest, how many roster syncs in a row found
+   * its agent in no team although every team config was read. A guest is
+   * dropped at the third; one sync that finds it clears its count. A read
+   * that is empty or skipped a team counts for nothing.
+   */
+  guestMisses?: Record<string, number>;
   /**
    * Ad-hoc channels only: agents the owner removed in Crewly. They are not
    * added back automatically (by a copy arriving through their own app, or
@@ -775,6 +795,11 @@ export interface SlackChannelInfo {
   name: string;
   isArchived: boolean;
   isPrivate: boolean;
+  /**
+   * Set by `createChannel` when Slack said the name was taken and the channel
+   * of that name was handed back instead: Crewly did not create it.
+   */
+  existed?: boolean;
 }
 
 /**

@@ -664,23 +664,22 @@ export class ActivityMonitorService {
           // Batch-update team members: read teams once, save each modified team once
           if (deadSessions.size > 0) {
             const teams = await this.storageService.getTeams();
-            const modifiedTeams = new Set<string>();
 
+            // Each affected team once, sequentially, on the copy stored right
+            // now: only the dead members' status changes, never the member list.
             for (const team of teams) {
-              for (const member of team.members || []) {
-                if (deadSessions.has(member.sessionName)) {
-                  member.agentStatus = CREWLY_CONSTANTS.AGENT_STATUSES.INACTIVE as any;
-                  member.updatedAt = new Date().toISOString();
-                  modifiedTeams.add(team.id);
+              if (!(team.members || []).some((member) => deadSessions.has(member.sessionName))) continue;
+              await this.storageService.updateTeam(team.id, (fresh) => {
+                let changed = false;
+                for (const member of fresh.members || []) {
+                  if (deadSessions.has(member.sessionName)) {
+                    member.agentStatus = CREWLY_CONSTANTS.AGENT_STATUSES.INACTIVE as any;
+                    member.updatedAt = new Date().toISOString();
+                    changed = true;
+                  }
                 }
-              }
-            }
-
-            // Save each modified team once (sequentially to avoid lock contention)
-            for (const team of teams) {
-              if (modifiedTeams.has(team.id)) {
-                await this.storageService.saveTeam(team);
-              }
+                return changed;
+              });
             }
           }
         } catch (cleanupError) {

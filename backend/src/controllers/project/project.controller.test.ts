@@ -312,6 +312,35 @@ describe('Projects Handlers', () => {
       );
     });
 
+    it('unlinks the project from its teams on the stored team, not on the copy read earlier', async () => {
+      mockRequest.params = { id: 'project-123' };
+      mockStorageService.deleteProject.mockResolvedValue(undefined as any);
+      mockStorageService.getScheduledMessages.mockResolvedValue([]);
+      const member = (id: string) => ({ id, name: id, sessionName: `s-${id}` });
+      // What deleteProject reads: the team still has the member that has since moved away.
+      mockStorageService.getTeams.mockResolvedValue([
+        { id: 'team-1', name: 'One', projectIds: ['project-123', 'project-9'], members: [member('stays'), member('moved-away')] },
+        { id: 'team-2', name: 'Two', projectIds: ['project-9'], members: [] },
+      ] as any);
+      // What is stored by the time it writes.
+      const stored: any = { id: 'team-1', name: 'One', projectIds: ['project-123', 'project-9'], members: [member('stays')] };
+      mockStorageService.updateTeam.mockImplementation(async (id: string, mutate: (team: any) => void | boolean) => {
+        if (id !== 'team-1') return null;
+        mutate(stored);
+        return stored;
+      });
+
+      await projectsHandlers.deleteProject.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+      expect(mockStorageService.updateTeam).toHaveBeenCalledTimes(1);
+      expect(mockStorageService.updateTeam).toHaveBeenCalledWith('team-1', expect.any(Function));
+      expect(stored.projectIds).toEqual(['project-9']);
+      expect(stored.members.map((m: any) => m.id)).toEqual(['stays']);
+      // No whole-team write of the stale copy.
+      expect(mockStorageService.saveTeam).not.toHaveBeenCalled();
+      expect(mockStorageService.deleteProject).toHaveBeenCalledWith('project-123');
+    });
+
     it('should return 404 when project not found for deletion', async () => {
       mockRequest.params = { id: 'nonexistent-project' };
 

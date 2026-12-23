@@ -1529,6 +1529,63 @@ router.post('/team-channels', async (req: Request, res: Response, next: NextFunc
 });
 
 /**
+ * POST /api/slack/team-channels/:teamId/guests
+ *
+ * Add an agent of another team to a team's channel as a guest.
+ *
+ * @body session - The agent's session name (required)
+ */
+router.post('/team-channels/:teamId/guests', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const service = requireTeamChannels(res);
+    if (!service) return;
+    const session = req.body?.session;
+    if (typeof session !== 'string' || session.trim().length === 0) {
+      res.status(400).json({ success: false, error: 'session is required' });
+      return;
+    }
+    try {
+      res.json({ success: true, data: await service.addTeamChannelGuest(req.params.teamId, session) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/^No Slack channel is linked/.test(message)) res.status(404).json({ success: false, error: message });
+      else if (/^Not an agent of this machine|is a member of this team/.test(message)) res.status(400).json({ success: false, error: message });
+      else throw error;
+    }
+  } catch (error) {
+    if (!handleSlackPlatformError(error, res)) {
+      next(error);
+    }
+  }
+});
+
+/**
+ * DELETE /api/slack/team-channels/:teamId/guests/:session
+ *
+ * Take a guest out of a team's channel.
+ */
+router.delete('/team-channels/:teamId/guests/:session', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const service = requireTeamChannels(res);
+    if (!service) return;
+    try {
+      const result = await service.removeTeamChannelGuest(req.params.teamId, req.params.session);
+      if (!result.removed) {
+        res.status(404).json({ success: false, error: `Not a guest of this channel: ${req.params.session}` });
+        return;
+      }
+      res.json({ success: true, data: result });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/^No Slack channel is linked/.test(message)) res.status(404).json({ success: false, error: message });
+      else throw error;
+    }
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
  * DELETE /api/slack/team-channels/:teamId
  *
  * Unlink a team. `?archive=true` also archives the Slack channel.

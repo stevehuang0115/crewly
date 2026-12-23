@@ -169,6 +169,11 @@ export type TeamChannelChatApi = Partial<Pick<ChatV2Service, 'updateMessageMetad
 /** The slice of StorageService this service uses. */
 export interface TeamChannelStorageApi {
   getTeams(): Promise<Team[]>;
+  /**
+   * The teams, and whether every team config was read. Without it a read is
+   * never taken as proof that an agent is gone.
+   */
+  getTeamsWithStatus?(): Promise<{ teams: Team[]; complete: boolean }>;
   onStorageEvent(listener: (event: StorageEvent) => Promise<void> | void): () => void;
 }
 
@@ -703,6 +708,41 @@ export function teamChannelMembers(team: Team): TeamMember[] {
     .map((m) => (m.sessionName ? m : { ...m, sessionName: resolveMemberSessionName(team.name, m) }));
 }
 
+/** Roster syncs in a row, each with every team read, after which a guest whose agent is in no team is dropped. */
+export const SLACK_TEAM_CHANNEL_GUEST_GONE_AFTER_MISSES = 3;
+
+/**
+ * Everyone in a team's channel: the team's members, then the channel's
+ * guests (`guestSessions`: agents of other teams that sit in it). A guest
+ * that is by now a member of the team, or whose agent no longer exists on
+ * this machine, is left out.
+ *
+ * @param team - The channel's team
+ * @param mapping - The channel's mapping
+ * @param teams - All teams (where the guests are looked up)
+ * @returns Members first, guests after
+ */
+export function teamChannelRoster(
+  team: Team,
+  mapping: Pick<SlackTeamChannelMapping, 'guestSessions'> | null | undefined,
+  teams: readonly Team[],
+): TeamMember[] {
+  const members = teamChannelMembers(team);
+  const guests = mapping?.guestSessions ?? [];
+  if (guests.length === 0) return members;
+  const own = new Set(members.map((m) => m.sessionName));
+  const everyone = teams.filter((t) => t.id !== team.id).flatMap((t) => teamChannelMembers(t));
+  const out = [...members];
+  for (const session of guests) {
+    if (own.has(session)) continue;
+    const guest = everyone.find((m) => m.sessionName === session);
+    if (!guest) continue;
+    own.add(session);
+    out.push(guest);
+  }
+  return out;
+}
+
 /**
  * The team channel's lead: the team lead by the one rule
  * (`utils/team.utils`), else the first channel member.
@@ -942,8 +982,9 @@ export class SlackTeamChannelService {
       }
       if (exists) continue;
       try {
-        const team = (await this.deps.storage.getTeams()).find((t) => t.id === mapping.teamId);
-        const roster = mapping.members && mapping.members.length > 0 ? mapping.members : team ? teamChannelMembers(team).map((m) => m.sessionName) : [];
+        const allTeams = await this.deps.storage.getTeams();
+        const team = allTeams.find((t) => t.id === mapping.teamId);
+        const roster = mapping.members && mapping.members.length > 0 ? mapping.members : team ? teamChannelRoster(team, mapping, allTeams).map((m) => m.sessionName) : [];
         const huddle = this.deps.chat.createHuddle({
           name: `#${mapping.slackChannelName}`,
           purpose: team ? `Slack team channel for ${team.name}` : `Slack channel #${mapping.slackChannelName}`,
@@ -1432,9 +1473,18 @@ export class SlackTeamChannelService {
 
   /**
    * Make sure `team` has a Slack channel and a huddle. Creates the Slack
-   * channel (or reuses one with the same name) unless `slackChannelId`
-   * names an existing channel to link. Idempotent: an existing mapping is
-   * returned after a roster sync.
+   * channel unless `slackChannelId` names an existing channel to link.
+   * Idempotent: an existing mapping is returned after a roster sync.
+   *
+   * Linking a channel this machine already maps follows the same two rules
+   * as below (a room becomes the team channel; another team's is refused).
+   *
+   * A channel that already exists under the team's derived name is used, but
+   * never as one Crewly created (`autoCreated: false`): it is not renamed with
+   * the team and not archived with it. When that channel is one of this
+   * machine's ad-hoc rooms, the room BECOMES the team channel: one mapping,
+   * the same huddle, its roster plus the team's, and no welcome post. A
+   * channel that is another team's is refused.
    *
    * @param team - The team
    * @param options - `slackChannelId` to link an existing channel instead of creating
@@ -1449,7 +1499,7 @@ export class SlackTeamChannelService {
       await this.load();
       const existing = this.findByTeamId(team.id);
       if (existing) {
-        await this.syncTeamMembers(team, existing);
+        await this.syncTeamMembersNow(team, existing);
         return existing;
       }
       if (!this.deps.slack.isConnected()) {
@@ -1461,6 +1511,13 @@ export class SlackTeamChannelService {
       let derived: string | undefined;
       let ownerInvited = false;
       if (options.slackChannelId) {
+        // A channel this machine already maps keeps one mapping: a room
+        // becomes the team's channel, another team's channel is refused.
+        const linked = (await this.load()).mappings.find((m) => m.slackChannelId === options.slackChannelId);
+        if (linked && !isAdhocMapping(linked)) {
+          throw new Error(`#${linked.slackChannelName} is already the channel of another team`);
+        }
+        if (linked) return this.convertRoomToTeamChannel(linked, team);
         const info = await this.deps.slack.getChannelInfo(options.slackChannelId);
         if (!info) throw new Error(`Slack channel not found: ${options.slackChannelId}`);
         if (info.isArchived) throw new Error(`Slack channel is archived: ${info.name}`);
@@ -1476,15 +1533,28 @@ export class SlackTeamChannelService {
       } else {
         const store = await this.load();
         derived = slackChannelNameFor(team.name, store.channelPrefix);
+        // A room this machine already maps under that name (it may be private,
+        // where Slack would only answer name_taken): it becomes the team's.
+        const namedRoom = store.mappings.find((m) => isAdhocMapping(m) && !m.slackArchived && m.slackChannelName === derived);
+        if (namedRoom) return this.convertRoomToTeamChannel(namedRoom, team);
         channel = await this.deps.slack.createChannel(derived);
-        autoCreated = true;
-        ownerInvited = await this.inviteOwner(channel.id, channel.name);
-        const purpose = team.description?.trim() || `Crewly team "${team.name}"`;
-        await this.deps.slack.setChannelPurpose(channel.id, purpose).catch((err: unknown) => {
-          this.logger.debug('setPurpose failed (non-critical)', {
-            error: err instanceof Error ? err.message : String(err),
+        const held = store.mappings.find((m) => m.slackChannelId === channel.id);
+        if (held && !isAdhocMapping(held)) {
+          throw new Error(`#${channel.name} is already the channel of another team; rename this team or link another channel`);
+        }
+        if (held) return this.convertRoomToTeamChannel(held, team);
+        // Slack handed back a channel that was already there: not ours to
+        // rename, re-purpose or archive.
+        autoCreated = channel.existed !== true;
+        if (autoCreated) {
+          ownerInvited = await this.inviteOwner(channel.id, channel.name);
+          const purpose = team.description?.trim() || `Crewly team "${team.name}"`;
+          await this.deps.slack.setChannelPurpose(channel.id, purpose).catch((err: unknown) => {
+            this.logger.debug('setPurpose failed (non-critical)', {
+              error: err instanceof Error ? err.message : String(err),
+            });
           });
-        });
+        }
       }
 
       const members = teamChannelMembers(team);
@@ -1527,6 +1597,55 @@ export class SlackTeamChannelService {
   }
 
   /**
+   * Turn an ad-hoc room into a team's channel. The mapping is changed in
+   * place, so the Slack channel keeps exactly one mapping and its huddle (and
+   * with it the conversation so far). The roster is the team's members plus
+   * the room's other agents, which stay as guests (`guestSessions`) through
+   * every later roster sync; a room entry whose agent no longer exists on
+   * this machine is not carried over. Nothing is posted, nobody's
+   * bot is removed, and the channel is recorded as not created by Crewly, so
+   * it is never renamed or archived with the team.
+   *
+   * @param room - The ad-hoc mapping (mutated)
+   * @param team - The team that takes it
+   * @returns The same mapping, now the team's
+   */
+  private async convertRoomToTeamChannel(room: SlackTeamChannelMapping, team: Team): Promise<SlackTeamChannelMapping> {
+    const teamSessions = teamChannelMembers(team).map((m) => m.sessionName);
+    // A room entry is left behind only when every team config was read and
+    // none lists it; on a partial read it comes along (and is looked at again
+    // by the roster syncs).
+    const read = await this.readTeamsForGuests();
+    const existing = new Set(read.teams.flatMap((t) => teamChannelMembers(t)).map((m) => m.sessionName));
+    const guests = [...new Set(room.members ?? [])].filter((s) => !teamSessions.includes(s) && (!read.complete || existing.has(s)));
+    const roster = [...teamSessions, ...guests];
+    const formerId = room.teamId;
+    room.teamId = team.id;
+    room.autoCreated = false;
+    delete room.derivedName;
+    delete room.members;
+    delete room.excluded;
+    delete room.crewlyAppHintAt;
+    if (guests.length > 0) room.guestSessions = guests;
+    else delete room.guestSessions;
+    delete room.guestMisses;
+    if (roster.length > 0) this.deps.chat.setHuddleMembers(room.chatChannelId, roster);
+    await this.save();
+    this.deps.onRoomsChanged?.();
+    this.logger.info('Ad-hoc room became a team channel', {
+      teamId: team.id,
+      teamName: team.name,
+      slackChannel: `#${room.slackChannelName}`,
+      was: formerId,
+      huddle: room.chatChannelId,
+      roster,
+      guests,
+    });
+    await this.ensureIdentities(team, room);
+    return room;
+  }
+
+  /**
    * Make sure an extra channel for a set of agents exists (solution bundles:
    * e.g. an approvals channel with the lead and the writer). It is stored
    * like an ad-hoc channel (`adhoc:<channelId>` with a member roster), so
@@ -1556,6 +1675,12 @@ export class SlackTeamChannelService {
     return this.serialised(`agent-channel:${derived}`, async () => {
       if (!this.deps.slack.isConnected()) throw new Error('Slack is not connected');
       const current = await this.load();
+      // Only a room is reused. A team's channel is never given a room roster
+      // (a room that became a team channel keeps its Slack channel and huddle).
+      const teamHeld = current.mappings.find(
+        (m) => !isAdhocMapping(m) && ((!!input.existingChannelId && m.slackChannelId === input.existingChannelId) || (!!input.chatChannelId && m.chatChannelId === input.chatChannelId)),
+      );
+      if (teamHeld) throw new Error(`#${teamHeld.slackChannelName} is already linked to a team`);
       let mapping =
         (input.existingChannelId ? current.mappings.find((m) => m.slackChannelId === input.existingChannelId) : undefined) ??
         (input.chatChannelId ? current.mappings.find((m) => m.chatChannelId === input.chatChannelId) : undefined) ??
@@ -1776,7 +1901,9 @@ export class SlackTeamChannelService {
   }
 
   /**
-   * Reconcile the huddle roster with the team's current members.
+   * Reconcile the huddle roster with the team's current members plus the
+   * channel's guests. One sync per team at a time: two team saves in quick
+   * succession must not apply their rosters out of order.
    *
    * @param team - The team
    * @param mapping - Its mapping (looked up when omitted)
@@ -1786,10 +1913,92 @@ export class SlackTeamChannelService {
     team: Team,
     mapping?: SlackTeamChannelMapping,
   ): Promise<{ added: string[]; removed: string[] } | null> {
+    return this.serialised(team.id, () => this.syncTeamMembersNow(team, mapping));
+  }
+
+  /**
+   * The teams as far as they can be read, for deciding whether a guest's
+   * agent still exists.
+   *
+   * @returns Teams, and whether that is provably all of them
+   */
+  private async readTeamsForGuests(): Promise<{ teams: Team[]; complete: boolean }> {
+    try {
+      if (this.deps.storage.getTeamsWithStatus) {
+        const read = await this.deps.storage.getTeamsWithStatus();
+        // No team at all is never a full picture: a failed read looks the same.
+        return { teams: read.teams, complete: read.complete && read.teams.length > 0 };
+      }
+      return { teams: await this.deps.storage.getTeams(), complete: false };
+    } catch {
+      return { teams: [], complete: false };
+    }
+  }
+
+  /**
+   * Take off the guest list who no longer belongs on it: a guest that is now
+   * a member of the team (certain: the team is in hand), and a guest whose
+   * agent has been in no team for `GUEST_GONE_AFTER_MISSES` syncs in a row,
+   * each of which read every team config. A partial or empty read never
+   * counts, so a transient read failure cannot remove anybody.
+   *
+   * @param team - The channel's team, as just saved
+   * @param m - Its mapping (mutated)
+   * @returns True when the mapping changed and must be saved
+   */
+  private async pruneGuests(team: Team, m: SlackTeamChannelMapping): Promise<boolean> {
+    const guests = m.guestSessions ?? [];
+    if (guests.length === 0) {
+      if (!m.guestMisses) return false;
+      delete m.guestMisses;
+      return true;
+    }
+    const own = new Set(teamChannelMembers(team).map((x) => x.sessionName));
+    const read = await this.readTeamsForGuests();
+    const elsewhere = new Set(read.teams.filter((t) => t.id !== team.id).flatMap((t) => teamChannelMembers(t)).map((x) => x.sessionName));
+    const misses: Record<string, number> = { ...(m.guestMisses ?? {}) };
+    const kept: string[] = [];
+    const joined: string[] = [];
+    const gone: string[] = [];
+    for (const session of guests) {
+      if (own.has(session)) {
+        joined.push(session);
+        delete misses[session];
+        continue;
+      }
+      if (elsewhere.has(session)) {
+        delete misses[session];
+      } else if (read.complete) {
+        misses[session] = (misses[session] ?? 0) + 1;
+        if (misses[session] >= SLACK_TEAM_CHANNEL_GUEST_GONE_AFTER_MISSES) {
+          gone.push(session);
+          delete misses[session];
+          continue;
+        }
+      }
+      kept.push(session);
+    }
+    const before = JSON.stringify([guests, m.guestMisses ?? {}]);
+    if (kept.length > 0) m.guestSessions = kept;
+    else delete m.guestSessions;
+    if (Object.keys(misses).length > 0) m.guestMisses = misses;
+    else delete m.guestMisses;
+    if (joined.length > 0 || gone.length > 0) {
+      this.logger.info('Team channel guests dropped', { teamId: team.id, joinedTheTeam: joined, agentGone: gone });
+    }
+    return before !== JSON.stringify([m.guestSessions ?? [], m.guestMisses ?? {}]);
+  }
+
+  /** {@link syncTeamMembers}, for a caller that already holds the team's turn. */
+  private async syncTeamMembersNow(
+    team: Team,
+    mapping?: SlackTeamChannelMapping,
+  ): Promise<{ added: string[]; removed: string[] } | null> {
     await this.load();
     const m = mapping ?? this.findByTeamId(team.id);
     if (!m) return null;
-    const sessions = teamChannelMembers(team).map((x) => x.sessionName);
+    if (await this.pruneGuests(team, m)) await this.save();
+    const sessions = [...teamChannelMembers(team).map((x) => x.sessionName), ...(m.guestSessions ?? [])];
     if (sessions.length === 0) return { added: [], removed: [] };
     const diff = this.deps.chat.setHuddleMembers(m.chatChannelId, sessions);
     if (diff.added.length || diff.removed.length) {
@@ -1812,7 +2021,10 @@ export class SlackTeamChannelService {
   async handleStorageEvent(event: StorageEvent): Promise<void> {
     try {
       if (event.kind === 'team-deleted') {
-        await this.unlinkTeam(event.teamId, { archiveSlackChannel: true });
+        await this.load();
+        // Only a channel Crewly created goes with its team; a linked or
+        // pre-existing one is the owner's and is left as it is.
+        await this.unlinkTeam(event.teamId, { archiveSlackChannel: this.findByTeamId(event.teamId)?.autoCreated === true });
         return;
       }
       // A team that moved to another machine keeps its Slack channel (Cloud
@@ -1822,7 +2034,7 @@ export class SlackTeamChannelService {
       await this.load();
       const mapping = this.findByTeamId(team.id);
       if (team.archived) {
-        if (mapping) await this.unlinkTeam(team.id, { archiveSlackChannel: true });
+        if (mapping) await this.unlinkTeam(team.id, { archiveSlackChannel: mapping.autoCreated === true });
         return;
       }
       if (mapping) {
@@ -2009,9 +2221,10 @@ export class SlackTeamChannelService {
 
     const teams = await this.deps.storage.getTeams();
     const team = teams.find((t) => t.id === mapping.teamId);
-    // A team channel resolves @names against its team; an ad-hoc channel
-    // (any Slack channel where an agent bot was @'d) against every local agent.
-    const members = team ? teamChannelMembers(team) : isAdhocMapping(mapping) ? teams.flatMap((t) => teamChannelMembers(t)) : [];
+    // A team channel resolves @names against its team and its guests; an
+    // ad-hoc channel (any Slack channel where an agent bot was @'d) against
+    // every local agent.
+    const members = team ? teamChannelRoster(team, mapping, teams) : isAdhocMapping(mapping) ? teams.flatMap((t) => teamChannelMembers(t)) : [];
     if (this.deps.identities) await this.deps.identities.load();
     const candidates: MentionCandidate[] = members.map((m) => ({
       name: m.name,
@@ -2344,7 +2557,10 @@ export class SlackTeamChannelService {
       // the single intake. Started now, awaited just before dispatch, so the
       // receipt and the agent's `[TICKET:…]` marker do not hold up the eyes /
       // placeholders below.
-      const ticketPromise = this.intakeTicket(message, mapping, resolved.mentions, planned, handoffTo, remoteAgent, persisted);
+      // Another machine has this message: its agents are awake, it owns the
+      // room for it, or Cloud named it to wake someone.
+      const heardElsewhere = !!presence && (!!presence.deferredElsewhere || presence.state.awakeElsewhere || !!presence.fallbackElsewhere);
+      const ticketPromise = this.intakeTicket(message, mapping, resolved.mentions, planned, handoffTo, remoteAgent, persisted, heardElsewhere);
 
       await this.bounded(this.acknowledgeSeen(message, mapping, resolved.mentions, planned), undefined, 'seen reaction', message);
 
@@ -2375,7 +2591,8 @@ export class SlackTeamChannelService {
         owing = resolved.mentions;
         if (owing.length === 0 && !message.threadTs && team) {
           // Same rule as the dispatcher's huddleLeaderFor: the team lead, else the first member.
-          const leader = teamChannelLeader(team, members);
+          // Guests never lead: the lead is looked for among the team's own.
+          const leader = teamChannelLeader(team);
           if (leader) owing = [leader.sessionName];
         }
       }
@@ -2662,7 +2879,9 @@ export class SlackTeamChannelService {
     const isThreadReply = !!message.threadTs && message.threadTs !== message.ts;
     if (handoffTo || !isThreadReply) return base;
     try {
-      const roomSessions = team ? teamChannelMembers(team).map((m) => m.sessionName) : [...(mapping.members ?? [])];
+      const roomSessions = team
+        ? teamChannelRoster(team, mapping, await this.deps.storage.getTeams()).map((m) => m.sessionName)
+        : [...(mapping.members ?? [])];
       const isLocal = (s: string) => this.deps.isLocalAgent?.(s) ?? members.some((m) => m.sessionName === s);
       // Which machine decides when the shared picture is not enough: the
       // #1019 room owner (or Cloud's fallback machine). Without presence this
@@ -3614,7 +3833,8 @@ export class SlackTeamChannelService {
     const teams = await this.deps.storage.getTeams();
     const team = teams.find((t) => t.id === mapping.teamId) ?? null;
     const isLocal = (s: string) => this.deps.isLocalAgent?.(s) ?? true;
-    const roster = team ? teamChannelMembers(team) : null;
+    // Guests of a team channel count: one of them may be the last speaker.
+    const roster = team ? teamChannelRoster(team, mapping, teams) : null;
     // Never a paused team's agent (specs/2026-10-04-team-pause.md).
     const local = (roster ? roster.map((m) => m.sessionName) : (mapping.members ?? [])).filter((s) => isLocal(s) && !isSessionPaused(s));
     if (local.length === 0) return null;
@@ -3631,7 +3851,8 @@ export class SlackTeamChannelService {
       }
     }
     if (team && roster) {
-      const leader = teamChannelLeader(team, roster);
+      // The team's own lead, never a guest; the roster lists members first.
+      const leader = teamChannelLeader(team);
       if (leader && local.includes(leader.sessionName)) return leader.sessionName;
       return local[0];
     }
@@ -3687,6 +3908,8 @@ export class SlackTeamChannelService {
    * @param planned - Dispatch plan (session → required/optional), when known
    * @param handoffTo - Local agent the room's router handed it to
    * @param remoteAgent - Authoring agent, when an agent wrote it
+   * @param delivered - The stored copy that is dispatched (a late ticket is linked to it)
+   * @param heardElsewhere - Cloud's presence says another machine has this message
    * @returns The ticket the message belongs to, or null
    */
   private async intakeTicket(
@@ -3697,6 +3920,7 @@ export class SlackTeamChannelService {
     handoffTo: string | null,
     remoteAgent: string | null,
     delivered?: ChatMessageDTO,
+    heardElsewhere = false,
   ): Promise<Request | null> {
     try {
       const intake = getTicketIntakeService();
@@ -3739,8 +3963,17 @@ export class SlackTeamChannelService {
       // @. A room with no cross-machine presence is this machine's alone.
       // 2026-10-13: requiring a *required* target dropped every un-@'d owner
       // ask in an ad-hoc room.
-      const ownsMessage =
-        !isAdhocMapping(mapping) || !!handoffTo || required.length > 0 || (planned?.size ?? 0) > 0 || !message.room;
+      // A team channel is its team's machine's. One that came from a shared
+      // room and still has guests may have other machines' agents in it too,
+      // so there the ticket is left to another machine only when Cloud's
+      // presence says that machine has the message and nobody here hears it.
+      // Otherwise it is filed here, as in any team channel: an un-@'d owner
+      // ask that nobody is awake for is still the team's, and must not end
+      // up without a ticket because the channel has a guest.
+      const hearsItHere = !!handoffTo || required.length > 0 || (planned?.size ?? 0) > 0;
+      const ownsMessage = isAdhocMapping(mapping)
+        ? hearsItHere || !message.room
+        : (mapping.guestSessions ?? []).length === 0 || hearsItHere || !message.room || !heardElsewhere;
       if (!ownsMessage) {
         this.logger.info('Owner message left to the machine that hears it — no ticket filed here', {
           slackChannel: `#${mapping.slackChannelName}`,
@@ -3794,8 +4027,25 @@ export class SlackTeamChannelService {
     const teamMembers = team ? teamChannelMembers(team) : null;
     const isAwake = this.deps.isAgentAwake;
     if (!isAwake) return null;
-    const localMembers = teamMembers ? teamMembers.map((m) => m.sessionName) : (mapping.members ?? []);
+    // A message that @s nobody in a team channel is the team's: its awake
+    // members hear it, and when none is awake its lead is woken — the same
+    // with and without guests. A guest (an agent of another team, there to
+    // be asked) hears it only when @'d, handed it, or continuing a thread;
+    // an awake guest must not take the team's un-@'d messages while the
+    // team's lead sleeps. Only a team with no member in the channel leaves
+    // them to its guests.
+    const own = teamMembers ? teamMembers.map((m) => m.sessionName) : [];
+    const guests =
+      team && (mapping.guestSessions ?? []).length > 0
+        ? teamChannelRoster(team, mapping, await this.deps.storage.getTeams())
+            .map((m) => m.sessionName)
+            .filter((s) => !own.includes(s))
+        : [];
+    const localMembers = team ? (own.length > 0 ? own : guests) : (mapping.members ?? []);
     const awakeHere = localMembers.filter((m) => isAwake(m));
+    // Cloud's roster may not list a guest, or may count it as the room's one
+    // awake agent: either way the team's lead is the one to wake.
+    const onlyGuestsAwakeHere = own.length > 0 && awakeHere.length === 0 && guests.some((g) => isAwake(g));
     const room = message.room;
     if (!room) return { state: { awakeHere, awakeElsewhere: false } };
 
@@ -3811,7 +4061,7 @@ export class SlackTeamChannelService {
     if (room.fallback) {
       const here = me ? room.fallback.instanceId === me : (this.deps.isLocalAgent?.(localAgentSession(room.fallback.agentSession)) ?? false);
       if (here) wakeWhenAllAsleep = { agentSession: localAgentSession(room.fallback.agentSession), kind: room.fallback.kind };
-    } else if (!awakeElsewhere && awakeHere.length === 0 && room.members.some((m) => isHere(m) && m.awake)) {
+    } else if (!awakeElsewhere && awakeHere.length === 0 && (onlyGuestsAwakeHere || room.members.some((m) => isHere(m) && m.awake))) {
       const leader = team && teamMembers ? teamChannelLeader(team, teamMembers) : undefined;
       wakeWhenAllAsleep = leader
         ? { agentSession: leader.sessionName, kind: 'team-leader' }
@@ -4013,7 +4263,7 @@ export class SlackTeamChannelService {
     const teams = await this.deps.storage.getTeams();
     return (this.store?.mappings ?? []).map((m) => {
       const team = isAdhocMapping(m) ? undefined : teams.find((t) => t.id === m.teamId);
-      const members = team ? teamChannelMembers(team).map((x) => x.sessionName) : [...(m.members ?? [])];
+      const members = team ? teamChannelRoster(team, m, teams).map((x) => x.sessionName) : [...(m.members ?? [])];
       return { slackChannelId: m.slackChannelId, slackChannelName: m.slackChannelName, members };
     });
   }
@@ -5941,8 +6191,8 @@ export class SlackTeamChannelService {
     // agents (ensureAgentChannel), and Slack channels the owner added it to
     // from Crewly before its bot existed.
     for (const mapping of this.store?.mappings ?? []) {
-      if (!isAdhocMapping(mapping)) continue;
-      if (!(mapping.members ?? []).includes(agentSession) || record.invitedTo.includes(mapping.slackChannelId)) continue;
+      const inIt = isAdhocMapping(mapping) ? (mapping.members ?? []).includes(agentSession) : (mapping.guestSessions ?? []).includes(agentSession);
+      if (!inIt || record.invitedTo.includes(mapping.slackChannelId)) continue;
       await this.inviteBot(mapping, agentSession, record.botUserId);
     }
   }
@@ -6022,6 +6272,77 @@ export class SlackTeamChannelService {
   // Crewly channels (specs/2026-10-07-crewly-channels.md): ad-hoc rooms
   // managed from Crewly — members, name, archive — and kept in step with Slack.
   // -------------------------------------------------------------------------
+
+  /**
+   * Add an agent of another team to a team's channel as a guest: it hears
+   * the channel, can be @'d and answers there, and stays through team saves.
+   * Its bot is invited when it has one.
+   *
+   * @param teamId - The channel's team
+   * @param session - The agent's session name
+   * @returns The channel's guests, and whether the bot was invited
+   * @throws Error when the team has no channel, or the session is not an agent of this machine
+   */
+  async addTeamChannelGuest(teamId: string, session: string): Promise<{ guests: string[]; added: boolean; invited: boolean }> {
+    return this.serialised(teamId, async () => {
+      await this.load();
+      const mapping = this.findByTeamId(teamId);
+      const teams = await this.deps.storage.getTeams();
+      const team = teams.find((t) => t.id === teamId);
+      if (!mapping || !team) throw new Error(`No Slack channel is linked to this team: ${teamId}`);
+      const wanted = session.trim();
+      if (teamChannelMembers(team).some((m) => m.sessionName === wanted)) {
+        throw new Error(`${wanted} is a member of this team, not a guest`);
+      }
+      if (!teams.some((t) => teamChannelMembers(t).some((m) => m.sessionName === wanted))) {
+        throw new Error(`Not an agent of this machine: ${wanted}`);
+      }
+      const before = mapping.guestSessions ?? [];
+      if (before.includes(wanted)) return { guests: [...before], added: false, invited: false };
+      mapping.guestSessions = [...before, wanted];
+      await this.save();
+      const roster = teamChannelRoster(team, mapping, teams).map((m) => m.sessionName);
+      this.deps.chat.setHuddleMembers(mapping.chatChannelId, roster);
+      if (this.deps.identities) await this.deps.identities.load();
+      const record = this.deps.identities?.get(wanted);
+      const invited = record?.status === 'installed' && record.botUserId ? await this.inviteBot(mapping, wanted, record.botUserId) : false;
+      this.deps.onRoomsChanged?.();
+      this.logger.info('Guest added to a team channel', { teamId, slackChannel: `#${mapping.slackChannelName}`, session: wanted, invited });
+      return { guests: [...mapping.guestSessions], added: true, invited };
+    });
+  }
+
+  /**
+   * Take a guest out of a team's channel. Its bot stays in the Slack
+   * channel (the owner removes it there if wanted); it is no longer on the
+   * roster, so it is neither told nor resolved by name.
+   *
+   * @param teamId - The channel's team
+   * @param session - The guest's session name
+   * @returns The remaining guests, and whether the session was one
+   * @throws Error when the team has no channel
+   */
+  async removeTeamChannelGuest(teamId: string, session: string): Promise<{ guests: string[]; removed: boolean }> {
+    return this.serialised(teamId, async () => {
+      await this.load();
+      const mapping = this.findByTeamId(teamId);
+      const teams = await this.deps.storage.getTeams();
+      const team = teams.find((t) => t.id === teamId);
+      if (!mapping || !team) throw new Error(`No Slack channel is linked to this team: ${teamId}`);
+      const wanted = session.trim();
+      const before = mapping.guestSessions ?? [];
+      if (!before.includes(wanted)) return { guests: [...before], removed: false };
+      const next = before.filter((s) => s !== wanted);
+      if (next.length > 0) mapping.guestSessions = next;
+      else delete mapping.guestSessions;
+      await this.save();
+      const roster = teamChannelRoster(team, mapping, teams).map((m) => m.sessionName);
+      if (roster.length > 0) this.deps.chat.setHuddleMembers(mapping.chatChannelId, roster);
+      this.deps.onRoomsChanged?.();
+      this.logger.info('Guest removed from a team channel', { teamId, slackChannel: `#${mapping.slackChannelName}`, session: wanted });
+      return { guests: next, removed: true };
+    });
+  }
 
   /**
    * Set an ad-hoc room's members from Crewly. Added agents' bots are invited

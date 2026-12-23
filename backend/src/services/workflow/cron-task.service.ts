@@ -17,7 +17,7 @@ import { existsSync } from 'fs';
 import { readFile, writeFile, mkdir, readdir } from 'fs/promises';
 import { v4 as uuidv4 } from 'uuid';
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
-import { atomicWriteFile, quarantineCorruptFile } from '../../utils/file-io.utils.js';
+import { atomicWriteFile, quarantineCorruptFile, withOperationLock } from '../../utils/file-io.utils.js';
 import { CRON_SCHEDULE_CONSTANTS } from '../../constants.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { RestartDrainService } from '../restart/restart-drain.service.js';
@@ -462,65 +462,76 @@ export class CronTaskService {
 			return 0;
 		}
 
-		let globalStore: CronTaskStore;
-		try {
-			const data = await readFile(globalFile, 'utf-8');
-			globalStore = JSON.parse(data) as CronTaskStore;
-		} catch {
-			// Cannot read/parse global file — nothing to migrate
-			return 0;
-		}
-
-		if (globalStore.tasks.length === 0) {
-			// Empty store — write marker and skip
-			await writeFile(migratedFile, '', 'utf-8');
-			return 0;
-		}
-
-		// Partition: orchestrator tasks stay global, everything else goes per-team
-		const orchestratorTasks: CronTask[] = [];
-		const teamGroups = new Map<string, CronTask[]>();
-
-		for (const task of globalStore.tasks) {
-			if (task.targetTeamId === ORCHESTRATOR_TEAM_ID) {
-				orchestratorTasks.push(task);
-			} else {
-				const teamId = task.targetTeamId;
-				if (!teamGroups.has(teamId)) {
-					teamGroups.set(teamId, []);
-				}
-				teamGroups.get(teamId)!.push(task);
+		// The global store is rewritten at the end from what is read here, so
+		// its lock is held for the whole migration; each team store is locked
+		// for its own read-merge-write (order: global, then one team).
+		return this.withStoreLock(globalFile, async () => {
+			if (existsSync(migratedFile) || !existsSync(globalFile)) {
+				return 0;
 			}
-		}
 
-		// Write team-scoped tasks to per-team files
-		let migratedCount = 0;
-		for (const [teamId, tasks] of teamGroups) {
-			const teamStore = await this.loadTeamStore(teamId);
-			// Merge: add migrated tasks that don't already exist
-			const existingIds = new Set(teamStore.tasks.map(t => t.id));
-			for (const task of tasks) {
-				if (!existingIds.has(task.id)) {
-					teamStore.tasks.push(task);
-					migratedCount++;
+			let globalStore: CronTaskStore;
+			try {
+				const data = await readFile(globalFile, 'utf-8');
+				globalStore = JSON.parse(data) as CronTaskStore;
+			} catch {
+				// Cannot read/parse global file — nothing to migrate
+				return 0;
+			}
+
+			if (globalStore.tasks.length === 0) {
+				// Empty store — write marker and skip
+				await writeFile(migratedFile, '', 'utf-8');
+				return 0;
+			}
+
+			// Partition: orchestrator tasks stay global, everything else goes per-team
+			const orchestratorTasks: CronTask[] = [];
+			const teamGroups = new Map<string, CronTask[]>();
+
+			for (const task of globalStore.tasks) {
+				if (task.targetTeamId === ORCHESTRATOR_TEAM_ID) {
+					orchestratorTasks.push(task);
+				} else {
+					const teamId = task.targetTeamId;
+					if (!teamGroups.has(teamId)) {
+						teamGroups.set(teamId, []);
+					}
+					teamGroups.get(teamId)!.push(task);
 				}
 			}
-			await this.saveTeamStore(teamId, teamStore);
-		}
 
-		// Rewrite global file with only orchestrator tasks
-		await this.saveGlobalStore({ tasks: orchestratorTasks });
+			// Write team-scoped tasks to per-team files
+			let migratedCount = 0;
+			for (const [teamId, tasks] of teamGroups) {
+				await this.withStoreLock(this.getStoreFile(teamId), async () => {
+					const teamStore = await this.loadTeamStore(teamId);
+					// Merge: add migrated tasks that don't already exist
+					const existingIds = new Set(teamStore.tasks.map(t => t.id));
+					for (const task of tasks) {
+						if (!existingIds.has(task.id)) {
+							teamStore.tasks.push(task);
+							migratedCount++;
+						}
+					}
+					await this.saveTeamStore(teamId, teamStore);
+				});
+			}
 
-		// Write migration marker to prevent re-running
-		await writeFile(migratedFile, new Date().toISOString(), 'utf-8');
+			// Rewrite global file with only orchestrator tasks
+			await this.saveGlobalStore({ tasks: orchestratorTasks });
 
-		this.logger.info('Migrated global cron-tasks.json to per-team storage', {
-			migratedCount,
-			orchestratorKept: orchestratorTasks.length,
-			teamCount: teamGroups.size,
+			// Write migration marker to prevent re-running
+			await writeFile(migratedFile, new Date().toISOString(), 'utf-8');
+
+			this.logger.info('Migrated global cron-tasks.json to per-team storage', {
+				migratedCount,
+				orchestratorKept: orchestratorTasks.length,
+				teamCount: teamGroups.size,
 		});
 
 		return migratedCount;
+		});
 	}
 
 	/**
@@ -658,17 +669,43 @@ export class CronTaskService {
 	/**
 	 * Run `fn` on the global store and on every team store, each on its own:
 	 * a store that cannot be read (or saved) is logged and skipped, and the
-	 * rest still run. `fn` returns true when the store changed and must be
-	 * saved.
+	 * rest still run. `fn` returns true when it changed tasks of the store.
+	 *
+	 * `fn` may take long (a due task can start its agent), so the store it
+	 * worked on is never written back: only the fields `fn` changed on each
+	 * task are applied, under the store's lock, to the store as it is on disk
+	 * by then. A task that moved to another team's store meanwhile
+	 * (`moveMemberTasks`) gets them there; it is not put back here, and the
+	 * tasks that arrived meanwhile are not dropped.
 	 *
 	 * @param action - What is being done, for the log
 	 * @param fn - Work on one store
 	 */
 	private async forEachStore(action: string, fn: (store: CronTaskStore) => Promise<boolean>): Promise<void> {
-		const run = async (label: string, load: () => Promise<CronTaskStore>, save: (s: CronTaskStore) => Promise<void>): Promise<void> => {
+		const run = async (label: string, filePath: string): Promise<void> => {
 			try {
-				const store = await load();
-				if (await fn(store)) await save(store);
+				const store = await this.readStore(filePath);
+				const before = new Map(store.tasks.map((t) => [t.id, JSON.parse(JSON.stringify(t)) as Record<string, unknown>]));
+				if (!(await fn(store))) return;
+				const patches = new Map<string, Record<string, unknown>>();
+				for (const task of store.tasks) {
+					const was = before.get(task.id);
+					if (!was) continue;
+					const now = JSON.parse(JSON.stringify(task)) as Record<string, unknown>;
+					const patch: Record<string, unknown> = {};
+					for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
+						if (JSON.stringify(was[key]) !== JSON.stringify(now[key])) patch[key] = now[key];
+					}
+					if (Object.keys(patch).length > 0) patches.set(task.id, patch);
+				}
+				let missing = await this.patchTasksIn(filePath, patches);
+				if (missing.size === 0) return;
+				// Moved to another store while `fn` ran: record the run where the task is now.
+				const others = [this.getGlobalStoreFile(), ...(await this.getTeamIds()).map((id) => this.getStoreFile(id))].filter((f) => f !== filePath);
+				for (const other of others) {
+					if (missing.size === 0) break;
+					missing = await this.patchTasksIn(other, missing);
+				}
 			} catch (error) {
 				this.logger.error(`Cron store skipped (${action})`, {
 					store: label,
@@ -677,7 +714,7 @@ export class CronTaskService {
 			}
 		};
 
-		await run('global', () => this.loadGlobalStore(), (st) => this.saveGlobalStore(st));
+		await run('global', this.getGlobalStoreFile());
 
 		let teamIds: string[] = [];
 		try {
@@ -688,8 +725,56 @@ export class CronTaskService {
 			});
 		}
 		for (const teamId of teamIds) {
-			await run(teamId, () => this.loadTeamStore(teamId), (st) => this.saveTeamStore(teamId, st));
+			await run(teamId, this.getStoreFile(teamId));
 		}
+	}
+
+	/**
+	 * Run a read-modify-write on one cron store file with no other such write
+	 * in between.
+	 *
+	 * The lock is not re-entrant: `fn` must not call anything that takes the
+	 * lock of the same file (`create`, `update`, `delete`, `moveMemberTasks`,
+	 * `patchTasksIn`). Two store locks are only ever nested as global → team,
+	 * or team → team in sorted file order.
+	 *
+	 * @param filePath - Store file
+	 * @param fn - The read-modify-write
+	 * @returns What `fn` returns
+	 */
+	private withStoreLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+		return withOperationLock(`cron-store:${filePath}`, fn);
+	}
+
+	/**
+	 * Apply field changes to tasks of one store, on a fresh read under its lock.
+	 *
+	 * @param filePath - Store file
+	 * @param patches - Task id → fields to set (`undefined` removes the field)
+	 * @returns The patches whose task is not in this store
+	 */
+	private async patchTasksIn(filePath: string, patches: Map<string, Record<string, unknown>>): Promise<Map<string, Record<string, unknown>>> {
+		const missing = new Map(patches);
+		if (patches.size === 0) return missing;
+		await this.withStoreLock(filePath, async () => {
+			const fresh = await this.readStore(filePath);
+			let dirty = false;
+			for (const task of fresh.tasks) {
+				const patch = missing.get(task.id);
+				if (!patch) continue;
+				const record = task as unknown as Record<string, unknown>;
+				for (const [key, value] of Object.entries(patch)) {
+					if (value === undefined) delete record[key];
+					else record[key] = value;
+				}
+				missing.delete(task.id);
+				dirty = true;
+			}
+			if (!dirty) return;
+			await mkdir(path.dirname(filePath), { recursive: true });
+			await atomicWriteFile(filePath, JSON.stringify(fresh, null, 2));
+		});
+		return missing;
 	}
 
 	/**
@@ -711,66 +796,72 @@ export class CronTaskService {
 		// Load the destination store up front so we can both dedup against it
 		// and append to it (orchestrator tasks live in the global store,
 		// team tasks in their per-team store).
-		const store = isOrchestratorTask
-			? await this.loadGlobalStore()
-			: await this.loadTeamStore(request.targetTeamId);
+		// The read, the duplicate check and the save are one step under the
+		// store's lock: two creates at once both land, and neither undoes a
+		// change another writer made in between.
+		const storeFile = isOrchestratorTask ? this.getGlobalStoreFile() : this.getStoreFile(request.targetTeamId);
+		return this.withStoreLock(storeFile, async () => {
+			const store = isOrchestratorTask
+				? await this.loadGlobalStore()
+				: await this.loadTeamStore(request.targetTeamId);
 
-		// Idempotency guard (#613, #621). A cron is logically identified by its
-		// target agent + team + schedule + timezone + description. If an
-		// identical task already exists, return it instead of pushing a
-		// duplicate. Without this, repeated create-cron calls — an agent
-		// self-scheduling on every restart (#621), or the orchestrator
-		// re-running a startup routine — accumulate duplicate entries in the
-		// store file, and `evaluateTasks` fires EVERY copy, delivering N
-		// identical reports per trigger (#613). create() generates a fresh
-		// random id per call, so id-based dedup cannot catch this; we match on
-		// the logical key. Genuinely distinct schedules (different time,
-		// timezone, or description) are never collapsed.
-		const existing = store.tasks.find(t =>
-			t.targetAgent === targetAgent &&
-			t.targetTeamId === request.targetTeamId &&
-			t.cronExpression === request.cronExpression &&
-			(t.timezone || 'UTC') === timezone &&
-			t.taskDescription === taskDescription &&
-			sameWorkflow(t.workflow, workflow),
-		);
-		if (existing) {
-			this.logger.info('Cron task create deduplicated — identical task already exists', {
-				id: existing.id,
-				cron: existing.cronExpression,
-				target: existing.targetAgent,
-				teamId: existing.targetTeamId,
-			});
-			return existing;
-		}
+			// Idempotency guard (#613, #621). A cron is logically identified by its
+			// target agent + team + schedule + timezone + description. If an
+			// identical task already exists, return it instead of pushing a
+			// duplicate. Without this, repeated create-cron calls — an agent
+			// self-scheduling on every restart (#621), or the orchestrator
+			// re-running a startup routine — accumulate duplicate entries in the
+			// store file, and `evaluateTasks` fires EVERY copy, delivering N
+			// identical reports per trigger (#613). create() generates a fresh
+			// random id per call, so id-based dedup cannot catch this; we match on
+			// the logical key. Genuinely distinct schedules (different time,
+			// timezone, or description) are never collapsed.
+			const existing = store.tasks.find(t =>
+				t.targetAgent === targetAgent &&
+				t.targetTeamId === request.targetTeamId &&
+				t.cronExpression === request.cronExpression &&
+				(t.timezone || 'UTC') === timezone &&
+				t.taskDescription === taskDescription &&
+				sameWorkflow(t.workflow, workflow),
+			);
+			if (existing) {
+				this.logger.info('Cron task create deduplicated — identical task already exists', {
+					id: existing.id,
+					cron: existing.cronExpression,
+					target: existing.targetAgent,
+					teamId: existing.targetTeamId,
+				});
+				return existing;
+			}
 
-		const nextRunAt = getNextRunTime(request.cronExpression, timezone);
+			const nextRunAt = getNextRunTime(request.cronExpression, timezone);
 
-		const task: CronTask = {
-			id: `cron-${uuidv4().slice(0, 8)}`,
-			cronExpression: request.cronExpression,
-			timezone,
-			targetAgent,
-			targetTeamId: request.targetTeamId,
-			taskDescription,
-			createdBy: request.createdBy || 'user',
-			createdAt: new Date().toISOString(),
-			enabled: true,
-			lastRunAt: null,
-			nextRunAt,
-			...(workflow ? { workflow } : {}),
-		};
+			const task: CronTask = {
+				id: `cron-${uuidv4().slice(0, 8)}`,
+				cronExpression: request.cronExpression,
+				timezone,
+				targetAgent,
+				targetTeamId: request.targetTeamId,
+				taskDescription,
+				createdBy: request.createdBy || 'user',
+				createdAt: new Date().toISOString(),
+				enabled: true,
+				lastRunAt: null,
+				nextRunAt,
+				...(workflow ? { workflow } : {}),
+			};
 
-		// Orchestrator tasks go to global store; team tasks go to per-team store
-		store.tasks.push(task);
-		if (isOrchestratorTask) {
-			await this.saveGlobalStore(store);
-		} else {
-			await this.saveTeamStore(task.targetTeamId, store);
-		}
+			// Orchestrator tasks go to global store; team tasks go to per-team store
+			store.tasks.push(task);
+			if (isOrchestratorTask) {
+				await this.saveGlobalStore(store);
+			} else {
+				await this.saveTeamStore(task.targetTeamId, store);
+			}
 
-		this.logger.info('Cron task created', { id: task.id, cron: task.cronExpression, target: task.targetAgent, teamId: task.targetTeamId });
-		return task;
+			this.logger.info('Cron task created', { id: task.id, cron: task.cronExpression, target: task.targetAgent, teamId: task.targetTeamId });
+			return task;
+		});
 	}
 
 	/**
@@ -853,12 +944,17 @@ export class CronTaskService {
 			}
 		};
 
-		// Search global store first (orchestrator tasks)
-		const globalStore = await this.loadGlobalStore();
-		const globalTask = globalStore.tasks.find(t => t.id === id);
-		if (globalTask) {
-			applyUpdates(globalTask);
+		// Search global store first (orchestrator tasks). Each store is read
+		// and written under its lock, one store at a time.
+		const globalTask = await this.withStoreLock(this.getGlobalStoreFile(), async () => {
+			const globalStore = await this.loadGlobalStore();
+			const found = globalStore.tasks.find(t => t.id === id);
+			if (!found) return null;
+			applyUpdates(found);
 			await this.saveGlobalStore(globalStore);
+			return found;
+		});
+		if (globalTask) {
 			this.logger.info('Cron task updated', { id, location: 'global', updates: Object.keys(updates) });
 			return globalTask;
 		}
@@ -866,17 +962,71 @@ export class CronTaskService {
 		// Search per-team stores
 		const teamIds = await this.getTeamIds();
 		for (const teamId of teamIds) {
-			const store = await this.loadTeamStore(teamId);
-			const task = store.tasks.find(t => t.id === id);
+			const task = await this.withStoreLock(this.getStoreFile(teamId), async () => {
+				const store = await this.loadTeamStore(teamId);
+				const found = store.tasks.find(t => t.id === id);
+				if (!found) return null;
+				applyUpdates(found);
+				await this.saveTeamStore(teamId, store);
+				return found;
+			});
 			if (!task) continue;
-
-			applyUpdates(task);
-			await this.saveTeamStore(teamId, store);
 			this.logger.info('Cron task updated', { id, teamId, updates: Object.keys(updates) });
 			return task;
 		}
 
 		return null;
+	}
+
+	/**
+	 * Follow an agent that moved to another team: its cron tasks in the old
+	 * team's store move to the new team's store, and orchestrator tasks that
+	 * name the old team for it name the new one. Ids and schedules are kept.
+	 * The new store is written first, so a task is never lost.
+	 *
+	 * @param session - The agent's session name
+	 * @param fromTeamId - Old team
+	 * @param toTeamId - New team
+	 * @returns Ids of the tasks that changed
+	 */
+	async moveMemberTasks(session: string, fromTeamId: string, toTeamId: string): Promise<string[]> {
+		const changed: string[] = [];
+		// Same team: nothing to move (and the store lock must not be taken twice).
+		if (fromTeamId === toTeamId) return changed;
+
+		// Each store is read and written under its lock, so the minute tick's
+		// own save (see forEachStore) cannot land in between.
+		await this.withStoreLock(this.getGlobalStoreFile(), async () => {
+			const globalStore = await this.loadGlobalStore();
+			for (const task of globalStore.tasks) {
+				if (task.targetAgent !== session || task.targetTeamId !== fromTeamId) continue;
+				task.targetTeamId = toTeamId;
+				changed.push(task.id);
+			}
+			if (changed.length > 0) await this.saveGlobalStore(globalStore);
+		});
+
+		// Both team stores are held together, always in the same (sorted) order,
+		// so two moves in opposite directions cannot wait for each other.
+		const [firstFile, secondFile] = [this.getStoreFile(fromTeamId), this.getStoreFile(toTeamId)].sort();
+		const moved = await this.withStoreLock(firstFile, () =>
+			this.withStoreLock(secondFile, async () => {
+				const source = await this.loadTeamStore(fromTeamId);
+				const mine = source.tasks.filter((t) => t.targetAgent === session);
+				if (mine.length === 0) return [];
+				const target = await this.loadTeamStore(toTeamId);
+				const present = new Set(target.tasks.map((t) => t.id));
+				target.tasks.push(...mine.filter((t) => !present.has(t.id)).map((t) => ({ ...t, targetTeamId: toTeamId })));
+				await this.saveTeamStore(toTeamId, target);
+				source.tasks = source.tasks.filter((t) => t.targetAgent !== session);
+				await this.saveTeamStore(fromTeamId, source);
+				return mine.map((t) => t.id);
+			}),
+		);
+		if (moved.length === 0) return changed;
+		changed.push(...moved);
+		this.logger.info('Cron tasks moved with their agent', { session, fromTeamId, toTeamId, count: changed.length });
+		return changed;
 	}
 
 	/**
@@ -887,11 +1037,15 @@ export class CronTaskService {
 	 */
 	async delete(id: string): Promise<boolean> {
 		// Search global store first (orchestrator tasks)
-		const globalStore = await this.loadGlobalStore();
-		const globalIndex = globalStore.tasks.findIndex(t => t.id === id);
-		if (globalIndex !== -1) {
+		const inGlobal = await this.withStoreLock(this.getGlobalStoreFile(), async () => {
+			const globalStore = await this.loadGlobalStore();
+			const globalIndex = globalStore.tasks.findIndex(t => t.id === id);
+			if (globalIndex === -1) return false;
 			globalStore.tasks.splice(globalIndex, 1);
 			await this.saveGlobalStore(globalStore);
+			return true;
+		});
+		if (inGlobal) {
 			this.logger.info('Cron task deleted', { id, location: 'global' });
 			return true;
 		}
@@ -899,12 +1053,15 @@ export class CronTaskService {
 		// Search per-team stores
 		const teamIds = await this.getTeamIds();
 		for (const teamId of teamIds) {
-			const store = await this.loadTeamStore(teamId);
-			const index = store.tasks.findIndex(t => t.id === id);
-			if (index === -1) continue;
-
-			store.tasks.splice(index, 1);
-			await this.saveTeamStore(teamId, store);
+			const inTeam = await this.withStoreLock(this.getStoreFile(teamId), async () => {
+				const store = await this.loadTeamStore(teamId);
+				const index = store.tasks.findIndex(t => t.id === id);
+				if (index === -1) return false;
+				store.tasks.splice(index, 1);
+				await this.saveTeamStore(teamId, store);
+				return true;
+			});
+			if (!inTeam) continue;
 			this.logger.info('Cron task deleted', { id, teamId });
 			return true;
 		}

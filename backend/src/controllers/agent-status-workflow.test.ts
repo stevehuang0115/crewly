@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import * as teamsHandlers from './team/team.controller.js';
 import type { ApiContext } from './types.js';
 import { Team } from '../types/index.js';
+import { teamStorageDouble } from '../__tests__/team-storage-double.js';
 import { ownerAuthHeaders } from '../middleware/caller-identity.testing.js';
 
 /**
@@ -86,7 +87,12 @@ describe('Agent Status Workflow Integration', () => {
 
     mockApiContext = {
       storageService: {
-        getTeams: jest.fn<any>(),
+        // getTeams + StorageService.updateTeam over a snapshot of each read:
+        // the mutator runs on a fresh clone of the stored team.
+        ...(() => {
+          const double = teamStorageDouble(() => (mockApiContext.storageService as any).saveTeam);
+          return { getTeams: double.getTeams, updateTeam: double.updateTeam };
+        })(),
         saveTeam: jest.fn<any>().mockResolvedValue(undefined),
         getProjects: jest.fn<any>().mockResolvedValue([]),
       } as any,

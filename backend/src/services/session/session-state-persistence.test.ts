@@ -878,3 +878,32 @@ describe('SessionStatePersistence', () => {
 		});
 	});
 });
+
+describe('SessionStatePersistence.setTeamId', () => {
+	it('records the new team of a registered session', () => {
+		const persistence = new SessionStatePersistence(path.join(tmpdir(), `session-team-${process.pid}.json`));
+		persistence.registerSession('s-nova', { cwd: '/tmp', command: 'bash', args: [] }, 'claude-code', 'developer', 'from');
+
+		expect(persistence.setTeamId('s-nova', 'to')).toBe(true);
+		expect(persistence.getSessionMetadata('s-nova')?.teamId).toBe('to');
+		expect(persistence.setTeamId('s-nova', 'to')).toBe(false);
+		expect(persistence.setTeamId('unknown', 'to')).toBe(false);
+	});
+
+	it('writes the new team to disk at once, so a crash right after the move restores the agent there', async () => {
+		const file = path.join(tmpdir(), `session-team-saved-${process.pid}-${Date.now()}.json`);
+		const persistence = new SessionStatePersistence(file);
+		persistence.registerSession('s-nova', { cwd: '/tmp', command: 'bash', args: [] }, 'claude-code', 'developer', 'from');
+		// Let the registration's own save finish, then look only at the team change.
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(JSON.stringify(JSON.parse(await fs.readFile(file, 'utf-8')))).toContain('"teamId":"from"');
+
+		persistence.setTeamId('s-nova', 'to');
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		const saved = JSON.stringify(JSON.parse(await fs.readFile(file, 'utf-8')));
+		expect(saved).toContain('"teamId":"to"');
+		expect(saved).not.toContain('"teamId":"from"');
+		await fs.rm(file, { force: true });
+	});
+});

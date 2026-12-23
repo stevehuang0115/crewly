@@ -913,12 +913,16 @@ export async function deleteProject(this: ApiContext, req: Request, res: Respons
 
 		const teams = await this.storageService.getTeams();
 		const activeTeams = teams.filter((t) => t.projectIds.includes(id));
-		if (activeTeams.length > 0) {
-			for (const team of activeTeams) {
-				const teamModel = (await import('../../models/index.js')).TeamModel.fromJSON(team);
-				teamModel.unassignFromProject(id);
-				await this.storageService.saveTeam(teamModel.toJSON());
-			}
+		for (const team of activeTeams) {
+			// Only the project link, on the team as stored now: writing back the
+			// copy read above would undo a member change made since (an agent
+			// moved to another team would be back in this one).
+			await this.storageService.updateTeam(team.id, (fresh) => {
+				if (!(fresh.projectIds ?? []).includes(id)) return false;
+				fresh.projectIds = fresh.projectIds.filter((projectId) => projectId !== id);
+				fresh.updatedAt = new Date().toISOString();
+				return true;
+			});
 		}
 		await this.storageService.deleteProject(id);
 		res.json({

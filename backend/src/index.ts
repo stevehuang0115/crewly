@@ -3431,7 +3431,9 @@ void (async () => {
 						const members = new Set(chatService.queryHuddleMembersForDispatch(channelId));
 						if (members.size === 0) return null;
 						const { resolveHuddleLeader } = await import('./services/chat-v2/huddle-leader.js');
-						return resolveHuddleLeader(await this.storageService.getTeams(), members);
+						const { getSlackTeamChannelService } = await import('./services/slack/slack-team-channel.service.js');
+						// A team's Slack channel is led by that team, whoever else sits in it as a guest.
+						return resolveHuddleLeader(await this.storageService.getTeams(), members, getSlackTeamChannelService()?.findByChatChannelId(channelId)?.teamId);
 					},
 					// Activate-on-send: messaging an offline agent wakes it, then
 					// the dispatcher retries delivery. User-initiated, so it uses
@@ -3477,7 +3479,8 @@ void (async () => {
 						if (channel.type === 'huddle') {
 							const members = new Set(chatService.queryHuddleMembersForDispatch(channel.id));
 							const { resolveHuddleLeader } = await import('./services/chat-v2/huddle-leader.js');
-							leader = members.size > 0 ? await resolveHuddleLeader(await this.storageService.getTeams(), members) : null;
+							const { getSlackTeamChannelService } = await import('./services/slack/slack-team-channel.service.js');
+							leader = members.size > 0 ? await resolveHuddleLeader(await this.storageService.getTeams(), members, getSlackTeamChannelService()?.findByChatChannelId(channel.id)?.teamId) : null;
 						}
 						const input = trackInputFromDispatch(channel, message, result, {
 							ownerSlackUserId: getSlackService().getOwnerUserId?.() ?? null,
@@ -5394,6 +5397,22 @@ void (async () => {
 					error: agentIdErr instanceof Error ? agentIdErr.message : String(agentIdErr),
 				});
 			});
+
+			// An agent listed in two teams (a move that did not finish) is started
+			// and recovered under whichever is found first: say so at boot.
+			try {
+				const { findMembersInTwoTeams } = await import('./services/team/team-member-move.service.js');
+				const twice = findMembersInTwoTeams(await this.storageService.getTeams());
+				if (twice.length > 0) {
+					this.logger.warn('Members listed in more than one team — move each again to finish (do not delete an entry)', {
+						members: twice.map((m) => ({ name: m.name, sessionName: m.sessionName, teams: m.teams.map((t) => t.name) })),
+					});
+				}
+			} catch (twiceErr) {
+				this.logger.debug('Could not check for members listed in two teams', {
+					error: twiceErr instanceof Error ? twiceErr.message : String(twiceErr),
+				});
+			}
 
 			// Auto-start orchestrator if enabled in settings
 			await this.autoStartOrchestratorIfEnabled();

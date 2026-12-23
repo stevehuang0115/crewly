@@ -8,6 +8,7 @@ import { ActiveProjectsService } from '../../services/index.js';
 import { PromptTemplateService } from '../../services/index.js';
 import { Team, TeamMember } from '../../types/index.js';
 import { CREWLY_CONSTANTS } from '../../constants.js';
+import { teamStorageDouble } from '../../__tests__/team-storage-double.js';
 // Mocked below via jest.mock('../../services/session/index.js') (jest hoists
 // the mock above imports) so tests can set its return value without an inline
 // require() — avoids @typescript-eslint/no-var-requires.
@@ -137,7 +138,13 @@ describe('Teams Handlers', () => {
 
     // Mock services using any to avoid TypeScript strict type checking
     mockStorageService = {
-      getTeams: jest.fn<any>(),
+      // getTeams + StorageService.updateTeam over a snapshot of each read:
+      // the mutator runs on a fresh clone of the stored team, never on the
+      // object the handler already changed, and a write is seen as saveTeam.
+      ...(() => {
+        const double = teamStorageDouble(() => mockStorageService.saveTeam);
+        return { getTeams: double.getTeams, updateTeam: double.updateTeam };
+      })(),
       saveTeam: jest.fn<any>(),
       deleteTeam: jest.fn<any>(),
       getProjects: jest.fn<any>(),
@@ -288,23 +295,36 @@ describe('Teams Handlers', () => {
       });
     });
 
-    it('should return 400 error when members array is empty', async () => {
-      mockRequest.body = {
-        name: 'Test Team',
-        members: []
-      };
+    it('creates an empty team from members: [] (agents are moved in afterwards)', async () => {
+      mockRequest.body = { name: 'Studio', members: [], projectIds: ['test-project'] };
 
-      await teamsHandlers.createTeam.call(
-        mockApiContext,
-        mockRequest as Request,
-        mockResponse as Response
-      );
+      await teamsHandlers.createTeam.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+      expect(responseMock.status).toHaveBeenCalledWith(201);
+      expect(mockStorageService.saveTeam).toHaveBeenCalledWith(expect.objectContaining({ name: 'Studio', members: [], projectIds: ['test-project'] }));
+      expect(mockSchedulerService.scheduleDefaultCheckins).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no members field', { name: 'Studio' }],
+      ['a members value that is not a list', { name: 'Studio', members: {} }],
+      ['an empty team without a name', { members: [] }],
+    ])('refuses %s', async (_what, body) => {
+      mockRequest.body = body;
+
+      await teamsHandlers.createTeam.call(mockApiContext, mockRequest as Request, mockResponse as Response);
 
       expect(responseMock.status).toHaveBeenCalledWith(400);
-      expect(responseMock.json).toHaveBeenCalledWith({
-        success: false,
-        error: 'Missing required fields: name and members array'
-      });
+      expect(mockStorageService.saveTeam).not.toHaveBeenCalled();
+    });
+
+    it('still requires a lead for a hierarchical team, so an empty one is refused', async () => {
+      mockRequest.body = { name: 'Studio', members: [], hierarchical: true };
+
+      await teamsHandlers.createTeam.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+      expect(responseMock.status).toHaveBeenCalledWith(400);
+      expect(mockStorageService.saveTeam).not.toHaveBeenCalled();
     });
 
     it('should return 400 error when member data is incomplete', async () => {
@@ -2233,6 +2253,22 @@ describe('Teams Handlers', () => {
   });
 
   describe('startTeam', () => {
+    it('starts nothing, without an error, for an empty team', async () => {
+      mockRequest.params = { id: 'team-empty' };
+      mockRequest.body = { projectId: 'project-1' };
+      mockStorageService.getTeams.mockResolvedValue([
+        { id: 'team-empty', name: 'Studio', members: [], projectIds: [], createdAt: '', updatedAt: '' } as Team,
+      ]);
+      mockStorageService.getProjects.mockResolvedValue([{ id: 'project-1', path: '/test/project', name: 'Test Project' }]);
+      mockStorageService.saveTeam.mockResolvedValue(undefined);
+
+      await teamsHandlers.startTeam.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+      expect(responseMock.json).toHaveBeenCalledWith(
+        expect.objectContaining({ success: true, data: expect.objectContaining({ sessionsCreated: 0, results: [] }) }),
+      );
+    });
+
     it('should set team members agentStatus to starting when starting', async () => {
       const mockTeam: Team = {
         id: 'team-123',
@@ -2920,19 +2956,13 @@ describe('Teams Handlers', () => {
         sessionName: 'test-team-alice-member-1'
       });
 
-      let savedTeamAfterStart: Team | null = null;
-      let savedTeamAfterRegistration: Team | null = null;
-
-      // Track team saves to verify state transitions
-      mockStorageService.saveTeam
-        .mockImplementationOnce((team: Team) => {
-          savedTeamAfterStart = team;
-          return Promise.resolve();
-        })
-        .mockImplementationOnce((team: Team) => {
-          savedTeamAfterRegistration = team;
-          return Promise.resolve();
-        });
+      // Every team write, as it was at the time of the write (a later change
+      // to the same object must not be read as part of an earlier save).
+      const saves: Team[] = [];
+      mockStorageService.saveTeam.mockImplementation((team: Team) => {
+        saves.push(JSON.parse(JSON.stringify(team)) as Team);
+        return Promise.resolve();
+      });
 
       // STEP 1: User starts the team member
       mockRequest.params = { teamId: 'team-123', memberId: 'member-1' };
@@ -2952,10 +2982,15 @@ describe('Teams Handlers', () => {
 
       // Verify member status changed to 'starting' after starting
       // The controller sets agentStatus to STARTING (line 1054) for instant UI feedback
-      expect(savedTeamAfterStart).not.toBeNull();
-      expect(savedTeamAfterStart!.members[0].agentStatus).toBe('starting');
-      expect(savedTeamAfterStart!.members[0].workingStatus).toBe('idle');
-      expect(savedTeamAfterStart!.members[0].sessionName).toBe('test-team-alice-member-1');
+      // First write: only the status, for instant UI feedback.
+      expect(saves.length).toBeGreaterThanOrEqual(2);
+      expect(saves[0].members[0].agentStatus).toBe('starting');
+      expect(saves[0].members[0].workingStatus).toBe('idle');
+      // The session name is stored by the start itself, before the session is created.
+      const savedTeamAfterStart = saves[saves.length - 1];
+      expect(savedTeamAfterStart.members[0].agentStatus).toBe('starting');
+      expect(savedTeamAfterStart.members[0].sessionName).toBe('test-team-alice-member-1');
+      const savesAfterStart = saves.length;
 
       // STEP 2: Agent calls MCP registration
       mockRequest.params = {};
@@ -2968,7 +3003,7 @@ describe('Teams Handlers', () => {
       };
 
       // Setup for registration - return the updated team with starting status
-      mockStorageService.getTeams.mockResolvedValue([savedTeamAfterStart!]);
+      mockStorageService.getTeams.mockResolvedValue([savedTeamAfterStart]);
 
       await teamsHandlers.registerMemberStatus.call(
         mockApiContext,
@@ -2977,11 +3012,12 @@ describe('Teams Handlers', () => {
       );
 
       // Verify member status changed to 'active' after registration
-      expect(savedTeamAfterRegistration).not.toBeNull();
-      expect(savedTeamAfterRegistration!.members[0].agentStatus).toBe('active');
-      expect(savedTeamAfterRegistration!.members[0].workingStatus).toBe('idle');
-      expect(savedTeamAfterRegistration!.members[0].sessionName).toBe('test-team-alice-member-1');
-      expect(savedTeamAfterRegistration!.members[0].readyAt).toBeDefined();
+      expect(saves.length).toBeGreaterThan(savesAfterStart);
+      const savedTeamAfterRegistration = saves[saves.length - 1];
+      expect(savedTeamAfterRegistration.members[0].agentStatus).toBe('active');
+      expect(savedTeamAfterRegistration.members[0].workingStatus).toBe('idle');
+      expect(savedTeamAfterRegistration.members[0].sessionName).toBe('test-team-alice-member-1');
+      expect(savedTeamAfterRegistration.members[0].readyAt).toBeDefined();
 
       // Verify API responses
       expect(responseMock.json).toHaveBeenCalledTimes(2);
@@ -5288,6 +5324,80 @@ describe('Teams Handlers', () => {
         expect(responseMock.status).not.toHaveBeenCalledWith(403);
         expect(saved?.issueRepo).toBe('stevehuang0115/crewly');
       });
+    });
+  });
+
+  describe('getTeamActivityStatus writes only what the poll found, on the team as stored now', () => {
+    const polledTeam = () => ({
+      id: 'team-1',
+      name: 'Alpha',
+      projectIds: [],
+      members: [
+        { id: 'm-1', name: 'Nova', role: 'developer', sessionName: 'nova-1', agentStatus: 'active', workingStatus: 'in_progress', lastTerminalOutput: 'old output' },
+        { id: 'm-2', name: 'Otto', role: 'developer', sessionName: 'otto-1', agentStatus: 'inactive', workingStatus: 'idle' },
+      ],
+    });
+    const savedMember = (id: string) => (mockStorageService.saveTeam.mock.calls[0]?.[0] as any)?.members.find((m: any) => m.id === id);
+
+    beforeEach(async () => {
+      const { TaskPoolService } = await import('../../services/task-pool/task-pool.service.js');
+      jest.spyOn(TaskPoolService, 'getInstance').mockReturnValue({ getAllItems: async () => [] } as any);
+      mockTmuxService.capturePane = jest.fn<any>().mockResolvedValue('');
+      mockStorageService.getTeams.mockResolvedValue([polledTeam()]);
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    it('records a member whose session is gone as inactive and idle', async () => {
+      mockTmuxService.sessionExists.mockResolvedValue(false);
+
+      await teamsHandlers.getTeamActivityStatus.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+      expect(mockStorageService.saveTeam).toHaveBeenCalledTimes(1);
+      expect(savedMember('m-1')).toMatchObject({ agentStatus: 'inactive', workingStatus: 'idle' });
+      expect(savedMember('m-1').lastTerminalOutput).toBeUndefined();
+      expect(savedMember('m-1').lastActivityCheck).toEqual(expect.any(String));
+      // The member the poll did not touch is written as stored.
+      expect(savedMember('m-2')).toEqual(polledTeam().members[1]);
+    });
+
+    it.each([
+      ['was restarted under another session', { sessionName: 'nova-2', agentStatus: 'active', workingStatus: 'in_progress' }],
+      ['is starting again', { sessionName: 'nova-1', agentStatus: 'starting', workingStatus: 'idle' }],
+    ])('leaves alone a member that %s while the poll ran', async (_what, now) => {
+      mockTmuxService.sessionExists.mockImplementation(async (session: string) => {
+        if (session === 'nova-1') {
+          // The stored team changes after the poll read it.
+          const changed = polledTeam();
+          Object.assign(changed.members[0], now);
+          mockStorageService.getTeams.mockResolvedValue([changed]);
+          await mockStorageService.getTeams();
+        }
+        return false;
+      });
+
+      await teamsHandlers.getTeamActivityStatus.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+      // Nothing the poll found applies to the member as it is now: no write.
+      expect(mockStorageService.saveTeam).not.toHaveBeenCalled();
+    });
+
+    it('does not bring back a member that left the team while the poll ran', async () => {
+      mockTmuxService.sessionExists.mockImplementation(async (session: string) => {
+        if (session === 'nova-1') {
+          const changed = polledTeam();
+          changed.members = [changed.members[1]];
+          mockStorageService.getTeams.mockResolvedValue([changed]);
+          await mockStorageService.getTeams();
+        }
+        return false;
+      });
+
+      await teamsHandlers.getTeamActivityStatus.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+      expect(mockStorageService.saveTeam).not.toHaveBeenCalled();
     });
   });
 });

@@ -86,6 +86,11 @@ export class StorageService {
   private recurringChecksFile: string;
   private oneTimeChecksFile: string;
   private logger: ComponentLogger;
+  /**
+   * Member ids each team object had when this service handed it out or last
+   * wrote it (see `keepMembershipChangesOfOthers`).
+   */
+  private readonly membersAsRead = new WeakMap<Team, ReadonlySet<string>>();
   /** Flag to track if migration has been performed */
   private migrationDone: boolean = false;
   /** Debounce timer for teams backup to avoid I/O storms */
@@ -545,6 +550,18 @@ export class StorageService {
   }
 
   async getTeams(): Promise<Team[]> {
+    return (await this.getTeamsWithStatus()).teams;
+  }
+
+  /**
+   * Every team, and whether that is all of them. `getTeams()` skips a team
+   * whose config cannot be read and answers `[]` when the directory cannot be
+   * listed, so its result alone never proves that something is gone.
+   *
+   * @returns The teams that could be read; `complete` is false when any team
+   *   was skipped or the read failed
+   */
+  async getTeamsWithStatus(): Promise<{ teams: Team[]; complete: boolean }> {
     try {
       // Migrate from legacy format if needed
       await this.migrateFromLegacyTeamsFile();
@@ -552,8 +569,9 @@ export class StorageService {
       // Ensure teams directory exists
       if (!existsSync(this.teamsDir)) {
         mkdirSync(this.teamsDir, { recursive: true });
-        return [];
+        return { teams: [], complete: true };
       }
+      let complete = true;
 
       // Read all team directories
       const entries = await fs.readdir(this.teamsDir, { withFileTypes: true });
@@ -569,8 +587,10 @@ export class StorageService {
           const content = await fs.readFile(configPath, 'utf-8');
           const team = JSON.parse(content);
           const processedTeam = TeamModel.fromJSON(team).toJSON();
+          this.noteMembersAsRead(processedTeam);
           teams.push(processedTeam);
         } catch (fileError) {
+          complete = false;
           this.logger.warn('Error reading team config, skipping', {
             teamDir: dir.name,
             error: fileError instanceof Error ? fileError.message : String(fileError),
@@ -582,12 +602,12 @@ export class StorageService {
       // Keep the paused-team index in step with what is on disk
       // (specs/2026-10-04-team-pause.md).
       syncPausedTeams(teams);
-      return teams;
+      return { teams, complete };
     } catch (error) {
       this.logger.error('Error reading teams', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return [];
+      return { teams: [], complete: false };
     }
   }
 
@@ -599,13 +619,146 @@ export class StorageService {
    * @param team - The team to save
    */
   async saveTeam(team: Team): Promise<void> {
+    // Use operation lock on the team directory
+    return withOperationLock(this.getTeamDir(team.id), () => this.writeTeamLocked(team, true));
+  }
+
+  /**
+   * Change one team on a copy read under the team's lock, and save it.
+   *
+   * This is the safe way to change a team: `getTeams()` → change → `saveTeam()`
+   * writes back whatever the caller read, which may be older than what is on
+   * disk by then. Here the mutator always sees the stored team, and no other
+   * write to that team can land between the read and the save.
+   *
+   * The mutator is synchronous on purpose. The team's lock is held while it
+   * runs and the lock is not re-entrant: a mutator that awaited `saveTeam` or
+   * `updateTeam` for the same team would wait for itself forever. Read what
+   * the change needs before the call, and do other writes after it.
+   *
+   * @param teamId - Team id
+   * @param mutate - Changes the team in place, synchronously. Return `false` to save nothing
+   * @returns The team as stored afterwards, or null when there is no such team
+   * @throws When the stored config cannot be read, the write fails, or the mutator returns a promise
+   *
+   * @example
+   * ```typescript
+   * await storage.updateTeam(teamId, (team) => {
+   *   const member = team.members.find((m) => m.sessionName === session);
+   *   if (!member) return false;
+   *   member.agentStatus = 'inactive';
+   * });
+   * ```
+   */
+  async updateTeam(teamId: string, mutate: (team: Team) => void | boolean): Promise<Team | null> {
+    const teamDir = this.getTeamDir(teamId);
+    const teamFile = path.join(teamDir, 'config.json');
+    return withOperationLock(teamDir, async () => {
+      if (!existsSync(teamFile)) return null;
+      const team = TeamModel.fromJSON(JSON.parse(await fs.readFile(teamFile, 'utf-8'))).toJSON() as Team;
+      this.noteMembersAsRead(team);
+      const result: unknown = mutate(team);
+      if (typeof (result as { then?: unknown } | null | undefined)?.then === 'function') {
+        // Nothing is written: the mutator may still be changing the team.
+        (result as Promise<unknown>).catch(() => undefined);
+        throw new Error('updateTeam: the mutator must be synchronous (it runs under the team lock)');
+      }
+      if (result === false) return team;
+      await this.writeTeamLocked(team, false);
+      return team;
+    });
+  }
+
+  /**
+   * Remember which members a team had when it was handed out, so a later
+   * `saveTeam` of that object can tell the members its caller added or removed
+   * from the ones that changed on disk meanwhile.
+   *
+   * @param team - A team just read from disk, or just written
+   */
+  private noteMembersAsRead(team: Team): void {
+    this.membersAsRead.set(team, new Set((team.members ?? []).map((m) => m.id)));
+  }
+
+  /**
+   * Keep a save from undoing a membership change it did not make.
+   *
+   * A caller that read the team, changed a status and saves it writes its
+   * whole member list. If a member was moved in or out between its read and
+   * this save, that list is out of date: written as is, a moved-out member
+   * would be back (and in two teams), or a moved-in one would be gone (and in
+   * none). So the save is a three-way merge on member ids: what the caller
+   * added or removed since its read is applied to what is on disk now.
+   *
+   * Only for a team object that came from this service (`getTeams`); any other
+   * object (a new team, a copy) is written as given.
+   *
+   * @param team - The team about to be written (its member list is corrected in place)
+   * @param teamFile - The stored config
+   */
+  private async keepMembershipChangesOfOthers(team: Team, teamFile: string): Promise<void> {
+    const asRead = this.membersAsRead.get(team);
+    if (!asRead || !existsSync(teamFile)) return;
+    let stored: Team;
+    try {
+      stored = JSON.parse(await fs.readFile(teamFile, 'utf-8')) as Team;
+    } catch {
+      return; // unreadable: nothing to merge with
+    }
+    const storedMembers = stored.members ?? [];
+    const storedIds = new Set(storedMembers.map((m) => m.id));
+    const mine = team.members ?? [];
+    const mineIds = new Set(mine.map((m) => m.id));
+    // Put there by someone else since this caller read the team.
+    const gained = storedMembers.filter((m) => !asRead.has(m.id) && !mineIds.has(m.id));
+    // Taken out by someone else since this caller read the team.
+    const lost = mine.filter((m) => asRead.has(m.id) && !storedIds.has(m.id));
+    if (gained.length === 0 && lost.length === 0) return;
+
+    const lostIds = new Set(lost.map((m) => m.id));
+    const members = [...mine.filter((m) => !lostIds.has(m.id)), ...gained];
+    const ids = new Set(members.map((m) => m.id));
+    for (const m of members) {
+      if (m.parentMemberId && !ids.has(m.parentMemberId)) delete m.parentMemberId;
+      if (m.subordinateIds) m.subordinateIds = m.subordinateIds.filter((id) => ids.has(id));
+    }
+    for (const m of gained) {
+      const parent = m.parentMemberId ? members.find((x) => x.id === m.parentMemberId) : undefined;
+      if (parent && !(parent.subordinateIds ?? []).includes(m.id)) parent.subordinateIds = [...(parent.subordinateIds ?? []), m.id];
+    }
+    // Leads: a moved-in lead keeps the lead it was given; a moved-out one leaves it.
+    const storedLeads = (stored.leaderIds ?? []).filter((id) => gained.some((m) => m.id === id));
+    if (team.leaderIds || storedLeads.length > 0) {
+      const leads = [...new Set([...(team.leaderIds ?? []), ...storedLeads])].filter((id) => ids.has(id));
+      if (leads.length > 0) team.leaderIds = leads;
+      else delete team.leaderIds;
+    }
+    if (team.leaderId && !ids.has(team.leaderId)) {
+      if (team.leaderIds?.[0]) team.leaderId = team.leaderIds[0];
+      else delete team.leaderId;
+    }
+    team.members = members;
+    this.logger.warn('A team save carried an out-of-date member list; kept the membership on disk', {
+      teamId: team.id,
+      keptOnDisk: gained.map((m) => m.id),
+      notPutBack: lost.map((m) => m.id),
+    });
+  }
+
+  /**
+   * Write a team's config and prompts. The caller holds the team's lock.
+   *
+   * @param team - The team
+   * @param mergeMembership - Guard against an out-of-date member list (`saveTeam`); off when the team was read under this same lock
+   */
+  private async writeTeamLocked(team: Team, mergeMembership: boolean): Promise<void> {
     const teamDir = this.getTeamDir(team.id);
     const teamFile = path.join(teamDir, 'config.json');
     const promptsDir = this.getTeamPromptsDir(team.id);
-
-    // Use operation lock on the team directory
-    return withOperationLock(teamDir, async () => {
+    {
       try {
+        if (mergeMembership) await this.keepMembershipChangesOfOthers(team, teamFile);
+
         // Ensure team directory structure exists
         if (!existsSync(teamDir)) {
           mkdirSync(teamDir, { recursive: true });
@@ -628,6 +781,7 @@ export class StorageService {
 
         // Write team config to file
         await atomicWriteFile(teamFile, JSON.stringify(team, null, 2));
+        this.noteMembersAsRead(team);
 
         // Save member prompts to individual files
         for (const member of team.members || []) {
@@ -662,7 +816,7 @@ export class StorageService {
         });
         throw error;
       }
-    });
+    }
   }
 
   /**
@@ -708,6 +862,17 @@ export class StorageService {
       });
       return null;
     }
+  }
+
+  /**
+   * Delete a member's prompt file (the member left the team). A missing file
+   * is not an error.
+   *
+   * @param teamId - The team ID
+   * @param memberId - The member ID
+   */
+  async removeMemberPrompt(teamId: string, memberId: string): Promise<void> {
+    await fs.rm(this.getMemberPromptPath(teamId, memberId), { force: true });
   }
 
   /**
@@ -1574,27 +1739,29 @@ All files in this directory are monitored by Crewly for real-time updates.
       const teams = await this.getTeams();
       let memberFound = false;
 
-      for (const team of teams) {
-        for (const member of team.members || []) {
-          if (member.sessionName === sessionName) {
-            member.agentStatus = status;
-            if (dropoutReason) {
-              member.dropoutReason = dropoutReason;
-            }
-            member.updatedAt = new Date().toISOString();
-            memberFound = true;
-
-            // Save the updated team
-            await this.saveTeam(team);
-            this.logger.debug('Updated team member status', {
-              sessionName,
-              status,
-              teamId: team.id,
-            });
-            break;
+      for (const candidate of teams) {
+        if (!(candidate.members || []).some((m) => m.sessionName === sessionName)) continue;
+        // Only this member's fields, on the team as stored right now: the
+        // copy read above may already be out of date (a member moved).
+        await this.updateTeam(candidate.id, (team) => {
+          const member = (team.members || []).find((m) => m.sessionName === sessionName);
+          if (!member) return false;
+          member.agentStatus = status;
+          if (dropoutReason) {
+            member.dropoutReason = dropoutReason;
           }
+          member.updatedAt = new Date().toISOString();
+          memberFound = true;
+          return true;
+        });
+        if (memberFound) {
+          this.logger.debug('Updated team member status', {
+            sessionName,
+            status,
+            teamId: candidate.id,
+          });
+          break;
         }
-        if (memberFound) break;
       }
 
       if (!memberFound) {

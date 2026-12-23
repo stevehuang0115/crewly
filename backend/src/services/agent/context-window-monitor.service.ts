@@ -25,6 +25,7 @@ import * as fs from 'fs/promises';
 import { v4 as uuidv4 } from 'uuid';
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import { StorageService } from '../core/storage.service.js';
+import { currentTeamIdOf } from '../../utils/member-team.utils.js';
 import {
 	getSessionBackendSync,
 	createSessionCommandHelper,
@@ -1168,6 +1169,16 @@ This is automated — do not ask questions, just save and respond NO_REPLY.`;
 					this.logger.warn('Could not pre-set session ID for resume', {
 						sessionName: state.sessionName,
 					});
+				}
+			}
+
+			// The agent may have been moved to another team since this session
+			// started: start it on the team that lists it now.
+			if (this.storageService) {
+				try {
+					state.teamId = currentTeamIdOf(await this.storageService.getTeams(), state.sessionName, state.memberId, state.teamId) ?? state.teamId;
+				} catch {
+					// Team configs unreadable: the recorded team is the best guess.
 				}
 			}
 

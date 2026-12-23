@@ -1240,7 +1240,9 @@ export async function createTeam(this: ApiContext, req: Request, res: Response):
   try {
     const { name, description, members, projectPath, currentProject, projectIds, hierarchical, templateId, madeForWorkflow, parentTeamId, mission, budget, qualityGate } = req.body as CreateTeamRequestBody;
 
-    if (!name || !members || !Array.isArray(members) || members.length === 0) {
+    // `members: []` is allowed: an empty team that agents are then moved into
+    // (move-team-member). The array itself is still required.
+    if (!name || !Array.isArray(members)) {
       res.status(400).json({
         success: false,
         error: 'Missing required fields: name and members array'
@@ -2570,7 +2572,15 @@ export async function startTeamMember(this: ApiContext, req: Request, res: Respo
     const mutableMember = member as MutableTeamMember;
     mutableMember.agentStatus = CREWLY_CONSTANTS.AGENT_STATUSES.STARTING;
     mutableMember.updatedAt = new Date().toISOString();
-    await this.storageService.saveTeam(team);
+    // Only this member's status, on the team as stored right now: the copy
+    // read at the top of this request may be out of date (a member moved).
+    await this.storageService.updateTeam(team.id, (fresh) => {
+      const freshMember = fresh.members.find((m) => m.id === member.id) as MutableTeamMember | undefined;
+      if (!freshMember) return false;
+      freshMember.agentStatus = mutableMember.agentStatus;
+      freshMember.updatedAt = mutableMember.updatedAt;
+      return true;
+    });
 
     // Get project path if team has a current project
     let projectPath: string | undefined;
@@ -3113,6 +3123,12 @@ export async function getTeamActivityStatus(this: ApiContext, req: Request, res:
       });
     }
 
+    // What this poll looked at: member id → the session it checked, and the
+    // members whose session it found gone. At save time its findings go only
+    // to a member that still has that session.
+    const polledSessions = new Map<string, string>();
+    const sessionsFoundGone = new Set<string>();
+
     // Process all teams with concurrency limit to prevent overwhelming the system
     const CONCURRENCY_LIMIT = 2; // Reduced to be more conservative
     const MAX_OUTPUT_SIZE = 1024; // Max 1KB per member terminal output
@@ -3126,6 +3142,7 @@ export async function getTeamActivityStatus(this: ApiContext, req: Request, res:
         for (const member of team.members) {
           const mutableMember = member as MutableTeamMember;
           if (member.agentStatus === CREWLY_CONSTANTS.AGENT_STATUSES.ACTIVE && member.sessionName) {
+            polledSessions.set(member.id, member.sessionName);
             try {
               // Add timeout to prevent hanging
               const sessionExists = await Promise.race([
@@ -3136,6 +3153,7 @@ export async function getTeamActivityStatus(this: ApiContext, req: Request, res:
               ]);
 
               if (!sessionExists) {
+                sessionsFoundGone.add(member.id);
                 mutableMember.agentStatus = CREWLY_CONSTANTS.AGENT_STATUSES.INACTIVE;
                 mutableMember.workingStatus = CREWLY_CONSTANTS.WORKING_STATUSES.IDLE;
                 mutableMember.lastActivityCheck = now;
@@ -3250,7 +3268,36 @@ export async function getTeamActivityStatus(this: ApiContext, req: Request, res:
 
     // Save only teams that were actually updated (more efficient than saving all teams)
     if (teamsToUpdate.length > 0) {
-      const savePromises = teamsToUpdate.map(team => this.storageService.saveTeam(team));
+      // The poll took a while (one terminal read per member): write only the
+      // fields it produced onto each team as stored now, never the member
+      // list it read at the start.
+      const savePromises = teamsToUpdate.map(team => this.storageService.updateTeam(team.id, (fresh) => {
+        let changed = false;
+        for (const polled of team.members as MutableTeamMember[]) {
+          const freshMember = fresh.members.find((m) => m.id === polled.id) as MutableTeamMember | undefined;
+          if (!freshMember) continue;
+          // Only a member the poll looked at, and only while it still has the
+          // session that was looked at (not restarted under another one).
+          const polledSession = polledSessions.get(polled.id);
+          if (polledSession === undefined || freshMember.sessionName !== polledSession) continue;
+          // The poll found the session gone: the member is inactive — unless
+          // it already left "active" another way (starting again, suspended)
+          // while the poll ran, which is then left as it is.
+          if (sessionsFoundGone.has(polled.id)) {
+            if (freshMember.agentStatus === CREWLY_CONSTANTS.AGENT_STATUSES.ACTIVE) {
+              freshMember.agentStatus = CREWLY_CONSTANTS.AGENT_STATUSES.INACTIVE;
+            } else if (freshMember.agentStatus !== CREWLY_CONSTANTS.AGENT_STATUSES.INACTIVE) {
+              continue;
+            }
+          }
+          freshMember.workingStatus = polled.workingStatus;
+          if (polled.lastActivityCheck !== undefined) freshMember.lastActivityCheck = polled.lastActivityCheck;
+          if (polled.lastTerminalOutput !== undefined) freshMember.lastTerminalOutput = polled.lastTerminalOutput;
+          else delete freshMember.lastTerminalOutput;
+          changed = true;
+        }
+        return changed;
+      }));
       await Promise.all(savePromises);
     }
 

@@ -226,6 +226,28 @@ export class SessionStatePersistence {
 	}
 
 	/**
+	 * Record that a session's agent moved to another team, so a restore after a
+	 * restart starts it there.
+	 *
+	 * @param name - Session name
+	 * @param teamId - New team id
+	 * @returns True when the session is registered and changed
+	 */
+	setTeamId(name: string, teamId: string): boolean {
+		const metadata = this.sessionMetadata.get(name);
+		if (!metadata || metadata.teamId === teamId) return false;
+		metadata.teamId = teamId;
+		// On disk at once: a crash before the next save would restore the
+		// agent into the team it left.
+		this.autoSave().catch((err) => {
+			this.logger.warn('Failed to auto-save after a team change', {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		});
+		return true;
+	}
+
+	/**
 	 * Update the Claude session ID for a registered session.
 	 * Called when an agent registers via MCP and reports its session ID.
 	 *

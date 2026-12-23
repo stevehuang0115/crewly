@@ -11,6 +11,7 @@
 
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import { StorageService } from '../core/storage.service.js';
+import { currentTeamIdOf } from '../../utils/member-team.utils.js';
 import { CREWLY_CONSTANTS, AGENT_SUSPEND_CONSTANTS } from '../../constants.js';
 import { PtyActivityTrackerService } from './pty-activity-tracker.service.js';
 import { DiskCleanupService } from './disk-cleanup.service.js';
@@ -248,6 +249,14 @@ export class AgentSuspendService {
 			if (!this.agentRegistrationService) {
 				this.logger.error('Cannot rehydrate: AgentRegistrationService not set (call setDependencies first)');
 				return false;
+			}
+
+			// The agent may have been moved to another team while it was
+			// suspended: wake it on the team that lists it now.
+			try {
+				info.teamId = currentTeamIdOf(await StorageService.getInstance().getTeams(), sessionName, info.memberId, info.teamId) ?? info.teamId;
+			} catch {
+				// Team configs unreadable: the recorded team is the best guess.
 			}
 
 			// Recreate the agent session (this triggers the resume flow internally)
