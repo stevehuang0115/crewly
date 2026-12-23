@@ -144,7 +144,19 @@ AGY_CLI_DISABLE_AUTO_UPDATE=true agy [--model <slug>] [--effort low|medium|high|
 - Model slugs from `agy models` (e.g. `gemini-3.8-flash-high`,
   `gemini-3.1-pro-low`). The interactive TUI falls back to its default with
   a warning on an unknown slug.
-- No MCP servers are configured for agy (same as Codex / OpenCode).
+- Connections (remote MCP servers): agy has no per-session MCP config — it
+  reads one global file, `~/.gemini/config/mcp_config.json` — so Crewly adds
+  ONE stdio entry there, `crewly-connections`, that runs a small bridge
+  script (`<CREWLY_HOME>/runtime/remote-mcp/antigravity-bridge.cjs`). agy
+  starts it as a child of each session; it inherits the session's
+  `CREWLY_SESSION_NAME` / `CREWLY_AGENT_BADGE`, reads the session's
+  `<CREWLY_HOME>/runtime/remote-mcp/<session>/antigravity-bridge.json`
+  (proxy URLs only, written at launch) and serves those servers' tools as
+  `<server id>__<tool>` through the backend proxy, so role allowlists and
+  the per-tool deny list apply. Other entries in the file are left alone;
+  the entry is removed when nothing is connected. A config that is not
+  plain JSON (comments) is left alone and the agent starts without
+  connections. See `remote-mcp-antigravity-bridge.ts`.
 
 ## Resume
 

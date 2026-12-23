@@ -79,7 +79,7 @@ Implementation: `backend/src/services/activity/activity-log.service.ts`
 | `connector.access.updated` | `PUT /api/connectors/access/:id`, `POST /api/connectors/remote-mcp/:id/access` | request | allowedRoles |
 | `connector.sharing.updated` | `createSharingHandler` (Google / Canva / Microsoft `POST /sharing`) | request | authorizedBy, sharing; `target.name` = the account email when the body names one |
 | `connector.disconnected` | Google / Canva / Microsoft `DELETE /disconnect` | request | — (`target.name` = the Google account when one is named) |
-| `connector.remote_mcp.added` / `.renamed` / `.removed` | `remote-mcp.controller` | request | url, provider, oauth, manualClient / label (never headers or the client secret) |
+| `connector.remote_mcp.added` / `.renamed` / `.removed` / `.updated` | `remote-mcp.controller` | request | url, provider, oauth, manualClient, hasToken, readOnly, checked / label / names of what changed (never headers, a token or the client secret) |
 | `send.whatsapp` / `send.whatsapp.discarded` | `whatsapp-inbox.controller` (`POST /drafts/:id/send`, `/discard`) | the agent whose session header sent it, else the owner credential | code, draftedBy, text (cut at 400), status, via |
 
 Decision lines carry the decision's `requestId` (from `requestRef`) and

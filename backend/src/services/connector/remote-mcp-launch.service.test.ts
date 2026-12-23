@@ -2,7 +2,9 @@
  * Tests for the launch-time injection of remote MCP servers: Claude Code
  * `--mcp-config`, Codex `-c mcp_servers.*`, role gating, 0600 files under
  * CREWLY_HOME, every server through the backend proxy (no server URL, key
- * or token in any launch file) and nothing secret on the command line.
+ * or token in any launch file) and nothing secret on the command line —
+ * plus Antigravity's bridge (session file + one entry in agy's MCP config)
+ * and the record of what each launch handed over.
  *
  * @module services/connector/remote-mcp-launch.service.test
  */
@@ -33,22 +35,26 @@ const ZOHO_URL = 'https://crm-600.zohomcp.com/mcp/SECRETKEY123/message';
 const API = 'http://localhost:8787';
 
 let home: string;
+/** The HOME agy would run with (never the real one). */
+let agyHome: string;
 let access: ConnectorAccessService;
 let service: RemoteMcpService;
 
 beforeEach(async () => {
   logs.length = 0;
   home = await fs.mkdtemp(path.join(os.tmpdir(), 'remote-mcp-launch-'));
+  agyHome = await fs.mkdtemp(path.join(os.tmpdir(), 'remote-mcp-launch-agy-'));
   access = new ConnectorAccessService(home);
   service = new RemoteMcpService(home, access);
 });
 
 afterEach(async () => {
   await fs.rm(home, { recursive: true, force: true });
+  await fs.rm(agyHome, { recursive: true, force: true });
 });
 
 const launch = (runtimeType: string, role = 'developer', sessionName = 'team-dev-1') =>
-  buildRemoteMcpLaunchFlags({ sessionName, role, runtimeType, crewlyHome: home, service, apiBaseUrl: API });
+  buildRemoteMcpLaunchFlags({ sessionName, role, runtimeType, crewlyHome: home, homeDir: agyHome, service, apiBaseUrl: API });
 
 describe('Claude Code', () => {
   it('writes a 0600 --mcp-config file under CREWLY_HOME and passes only its path', async () => {
@@ -126,7 +132,7 @@ describe('gating and skips', () => {
     expect(await launch('claude-code')).toEqual({ flags: [], servers: [], skipped: 'no-servers' });
   });
 
-  it.each(['gemini-cli', 'antigravity-cli', 'opencode-cli', 'crewly-agent'])('skips %s with a log line', async (runtime) => {
+  it.each(['gemini-cli', 'opencode-cli', 'crewly-agent'])('skips %s with a log line', async (runtime) => {
     await service.add({ label: 'Zoho', url: ZOHO_URL });
     expect(await launch(runtime)).toEqual({ flags: [], servers: [], skipped: 'unsupported-runtime' });
     expect(JSON.stringify(logs)).toContain('not supported for this runtime');
@@ -146,5 +152,88 @@ describe('gating and skips', () => {
     const dir = remoteMcpSessionDir(home, '../../etc');
     expect(path.dirname(dir)).toBe(path.join(home, 'runtime/remote-mcp'));
     expect(path.basename(dir)).not.toMatch(/^\./);
+  });
+});
+
+describe('Antigravity', () => {
+  const agyConfig = () => path.join(agyHome, '.gemini', 'config', 'mcp_config.json');
+
+  it('writes the session\'s bridge file (proxy URLs only) and one entry in agy\'s MCP config; no flags', async () => {
+    await service.add({ label: 'Zoho', url: ZOHO_URL, provider: 'zoho' });
+    await service.add({ label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/readonly', provider: 'github', token: 'github_pat_TOPSECRET0123456789' });
+    const result = await launch('antigravity-cli');
+    expect(result).toEqual({ flags: [], servers: ['zoho', 'github'] });
+
+    const dir = remoteMcpSessionDir(home, 'team-dev-1');
+    const file = path.join(dir, 'antigravity-bridge.json');
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
+      servers: [
+        { id: 'zoho', label: 'Zoho', url: `${API}/api/connectors/remote-mcp/zoho/mcp` },
+        { id: 'github', label: 'GitHub', url: `${API}/api/connectors/remote-mcp/github/mcp` },
+      ],
+    });
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+
+    const config = JSON.parse(await fs.readFile(agyConfig(), 'utf8')) as { mcpServers: Record<string, { command: string; args: string[] }> };
+    expect(Object.keys(config.mcpServers)).toEqual(['crewly-connections']);
+    expect(config.mcpServers['crewly-connections'].args).toEqual([path.join(home, 'runtime', 'remote-mcp', 'antigravity-bridge.cjs'), path.join(home, 'runtime', 'remote-mcp')]);
+    await expect(fs.stat(config.mcpServers['crewly-connections'].args[0])).resolves.toBeDefined();
+
+    // Nothing secret anywhere agy can read.
+    for (const f of [file, agyConfig(), config.mcpServers['crewly-connections'].args[0]]) {
+      const text = await fs.readFile(f, 'utf8');
+      expect(text).not.toContain('SECRETKEY');
+      expect(text).not.toContain('TOPSECRET');
+    }
+  });
+
+  it('only the role\'s servers reach the session; a role with none gets no file', async () => {
+    await service.add({ label: 'Zoho', url: ZOHO_URL });
+    await access.setAllowedRoles('mcp:zoho', ['sales']);
+    expect(await launch('antigravity-cli', 'developer')).toEqual({ flags: [], servers: [], skipped: 'no-servers' });
+    await expect(fs.stat(remoteMcpSessionDir(home, 'team-dev-1'))).rejects.toThrow();
+    // Something is still connected, so the entry is not touched (and none was written).
+    await expect(fs.stat(agyConfig())).rejects.toThrow();
+    expect((await launch('antigravity-cli', 'sales', 'team-sales-1')).servers).toEqual(['zoho']);
+  });
+
+  it('takes its entry out again once nothing is connected, keeping the owner\'s servers', async () => {
+    await service.add({ label: 'Zoho', url: ZOHO_URL });
+    await launch('antigravity-cli');
+    const config = JSON.parse(await fs.readFile(agyConfig(), 'utf8'));
+    config.mcpServers.mine = { url: 'https://mine.example/mcp' };
+    await fs.writeFile(agyConfig(), JSON.stringify(config));
+    await service.remove('zoho');
+    expect(await launch('antigravity-cli')).toEqual({ flags: [], servers: [], skipped: 'no-servers' });
+    expect(JSON.parse(await fs.readFile(agyConfig(), 'utf8'))).toEqual({ mcpServers: { mine: { url: 'https://mine.example/mcp' } } });
+  });
+
+  it('leaves a config it cannot parse alone and starts the agent without connections', async () => {
+    await service.add({ label: 'Zoho', url: ZOHO_URL });
+    await fs.mkdir(path.dirname(agyConfig()), { recursive: true });
+    await fs.writeFile(agyConfig(), '// mine\n{}');
+    expect(await launch('antigravity-cli')).toEqual({ flags: [], servers: [], skipped: 'error' });
+    expect(await fs.readFile(agyConfig(), 'utf8')).toBe('// mine\n{}');
+    await expect(fs.stat(remoteMcpSessionDir(home, 'team-dev-1'))).rejects.toThrow();
+  });
+});
+
+describe('what a launch handed over (delivered.json)', () => {
+  it.each(['claude-code', 'codex-cli', 'antigravity-cli'])('%s records each server and its revision', async (runtime) => {
+    await service.add({ label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/readonly', provider: 'github', settings: { readOnly: true } });
+    await service.update('github', { url: 'https://api.githubcopilot.com/mcp/', settings: { readOnly: false } });
+    await service.add({ label: 'Zoho', url: ZOHO_URL });
+    await launch(runtime);
+    const file = path.join(remoteMcpSessionDir(home, 'team-dev-1'), 'delivered.json');
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ sessionName: 'team-dev-1', role: 'developer', runtimeType: runtime, at: expect.any(String), servers: { github: 2, zoho: 1 } });
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it('is gone after a launch that hands over nothing', async () => {
+    await service.add({ label: 'Zoho', url: ZOHO_URL });
+    await launch('claude-code');
+    await access.setAllowedRoles('mcp:zoho', ['sales']);
+    await launch('claude-code');
+    await expect(fs.stat(path.join(remoteMcpSessionDir(home, 'team-dev-1'), 'delivered.json'))).rejects.toThrow();
   });
 });

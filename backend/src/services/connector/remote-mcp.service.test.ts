@@ -12,7 +12,10 @@ import {
   RemoteMcpService,
   RemoteMcpValidationError,
   deriveRemoteMcpId,
+  isLinkLocalOrMetadataHost,
   maskRemoteMcpUrl,
+  maskSecrets,
+  remoteMcpHost,
   remoteMcpConnectorId,
   toView,
   validateRemoteMcpHeaders,
@@ -60,6 +63,8 @@ describe('masking', () => {
       headerNames: ['Authorization'],
       createdAt: s.createdAt,
       connectorId: 'mcp:zoho',
+      host: 'crm-60012345.zohomcp.com',
+      hasToken: false,
     });
     expect(JSON.stringify(view)).not.toContain('SECRETKEY');
     expect(JSON.stringify(view)).not.toContain('TOPSECRET');
@@ -133,6 +138,47 @@ describe('validation', () => {
     expect(() => validateRemoteMcpUrl('nope')).toThrow('not a valid URL');
   });
 
+  it.each([
+    'https://169.254.169.254/latest/meta-data/',
+    'https://169.254.0.1:8443/mcp',
+    'https://0xA9FEA9FE/mcp',
+    'https://2852039166/mcp',
+    'https://[fe80::1]/mcp',
+    'https://[FEBF::1234]:8443/mcp',
+    'https://[::ffff:169.254.169.254]/mcp',
+    'https://[fd00:ec2::254]/mcp',
+    'https://metadata.google.internal/computeMetadata/v1/',
+    'https://Metadata.Google.Internal./mcp',
+    'https://metadata/mcp',
+    'http://169.254.169.254/latest/meta-data/',
+  ])('refuses the link-local or cloud metadata address %s', (url) => {
+    expect(() => validateRemoteMcpUrl(url)).toThrow(RemoteMcpValidationError);
+    if (url.startsWith('https:')) expect(() => validateRemoteMcpUrl(url)).toThrow('link-local or cloud metadata');
+  });
+
+  it('still accepts loopback, private LAN and ordinary hosts', () => {
+    for (const url of [
+      'http://localhost:8080/mcp',
+      'http://127.0.0.1:3000/mcp',
+      'http://[::1]:3000/mcp',
+      'https://192.168.1.20:8443/mcp',
+      'https://10.0.0.5/mcp',
+      'https://172.16.4.4/mcp',
+      'https://[fd12:3456:789a::1]/mcp',
+      'https://[fec0::1]/mcp',
+      'https://169.253.1.1/mcp',
+      'https://metadata.example.com/mcp',
+      'https://nas.local/mcp',
+    ]) {
+      expect(validateRemoteMcpUrl(url)).toBe(url);
+    }
+    expect(isLinkLocalOrMetadataHost('169.254.169.254')).toBe(true);
+    expect(isLinkLocalOrMetadataHost('[fe80::1]')).toBe(true);
+    expect(isLinkLocalOrMetadataHost('localhost')).toBe(false);
+    // Plain http stays loopback-only, LAN or not.
+    expect(() => validateRemoteMcpUrl('http://192.168.1.20/mcp')).toThrow('https://');
+  });
+
   it('never echoes the URL in an error', () => {
     try {
       validateRemoteMcpUrl('http://secret-host.example.com/mcp/SECRETKEY');
@@ -169,5 +215,90 @@ describe('role gating', () => {
     expect((await service.serversForRole('orchestrator')).map((s) => s.id)).toEqual(['other']);
     // An empty role is not the owner.
     expect((await service.serversForRole('')).map((s) => s.id)).toEqual(['other']);
+  });
+});
+
+describe('pasted tokens', () => {
+  const TOKEN = 'github_pat_TOPSECRET0123456789';
+
+  it('encrypts the token on disk and hands it back as an Authorization header', async () => {
+    const added = await service.add({ label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/readonly', headers: { 'X-MCP-Readonly': 'true' }, provider: 'github', settings: { readOnly: true }, token: TOKEN });
+    expect(added).toMatchObject({ id: 'github', hasToken: true, rev: 1, headers: { 'X-MCP-Readonly': 'true', Authorization: `Bearer ${TOKEN}` } });
+    const raw = await fs.readFile(service.getFilePath(), 'utf8');
+    expect(raw).not.toContain(TOKEN);
+    expect(JSON.parse(raw).servers[0]).toMatchObject({ tokenEnc: expect.any(String), headers: { 'X-MCP-Readonly': 'true' } });
+    expect((await fs.stat(service.getFilePath())).mode & 0o777).toBe(0o600);
+    expect((await fs.stat(path.join(home, 'credentials', 'master.key'))).mode & 0o777).toBe(0o600);
+    // Another instance (a restart) reads it back.
+    expect((await new RemoteMcpService(home, access).get('github'))?.headers?.Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(JSON.stringify(logs)).not.toContain(TOKEN);
+  });
+
+  it('the view reports the token as hasToken, never as a header or a value', async () => {
+    const added = await service.add({ label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/readonly', headers: { 'X-MCP-Readonly': 'true' }, provider: 'github', settings: { readOnly: true }, token: TOKEN });
+    const view = toView(added);
+    expect(view).toMatchObject({ host: 'api.githubcopilot.com', readOnly: true, hasToken: true, headerNames: ['X-MCP-Readonly'] });
+    expect(JSON.stringify(view)).not.toContain(TOKEN);
+  });
+
+  it('a token that cannot be decrypted leaves the header out and logs no secret', async () => {
+    await service.add({ label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', provider: 'github', token: TOKEN });
+    const file = JSON.parse(await fs.readFile(service.getFilePath(), 'utf8'));
+    file.servers[0].tokenEnc = Buffer.from('not a real blob at all, far too short').toString('base64');
+    await fs.writeFile(service.getFilePath(), JSON.stringify(file));
+    const server = await service.get('github');
+    expect(server).toMatchObject({ hasToken: true });
+    expect(server?.headers).toBeUndefined();
+  });
+});
+
+describe('update in place', () => {
+  it('changes the token, endpoint and settings, keeps the id, and bumps rev when read-only moves', async () => {
+    await service.add({ label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/readonly', headers: { 'X-MCP-Readonly': 'true' }, provider: 'github', settings: { readOnly: true }, token: 'github_pat_OLDOLDOLDOLD' });
+    const updated = await service.update('github', { url: 'https://api.githubcopilot.com/mcp/', headers: null, settings: { readOnly: false }, token: 'github_pat_NEWNEWNEWNEW', label: 'GitHub (work)' });
+    expect(updated).toMatchObject({ id: 'github', label: 'GitHub (work)', url: 'https://api.githubcopilot.com/mcp/', settings: { readOnly: false }, rev: 2, headers: { Authorization: 'Bearer github_pat_NEWNEWNEWNEW' } });
+    expect(updated?.updatedAt).toEqual(expect.any(String));
+    expect(await fs.readFile(service.getFilePath(), 'utf8')).not.toContain('NEWNEWNEWNEW');
+    // A rename alone does not bump rev.
+    expect((await service.update('github', { label: 'GH' }))?.rev).toBe(2);
+    // The token can be removed.
+    const cleared = await service.update('github', { token: null });
+    expect(cleared?.hasToken).toBeUndefined();
+    expect(cleared?.headers).toBeUndefined();
+    expect(await service.update('nope', { label: 'x' })).toBeUndefined();
+  });
+
+  it('refuses an endpoint another connection already uses', async () => {
+    await service.add({ label: 'A', url: 'https://a.example/mcp' });
+    await service.add({ label: 'B', url: 'https://b.example/mcp' });
+    await expect(service.update('b', { url: 'https://a.example/mcp' })).rejects.toBeInstanceOf(RemoteMcpValidationError);
+  });
+
+  it('GitHub can be connected once: its read-only path is the same server', async () => {
+    await service.add({ label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/readonly', provider: 'github' });
+    await expect(service.add({ label: 'GitHub 2', url: 'https://api.githubcopilot.com/mcp/', provider: 'github' })).rejects.toThrow('already connected');
+  });
+
+  it('records a check and keeps the last identity when a later check fails', async () => {
+    await service.add({ label: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', provider: 'github' });
+    await service.recordCheck('github', { ok: true, at: '2026-12-23T00:00:00.000Z', toolCount: 4, tools: ['a'] }, { kind: 'github_login', value: 'octocat', checkedAt: '2026-12-23T00:00:00.000Z' });
+    const failed = await service.recordCheck('github', { ok: false, at: '2026-12-24T00:00:00.000Z', error: 'down' });
+    expect(failed).toMatchObject({ lastCheck: { ok: false, error: 'down' }, identity: { value: 'octocat' } });
+    expect(toView(failed!)).toMatchObject({ lastCheck: { ok: false }, identity: { kind: 'github_login', value: 'octocat' } });
+    expect(await service.recordCheck('nope', { ok: true, at: 'x' })).toBeUndefined();
+  });
+});
+
+describe('ids and masking helpers', () => {
+  it('never hands out an id that is a route', () => {
+    expect(deriveRemoteMcpId('Catalog', new Set())).toBe('catalog-2');
+    expect(deriveRemoteMcpId('check', new Set(['check-2']))).toBe('check-3');
+    expect(deriveRemoteMcpId('Agents', new Set())).toBe('agents-2');
+  });
+
+  it('remoteMcpHost and maskSecrets', () => {
+    expect(remoteMcpHost('https://mcp.supabase.com/mcp?project_ref=abc')).toBe('mcp.supabase.com');
+    expect(remoteMcpHost('nope')).toBe('(hidden)');
+    expect(maskSecrets('token github_pat_X1Y2 was refused; github_pat_X1Y2', ['github_pat_X1Y2', undefined, 'ab'])).toBe('token (hidden) was refused; (hidden)');
   });
 });

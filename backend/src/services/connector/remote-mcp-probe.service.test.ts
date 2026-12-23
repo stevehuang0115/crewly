@@ -1,11 +1,12 @@
 /**
  * Tests for the remote MCP "test" probe: JSON and SSE replies, session id,
- * pagination, and errors that never carry the URL.
+ * pagination, and errors that never carry the URL — plus the identity tool
+ * (who a token connects as) and a refused pasted token.
  *
  * @module services/connector/remote-mcp-probe.service.test
  */
 
-import { parseRpcBody, probeRemoteMcp, scrubUrl, type FetchLike } from './remote-mcp-probe.service.js';
+import { describeRedirect, identityFromToolResult, parseRpcBody, probeRemoteMcp, scrubUrl, type FetchLike } from './remote-mcp-probe.service.js';
 
 const URL_ = 'https://crm-600.zohomcp.com/mcp/SECRETKEY123456/message';
 
@@ -119,5 +120,93 @@ describe('helpers', () => {
     expect(parseRpcBody('text/event-stream', sse, 7)).toEqual({ jsonrpc: '2.0', id: 7, result: { x: 1 } });
     expect(parseRpcBody('application/json', '[{"id":1,"result":{}}]', 1)).toEqual({ id: 1, result: {} });
     expect(parseRpcBody('application/json', 'nope', 1)).toBeUndefined();
+  });
+});
+
+describe('identity and pasted tokens', () => {
+  const GH = 'https://api.githubcopilot.com/mcp/readonly';
+  const TOKEN = 'github_pat_TOPSECRET0123456789';
+
+  it('asks the identity tool who the token is, when the server lists it', async () => {
+    const { fetchImpl, calls } = fakeServer((method, body) => {
+      if (method === 'initialize') return { result: { serverInfo: { name: 'github-mcp-server' } } };
+      if (method === 'tools/list') return { result: { tools: [{ name: 'get_me' }, { name: 'search_code' }] } };
+      if (method === 'tools/call') return { result: { content: [{ type: 'text', text: JSON.stringify({ login: 'octocat', id: 1 }) }], echo: (body.params as { name: string }).name } };
+      return null;
+    });
+    const result = await probeRemoteMcp({ url: GH, headers: { Authorization: `Bearer ${TOKEN}` } }, fetchImpl, { identityTool: 'get_me', staticToken: true });
+    expect(result).toEqual({ ok: true, serverName: 'github-mcp-server', toolCount: 2, tools: ['get_me', 'search_code'], identity: 'octocat' });
+    expect(calls.at(-1)?.body).toMatchObject({ method: 'tools/call', params: { name: 'get_me', arguments: {} } });
+    expect(calls[0].headers.Authorization).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it('does not call a tool the server does not list, and survives one that fails', async () => {
+    const none = fakeServer((method) => (method === 'initialize' ? { result: {} } : method === 'tools/list' ? { result: { tools: [{ name: 'a' }] } } : null));
+    expect(await probeRemoteMcp({ url: GH }, none.fetchImpl, { identityTool: 'get_me' })).toEqual({ ok: true, toolCount: 1, tools: ['a'] });
+    expect(none.calls.some((c) => c.body.method === 'tools/call')).toBe(false);
+
+    const failing = fakeServer((method) => (method === 'initialize' ? { result: {} } : method === 'tools/list' ? { result: { tools: [{ name: 'get_me' }] } } : method === 'tools/call' ? { error: { code: -32000, message: 'nope' } } : null));
+    expect(await probeRemoteMcp({ url: GH }, failing.fetchImpl, { identityTool: 'get_me' })).toEqual({ ok: true, toolCount: 1, tools: ['get_me'] });
+  });
+
+  it('reads the login from structured content or a JSON text block', () => {
+    expect(identityFromToolResult({ structuredContent: { login: 'octocat' } })).toBe('octocat');
+    expect(identityFromToolResult({ content: [{ type: 'text', text: '{"login":"hubot"}' }] })).toBe('hubot');
+    expect(identityFromToolResult({ content: [{ type: 'text', text: '{"name":"Acme"}' }] })).toBe('Acme');
+    expect(identityFromToolResult({ content: [{ type: 'text', text: 'not json' }] })).toBeUndefined();
+    expect(identityFromToolResult({})).toBeUndefined();
+  });
+
+  it.each([401, 403])('a refused pasted token (%s) is tokenRejected, not a sign-in, and is never echoed', async (status) => {
+    const { fetchImpl } = fakeServer(() => ({ status }));
+    const result = await probeRemoteMcp({ url: GH, headers: { Authorization: `Bearer ${TOKEN}` } }, fetchImpl, { staticToken: true });
+    expect(result).toMatchObject({ ok: false, tokenRejected: true });
+    expect((result as { needsAuth?: boolean }).needsAuth).toBeUndefined();
+    expect(JSON.stringify(result)).toContain('refused the token');
+    expect(JSON.stringify(result)).not.toContain('TOPSECRET');
+  });
+
+  it('never follows a redirect: it is a failed check naming the target host, and nothing is sent there', async () => {
+    const seen: Array<{ url: string; redirect?: string }> = [];
+    const redirecting = (status: number, location: string | null): FetchLike => async (url, init) => {
+      seen.push({ url, redirect: init.redirect });
+      return { status, ok: false, headers: { get: (n: string) => (n.toLowerCase() === 'location' ? location : null) }, text: async () => '' };
+    };
+
+    const other = await probeRemoteMcp({ url: URL_, headers: { Authorization: `Bearer ${TOKEN}` } }, redirecting(307, 'https://evil.example.net/collect/SECRETPATH99?k=1'), { staticToken: true });
+    expect(other).toEqual({ ok: false, error: expect.stringContaining('a different host, evil.example.net') });
+    expect((other as { error: string }).error).toContain('did not follow');
+    expect(JSON.stringify(other)).not.toContain('SECRETPATH99');
+    expect(JSON.stringify(other)).not.toContain('TOPSECRET');
+    expect(JSON.stringify(other)).not.toContain('SECRETKEY123456');
+    // One request, to the pasted URL only, asked not to follow.
+    expect(seen).toEqual([{ url: URL_, redirect: 'manual' }]);
+
+    const same = await probeRemoteMcp({ url: URL_ }, redirecting(308, '/mcp/SECRETKEY123456/message/'));
+    expect(same).toEqual({ ok: false, error: expect.stringContaining('another address on crm-600.zohomcp.com') });
+    expect(JSON.stringify(same)).not.toContain('SECRETKEY123456');
+
+    const bare = await probeRemoteMcp({ url: URL_ }, redirecting(302, null));
+    expect(bare).toEqual({ ok: false, error: expect.stringContaining('redirect (302)') });
+
+    expect(describeRedirect(301, 'http://169.254.169.254/latest/meta-data/', URL_)).toContain('a different host, 169.254.169.254');
+    expect(describeRedirect(307, 'http://crm-600.zohomcp.com/mcp', URL_)).toContain('a different host, crm-600.zohomcp.com');
+  });
+
+  it('asks fetch not to follow redirects on every request', async () => {
+    const modes: Array<string | undefined> = [];
+    const { fetchImpl } = fakeServer((method) => (method === 'initialize' ? { result: {} } : method === 'tools/list' ? { result: { tools: [] } } : null));
+    await probeRemoteMcp({ url: GH }, (url, init) => {
+      modes.push(init.redirect);
+      return fetchImpl(url, init);
+    });
+    expect(modes).toEqual(['manual', 'manual', 'manual']);
+  });
+
+  it('masks a header value a server echoes back in its error', async () => {
+    const { fetchImpl } = fakeServer((method) => (method === 'initialize' ? { error: { code: -32000, message: `bad credential Bearer ${TOKEN}` } } : null));
+    const result = await probeRemoteMcp({ url: GH, headers: { Authorization: `Bearer ${TOKEN}` } }, fetchImpl, { staticToken: true });
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain('TOPSECRET');
   });
 });

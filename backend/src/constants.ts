@@ -10692,6 +10692,8 @@ export const REMOTE_MCP_CONSTANTS = {
 	MAX_LABEL_LENGTH: 60,
 	/** Longest URL accepted. */
 	MAX_URL_LENGTH: 2048,
+	/** Cloud metadata hostnames a server URL may never name (link-local IPs are refused by range). */
+	BLOCKED_METADATA_HOSTS: ['metadata.google.internal', 'metadata'],
 	/** Most servers one instance may hold. */
 	MAX_SERVERS: 30,
 	/** Test (initialize + tools/list) timeout per request, ms. */
@@ -10701,7 +10703,43 @@ export const REMOTE_MCP_CONSTANTS = {
 	/** Most tool names returned by a test. */
 	MAX_TOOL_NAMES: 50,
 	/** Catalog presets the add form offers. */
-	PROVIDERS: ['zoho', 'custom'] as readonly string[],
+	PROVIDERS: ['zoho', 'github', 'supabase', 'custom'] as readonly string[],
+	/** Words that are routes under `/remote-mcp/`, so never a server id. */
+	RESERVED_IDS: ['catalog', 'check', 'agents'] as readonly string[],
+	/** GitHub's hosted MCP server (read-write) and its read-only path. */
+	GITHUB_URL: 'https://api.githubcopilot.com/mcp/',
+	GITHUB_READONLY_URL: 'https://api.githubcopilot.com/mcp/readonly',
+	/** Header GitHub's server also honours for read-only; sent with the read-only path. */
+	GITHUB_READONLY_HEADER: 'X-MCP-Readonly',
+	/** GitHub tool that names the account a token belongs to (`login`). */
+	GITHUB_IDENTITY_TOOL: 'get_me',
+	/** Pre-filled fine-grained token form: read access to code, issues and pull requests. */
+	GITHUB_TOKEN_URL: 'https://github.com/settings/personal-access-tokens/new?name=Crewly&description=Crewly+agents+(read+only)&contents=read&issues=read&pull_requests=read',
+	GITHUB_DOCS_URL: 'https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server',
+	/** Supabase's hosted MCP server; always called with `project_ref` and `read_only=true`. */
+	SUPABASE_URL: 'https://mcp.supabase.com/mcp',
+	SUPABASE_TOKEN_URL: 'https://supabase.com/dashboard/account/tokens',
+	SUPABASE_DOCS_URL: 'https://supabase.com/docs/guides/getting-started/mcp',
+	/** A Supabase project ref (the id in the project URL). */
+	SUPABASE_PROJECT_REF_PATTERN: /^[a-z0-9]{8,40}$/,
+	/** A pasted token: printable, no spaces, bounded. */
+	TOKEN_PATTERN: /^[\x21-\x7e]{8,4096}$/,
+	/** Runtimes that receive remote MCP servers at launch (through the local proxy). */
+	DELIVERY_RUNTIMES: ['claude-code', 'codex-cli', 'antigravity-cli'] as readonly string[],
+	/** Told to the owner where a connection is listed: agents on other runtimes do not get it. */
+	UNSUPPORTED_RUNTIME_NOTE: 'Agents on Gemini CLI, OpenCode and crewly-agent do not receive connections.',
+	/** What each session was handed at launch (ids + revisions; no secrets), inside its runtime dir. */
+	DELIVERED_FILE: 'delivered.json',
+	/** Antigravity: the servers one session's bridge serves (proxy URLs; no secrets), inside its runtime dir. */
+	ANTIGRAVITY_SESSION_FILE: 'antigravity-bridge.json',
+	/** Antigravity: the stdio bridge script, written under RUNTIME_DIR. */
+	ANTIGRAVITY_BRIDGE_SCRIPT: 'antigravity-bridge.cjs',
+	/** Antigravity: Crewly's entry in agy's global `mcp_config.json`. */
+	ANTIGRAVITY_SERVER_NAME: 'crewly-connections',
+	/** agy's global MCP config, relative to $HOME. */
+	ANTIGRAVITY_MCP_CONFIG_SEGMENTS: ['.gemini', 'config', 'mcp_config.json'] as readonly string[],
+	/** Separator between a server id and its tool name in the bridge's tool names. */
+	ANTIGRAVITY_TOOL_SEPARATOR: '__',
 	/**
 	 * Tools an AGENT may never call through the proxy, per server kind (the
 	 * server's provider, or its id when it has none). Compared after

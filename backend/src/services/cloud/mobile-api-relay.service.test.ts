@@ -549,7 +549,10 @@ describe('remote MCP servers over the relay', () => {
     expect(isAllowedMobileApiCall('GET', '/connectors/remote-mcp')).toBe(true);
     expect(isAllowedMobileApiCall('GET', '/connectors/access')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/connectors/remote-mcp')).toBe(true);
-    for (const action of ['test', 'rename', 'remove', 'access', 'authorize']) {
+    expect(isAllowedMobileApiCall('GET', '/connectors/remote-mcp/catalog')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/connectors/remote-mcp/agents')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/connectors/remote-mcp/check')).toBe(true);
+    for (const action of ['test', 'rename', 'remove', 'access', 'authorize', 'update']) {
       expect(isAllowedMobileApiCall('POST', `/connectors/remote-mcp/zoho/${action}`)).toBe(true);
     }
   });
