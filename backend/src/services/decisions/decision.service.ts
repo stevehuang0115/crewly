@@ -507,6 +507,17 @@ export class DecisionService {
    * a restart interrupted.
    */
   private readonly followUps = new Map<string, Promise<void>>();
+  /**
+   * Answers being written right now whose follow-up this process is about to
+   * start (id → how many). The store shows the `pending` mark before the
+   * write returns, so without this a tick in that gap would start the
+   * follow-up a second time.
+   */
+  private readonly reservedFollowUps = new Map<string, number>();
+  /** Marked follow-ups running right now: one decision is never settled by two runs at once. */
+  private readonly settling = new Set<string>();
+  /** Follow-ups that threw in this process (id → error), so a resume can say it was not a restart. */
+  private readonly failedFollowUps = new Map<string, string>();
 
   /**
    * @param deps - Collaborators
@@ -1773,14 +1784,24 @@ export class DecisionService {
           ? { status: 'resolved', chosenKey: undefined, answerText: choice.text?.slice(0, 2000), answerFiles: choice.files }
           : { status: 'resolved', chosenKey: undefined, answerText: choice.text.slice(0, 2000) };
     if (files.length > 0 && choice.kind !== 'thread') patch.answerFiles = files;
-    const resolved = await this.deps.store.update(decision.id, (cur) =>
-      PENDING_DECISION_STATUSES.has(cur.status)
-        ? { ...patch, answeredVia: via, ...(user ? { answeredBy: user } : {}), resolvedAt: now.toISOString(), remindAt: undefined, ...(background ? { followUp: 'pending' as const } : {}) }
-        : null,
-    );
+    // Reserved before the write: the tick must not take the mark for an interrupted answer.
+    const release = background ? this.reserveFollowUp(decision.id) : undefined;
+    let resolved: OwnerDecision | null;
+    try {
+      resolved = await this.deps.store.update(decision.id, (cur) =>
+        PENDING_DECISION_STATUSES.has(cur.status)
+          ? { ...patch, answeredVia: via, ...(user ? { answeredBy: user } : {}), resolvedAt: now.toISOString(), remindAt: undefined, ...(background ? { followUp: 'pending' as const } : {}) }
+          : null,
+      );
+      if (resolved && background) {
+        const settled = resolved;
+        this.inBackground(settled.id, () => this.followUpSettled(settled));
+      }
+    } finally {
+      release?.();
+    }
     if (!resolved) return { handled: false, reason: 'already settled', decision };
-    if (background) this.inBackground(resolved.id, () => this.followUpSettled(resolved));
-    else await this.followUpSettled(resolved, batchNotes);
+    if (!background) await this.followUpSettled(resolved, batchNotes);
     return { handled: true, reason: 'resolved', decision: resolved };
   }
 
@@ -1799,6 +1820,28 @@ export class DecisionService {
    * @param resumed - The mark this run resumes from, after a restart
    */
   private async followUpSettled(d: OwnerDecision, batchNotes?: Map<string, string[]>, resumed?: DecisionFollowUp): Promise<void> {
+    if (d.followUp === undefined) return this.settle(d, batchNotes, resumed);
+    // A marked answer is settled by one run: not while another run has it, and
+    // not from a copy older than what the store holds now.
+    if (this.settling.has(d.id)) return;
+    this.settling.add(d.id);
+    try {
+      const stored = await this.deps.store.get(d.id);
+      if (!stored || stored.followUp !== d.followUp) return;
+      await this.settle(d, batchNotes, resumed);
+    } finally {
+      this.settling.delete(d.id);
+    }
+  }
+
+  /**
+   * The body of {@link followUpSettled}, for a run that holds the decision.
+   *
+   * @param d - The settled decision
+   * @param batchNotes - Bulk skip: collect the asker's note instead of sending it
+   * @param resumed - The mark this run resumes from
+   */
+  private async settle(d: OwnerDecision, batchNotes?: Map<string, string[]>, resumed?: DecisionFollowUp): Promise<void> {
     const via = d.answeredVia ?? 'dashboard';
     const user = d.answeredBy;
     const skipped = d.status === 'skipped';
@@ -1816,17 +1859,36 @@ export class DecisionService {
     const early = resumed !== 'notifying';
     if (d.ticket && early) await this.logTicket(d, skipped ? `owner decision ${d.id}: skipped by the owner (${via})` : `owner decision ${d.id}: ${answer} (${via})`, true);
     const handedOff = skipped || !early ? null : await this.deps.handOffChange?.(d).catch(() => null);
-    if (marked) await this.deps.store.update(d.id, (cur) => (cur.followUp === 'pending' ? { followUp: 'notifying' } : null)).catch(() => null);
+    // The claim: only the run that moves the mark from `pending` to
+    // `notifying` goes on to act on the answer and tell the asker.
+    if (marked && resumed !== 'notifying') {
+      const won = await this.deps.store.update(d.id, (cur) => (cur.followUp === 'pending' ? { followUp: 'notifying' } : null));
+      if (!won) {
+        this.logger.warn('Another run already took this owner answer — this one stops here', { decisionId: d.id });
+        return;
+      }
+    }
     // A kind handler ACTS on the answer (sends the email, clicks the button):
     // it is never run a second time for an answer whose first run may have reached it.
     if (resumed === 'notifying' && d.kind && KIND_HANDLERS.has(d.kind)) {
-      this.logger.error('A restart interrupted this answer while it was being applied — not applied again', { decisionId: d.id, kind: d.kind, asker: d.asker });
+      const failure = this.failedFollowUps.get(d.id);
+      if (failure) {
+        this.logger.error('Applying this owner answer failed part-way (no restart) — not applied again; the asker is told to check', { decisionId: d.id, kind: d.kind, asker: d.asker, error: failure });
+      } else {
+        this.logger.error('A restart interrupted this owner answer while it was being applied — not applied again; the asker is told to check', { decisionId: d.id, kind: d.kind, asker: d.asker });
+      }
+      // Nobody was told for sure: the asker checks what happened, and the owner sees it in the thread.
+      this.emitCardEvent(d, 'settled');
+      const what = skipped ? 'skipped this' : `answered ${answer}`;
+      await this.tellAsker(d, `[DECISION ${d.id}] The owner ${what} — the answer is recorded, but applying it was interrupted and it was NOT applied again. Check whether it took effect; if it did not and it is still needed, ask again.`, { owner: true });
+      await this.postInThread(d, DECISION_CONSTANTS.ANSWER_INTERRUPTED_HINT);
     } else {
       const note = skipped ? `${this.skipNote(d)}${siblingsLine(siblings)}` : `${this.answerNote(d)}${siblingsLine(siblings)}${handedOff ? ` ${handedOff}` : ''}`;
       await this.notifyAsker(d, note, batchNotes, { owner: true });
     }
     this.closeWatchdog(d);
     if (marked) await this.deps.store.update(d.id, (cur) => (cur.followUp ? { followUp: undefined } : null)).catch(() => null);
+    this.failedFollowUps.delete(d.id);
     if (resumed) {
       this.logger.info('Finished an owner answer a restart had interrupted', { decisionId: d.id, from: resumed });
       return;
@@ -1850,11 +1912,33 @@ export class DecisionService {
   private inBackground(id: string, run: () => Promise<void>): void {
     const p = Promise.resolve()
       .then(run)
-      .catch((err) => this.logger.error('The follow-up of an owner answer failed — the tick retries it', { decisionId: id, error: errText(err) }))
+      .catch((err) => {
+        this.failedFollowUps.set(id, errText(err));
+        this.logger.error('The follow-up of an owner answer failed — the tick retries it', { decisionId: id, error: errText(err) });
+      })
       .finally(() => {
         if (this.followUps.get(id) === p) this.followUps.delete(id);
       });
     this.followUps.set(id, p);
+  }
+
+  /**
+   * Say that an answer is being written whose follow-up this process will
+   * start, so the tick leaves its mark alone meanwhile.
+   *
+   * @param id - Decision id
+   * @returns Release: call once the follow-up is registered, or the write failed
+   */
+  private reserveFollowUp(id: string): () => void {
+    this.reservedFollowUps.set(id, (this.reservedFollowUps.get(id) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.reservedFollowUps.get(id) ?? 1) - 1;
+      if (left > 0) this.reservedFollowUps.set(id, left);
+      else this.reservedFollowUps.delete(id);
+    };
   }
 
   /**
@@ -1873,13 +1957,14 @@ export class DecisionService {
    * @returns Ids finished
    */
   private async resumeFollowUps(): Promise<string[]> {
-    const due = await this.deps.store.list((d) => d.followUp !== undefined && !this.followUps.has(d.id) && (d.status === 'resolved' || d.status === 'skipped'));
+    const due = await this.deps.store.list((d) => d.followUp !== undefined && !this.followUps.has(d.id) && !this.reservedFollowUps.has(d.id) && (d.status === 'resolved' || d.status === 'skipped'));
     const done: string[] = [];
     for (const d of due) {
       try {
         await this.followUpSettled(d, undefined, d.followUp);
         done.push(d.id);
       } catch (err) {
+        this.failedFollowUps.set(d.id, errText(err));
         this.logger.warn('Could not finish an interrupted owner answer', { decisionId: d.id, error: errText(err) });
       }
     }
@@ -1898,23 +1983,33 @@ export class DecisionService {
     background = false,
   ): Promise<InteractionOutcome> {
     const now = this.now();
-    const skipped = await this.deps.store.update(decision.id, (cur) =>
-      PENDING_DECISION_STATUSES.has(cur.status)
-        ? {
-            status: 'skipped',
-            chosenKey: undefined,
-            answerText: undefined,
-            answeredVia: via,
-            ...(user ? { answeredBy: user } : {}),
-            resolvedAt: now.toISOString(),
-            remindAt: undefined,
-            ...(background ? { followUp: 'pending' as const } : {}),
-          }
-        : null,
-    );
+    // Reserved before the write: the tick must not take the mark for an interrupted answer.
+    const release = background ? this.reserveFollowUp(decision.id) : undefined;
+    let skipped: OwnerDecision | null;
+    try {
+      skipped = await this.deps.store.update(decision.id, (cur) =>
+        PENDING_DECISION_STATUSES.has(cur.status)
+          ? {
+              status: 'skipped',
+              chosenKey: undefined,
+              answerText: undefined,
+              answeredVia: via,
+              ...(user ? { answeredBy: user } : {}),
+              resolvedAt: now.toISOString(),
+              remindAt: undefined,
+              ...(background ? { followUp: 'pending' as const } : {}),
+            }
+          : null,
+      );
+      if (skipped && background) {
+        const settled = skipped;
+        this.inBackground(settled.id, () => this.followUpSettled(settled));
+      }
+    } finally {
+      release?.();
+    }
     if (!skipped) return { handled: false, reason: 'already settled', decision };
-    if (background) this.inBackground(skipped.id, () => this.followUpSettled(skipped));
-    else await this.followUpSettled(skipped, batchNotes);
+    if (!background) await this.followUpSettled(skipped, batchNotes);
     return { handled: true, reason: 'skipped', decision: skipped };
   }
 

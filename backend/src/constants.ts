@@ -8850,6 +8850,8 @@ export const REFUSED_DECISION_REPLY_CONSTANTS = {
 export const DECISION_CONSTANTS = {
 	/** Posted once in a card's thread when it is used on an install with no known Slack owner */
 	NO_OWNER_HINT: 'Only the owner can answer this card. Sign Crewly into this Slack workspace with Crewly Cloud, or set SLACK_ALLOWED_USERS.',
+	/** Posted in a card's thread when acting on its answer was interrupted and is not tried again */
+	ANSWER_INTERRUPTED_HINT: 'Your answer is recorded, but applying it was interrupted and it was not tried again. The agent will check what happened and ask again if it is still needed.',
 	/**
 	 * Layout revision of the card blocks. Bump whenever the card layout changes
 	 * (buttons added/removed): open cards drawn with an older revision are
