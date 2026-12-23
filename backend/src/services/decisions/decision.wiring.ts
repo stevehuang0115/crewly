@@ -26,7 +26,8 @@ import type { ProjectTicketWorkflowService } from '../project-tickets/project-ti
 import { DecisionError, DecisionService, type BlockActionsPayload, type DecisionServiceDeps, type DecisionPostIdentity, type DecisionSlackPlace, type DecisionTicketContext } from './decision.service.js';
 import { DecisionStore } from './decision-store.js';
 import { TicketThreadStore, setTicketThreadStore, getTicketThreadStore } from './ticket-thread-store.js';
-import { pickTicketAsker, teamOfSession, trackedClosedReason, type TrackedState } from './decision-routing.js';
+import { chatRefOfSlackPlace, pickTicketAsker, teamOfSession, trackedClosedReason, type TrackedState } from './decision-routing.js';
+import { peekChatV2Service } from '../chat-v2/chat-v2.singleton.js';
 import { handOffRecurringChange, recurringSchedules } from './recurring-change-handoff.js';
 import { TriggerEngine } from '../v3/trigger-engine.service.js';
 import { TaskPoolService } from '../task-pool/task-pool.service.js';
@@ -181,6 +182,14 @@ export function createDecisionService(input: DecisionWiringInput): DecisionServi
     displayName: async (session) => {
       const teams = await input.getTeams().catch(() => [] as Team[]);
       return teams.flatMap((t) => t.members ?? []).find((m) => m.sessionName === session)?.name || undefined;
+    },
+    chatPlaceOf: async (place) => {
+      const { getSlackAgentDmService } = await import('../slack/slack-agent-dm.service.js');
+      return chatRefOfSlackPlace(place, {
+        dmChannelOf: (slackChannelId) => getSlackAgentDmService()?.findBySlackChannelId(slackChannelId)?.chatChannelId,
+        teamChannelOf: (slackChannelId) => getSlackTeamChannelService()?.findBySlackChannelId(slackChannelId)?.chatChannelId,
+        threadRootOf: (chatChannelId, threadTs) => peekChatV2Service()?.findSlackThreadRoot(chatChannelId, threadTs)?.id,
+      });
     },
     trackedClosed: async (d) => {
       const state: TrackedState = {};

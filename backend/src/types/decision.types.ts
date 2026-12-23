@@ -203,6 +203,8 @@ export interface BrowserActionSubject {
   pendingId: string;
   /** "visa.careerengine.us/subscribe", when known */
   where?: string;
+  /** The full address of the page it acts on (with query and fragment), when known */
+  url?: string;
   /** What it wants to do, e.g. `click "Submit"` */
   target: string;
   /** Why it was held ("submitting") */
@@ -366,6 +368,22 @@ export interface DecisionCardRef {
   renderRev?: number;
 }
 
+/**
+ * Where a decision's card sits in this machine's own chat (chat-v2), so a
+ * client that knows no Slack ids can open the conversation.
+ */
+export interface DecisionChatRef {
+  /** This machine's chat channel id the Slack conversation is mirrored in */
+  channelId: string;
+  /** `channel`: a team channel; `dm`: an agent's direct conversation with the owner */
+  kind: 'channel' | 'dm';
+  /**
+   * Chat message id of the thread's first message, when the card was asked in
+   * a thread this machine recorded (messages of the thread carry it as `threadId`)
+   */
+  threadId?: string;
+}
+
 /** A pending or settled owner decision. */
 export interface OwnerDecision {
   /** `D-<n>` */
@@ -401,6 +419,10 @@ export interface OwnerDecision {
   requestedBy: string;
   /** Session that owns the question (assignee / lead / the caller) — its bot posts and it gets the answer */
   asker: string;
+  /** The asker's display name ("Cole"), when it is a team member (absent for harness-owned decisions) */
+  askerName?: string;
+  /** Where the card sits in this machine's own chat, once it is posted in a mirrored conversation */
+  chat?: DecisionChatRef;
   /** Ticket the question belongs to */
   ticket?: { projectId: string; projectPath: string; projectName?: string; id: string; title: string };
   /** Team whose channel carries the card */

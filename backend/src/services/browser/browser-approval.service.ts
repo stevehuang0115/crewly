@@ -283,7 +283,9 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 		const decisions = this.deps.decisions();
 		if (!decisions) return;
 		await this.deps.store.update(action.pendingId, () => ({ cardTriedAt: this.now() }));
-		const agentName = action.agentName ?? (await this.deps.agentNameOf?.(action.agentSession).catch(() => undefined)) ?? action.agentSession;
+		// The member's own name first: the name a browser call carries is cut from
+		// the session name ("ce-cole-member-1" → "member"), which names a role, not who asks.
+		const agentName = (await this.deps.agentNameOf?.(action.agentSession).catch(() => undefined)) || action.agentName || action.agentSession;
 		const options: DecisionOption[] = [
 			{ key: APPROVE_KEY, label: BROWSER_APPROVAL_CONSTANTS.APPROVE_LABEL, detail: 'do exactly this, once' },
 			{ key: REJECT_KEY, label: BROWSER_APPROVAL_CONSTANTS.REJECT_LABEL, detail: "don't do it" },
@@ -293,6 +295,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 			agentName,
 			pendingId: action.pendingId,
 			...(action.where ? { where: action.where } : {}),
+			...(action.url ? { url: action.url } : {}),
 			target: action.target,
 			matched: action.matched,
 		};

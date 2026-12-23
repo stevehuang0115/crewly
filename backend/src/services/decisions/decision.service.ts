@@ -27,6 +27,7 @@ import type {
   AskOwnerInput,
   DecisionAnswerFile,
   DecisionAnswerVia,
+  DecisionChatRef,
   DecisionChoice,
   DecisionFollowUp,
   DecisionKind,
@@ -182,6 +183,11 @@ export interface DecisionServiceDeps {
   holdRefusal?: (input: { text: string; context?: string; ticketId?: string }) => Promise<string | null>;
   /** The asking agent's display name ("Owen"), for "so Owen will go with …" */
   displayName?: (session: string) => Promise<string | undefined>;
+  /**
+   * This machine's own chat channel (and thread) a Slack place is mirrored
+   * in; null when it is not mirrored. Stored on the decision as `chat`.
+   */
+  chatPlaceOf?: (place: { slackChannelId: string; threadTs?: string }) => Promise<DecisionChatRef | null>;
   /**
    * The owner Slack thread the asker owes right now (it promised a follow-up
    * there, or the owner's message there is unanswered). A card whose work
@@ -650,6 +656,7 @@ export class DecisionService {
       return { ...same, reused: true };
     }
     const workItemId = callerSession ? await this.deps.currentWorkItemId?.(callerSession).catch(() => undefined) : undefined;
+    const askerName = await this.deps.displayName?.(asker).catch(() => undefined);
 
     const decision = await this.deps.store.create({
       question: ask.question,
@@ -663,6 +670,7 @@ export class DecisionService {
       ...(ownerLanguage ? { ownerLanguage } : {}),
       requestedBy: callerSession ?? 'owner',
       asker,
+      ...(askerName ? { askerName } : {}),
       ...(ticket ? { ticket } : {}),
       ...(teamId ? { teamId } : {}),
       ...(workItemId ? { workItemId } : {}),
@@ -753,6 +761,7 @@ export class DecisionService {
     }
     const teamId = await this.deps.teamOf(ask.asker).catch(() => undefined);
     const workItemId = await this.deps.currentWorkItemId?.(ask.asker).catch(() => undefined);
+    const askerName = await this.deps.displayName?.(ask.asker).catch(() => undefined);
     const decision = await this.deps.store.create({
       kind: ask.kind,
       question: ask.question,
@@ -777,6 +786,7 @@ export class DecisionService {
       ...(ask.askedAt ? { askedAt: ask.askedAt } : {}),
       requestedBy: ask.asker,
       asker: ask.asker,
+      ...(askerName ? { askerName } : {}),
       ...(teamId ? { teamId } : {}),
       ...(workItemId ? { workItemId } : {}),
       status: 'open',
@@ -883,6 +893,7 @@ export class DecisionService {
         blocks,
         ...(place.threadTs ? { threadTs: place.threadTs } : {}),
       });
+      const chat = await this.deps.chatPlaceOf?.({ slackChannelId: place.slackChannelId, ...(place.threadTs ? { threadTs: place.threadTs } : {}) }).catch(() => null);
       const updated = await this.deps.store.update(decision.id, () => ({
         card: {
           slackChannelId: place.slackChannelId,
@@ -892,6 +903,7 @@ export class DecisionService {
           ownBot,
           renderRev: DECISION_CONSTANTS.CARD_RENDER_REV,
         },
+        ...(chat ? { chat } : {}),
         ...(place.teamId && !decision.teamId ? { teamId: place.teamId } : {}),
         ...(deadline !== decision.deadline ? { deadline } : {}),
         postError: undefined,

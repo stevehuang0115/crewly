@@ -211,7 +211,7 @@ describe('a held action asks the owner with a card', () => {
 			yesKey: 'a',
 			asker: AGENT,
 			workItemId: 'WI-7',
-			browser: { agentSession: AGENT, agentName: 'Vera', pendingId, where: 'visa.careerengine.us/subscribe', target: 'click "Submit"' },
+			browser: { agentSession: AGENT, agentName: 'Vera', pendingId, where: 'visa.careerengine.us/subscribe', url: 'https://visa.careerengine.us/subscribe?ref=x', target: 'click "Submit"' },
 		});
 		expect(Date.parse(decision.deadline) - clock.ms).toBe(BROWSER_APPROVAL_CONSTANTS.DEADLINE_MS);
 
@@ -226,6 +226,19 @@ describe('a held action asks the owner with a card', () => {
 		expect(!again.allow && again.reason).toContain(BROWSER_APPROVAL_CONSTANTS.AGENT_SAYS);
 		await w.approvals.idle();
 		expect(w.slack.sent).toHaveLength(1);
+	});
+
+	it('names the member, not the role word a browser call cut from the session name', async () => {
+		const w = boot();
+		// "ce-cole-member-1" → "member" is what the browser route passes along.
+		w.sessions.noteAction({ agentSession: AGENT, agentName: 'member', tool: 'navigate', params: { url: 'https://visa.careerengine.us/subscribe?ref=x' } });
+		const verdict = w.sessions.authorize(AGENT, 'click', SUBMIT);
+		expect(verdict.allow).toBe(false);
+		await w.approvals.idle();
+		const [decision] = await w.decisions.list('all');
+		expect(decision.browser?.agentName).toBe('Vera');
+		expect(decision.question).toContain('Vera wants to click');
+		expect(decision.question).not.toContain('member wants');
 	});
 
 	it('without Slack the agent is pointed at the dashboard, and the card is made once Slack is back', async () => {

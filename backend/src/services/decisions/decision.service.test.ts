@@ -1097,6 +1097,39 @@ describe('dashboard', () => {
   });
 });
 
+describe('what a client needs to show the card (portal)', () => {
+  it("carries the asker's display name and this machine's chat channel and thread", async () => {
+    const seen: Array<{ slackChannelId: string; threadTs?: string }> = [];
+    const h = await harness({
+      displayName: async (session) => (session === 'dev-ann' ? 'Ann' : undefined),
+      chatPlaceOf: async (place) => {
+        seen.push(place);
+        return { channelId: 'chat-team-a', kind: 'channel', ...(place.threadTs ? { threadId: 'msg-root-1' } : {}) };
+      },
+    });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    expect(d).toMatchObject({ asker: 'dev-ann', askerName: 'Ann', chat: { channelId: 'chat-team-a', kind: 'channel', threadId: 'msg-root-1' } });
+    expect(seen).toEqual([{ slackChannelId: d.card!.slackChannelId, threadTs: d.card!.threadTs }]);
+    expect(await h.service.get(d.id)).toMatchObject({ askerName: 'Ann', chat: { channelId: 'chat-team-a' } });
+  });
+
+  it('leaves both out when unknown: no name on record, a conversation that is not mirrored, or a failing lookup', async () => {
+    const h = await harness({ chatPlaceOf: async () => null });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    expect(d.card).toBeDefined();
+    expect(d.askerName).toBeUndefined();
+    expect(d.chat).toBeUndefined();
+    const failing = await harness({
+      chatPlaceOf: async () => {
+        throw new Error('chat store closed');
+      },
+    });
+    const e = await failing.service.ask('dev-ann', ticketAsk);
+    expect(e.card).toBeDefined();
+    expect(e.chat).toBeUndefined();
+  });
+});
+
 describe('dashboard answers taken in the background', () => {
   /** A deliverToAgent that stays pending until released (a stopped agent). */
   function slowAgent() {
