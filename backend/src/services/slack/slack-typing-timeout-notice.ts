@@ -4,8 +4,9 @@
  *
  * It is written in the language of the person it answers (Chinese or
  * English), and says what the agent is doing when that is known from the
- * task pool: the task it is on, or the teammate it handed this thread's work
- * to. With neither known it is the plain line.
+ * task pool: the task from this thread it is on, or the teammate it handed
+ * this thread's work to. With neither known it is the plain line; work from
+ * any other conversation is never named.
  *
  * Pure: the lookups (language, tasks, names) are wired in
  * `slack-initializer.ts`.
@@ -61,12 +62,13 @@ export function timeoutNoticeText(name: string, context: TimeoutNoticeContext = 
   const activity = context.activity;
   if (activity?.kind === 'waiting' && activity.names.length > 0) {
     const who = activity.names.slice(0, C.TIMEOUT_WAITING_MAX_NAMES).join(zh ? '、' : ', ');
-    return (zh ? C.TIMEOUT_WAITING_TEXT_ZH : C.TIMEOUT_WAITING_TEXT).replace('{name}', name).replace('{who}', who);
+    return (zh ? C.TIMEOUT_WAITING_TEXT_ZH : C.TIMEOUT_WAITING_TEXT).replace('{name}', () => name).replace('{who}', () => who);
   }
   if (activity?.kind === 'task' && activity.title.trim()) {
-    return (zh ? C.TIMEOUT_TASK_TEXT_ZH : C.TIMEOUT_TASK_TEXT).replace('{name}', name).replace('{task}', activity.title.trim());
+    const task = activity.title.trim();
+    return (zh ? C.TIMEOUT_TASK_TEXT_ZH : C.TIMEOUT_TASK_TEXT).replace('{name}', () => name).replace('{task}', () => task);
   }
-  return (zh ? C.TIMEOUT_TEXT_ZH : C.TIMEOUT_TEXT).replace('{name}', name);
+  return (zh ? C.TIMEOUT_TEXT_ZH : C.TIMEOUT_TEXT).replace('{name}', () => name);
 }
 
 /**
@@ -74,11 +76,11 @@ export function timeoutNoticeText(name: string, context: TimeoutNoticeContext = 
  *
  * 1. work it handed to a teammate from this very thread that is not finished
  *    → waiting for that teammate;
- * 2. else the task it is running — the one from this thread, or when none is,
- *    the one it started last.
+ * 2. else the task it is running that came from this very thread.
  *
- * Work handed out from another thread is not named: the note would claim a
- * link between this message and that work which nobody checked.
+ * Work from anywhere else — handed out or its own — is never named: its
+ * title may come from another, private conversation, and the note is read by
+ * everyone in this one.
  *
  * @param items - Work items
  * @param agentSession - The agent
@@ -112,7 +114,7 @@ export function timeoutActivityOf(
   const running = items
     .filter((wi) => wi.target === agentSession && wi.status === 'running')
     .sort((a, b) => (Date.parse(b.startedAt ?? b.createdAt) || 0) - (Date.parse(a.startedAt ?? a.createdAt) || 0));
-  const current = running.find(inThread) ?? running[0];
+  const current = running.find(inThread);
   const title = current ? plainDeliverable(current.title.replace(SLACK_TYPING_CONSTANTS.TIMEOUT_TASK_TITLE_PREFIX, '')) : '';
   return title ? { kind: 'task', title } : null;
 }

@@ -53,6 +53,13 @@ describe('timeoutNoticeText', () => {
     );
   });
 
+  it('puts a name or a title in as written, replacement patterns included', () => {
+    expect(timeoutNoticeText('A$&B', { activity: { kind: 'task', title: "Cost is $& and $1 and $'" } })).toBe(
+      "⏱ A$&B is still working on this (now on: Cost is $& and $1 and $') — the reply will follow.",
+    );
+    expect(timeoutNoticeText('Ella', { language: 'zh', activity: { kind: 'waiting', names: ['K$&i'] } })).toBe('⏱ Ella 还在处理这件事（在等 K$&i），稍后回复。');
+  });
+
   it('falls back to the plain line for an empty activity', () => {
     expect(timeoutNoticeText('Ella', { activity: { kind: 'waiting', names: [] } })).toBe('⏱ Ella is still working on this — the reply will follow.');
     expect(timeoutNoticeText('Ella', { language: 'zh', activity: { kind: 'task', title: '  ' } })).toBe('⏱ Ella 还在处理这件事，稍后回复。');
@@ -102,20 +109,24 @@ describe('timeoutActivityOf', () => {
     expect(timeoutActivityOf(handed, 'mk-ella', { slackChannelId: 'C1' }, names)).toBeNull();
   });
 
-  it('else names the task it is running: the one from this thread, or the one it started last', () => {
+  it('else names the task it is running, only when it came from this thread', () => {
     const items = [
       item({ id: 'a', target: 'mk-ella', title: 'Old task', startedAt: '2026-12-01T01:00:00Z' }),
       item({ id: 'b', target: 'mk-ella', title: 'Newest task', startedAt: '2026-12-01T03:00:00Z' }),
       item({ id: 'c', target: 'mk-ella', title: 'Queued task', status: 'queued' }),
       item({ id: 'd', target: 'mk-kai', title: 'Not hers' }),
     ];
-    expect(timeoutActivityOf(items, 'mk-ella', place, names)).toEqual({ kind: 'task', title: 'Newest task' });
+    // A task from anywhere else may be from a private conversation: never named here.
+    expect(timeoutActivityOf(items, 'mk-ella', place, names)).toBeNull();
+    const elsewhere = [item({ id: 'x', target: 'mk-ella', title: 'Private thing', metadata: fromThread('D9', '1.1') }), item({ id: 'y', target: 'mk-ella', title: 'Other thread', metadata: fromThread('C1', '99.9') })];
+    expect(timeoutActivityOf(elsewhere, 'mk-ella', place, names)).toBeNull();
+    expect(timeoutActivityOf([item({ id: 'z', target: 'mk-ella', title: 'Thread task', metadata: fromThread('C1', '10.1') })], 'mk-ella', { slackChannelId: 'C1' }, names)).toBeNull();
     const withThread = [...items, item({ id: 'e', target: 'mk-ella', title: 'Thread task', startedAt: '2026-12-01T00:30:00Z', metadata: fromThread('C1', '10.1') })];
     expect(timeoutActivityOf(withThread, 'mk-ella', place, names)).toEqual({ kind: 'task', title: 'Thread task' });
   });
 
   it('shows a plain title: no follow-up prefix, link or id', () => {
-    const items = [item({ id: 'a', target: 'mk-ella', title: 'Verify: Retry 2/3 (different approach): Pricing page copy — https://x.test/a' })];
+    const items = [item({ id: 'a', target: 'mk-ella', title: 'Verify: Retry 2/3 (different approach): Pricing page copy — https://x.test/a', metadata: fromThread('C1', '10.1') })];
     expect(timeoutActivityOf(items, 'mk-ella', place, names)).toEqual({ kind: 'task', title: 'Pricing page copy' });
   });
 

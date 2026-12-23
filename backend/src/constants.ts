@@ -2595,7 +2595,7 @@ export const SLACK_TYPING_CONSTANTS = {
 	FAILED_TEXT: "⚠️ {name} couldn't take this message just now — Crewly will keep trying and the reply will follow here if it gets through.",
 	/** What the placeholder becomes when the agent has not replied in time */
 	TIMEOUT_TEXT: '⏱ {name} is still working on this — the reply will follow.',
-	/** TIMEOUT_TEXT when the agent's running task is known */
+	/** TIMEOUT_TEXT when the agent is running a task that came from this same thread */
 	TIMEOUT_TASK_TEXT: '⏱ {name} is still working on this (now on: {task}) — the reply will follow.',
 	/** TIMEOUT_TEXT when the agent handed this thread's work to teammates and is waiting for them */
 	TIMEOUT_WAITING_TEXT: '⏱ {name} is still working on this (waiting for {who}) — the reply will follow.',
