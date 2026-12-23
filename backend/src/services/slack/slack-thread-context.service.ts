@@ -27,6 +27,8 @@ import { SLACK_THREAD_CONTEXT_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import type { SlackContextMessage, SlackThreadContext } from '../../types/slack.types.js';
 import { redactOpenLinkTokens } from '../apps/app-open-link.js';
+import { slackFileCards } from './slack-message-files.js';
+import { getSlackUserNames } from './slack-user-names.service.js';
 
 export type { SlackContextMessage, SlackThreadContext };
 
@@ -87,6 +89,10 @@ interface RawSlackMessage {
 
 /** The fields of a Slack file object the block describes. */
 export interface SlackFileStub {
+  /** Slack file id (`F…`) */
+  id?: string;
+  /** Slack permalink of the file */
+  permalink?: string;
   name?: string;
   title?: string;
   filetype?: string;
@@ -587,6 +593,7 @@ export class SlackThreadContextService {
       const mentionIds = [...new Set([...(m.text ?? '').matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)].map((x) => x[1]))];
       const files = describeSlackFiles(m.files);
       if (files) text = `${text}${text ? ' ' : ''}${files}`;
+      const fileCards = files ? slackFileCards(m.files) : [];
       return {
         ts: m.ts as string,
         ...(m.user ? { userId: m.user } : {}),
@@ -596,6 +603,7 @@ export class SlackThreadContextService {
         ...(override ? { usernameOverride: true } : {}),
         text,
         ...(mentionIds.length > 0 ? { mentionIds } : {}),
+        ...(fileCards.length > 0 ? { files: fileCards, filesText: files } : {}),
       };
     });
   }
@@ -624,6 +632,8 @@ export class SlackThreadContextService {
     const u = res.body.user;
     const name = u.profile?.display_name || u.real_name || u.profile?.real_name || u.name || userId;
     this.names.set(userId, { at: this.now(), name, isBot: !!u.is_bot });
+    // A person's name, shared with whoever shows their chat rows.
+    if (!u.is_bot) getSlackUserNames().remember(userId, name);
   }
 
   /**

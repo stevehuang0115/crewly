@@ -19,6 +19,7 @@
 
 import type { AttachResult } from '../../services/file-handoff/file-handoff.service.js';
 import { awaitSlackDelivery } from '../../services/slack/slack-outbound-delivery.js';
+import { presentSlackMessagesForReader } from '../../services/chat-v2/slack-message-presenter.wiring.js';
 import type { Request, Response } from 'express';
 import type { AuthenticatedRequest } from '../../middleware/require-auth.middleware.js';
 import type { ChatV2Service } from '../../services/chat-v2/chat-v2.service.js';
@@ -728,6 +729,12 @@ export interface ChatV2ControllerDeps {
   dispatcher?: ChatV2DispatcherService;
   directory?: IAgentDirectoryProvider;
   presence?: IAgentPresenceProvider;
+  /**
+   * Adds what a reader needs to show Slack-authored rows (author name, owner
+   * flag, file cards) to a message list. Defaults to the backend's own
+   * ({@link presentSlackMessagesForReader}).
+   */
+  presentMessages?: (messages: readonly ChatMessageDTO[]) => ChatMessageDTO[] | Promise<ChatMessageDTO[]>;
 }
 
 /**
@@ -913,7 +920,20 @@ export function createChatV2Controller(
           limit: Number.isFinite(limit) ? limit : undefined,
           direction,
         });
-        res.json({ success: true, data: result });
+        // Slack-authored rows get their author's name and their files as
+        // data. Only a name Slack still has to be asked for makes this wait
+        // (bounded); any failure sends the rows as stored.
+        const send = (messages: ChatMessageDTO[]): void => {
+          res.json({ success: true, data: { ...result, messages } });
+        };
+        let shown: ChatMessageDTO[] | Promise<ChatMessageDTO[]>;
+        try {
+          shown = (deps.presentMessages ?? presentSlackMessagesForReader)(result.messages);
+        } catch {
+          shown = result.messages;
+        }
+        if (Array.isArray(shown)) send(shown);
+        else void shown.then(send, () => send(result.messages));
       }),
 
     /**

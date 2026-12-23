@@ -46,6 +46,7 @@ import type { SlackAgentIdentityRecord, SlackIncomingMessage, SlackOutgoingMessa
 import type { ChatChannelDTO, ChatMessageDTO } from '../chat-v2/types.js';
 import type { StorageEvent } from '../core/storage.service.js';
 import { setSlackDirectoryService, type SlackDirectoryService } from './slack-directory.service.js';
+import { setSlackUserNamesForTesting, SlackUserNamesService } from './slack-user-names.service.js';
 import { ChatV2DispatcherService } from '../chat-v2/chat-v2.dispatcher.service.js';
 import { resetTeamPauseRegistryForTesting, syncPausedTeams } from '../team/team-pause.registry.js';
 import type { SlackThreadContext } from '../../types/slack.types.js';
@@ -1384,6 +1385,66 @@ describe('routeInbound', () => {
       expect(n).toBe(1);
       expect(chat.messages[chat.messages.length - 1]).toMatchObject({ senderId: 'Iris', senderType: 'user', threadId: 'root-x', metadata: expect.objectContaining({ slackUserId: 'UIRIS' }) });
       expect(chat.messages[chat.messages.length - 1].metadata).not.toHaveProperty('remoteAgentSession');
+    });
+
+    it('a missed post keeps its author\'s name and its files as data, so a reader can show both (2026-12-23, #awesome-videos)', () => {
+      withBackfill();
+      const names = new SlackUserNamesService({ lookup: async () => null });
+      names.remember('U0STEVE001', 'Steve Huang');
+      setSlackUserNamesForTesting(names);
+      try {
+        const card = { id: 'F0VIDEO0001', name: 'xhs28_sidebyside.mp4', kind: 'video' as const, mimeType: 'video/mp4', permalink: 'https://acme.slack.com/files/U0STEVE001/F0VIDEO0001/xhs28_sidebyside.mp4' };
+        const n = service.backfillFromSlack(
+          {
+            kind: 'thread',
+            channelId: 'C1',
+            threadTs: '100.1',
+            totalBefore: 2,
+            messages: [
+              // users.info failed for this read: the author is only an id.
+              { ts: '100.2', isBot: false, authorName: 'U0STEVE001', userId: 'U0STEVE001', text: '[attachments: video "xhs28_sidebyside.mp4"]', files: [card], filesText: '[attachments: video "xhs28_sidebyside.mp4"]' },
+              { ts: '100.3', isBot: false, authorName: 'Iris', userId: 'U0IRIS0001', text: 'nice' },
+            ],
+          },
+          'huddle-x',
+          'root-x',
+          inbound({ ts: '100.9', threadTs: '100.1' }),
+        );
+        expect(n).toBe(2);
+        const [video, reply] = chat.messages.slice(-2);
+        expect(video.content).toBe('[attachments: video "xhs28_sidebyside.mp4"]');
+        expect(video.metadata).toMatchObject({ slackUserId: 'U0STEVE001', slackUserName: 'Steve Huang', slackFiles: [card], slackBackfill: true });
+        expect(reply.metadata).toMatchObject({ slackUserId: 'U0IRIS0001', slackUserName: 'Iris' });
+        expect(reply.metadata).not.toHaveProperty('slackFiles');
+        // A name that came with the read is kept for later rows.
+        expect(names.peek('U0IRIS0001')).toBe('Iris');
+      } finally {
+        setSlackUserNamesForTesting(null);
+      }
+    });
+
+    it('a live post is stored with its author\'s name when it is already known, and without waiting when it is not', async () => {
+      const lookups: string[] = [];
+      const names = new SlackUserNamesService({
+        lookup: async (id) => {
+          lookups.push(id);
+          return id === 'U0LATER001' ? 'Later' : null;
+        },
+      });
+      names.remember('U0STEVE001', 'Steve Huang');
+      setSlackUserNamesForTesting(names);
+      try {
+        const known = await service.routeInbound(inbound({ ts: '700.1', text: 'hello team', userId: 'U0STEVE001' }));
+        expect(known!.message.metadata).toMatchObject({ slackUserId: 'U0STEVE001', slackUserName: 'Steve Huang' });
+        const unknown = await service.routeInbound(inbound({ ts: '700.2', text: 'hello again', userId: 'U0LATER001' }));
+        expect(unknown!.message.metadata).not.toHaveProperty('slackUserName');
+        // Looked up in the background for the next read.
+        await new Promise((r) => setImmediate(r));
+        expect(lookups).toEqual(['U0LATER001']);
+        expect(names.peek('U0LATER001')).toBe('Later');
+      } finally {
+        setSlackUserNamesForTesting(null);
+      }
     });
 
     it('delivers a bare ping with the thread (other machine included, unanswered marked) and the instruction not to switch topics', async () => {
