@@ -89,6 +89,15 @@ describe('validators', () => {
     expect(providerOwningUrl('nope')).toBeUndefined();
   });
 
+  it('a trailing dot or capitals do not hide whose server it is', () => {
+    expect(providerOwningUrl('https://api.githubcopilot.com./mcp/')).toBe('github');
+    expect(providerOwningUrl('https://API.GitHubCopilot.com../mcp/')).toBe('github');
+    expect(providerOwningUrl('https://mcp.supabase.com.:443/mcp?project_ref=abc')).toBe('supabase');
+    expect(providerOwningUrl('https://example.com./mcp')).toBeUndefined();
+    expect(() => buildConnectionDraft({ provider: 'custom', url: 'https://api.githubcopilot.com./mcp/', token: 'github_pat_ABCDEFGH12345678' })).toThrow('catalog');
+    expect(() => buildConnectionDraft({ url: 'https://mcp.supabase.com./mcp?project_ref=abcdefghijklmnopqrst' })).toThrow('catalog');
+  });
+
   it('GitHub read-only is both the path and the header', () => {
     expect(githubTarget(true)).toEqual({ url: 'https://api.githubcopilot.com/mcp/readonly', headers: { 'X-MCP-Readonly': 'true' } });
     expect(githubTarget(false)).toEqual({ url: 'https://api.githubcopilot.com/mcp/' });

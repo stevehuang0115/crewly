@@ -12,6 +12,7 @@ import {
   RemoteMcpService,
   RemoteMcpValidationError,
   deriveRemoteMcpId,
+  isLinkLocalOrMetadataHost,
   maskRemoteMcpUrl,
   maskSecrets,
   remoteMcpHost,
@@ -135,6 +136,47 @@ describe('validation', () => {
     expect(() => validateRemoteMcpUrl('https://x.com/a b')).toThrow('spaces or quotes');
     expect(() => validateRemoteMcpUrl('https://x.com/"$(id)"')).toThrow('spaces or quotes');
     expect(() => validateRemoteMcpUrl('nope')).toThrow('not a valid URL');
+  });
+
+  it.each([
+    'https://169.254.169.254/latest/meta-data/',
+    'https://169.254.0.1:8443/mcp',
+    'https://0xA9FEA9FE/mcp',
+    'https://2852039166/mcp',
+    'https://[fe80::1]/mcp',
+    'https://[FEBF::1234]:8443/mcp',
+    'https://[::ffff:169.254.169.254]/mcp',
+    'https://[fd00:ec2::254]/mcp',
+    'https://metadata.google.internal/computeMetadata/v1/',
+    'https://Metadata.Google.Internal./mcp',
+    'https://metadata/mcp',
+    'http://169.254.169.254/latest/meta-data/',
+  ])('refuses the link-local or cloud metadata address %s', (url) => {
+    expect(() => validateRemoteMcpUrl(url)).toThrow(RemoteMcpValidationError);
+    if (url.startsWith('https:')) expect(() => validateRemoteMcpUrl(url)).toThrow('link-local or cloud metadata');
+  });
+
+  it('still accepts loopback, private LAN and ordinary hosts', () => {
+    for (const url of [
+      'http://localhost:8080/mcp',
+      'http://127.0.0.1:3000/mcp',
+      'http://[::1]:3000/mcp',
+      'https://192.168.1.20:8443/mcp',
+      'https://10.0.0.5/mcp',
+      'https://172.16.4.4/mcp',
+      'https://[fd12:3456:789a::1]/mcp',
+      'https://[fec0::1]/mcp',
+      'https://169.253.1.1/mcp',
+      'https://metadata.example.com/mcp',
+      'https://nas.local/mcp',
+    ]) {
+      expect(validateRemoteMcpUrl(url)).toBe(url);
+    }
+    expect(isLinkLocalOrMetadataHost('169.254.169.254')).toBe(true);
+    expect(isLinkLocalOrMetadataHost('[fe80::1]')).toBe(true);
+    expect(isLinkLocalOrMetadataHost('localhost')).toBe(false);
+    // Plain http stays loopback-only, LAN or not.
+    expect(() => validateRemoteMcpUrl('http://192.168.1.20/mcp')).toThrow('https://');
   });
 
   it('never echoes the URL in an error', () => {

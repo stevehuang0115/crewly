@@ -5,7 +5,8 @@
  * Handles both response shapes the transport allows (a JSON body or a
  * `text/event-stream` with the reply in a `data:` line) and carries the
  * `Mcp-Session-Id` the server hands out. Never puts the URL (or anything of
- * its path) into a result or error.
+ * its path) into a result or error. Never follows a redirect: one is reported
+ * as a failed check naming the host it points to.
  *
  * @module services/connector/remote-mcp-probe.service
  */
@@ -75,7 +76,7 @@ export function identityFromToolResult(result: Record<string, unknown>): string 
 }
 
 /** Minimal fetch signature (injectable for tests). */
-export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{
+export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; redirect?: 'follow' | 'manual' | 'error' }) => Promise<{
   status: number;
   ok: boolean;
   headers: { get(name: string): string | null };
@@ -109,6 +110,34 @@ export function scrubUrl(message: string, url: string): string {
     /* unparseable URL: whole-string removal above is all we can do */
   }
   return out;
+}
+
+/**
+ * Say where a redirect points without following it: the target's host only
+ * (never its path, which may carry a key).
+ *
+ * @param status - 3xx status
+ * @param location - `Location` header, if any
+ * @param url - The URL that was asked
+ * @returns A message naming the target host
+ */
+export function describeRedirect(status: number, location: string | null, url: string): string {
+  let target = '';
+  let sameHost = false;
+  try {
+    const from = new URL(url);
+    const to = new URL(location ?? '', from);
+    if (location) {
+      target = to.host;
+      sameHost = to.origin === from.origin;
+    }
+  } catch {
+    /* unusable Location: report the redirect without a target */
+  }
+  if (!target) return `The server answered with a redirect (${status}) instead of MCP. The check did not follow it.`;
+  return sameHost
+    ? `The server redirected (${status}) to another address on ${target}. The check did not follow it — paste the final URL.`
+    : `The server redirected (${status}) to a different host, ${target}. The check did not follow it and sent nothing there — if that is the right server, paste its URL.`;
 }
 
 /**
@@ -173,7 +202,10 @@ export async function probeRemoteMcp(
     };
     if (sessionId) headers['Mcp-Session-Id'] = sessionId;
     if (payload.method !== 'initialize') headers['MCP-Protocol-Version'] = protocolVersion;
-    const res = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(C.TEST_TIMEOUT_MS) });
+    // Redirects are never followed: the headers carry the token, and the
+    // address that was validated is the only one the check may reach.
+    const res = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(C.TEST_TIMEOUT_MS), redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) throw new Error(describeRedirect(res.status, res.headers.get('location'), url));
     if (res.status === 401) challenge = res.headers.get('www-authenticate');
     const sid = res.headers.get('mcp-session-id');
     if (sid) sessionId = sid;

@@ -200,8 +200,34 @@ export function maskRemoteMcpUrl(url: string): string {
 }
 
 /**
+ * Is this host a link-local address or a cloud metadata service? Those hand
+ * out machine credentials to anything that can reach them, and no MCP server
+ * lives there. Loopback and private LAN ranges are not matched: an owner's
+ * self-hosted server on their own network is a normal thing to connect.
+ *
+ * Works on the hostname as `URL` normalises it (IPv4 in dotted decimal
+ * whatever notation was pasted, IPv6 lower-cased, compressed, in brackets).
+ * It does not resolve DNS names.
+ *
+ * @param hostname - `URL.hostname`
+ * @returns True for 169.254.0.0/16, fe80::/10, the IPv4-mapped form of the
+ *   former, AWS's IPv6 metadata address, and the metadata hostnames
+ */
+export function isLinkLocalOrMetadataHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
+  if ((C.BLOCKED_METADATA_HOSTS as readonly string[]).includes(host)) return true;
+  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (!host.startsWith('[')) return false;
+  const v6 = host.slice(1, -1);
+  if (/^fe[89ab][0-9a-f]:/.test(v6)) return true; // fe80::/10
+  if (/^::ffff:a9fe:[0-9a-f]{1,4}$/.test(v6)) return true; // ::ffff:169.254.x.x
+  return v6 === 'fd00:ec2::254'; // AWS instance metadata over IPv6
+}
+
+/**
  * Validate a server URL: https (http only for localhost), no whitespace,
- * quotes or backslashes (it is embedded in launch files), bounded length.
+ * quotes or backslashes (it is embedded in launch files), bounded length,
+ * and never a link-local or cloud-metadata address.
  *
  * @param raw - Pasted URL
  * @returns The trimmed URL
@@ -223,6 +249,9 @@ export function validateRemoteMcpUrl(raw: unknown): string {
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
     throw new RemoteMcpValidationError('The URL must start with https://');
+  }
+  if (isLinkLocalOrMetadataHost(parsed.hostname)) {
+    throw new RemoteMcpValidationError('That address is a link-local or cloud metadata address, not an MCP server — it cannot be connected.');
   }
   return url;
 }

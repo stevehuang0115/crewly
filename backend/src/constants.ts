@@ -10692,6 +10692,8 @@ export const REMOTE_MCP_CONSTANTS = {
 	MAX_LABEL_LENGTH: 60,
 	/** Longest URL accepted. */
 	MAX_URL_LENGTH: 2048,
+	/** Cloud metadata hostnames a server URL may never name (link-local IPs are refused by range). */
+	BLOCKED_METADATA_HOSTS: ['metadata.google.internal', 'metadata'],
 	/** Most servers one instance may hold. */
 	MAX_SERVERS: 30,
 	/** Test (initialize + tools/list) timeout per request, ms. */

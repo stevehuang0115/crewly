@@ -251,14 +251,17 @@ export function githubTarget(readOnly: boolean): { url: string; headers?: Record
  * @returns `github`, `supabase`, or undefined
  */
 export function providerOwningUrl(url: string): 'github' | 'supabase' | undefined {
+  // `api.githubcopilot.com.` (a fully-qualified name) is the same server as
+  // `api.githubcopilot.com`, so hosts are compared without trailing dots.
+  const hostOf = (value: string): string => new URL(value).hostname.toLowerCase().replace(/\.+$/, '');
   let host = '';
   try {
-    host = new URL(url).hostname.toLowerCase();
+    host = hostOf(url);
   } catch {
     return undefined;
   }
-  if (host === new URL(C.GITHUB_URL).hostname) return 'github';
-  if (host === new URL(C.SUPABASE_URL).hostname) return 'supabase';
+  if (host === hostOf(C.GITHUB_URL)) return 'github';
+  if (host === hostOf(C.SUPABASE_URL)) return 'supabase';
   return undefined;
 }
 

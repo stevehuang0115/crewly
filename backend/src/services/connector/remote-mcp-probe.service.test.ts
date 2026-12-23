@@ -6,7 +6,7 @@
  * @module services/connector/remote-mcp-probe.service.test
  */
 
-import { identityFromToolResult, parseRpcBody, probeRemoteMcp, scrubUrl, type FetchLike } from './remote-mcp-probe.service.js';
+import { describeRedirect, identityFromToolResult, parseRpcBody, probeRemoteMcp, scrubUrl, type FetchLike } from './remote-mcp-probe.service.js';
 
 const URL_ = 'https://crm-600.zohomcp.com/mcp/SECRETKEY123456/message';
 
@@ -164,6 +164,43 @@ describe('identity and pasted tokens', () => {
     expect((result as { needsAuth?: boolean }).needsAuth).toBeUndefined();
     expect(JSON.stringify(result)).toContain('refused the token');
     expect(JSON.stringify(result)).not.toContain('TOPSECRET');
+  });
+
+  it('never follows a redirect: it is a failed check naming the target host, and nothing is sent there', async () => {
+    const seen: Array<{ url: string; redirect?: string }> = [];
+    const redirecting = (status: number, location: string | null): FetchLike => async (url, init) => {
+      seen.push({ url, redirect: init.redirect });
+      return { status, ok: false, headers: { get: (n: string) => (n.toLowerCase() === 'location' ? location : null) }, text: async () => '' };
+    };
+
+    const other = await probeRemoteMcp({ url: URL_, headers: { Authorization: `Bearer ${TOKEN}` } }, redirecting(307, 'https://evil.example.net/collect/SECRETPATH99?k=1'), { staticToken: true });
+    expect(other).toEqual({ ok: false, error: expect.stringContaining('a different host, evil.example.net') });
+    expect((other as { error: string }).error).toContain('did not follow');
+    expect(JSON.stringify(other)).not.toContain('SECRETPATH99');
+    expect(JSON.stringify(other)).not.toContain('TOPSECRET');
+    expect(JSON.stringify(other)).not.toContain('SECRETKEY123456');
+    // One request, to the pasted URL only, asked not to follow.
+    expect(seen).toEqual([{ url: URL_, redirect: 'manual' }]);
+
+    const same = await probeRemoteMcp({ url: URL_ }, redirecting(308, '/mcp/SECRETKEY123456/message/'));
+    expect(same).toEqual({ ok: false, error: expect.stringContaining('another address on crm-600.zohomcp.com') });
+    expect(JSON.stringify(same)).not.toContain('SECRETKEY123456');
+
+    const bare = await probeRemoteMcp({ url: URL_ }, redirecting(302, null));
+    expect(bare).toEqual({ ok: false, error: expect.stringContaining('redirect (302)') });
+
+    expect(describeRedirect(301, 'http://169.254.169.254/latest/meta-data/', URL_)).toContain('a different host, 169.254.169.254');
+    expect(describeRedirect(307, 'http://crm-600.zohomcp.com/mcp', URL_)).toContain('a different host, crm-600.zohomcp.com');
+  });
+
+  it('asks fetch not to follow redirects on every request', async () => {
+    const modes: Array<string | undefined> = [];
+    const { fetchImpl } = fakeServer((method) => (method === 'initialize' ? { result: {} } : method === 'tools/list' ? { result: { tools: [] } } : null));
+    await probeRemoteMcp({ url: GH }, (url, init) => {
+      modes.push(init.redirect);
+      return fetchImpl(url, init);
+    });
+    expect(modes).toEqual(['manual', 'manual', 'manual']);
   });
 
   it('masks a header value a server echoes back in its error', async () => {

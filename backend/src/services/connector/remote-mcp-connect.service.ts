@@ -188,7 +188,7 @@ export function toCheckOutcome(target: ConnectionTarget, result: RemoteMcpProbeR
  * Plan an in-place change.
  *
  * - `label` — rename.
- * - `token` — replace the token; `removeToken: true` drops it (not for GitHub, which has no other sign-in).
+ * - `token` — replace the token (a stored static `Authorization` header, in any letter case, is dropped with it); `removeToken: true` drops it (not for GitHub, which has no other sign-in).
  * - `readOnly` — GitHub only: moves the endpoint between its read-only and read-write forms. Supabase is always read-only.
  * - `headers` — custom servers only: replaces the static headers (`null` clears them).
  * - `projectRef`, `url`, `provider` — refused: that is a different connection.
@@ -223,6 +223,15 @@ export function planUpdate(server: RemoteMcpServer, input: UpdateConnectionInput
     token = newToken;
     needsCheck = true;
     changed.push('token');
+    // A connection that authenticated with its own `Authorization` header
+    // (any letter case) now has a token instead: the token's header replaces
+    // it, so the two are never sent together.
+    const kept = Object.entries(headers ?? {}).filter(([name]) => name.toLowerCase() !== 'authorization');
+    if (kept.length !== Object.keys(headers ?? {}).length) {
+      headers = kept.length > 0 ? Object.fromEntries(kept) : undefined;
+      patch.headers = headers ?? null;
+      changed.push('headers');
+    }
   } else if (input.removeToken === true) {
     if (provider === 'github') throw new RemoteMcpValidationError('GitHub needs a personal access token.');
     if (server.hasToken) {
@@ -263,7 +272,7 @@ export function planUpdate(server: RemoteMcpServer, input: UpdateConnectionInput
     headers = next;
     patch.headers = next ?? null;
     needsCheck = true;
-    changed.push('headers');
+    if (!changed.includes('headers')) changed.push('headers');
   }
 
   // A credential that was not checked must not keep the old identity.

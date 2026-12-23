@@ -127,6 +127,30 @@ describe('planUpdate', () => {
     expect(() => planUpdate(github(), { token: 'github_pat_NEWNEWNEWNEW', removeToken: true })).toThrow('not both');
   });
 
+  it.each(['Authorization', 'authorization', 'AUTHORIZATION'])('a token replaces a stored static %s header, so two are never sent', (name) => {
+    const withHeader: RemoteMcpServer = { ...custom, headers: { 'X-Key': 'v1', [name]: 'Bearer OLDOLDOLDOLDOLD' } };
+    const plan = planUpdate(withHeader, { token: 'tok_NEWNEWNEWNEWNEW' });
+    expect(plan.patch).toEqual({ token: 'tok_NEWNEWNEWNEWNEW', headers: { 'X-Key': 'v1' }, identity: null });
+    expect(plan.target.headers).toEqual({ 'X-Key': 'v1', Authorization: 'Bearer tok_NEWNEWNEWNEWNEW' });
+    expect(Object.keys(plan.target.headers ?? {}).filter((h) => h.toLowerCase() === 'authorization')).toHaveLength(1);
+    expect(plan).toMatchObject({ needsCheck: true, changed: ['token', 'headers'] });
+    expect(JSON.stringify(plan)).not.toContain('OLDOLD');
+
+    // The only header was the Authorization one: the stored headers are cleared.
+    const only = planUpdate({ ...custom, headers: { [name]: 'Bearer OLDOLDOLDOLDOLD' } }, { token: 'tok_NEWNEWNEWNEWNEW' });
+    expect(only.patch.headers).toBeNull();
+    expect(only.target.headers).toEqual({ Authorization: 'Bearer tok_NEWNEWNEWNEWNEW' });
+  });
+
+  it('a token update leaves other static headers alone, and a rename leaves a static Authorization header alone', () => {
+    const plan = planUpdate(custom, { token: 'tok_NEWNEWNEWNEWNEW' });
+    expect(plan.patch).toEqual({ token: 'tok_NEWNEWNEWNEWNEW', identity: null });
+    expect(plan.changed).toEqual(['token']);
+    const renamed = planUpdate({ ...custom, headers: { authorization: 'Bearer OLDOLDOLDOLDOLD' } }, { label: 'Renamed' });
+    expect(renamed.patch).toEqual({ label: 'Renamed' });
+    expect(renamed.target.headers).toEqual({ authorization: 'Bearer OLDOLDOLDOLDOLD' });
+  });
+
   it('GitHub cannot lose its token; Supabase can (it falls back to the sign-in)', () => {
     expect(() => planUpdate(github(), { removeToken: true })).toThrow('personal access token');
     const withToken: RemoteMcpServer = { ...supabase, hasToken: true, headers: { Authorization: 'Bearer sbp_0123456789abcdef' } };
