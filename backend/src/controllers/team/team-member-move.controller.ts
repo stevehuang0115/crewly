@@ -21,7 +21,7 @@ import { DecisionService } from '../../services/decisions/decision.service.js';
 import { ProjectTicketService } from '../../services/project-tickets/project-ticket.service.js';
 import { getSessionBackendSync, getSessionStatePersistence } from '../../services/session/index.js';
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
-import { MoveRefusedError, moveTeamMember, type MemberRunState, type MoveMemberDeps } from '../../services/team/team-member-move.service.js';
+import { MoveRefusedError, findMembersInTwoTeams, moveTeamMember, type MemberRunState, type MoveMemberDeps } from '../../services/team/team-member-move.service.js';
 import { applyTeamLead } from '../../services/team-lead-required/team-lead.apply.js';
 import { TriggerEngine } from '../../services/v3/trigger-engine.service.js';
 import { CronTaskService } from '../../services/workflow/cron-task.service.js';
@@ -76,6 +76,22 @@ export function buildMoveDeps(context: Pick<ApiContext, 'storageService'>, actor
     ...(decisions ? { decisions } : {}),
     sessionState: getSessionStatePersistence(),
   };
+}
+
+/**
+ * `GET /api/teams/members-in-two-teams`: members that more than one team
+ * lists (a move that did not finish). Reads only. Each is repaired by moving
+ * it again from the team it should leave; never by deleting an entry.
+ *
+ * @param _req - Request
+ * @param res - `{ members: MemberInTwoTeams[] }`
+ */
+export async function membersInTwoTeamsHandler(this: ApiContext, _req: Request, res: Response): Promise<void> {
+  try {
+    res.json({ success: true, data: { members: findMembersInTwoTeams(await this.storageService.getTeams()) } });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 /**

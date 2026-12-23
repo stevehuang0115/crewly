@@ -17,7 +17,7 @@ import { existsSync } from 'fs';
 import { readFile, writeFile, mkdir, readdir } from 'fs/promises';
 import { v4 as uuidv4 } from 'uuid';
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
-import { atomicWriteFile, quarantineCorruptFile } from '../../utils/file-io.utils.js';
+import { atomicWriteFile, quarantineCorruptFile, withOperationLock } from '../../utils/file-io.utils.js';
 import { CRON_SCHEDULE_CONSTANTS } from '../../constants.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { RestartDrainService } from '../restart/restart-drain.service.js';
@@ -658,17 +658,43 @@ export class CronTaskService {
 	/**
 	 * Run `fn` on the global store and on every team store, each on its own:
 	 * a store that cannot be read (or saved) is logged and skipped, and the
-	 * rest still run. `fn` returns true when the store changed and must be
-	 * saved.
+	 * rest still run. `fn` returns true when it changed tasks of the store.
+	 *
+	 * `fn` may take long (a due task can start its agent), so the store it
+	 * worked on is never written back: only the fields `fn` changed on each
+	 * task are applied, under the store's lock, to the store as it is on disk
+	 * by then. A task that moved to another team's store meanwhile
+	 * (`moveMemberTasks`) gets them there; it is not put back here, and the
+	 * tasks that arrived meanwhile are not dropped.
 	 *
 	 * @param action - What is being done, for the log
 	 * @param fn - Work on one store
 	 */
 	private async forEachStore(action: string, fn: (store: CronTaskStore) => Promise<boolean>): Promise<void> {
-		const run = async (label: string, load: () => Promise<CronTaskStore>, save: (s: CronTaskStore) => Promise<void>): Promise<void> => {
+		const run = async (label: string, filePath: string): Promise<void> => {
 			try {
-				const store = await load();
-				if (await fn(store)) await save(store);
+				const store = await this.readStore(filePath);
+				const before = new Map(store.tasks.map((t) => [t.id, JSON.parse(JSON.stringify(t)) as Record<string, unknown>]));
+				if (!(await fn(store))) return;
+				const patches = new Map<string, Record<string, unknown>>();
+				for (const task of store.tasks) {
+					const was = before.get(task.id);
+					if (!was) continue;
+					const now = JSON.parse(JSON.stringify(task)) as Record<string, unknown>;
+					const patch: Record<string, unknown> = {};
+					for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
+						if (JSON.stringify(was[key]) !== JSON.stringify(now[key])) patch[key] = now[key];
+					}
+					if (Object.keys(patch).length > 0) patches.set(task.id, patch);
+				}
+				let missing = await this.patchTasksIn(filePath, patches);
+				if (missing.size === 0) return;
+				// Moved to another store while `fn` ran: record the run where the task is now.
+				const others = [this.getGlobalStoreFile(), ...(await this.getTeamIds()).map((id) => this.getStoreFile(id))].filter((f) => f !== filePath);
+				for (const other of others) {
+					if (missing.size === 0) break;
+					missing = await this.patchTasksIn(other, missing);
+				}
 			} catch (error) {
 				this.logger.error(`Cron store skipped (${action})`, {
 					store: label,
@@ -677,7 +703,7 @@ export class CronTaskService {
 			}
 		};
 
-		await run('global', () => this.loadGlobalStore(), (st) => this.saveGlobalStore(st));
+		await run('global', this.getGlobalStoreFile());
 
 		let teamIds: string[] = [];
 		try {
@@ -688,8 +714,51 @@ export class CronTaskService {
 			});
 		}
 		for (const teamId of teamIds) {
-			await run(teamId, () => this.loadTeamStore(teamId), (st) => this.saveTeamStore(teamId, st));
+			await run(teamId, this.getStoreFile(teamId));
 		}
+	}
+
+	/**
+	 * Run a read-modify-write on one cron store file with no other such write
+	 * in between.
+	 *
+	 * @param filePath - Store file
+	 * @param fn - The read-modify-write
+	 * @returns What `fn` returns
+	 */
+	private withStoreLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+		return withOperationLock(`cron-store:${filePath}`, fn);
+	}
+
+	/**
+	 * Apply field changes to tasks of one store, on a fresh read under its lock.
+	 *
+	 * @param filePath - Store file
+	 * @param patches - Task id → fields to set (`undefined` removes the field)
+	 * @returns The patches whose task is not in this store
+	 */
+	private async patchTasksIn(filePath: string, patches: Map<string, Record<string, unknown>>): Promise<Map<string, Record<string, unknown>>> {
+		const missing = new Map(patches);
+		if (patches.size === 0) return missing;
+		await this.withStoreLock(filePath, async () => {
+			const fresh = await this.readStore(filePath);
+			let dirty = false;
+			for (const task of fresh.tasks) {
+				const patch = missing.get(task.id);
+				if (!patch) continue;
+				const record = task as unknown as Record<string, unknown>;
+				for (const [key, value] of Object.entries(patch)) {
+					if (value === undefined) delete record[key];
+					else record[key] = value;
+				}
+				missing.delete(task.id);
+				dirty = true;
+			}
+			if (!dirty) return;
+			await mkdir(path.dirname(filePath), { recursive: true });
+			await atomicWriteFile(filePath, JSON.stringify(fresh, null, 2));
+		});
+		return missing;
 	}
 
 	/**
@@ -893,24 +962,34 @@ export class CronTaskService {
 	async moveMemberTasks(session: string, fromTeamId: string, toTeamId: string): Promise<string[]> {
 		const changed: string[] = [];
 
-		const globalStore = await this.loadGlobalStore();
-		for (const task of globalStore.tasks) {
-			if (task.targetAgent !== session || task.targetTeamId !== fromTeamId) continue;
-			task.targetTeamId = toTeamId;
-			changed.push(task.id);
-		}
-		if (changed.length > 0) await this.saveGlobalStore(globalStore);
+		// Each store is read and written under its lock, so the minute tick's
+		// own save (see forEachStore) cannot land in between.
+		await this.withStoreLock(this.getGlobalStoreFile(), async () => {
+			const globalStore = await this.loadGlobalStore();
+			for (const task of globalStore.tasks) {
+				if (task.targetAgent !== session || task.targetTeamId !== fromTeamId) continue;
+				task.targetTeamId = toTeamId;
+				changed.push(task.id);
+			}
+			if (changed.length > 0) await this.saveGlobalStore(globalStore);
+		});
 
-		const source = await this.loadTeamStore(fromTeamId);
-		const mine = source.tasks.filter((t) => t.targetAgent === session);
-		if (mine.length === 0) return changed;
-		const target = await this.loadTeamStore(toTeamId);
-		const present = new Set(target.tasks.map((t) => t.id));
-		target.tasks.push(...mine.filter((t) => !present.has(t.id)).map((t) => ({ ...t, targetTeamId: toTeamId })));
-		await this.saveTeamStore(toTeamId, target);
-		source.tasks = source.tasks.filter((t) => t.targetAgent !== session);
-		await this.saveTeamStore(fromTeamId, source);
-		changed.push(...mine.map((t) => t.id));
+		const moved = await this.withStoreLock(this.getStoreFile(fromTeamId), () =>
+			this.withStoreLock(this.getStoreFile(toTeamId), async () => {
+				const source = await this.loadTeamStore(fromTeamId);
+				const mine = source.tasks.filter((t) => t.targetAgent === session);
+				if (mine.length === 0) return [];
+				const target = await this.loadTeamStore(toTeamId);
+				const present = new Set(target.tasks.map((t) => t.id));
+				target.tasks.push(...mine.filter((t) => !present.has(t.id)).map((t) => ({ ...t, targetTeamId: toTeamId })));
+				await this.saveTeamStore(toTeamId, target);
+				source.tasks = source.tasks.filter((t) => t.targetAgent !== session);
+				await this.saveTeamStore(fromTeamId, source);
+				return mine.map((t) => t.id);
+			}),
+		);
+		if (moved.length === 0) return changed;
+		changed.push(...moved);
 		this.logger.info('Cron tasks moved with their agent', { session, fromTeamId, toTeamId, count: changed.length });
 		return changed;
 	}

@@ -365,9 +365,14 @@ class FakeChat extends EventEmitter {
 
 class FakeStorage implements TeamChannelStorageApi {
   teams: Team[] = [];
+  /** False: some team config could not be read (what `teams` holds is partial). */
+  complete = true;
   listeners: Array<(e: StorageEvent) => Promise<void> | void> = [];
   async getTeams() {
     return this.teams;
+  }
+  async getTeamsWithStatus() {
+    return { teams: this.teams, complete: this.complete };
   }
   onStorageEvent(l: (e: StorageEvent) => Promise<void> | void) {
     this.listeners.push(l);
@@ -6335,11 +6340,77 @@ describe('a team whose channel name already exists', () => {
     expect(mapping.guestSessions).toEqual(['crewly-beta-kim']);
     expect([...(chat.members.get(room.chatChannelId) ?? [])]).not.toContain('crewly-gone-zed');
 
-    // Kim's team no longer has her: the next sync takes her off.
+    // Kim's team no longer has her. One sync is not proof; the third in a row is.
     storage.teams = [team()];
+    const roster = () => [...(chat.members.get(room.chatChannelId) ?? [])].sort();
+    await service.syncTeamMembers(team(), mapping);
+    await service.syncTeamMembers(team(), mapping);
+    expect(mapping.guestSessions).toEqual(['crewly-beta-kim']);
+    expect(mapping.guestMisses).toEqual({ 'crewly-beta-kim': 2 });
+    expect(roster()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
+
     await service.syncTeamMembers(team(), mapping);
     expect(mapping.guestSessions).toBeUndefined();
-    expect([...(chat.members.get(room.chatChannelId) ?? [])].sort()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam']);
+    expect(mapping.guestMisses).toBeUndefined();
+    expect(roster()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam']);
+  });
+
+  it('never drops a guest on a team read that failed or skipped a team, however often', async () => {
+    const room = await roomNamedLikeTheTeam();
+    const mapping = await service.ensureTeamChannel(team());
+    const roster = () => [...(chat.members.get(room.chatChannelId) ?? [])].sort();
+
+    // Kim's team could not be read (a config mid-write, EMFILE): it is missing from the list.
+    storage.teams = [team()];
+    storage.complete = false;
+    for (let i = 0; i < 6; i += 1) await service.syncTeamMembers(team(), mapping);
+    // The read failed altogether and came back empty.
+    storage.teams = [];
+    storage.complete = true;
+    for (let i = 0; i < 6; i += 1) await service.syncTeamMembers(team(), mapping);
+
+    expect(mapping.guestSessions).toEqual(['crewly-beta-kim']);
+    expect(mapping.guestMisses).toBeUndefined();
+    expect(roster()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
+
+    // Two real misses, then she is found again: the count starts over.
+    storage.teams = [team()];
+    await service.syncTeamMembers(team(), mapping);
+    await service.syncTeamMembers(team(), mapping);
+    storage.teams = [beta(), team()];
+    await service.syncTeamMembers(team(), mapping);
+    expect(mapping.guestMisses).toBeUndefined();
+    storage.teams = [team()];
+    await service.syncTeamMembers(team(), mapping);
+    await service.syncTeamMembers(team(), mapping);
+    expect(mapping.guestSessions).toEqual(['crewly-beta-kim']);
+  });
+
+  it('carries a room entry over at conversion when the team read is partial', async () => {
+    await roomNamedLikeTheTeam();
+    storage.teams = [team()];
+    storage.complete = false;
+
+    const mapping = await service.ensureTeamChannel(team());
+
+    expect(mapping.guestSessions).toEqual(['crewly-beta-kim']);
+  });
+
+  it('applies two roster syncs of one team in the order they were asked for', async () => {
+    const mapping = await service.ensureTeamChannel(team());
+    const order: string[] = [];
+    const realSet = chat.setHuddleMembers.bind(chat);
+    chat.setHuddleMembers = (id: string, sessions: string[]) => {
+      order.push(sessions.join(','));
+      return realSet(id, sessions);
+    };
+    const one = team({ members: [member('Sam', 'developer')] });
+    const two = team({ members: [member('Leo', 'qa')] });
+
+    await Promise.all([service.syncTeamMembers(one, mapping), service.syncTeamMembers(two, mapping)]);
+
+    expect(order).toEqual(['crewly-alpha-sam', 'crewly-alpha-leo']);
+    expect([...(chat.members.get(mapping.chatChannelId) ?? [])]).toEqual(['crewly-alpha-leo']);
   });
 
   it('a guest that joins the team is a member from then on, not a guest', async () => {

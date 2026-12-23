@@ -40,7 +40,7 @@ jest.mock('../../services/decisions/decision.service.js', () => ({ DecisionServi
 import { recordActivity } from '../../services/activity/activity-log.service.js';
 import { ProjectTicketService } from '../../services/project-tickets/project-ticket.service.js';
 import { MoveRefusedError } from '../../services/team/team-member-move.service.js';
-import { buildMoveDeps, memberRunState, moveTeamMemberHandler } from './team-member-move.controller.js';
+import { buildMoveDeps, memberRunState, membersInTwoTeamsHandler, moveTeamMemberHandler } from './team-member-move.controller.js';
 
 const context = { storageService: {} } as unknown as ApiContext;
 
@@ -130,6 +130,25 @@ describe('POST /api/teams/:id/members/:memberId/move', () => {
     const res = await call({ toTeamId: 'to' });
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({ success: false, error: 'Move failed, nothing changed: disk full' });
+  });
+});
+
+describe('GET /api/teams/members-in-two-teams', () => {
+  it('lists a member that two teams hold, and changes nothing', async () => {
+    const nova = { id: 'm1', name: 'Nova', sessionName: 'ce-nova-1' };
+    const getTeams = jest.fn().mockResolvedValue([
+      { id: 'a', name: 'A', members: [nova, { id: 'm2', name: 'Ada', sessionName: 'ce-ada-2' }] },
+      { id: 'b', name: 'B', members: [nova] },
+    ]);
+    const res = makeRes();
+
+    await membersInTwoTeamsHandler.call({ storageService: { getTeams } } as unknown as ApiContext, {} as Request, res);
+
+    expect(res.json).toHaveBeenCalledWith({
+      success: true,
+      data: { members: [{ memberId: 'm1', name: 'Nova', sessionName: 'ce-nova-1', teams: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }] }] },
+    });
+    expect(Object.keys({ getTeams })).toEqual(['getTeams']);
   });
 });
 

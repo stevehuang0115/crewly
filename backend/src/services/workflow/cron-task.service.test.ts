@@ -37,6 +37,8 @@ jest.mock('fs/promises', () => ({
 jest.mock('../../utils/file-io.utils.js', () => ({
 	atomicWriteFile: jest.fn((p: string, c: string) => jest.requireMock<typeof import('fs/promises')>('fs/promises').writeFile(p, c, 'utf-8')),
 	quarantineCorruptFile: jest.fn(async (p: string) => `${p}.corrupt-test`),
+	// One process, one test at a time: the lock only has to run the work.
+	withOperationLock: jest.fn((_key: string, fn: () => Promise<unknown>) => fn()),
 }));
 
 // Mock fs (sync)

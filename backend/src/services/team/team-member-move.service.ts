@@ -61,7 +61,12 @@ export class MoveRefusedError extends Error {
 export interface MoveMemberDeps {
   storage: {
     getTeams(): Promise<Team[]>;
-    saveTeam(team: Team): Promise<void>;
+    /**
+     * Change one team on a copy read under the team's lock (`StorageService.updateTeam`).
+     * Every write of the move goes through it, so none is made from a copy
+     * that was read before somebody else changed the team.
+     */
+    updateTeam(teamId: string, mutate: (team: Team) => void | boolean | Promise<void | boolean>): Promise<Team | null>;
     getMemberPrompt(teamId: string, memberId: string): Promise<string | null>;
     removeMemberPrompt(teamId: string, memberId: string): Promise<void>;
   };
@@ -133,6 +138,12 @@ export interface MoveMemberResult {
   leadOfTarget: boolean;
   /** The running session still has the old team's context until it restarts */
   restartRequired: boolean;
+  /**
+   * True when the member was already listed in the target (an earlier move
+   * that did not finish, or a stale write that put it back into the source):
+   * this call took it out of the source and brought its records over.
+   */
+  resumed: boolean;
   updated: {
     workItems: string[];
     triggers: string[];
@@ -154,7 +165,13 @@ let queue: Promise<unknown> = Promise.resolve();
  *
  * The target config is written first, then the source; if the second write
  * fails, the first is undone, so the member is never lost and does not stay in
- * both. Record updates run after the move; one that fails becomes a warning.
+ * both. Each write changes the team as stored at that moment
+ * (`storage.updateTeam`), never a copy read earlier. Record updates run after
+ * the move; one that fails becomes a warning.
+ *
+ * A member that is already listed in the target under the same id and session
+ * is not refused: the call finishes that move (out of the source, records
+ * brought over), so a member in two teams is repaired by moving it again.
  *
  * @param deps - Stores
  * @param input - Member, source and target
@@ -192,17 +209,30 @@ async function readTeam(deps: MoveMemberDeps, teamId: string): Promise<Team | un
  * @param member - Member in the source
  * @param sessionName - Its permanent session name
  * @param intent - `allowLead` / `asLead` from the request
+ * @returns True when the target already lists this same agent: the move is resumed
  * @throws {MoveRefusedError}
  */
-function assertMovable(source: Team, target: Team, member: TeamMember, sessionName: string, intent: Pick<MoveMemberInput, 'allowLead' | 'asLead' | 'parentMemberId'>): void {
+function assertMovable(source: Team, target: Team, member: TeamMember, sessionName: string, intent: Pick<MoveMemberInput, 'allowLead' | 'asLead' | 'parentMemberId'>): boolean {
   if (sessionName === ORCHESTRATOR_SESSION_NAME) {
     throw new MoveRefusedError('orchestrator', 'The orchestrator cannot be moved.');
   }
   if (target.archived) {
     throw new MoveRefusedError('target_archived', `Team "${target.name}" is archived. Restore it first.`);
   }
-  if (target.members.some((m) => m.id === member.id || resolveMemberSessionName(target.name, m) === sessionName)) {
-    throw new MoveRefusedError('already_in_target', `${member.name} is already in "${target.name}" as well as "${source.name}". Remove the duplicate before moving.`);
+  const sameId = target.members.find((m) => m.id === member.id);
+  const sameSession = target.members.find((m) => resolveMemberSessionName(target.name, m) === sessionName);
+  if (sameId && sameId === sameSession) {
+    // The same agent, listed in both teams: finish the move. None of the
+    // checks below may stand in the way of taking it out of the source.
+    return true;
+  }
+  if (sameId || sameSession) {
+    const other = (sameId ?? sameSession) as TeamMember;
+    throw new MoveRefusedError(
+      'already_in_target',
+      `"${target.name}" already has a different entry (${other.name}) with the same ${sameId ? 'member id' : 'session name'} as ${member.name} of "${source.name}". ` +
+        'Nothing was changed. Do not delete either one: deleting a member stops its session and removes its agent files. Compare the two entries in the team configs and correct the wrong one.',
+    );
   }
   if (member.temporary) {
     throw new MoveRefusedError('member_is_temporary', `${member.name} is a temporary member of "${source.name}". Remove it, or have the owner make it permanent first.`);
@@ -226,6 +256,7 @@ function assertMovable(source: Team, target: Team, member: TeamMember, sessionNa
       throw new MoveRefusedError('invalid_parent', `"${target.name}" has no member "${parentId}" for ${member.name} to report to.`, 400);
     }
   }
+  return false;
 }
 
 /**
@@ -318,8 +349,9 @@ function attach(target: Team, entry: TeamMember, parentId?: string): void {
 }
 
 /**
- * Make sure the member is in the target and not in the source. A status write
- * that read a team before the move can save the old member list over it.
+ * Make sure the member is in the target and not in the source, on fresh reads.
+ * (A save that carries an out-of-date member list no longer undoes a move —
+ * `StorageService.saveTeam` merges membership — so this is a last check.)
  *
  * @param deps - Stores
  * @param input - Move
@@ -334,51 +366,135 @@ async function settle(deps: MoveMemberDeps, input: MoveMemberInput, entry: TeamM
     const inTarget = Boolean(target?.members.some((m) => m.id === entry.id));
     if (!inSource && inTarget) return true;
     if (target && !inTarget) {
-      attach(target, { ...entry }, input.parentMemberId);
-      await deps.storage.saveTeam(target);
+      await deps.storage.updateTeam(input.toTeamId, (fresh) => {
+        if (fresh.members.some((m) => m.id === entry.id)) return false;
+        attach(fresh, { ...entry }, input.parentMemberId);
+        return true;
+      });
     }
     if (source && inSource) {
-      detach(source, entry.id);
-      await deps.storage.saveTeam(source);
+      await deps.storage.updateTeam(input.fromTeamId, (fresh) => {
+        if (!fresh.members.some((m) => m.id === entry.id)) return false;
+        detach(fresh, entry.id);
+        return true;
+      });
     }
   }
   return false;
 }
 
+/** What to say when the member may be left in both teams. */
+const FINISH_BY_MOVING_AGAIN =
+  'Run the same move again to finish it. Do not delete the member from either team: that stops its session and removes its agent files.';
+
 /**
- * Write both team configs: target first, then source, undoing the first write
- * if the second fails.
+ * Take the member out of the source, on the source as stored right now.
  *
  * @param deps - Stores
  * @param input - Move
- * @param target - Target team, without the member
+ * @param memberId - Member id
+ * @returns Names of source members that reported to the moved one
+ * @throws {Error} when the source is gone or could not be written
+ */
+async function detachFromSource(deps: MoveMemberDeps, input: MoveMemberInput, memberId: string): Promise<string[]> {
+  let orphaned: string[] = [];
+  const source = await deps.storage.updateTeam(input.fromTeamId, (fresh) => {
+    if (!fresh.members.some((m) => m.id === memberId)) return false;
+    orphaned = detach(fresh, memberId);
+    return true;
+  });
+  if (!source) throw new Error('The source team disappeared during the move');
+  return orphaned;
+}
+
+/**
+ * Write both team configs: target first, then source, undoing the first write
+ * if the second fails. Each write changes the team as stored at that moment.
+ *
+ * @param deps - Stores
+ * @param input - Move
+ * @param targetName - Target team name, for messages
  * @param entry - Entry for the target
+ * @param resume - The target already lists the member: only the source is written
  * @returns Names of source members that reported to the moved one
  * @throws {Error} when a config could not be written
  */
-async function writeTeams(deps: MoveMemberDeps, input: MoveMemberInput, target: Team, entry: TeamMember): Promise<string[]> {
-  const targetName = target.name;
-  attach(target, entry, input.parentMemberId);
-  await deps.storage.saveTeam(target);
+async function writeTeams(deps: MoveMemberDeps, input: MoveMemberInput, targetName: string, entry: TeamMember, resume: boolean): Promise<string[]> {
+  if (resume) {
+    try {
+      return await detachFromSource(deps, input, entry.id);
+    } catch (error) {
+      throw new Error(`${entry.name} is still listed in both teams (${error instanceof Error ? error.message : String(error)}). ${FINISH_BY_MOVING_AGAIN}`);
+    }
+  }
+  let attached = false;
+  const written = await deps.storage.updateTeam(input.toTeamId, (fresh) => {
+    // Somebody put it there since the checks ran: leave that entry as it is.
+    if (fresh.members.some((m) => m.id === entry.id)) return false;
+    attach(fresh, entry, input.parentMemberId);
+    attached = true;
+    return true;
+  });
+  if (!written) throw new Error('Move failed, nothing changed: the target team disappeared');
   try {
-    const source = await readTeam(deps, input.fromTeamId);
-    if (!source) throw new Error('The source team disappeared during the move');
-    const orphaned = detach(source, entry.id);
-    await deps.storage.saveTeam(source);
-    return orphaned;
+    return await detachFromSource(deps, input, entry.id);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     try {
-      const written = await readTeam(deps, input.toTeamId);
-      if (written) {
-        detach(written, entry.id);
-        await deps.storage.saveTeam(written);
+      if (attached) {
+        await deps.storage.updateTeam(input.toTeamId, (fresh) => {
+          if (!fresh.members.some((m) => m.id === entry.id)) return false;
+          detach(fresh, entry.id);
+          return true;
+        });
       }
     } catch (undoError) {
-      throw new Error(`Move failed (${reason}) and could not be undone (${undoError instanceof Error ? undoError.message : String(undoError)}): ${entry.name} may be listed in both teams. Remove it from "${targetName}".`);
+      throw new Error(`Move failed (${reason}) and could not be undone (${undoError instanceof Error ? undoError.message : String(undoError)}): ${entry.name} may be listed in both "${targetName}" and the team it came from. ${FINISH_BY_MOVING_AGAIN}`);
     }
     throw new Error(`Move failed, nothing changed: ${reason}`);
   }
+}
+
+/** A member that more than one team lists. */
+export interface MemberInTwoTeams {
+  memberId: string;
+  name: string;
+  sessionName: string;
+  teams: Array<{ id: string; name: string }>;
+}
+
+/**
+ * Members listed in more than one team, by member id or by session name. An
+ * agent belongs to one team; two entries mean a move that did not finish (or a
+ * save that put a moved member back). Reading only: nothing is changed.
+ *
+ * Repair: move the member again, from the team it should leave to the team it
+ * should be in. Never delete one of the entries.
+ *
+ * @param teams - All teams
+ * @returns One row per member that is listed twice
+ */
+export function findMembersInTwoTeams(teams: readonly Team[]): MemberInTwoTeams[] {
+  const byKey = new Map<string, MemberInTwoTeams>();
+  const rows: MemberInTwoTeams[] = [];
+  for (const team of teams) {
+    if (team.id === ORCHESTRATOR_TEAM_ID) continue;
+    for (const m of team.members ?? []) {
+      const sessionName = resolveMemberSessionName(team.name, m);
+      const row = byKey.get(`id:${m.id}`) ?? byKey.get(`session:${sessionName}`);
+      if (row) {
+        if (!row.teams.some((t) => t.id === team.id)) row.teams.push({ id: team.id, name: team.name });
+        byKey.set(`id:${m.id}`, row);
+        byKey.set(`session:${sessionName}`, row);
+        continue;
+      }
+      const fresh: MemberInTwoTeams = { memberId: m.id, name: m.name, sessionName, teams: [{ id: team.id, name: team.name }] };
+      byKey.set(`id:${m.id}`, fresh);
+      byKey.set(`session:${sessionName}`, fresh);
+      rows.push(fresh);
+    }
+  }
+  return rows.filter((row) => row.teams.length > 1);
 }
 
 /**
@@ -408,10 +524,12 @@ async function performMove(deps: MoveMemberDeps, input: MoveMemberInput): Promis
     throw new MoveRefusedError('member_not_found', `Team "${source.name}" has no member "${memberId}".`, 404);
   }
   const sessionName = resolveMemberSessionName(source.name, member);
-  assertMovable(source, target, member, sessionName, input);
+  const resume = assertMovable(source, target, member, sessionName, input);
 
   const state = await deps.runState(member, sessionName);
-  if (state === 'busy' || state === 'starting') {
+  // A member in two teams is repaired whatever it is doing: it is already in
+  // the target, and waiting only keeps both entries around.
+  if (!resume && (state === 'busy' || state === 'starting')) {
     throw new MoveRefusedError(
       'member_busy',
       `${member.name} is ${state === 'busy' ? 'working right now' : 'starting up'}. Move it when it is idle, or stop it first.`,
@@ -421,12 +539,16 @@ async function performMove(deps: MoveMemberDeps, input: MoveMemberInput): Promis
   const warnings: string[] = [];
   const wasLead = getTeamLeadIds(source).includes(member.id);
   const prompt = (await deps.storage.getMemberPrompt(fromTeamId, memberId)) ?? member.systemPrompt ?? '';
-  const entry = entryForTarget(member, source, target, prompt);
-  if (target.members.some((m) => m.name.trim().toLowerCase() === member.name.trim().toLowerCase())) {
+  // Resumed: the entry the target already stores is the member's; it is not rewritten.
+  const entry = resume ? (target.members.find((m) => m.id === member.id) as TeamMember) : entryForTarget(member, source, target, prompt);
+  if (!entry.agentId) entry.agentId = memberAgentId(source.name, member);
+  if (resume) {
+    warnings.push(`${member.name} was listed in both "${source.name}" and "${target.name}"; it is now in "${target.name}" only, and its records were brought over.`);
+  } else if (target.members.some((m) => m.name.trim().toLowerCase() === member.name.trim().toLowerCase())) {
     warnings.push(`"${target.name}" already has another member called ${member.name}.`);
   }
 
-  const orphaned = await writeTeams(deps, input, target, entry);
+  const orphaned = await writeTeams(deps, input, target.name, entry, resume);
   if (!(await settle(deps, input, entry))) {
     warnings.push('The team configs kept changing during the move; check both teams list the member once, in the target only.');
   }
@@ -544,7 +666,8 @@ async function performMove(deps: MoveMemberDeps, input: MoveMemberInput): Promis
     from: { id: source.id, name: source.name },
     to: { id: target.id, name: target.name },
     leadOfTarget,
-    restartRequired: state === 'idle',
+    restartRequired: state !== 'stopped',
+    resumed: resume,
     updated,
     warnings,
   };

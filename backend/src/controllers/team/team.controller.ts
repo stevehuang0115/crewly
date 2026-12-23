@@ -2572,7 +2572,15 @@ export async function startTeamMember(this: ApiContext, req: Request, res: Respo
     const mutableMember = member as MutableTeamMember;
     mutableMember.agentStatus = CREWLY_CONSTANTS.AGENT_STATUSES.STARTING;
     mutableMember.updatedAt = new Date().toISOString();
-    await this.storageService.saveTeam(team);
+    // Only this member's status, on the team as stored right now: the copy
+    // read at the top of this request may be out of date (a member moved).
+    await this.storageService.updateTeam(team.id, (fresh) => {
+      const freshMember = fresh.members.find((m) => m.id === member.id) as MutableTeamMember | undefined;
+      if (!freshMember) return false;
+      freshMember.agentStatus = mutableMember.agentStatus;
+      freshMember.updatedAt = mutableMember.updatedAt;
+      return true;
+    });
 
     // Get project path if team has a current project
     let projectPath: string | undefined;
@@ -3252,7 +3260,22 @@ export async function getTeamActivityStatus(this: ApiContext, req: Request, res:
 
     // Save only teams that were actually updated (more efficient than saving all teams)
     if (teamsToUpdate.length > 0) {
-      const savePromises = teamsToUpdate.map(team => this.storageService.saveTeam(team));
+      // The poll took a while (one terminal read per member): write only the
+      // fields it produced onto each team as stored now, never the member
+      // list it read at the start.
+      const savePromises = teamsToUpdate.map(team => this.storageService.updateTeam(team.id, (fresh) => {
+        let changed = false;
+        for (const polled of team.members as MutableTeamMember[]) {
+          const freshMember = fresh.members.find((m) => m.id === polled.id) as MutableTeamMember | undefined;
+          if (!freshMember) continue;
+          freshMember.workingStatus = polled.workingStatus;
+          if (polled.lastActivityCheck !== undefined) freshMember.lastActivityCheck = polled.lastActivityCheck;
+          if (polled.lastTerminalOutput !== undefined) freshMember.lastTerminalOutput = polled.lastTerminalOutput;
+          else delete freshMember.lastTerminalOutput;
+          changed = true;
+        }
+        return changed;
+      }));
       await Promise.all(savePromises);
     }
 

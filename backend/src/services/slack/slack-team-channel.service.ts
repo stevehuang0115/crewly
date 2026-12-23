@@ -169,6 +169,11 @@ export type TeamChannelChatApi = Partial<Pick<ChatV2Service, 'updateMessageMetad
 /** The slice of StorageService this service uses. */
 export interface TeamChannelStorageApi {
   getTeams(): Promise<Team[]>;
+  /**
+   * The teams, and whether every team config was read. Without it a read is
+   * never taken as proof that an agent is gone.
+   */
+  getTeamsWithStatus?(): Promise<{ teams: Team[]; complete: boolean }>;
   onStorageEvent(listener: (event: StorageEvent) => Promise<void> | void): () => void;
 }
 
@@ -702,6 +707,9 @@ export function teamChannelMembers(team: Team): TeamMember[] {
     .filter((m) => m.role !== 'orchestrator' && !!m.id)
     .map((m) => (m.sessionName ? m : { ...m, sessionName: resolveMemberSessionName(team.name, m) }));
 }
+
+/** Roster syncs in a row, each with every team read, after which a guest whose agent is in no team is dropped. */
+export const SLACK_TEAM_CHANNEL_GUEST_GONE_AFTER_MISSES = 3;
 
 /**
  * Everyone in a team's channel: the team's members, then the channel's
@@ -1491,7 +1499,7 @@ export class SlackTeamChannelService {
       await this.load();
       const existing = this.findByTeamId(team.id);
       if (existing) {
-        await this.syncTeamMembers(team, existing);
+        await this.syncTeamMembersNow(team, existing);
         return existing;
       }
       if (!this.deps.slack.isConnected()) {
@@ -1604,9 +1612,12 @@ export class SlackTeamChannelService {
    */
   private async convertRoomToTeamChannel(room: SlackTeamChannelMapping, team: Team): Promise<SlackTeamChannelMapping> {
     const teamSessions = teamChannelMembers(team).map((m) => m.sessionName);
-    const teams = await this.deps.storage.getTeams();
-    const existing = new Set(teams.flatMap((t) => teamChannelMembers(t)).map((m) => m.sessionName));
-    const guests = [...new Set(room.members ?? [])].filter((s) => !teamSessions.includes(s) && existing.has(s));
+    // A room entry is left behind only when every team config was read and
+    // none lists it; on a partial read it comes along (and is looked at again
+    // by the roster syncs).
+    const read = await this.readTeamsForGuests();
+    const existing = new Set(read.teams.flatMap((t) => teamChannelMembers(t)).map((m) => m.sessionName));
+    const guests = [...new Set(room.members ?? [])].filter((s) => !teamSessions.includes(s) && (!read.complete || existing.has(s)));
     const roster = [...teamSessions, ...guests];
     const formerId = room.teamId;
     room.teamId = team.id;
@@ -1617,6 +1628,7 @@ export class SlackTeamChannelService {
     delete room.crewlyAppHintAt;
     if (guests.length > 0) room.guestSessions = guests;
     else delete room.guestSessions;
+    delete room.guestMisses;
     if (roster.length > 0) this.deps.chat.setHuddleMembers(room.chatChannelId, roster);
     await this.save();
     this.deps.onRoomsChanged?.();
@@ -1890,8 +1902,8 @@ export class SlackTeamChannelService {
 
   /**
    * Reconcile the huddle roster with the team's current members plus the
-   * channel's guests. A guest that joined the team, or whose agent no longer
-   * exists on this machine, is taken off the guest list here.
+   * channel's guests. One sync per team at a time: two team saves in quick
+   * succession must not apply their rosters out of order.
    *
    * @param team - The team
    * @param mapping - Its mapping (looked up when omitted)
@@ -1901,24 +1913,91 @@ export class SlackTeamChannelService {
     team: Team,
     mapping?: SlackTeamChannelMapping,
   ): Promise<{ added: string[]; removed: string[] } | null> {
+    return this.serialised(team.id, () => this.syncTeamMembersNow(team, mapping));
+  }
+
+  /**
+   * The teams as far as they can be read, for deciding whether a guest's
+   * agent still exists.
+   *
+   * @returns Teams, and whether that is provably all of them
+   */
+  private async readTeamsForGuests(): Promise<{ teams: Team[]; complete: boolean }> {
+    try {
+      if (this.deps.storage.getTeamsWithStatus) {
+        const read = await this.deps.storage.getTeamsWithStatus();
+        // No team at all is never a full picture: a failed read looks the same.
+        return { teams: read.teams, complete: read.complete && read.teams.length > 0 };
+      }
+      return { teams: await this.deps.storage.getTeams(), complete: false };
+    } catch {
+      return { teams: [], complete: false };
+    }
+  }
+
+  /**
+   * Take off the guest list who no longer belongs on it: a guest that is now
+   * a member of the team (certain: the team is in hand), and a guest whose
+   * agent has been in no team for `GUEST_GONE_AFTER_MISSES` syncs in a row,
+   * each of which read every team config. A partial or empty read never
+   * counts, so a transient read failure cannot remove anybody.
+   *
+   * @param team - The channel's team, as just saved
+   * @param m - Its mapping (mutated)
+   * @returns True when the mapping changed and must be saved
+   */
+  private async pruneGuests(team: Team, m: SlackTeamChannelMapping): Promise<boolean> {
+    const guests = m.guestSessions ?? [];
+    if (guests.length === 0) {
+      if (!m.guestMisses) return false;
+      delete m.guestMisses;
+      return true;
+    }
+    const own = new Set(teamChannelMembers(team).map((x) => x.sessionName));
+    const read = await this.readTeamsForGuests();
+    const elsewhere = new Set(read.teams.filter((t) => t.id !== team.id).flatMap((t) => teamChannelMembers(t)).map((x) => x.sessionName));
+    const misses: Record<string, number> = { ...(m.guestMisses ?? {}) };
+    const kept: string[] = [];
+    const joined: string[] = [];
+    const gone: string[] = [];
+    for (const session of guests) {
+      if (own.has(session)) {
+        joined.push(session);
+        delete misses[session];
+        continue;
+      }
+      if (elsewhere.has(session)) {
+        delete misses[session];
+      } else if (read.complete) {
+        misses[session] = (misses[session] ?? 0) + 1;
+        if (misses[session] >= SLACK_TEAM_CHANNEL_GUEST_GONE_AFTER_MISSES) {
+          gone.push(session);
+          delete misses[session];
+          continue;
+        }
+      }
+      kept.push(session);
+    }
+    const before = JSON.stringify([guests, m.guestMisses ?? {}]);
+    if (kept.length > 0) m.guestSessions = kept;
+    else delete m.guestSessions;
+    if (Object.keys(misses).length > 0) m.guestMisses = misses;
+    else delete m.guestMisses;
+    if (joined.length > 0 || gone.length > 0) {
+      this.logger.info('Team channel guests dropped', { teamId: team.id, joinedTheTeam: joined, agentGone: gone });
+    }
+    return before !== JSON.stringify([m.guestSessions ?? [], m.guestMisses ?? {}]);
+  }
+
+  /** {@link syncTeamMembers}, for a caller that already holds the team's turn. */
+  private async syncTeamMembersNow(
+    team: Team,
+    mapping?: SlackTeamChannelMapping,
+  ): Promise<{ added: string[]; removed: string[] } | null> {
     await this.load();
     const m = mapping ?? this.findByTeamId(team.id);
     if (!m) return null;
-    if ((m.guestSessions ?? []).length > 0) {
-      const teams = await this.deps.storage.getTeams();
-      // The team as just saved, not the stored copy a concurrent read returns.
-      const all = [team, ...teams.filter((t) => t.id !== team.id)];
-      const kept = teamChannelRoster(team, m, all).slice(teamChannelMembers(team).length).map((x) => x.sessionName);
-      if (kept.length !== (m.guestSessions ?? []).length) {
-        this.logger.info('Team channel guests dropped', {
-          teamId: team.id,
-          dropped: (m.guestSessions ?? []).filter((s) => !kept.includes(s)),
-        });
-        if (kept.length > 0) m.guestSessions = kept;
-        else delete m.guestSessions;
-        await this.save();
-      }
-    }
+    if (await this.pruneGuests(team, m)) await this.save();
     const sessions = [...teamChannelMembers(team).map((x) => x.sessionName), ...(m.guestSessions ?? [])];
     if (sessions.length === 0) return { added: [], removed: [] };
     const diff = this.deps.chat.setHuddleMembers(m.chatChannelId, sessions);
@@ -3878,8 +3957,12 @@ export class SlackTeamChannelService {
       // @. A room with no cross-machine presence is this machine's alone.
       // 2026-10-13: requiring a *required* target dropped every un-@'d owner
       // ask in an ad-hoc room.
+      // A team channel is its team's machine's — except one that came from a
+      // shared room and still has guests: other machines' agents may sit in
+      // it too, so it keeps the room rule.
+      const roomRule = isAdhocMapping(mapping) || (mapping.guestSessions ?? []).length > 0;
       const ownsMessage =
-        !isAdhocMapping(mapping) || !!handoffTo || required.length > 0 || (planned?.size ?? 0) > 0 || !message.room;
+        !roomRule || !!handoffTo || required.length > 0 || (planned?.size ?? 0) > 0 || !message.room;
       if (!ownsMessage) {
         this.logger.info('Owner message left to the machine that hears it — no ticket filed here', {
           slackChannel: `#${mapping.slackChannelName}`,

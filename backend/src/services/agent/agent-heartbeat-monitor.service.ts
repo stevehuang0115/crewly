@@ -30,6 +30,7 @@
 
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import { StorageService } from '../core/storage.service.js';
+import { currentTeamIdOf } from '../../utils/member-team.utils.js';
 import { AGENT_HEARTBEAT_MONITOR_CONSTANTS, AGENT_SUSPEND_CONSTANTS, ORCHESTRATOR_ROLE, CREWLY_CONSTANTS } from '../../constants.js';
 import { PtyActivityTrackerService } from './pty-activity-tracker.service.js';
 import { AgentHeartbeatService } from './agent-heartbeat.service.js';
@@ -623,6 +624,16 @@ export class AgentHeartbeatMonitorService {
 					this.logger.warn('Could not pre-set session ID for resume', {
 						sessionName: state.sessionName,
 					});
+				}
+			}
+
+			// The agent may have been moved to another team since this session
+			// started: start it on the team that lists it now.
+			if (this.storageService) {
+				try {
+					state.teamId = currentTeamIdOf(await this.storageService.getTeams(), state.sessionName, state.memberId, state.teamId) ?? state.teamId;
+				} catch {
+					// Team configs unreadable: the recorded team is the best guess.
 				}
 			}
 

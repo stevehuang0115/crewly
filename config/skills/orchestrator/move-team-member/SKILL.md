@@ -66,6 +66,27 @@ bash config/skills/orchestrator/create-team/execute.sh '{"name":"Studio","member
 bash config/skills/orchestrator/move-team-member/execute.sh --member Wren --to Studio --as-lead
 ```
 
+## Moving several agents
+
+Move them one after the other and do **not** restart, stop or start any agent
+in between. Starting an agent writes its team's config, and that write must
+not race the next move.
+
+1. Move every agent (one call each; a `member_busy` one waits until it is idle).
+2. Check both teams list each agent exactly once, in the right team:
+   `curl -s "${CREWLY_API_URL:-http://localhost:8787}/api/teams/members-in-two-teams"`
+   must answer `"members": []`, and `get-team-status` for each team shows the expected members.
+3. Only then restart the agents whose result said `restartRequired`.
+
+## An agent listed in two teams
+
+If a move stopped half-way (or `members-in-two-teams` names an agent), run the
+same move again: from the team it should leave, to the team it should be in.
+The call sees the agent is already in the target and finishes the move
+(`"resumed": true`): it takes it out of the source and brings its records
+over. **Never delete one of the two entries** — deleting a member stops its
+session and removes its agent files.
+
 ## What follows the agent
 
 Its open work items, followups and watchers, cron tasks, open decision
@@ -81,7 +102,8 @@ there reports to it.
 | `member_busy` | It is working or starting up. Wait until it is idle, or stop it, then move. |
 | `member_is_lead` | A co-lead moving to lead the target (`--as-lead`) needs no other flag while the old team keeps a lead. Otherwise give the old team another lead first (`set-team-lead`). Use `--allow-lead` only when the owner wants that team left without one, or is moving its lead on purpose. A target that already names the member lead needs no flag. |
 | `member_is_temporary` | Temporary members belong to the team that asked for them. |
-| `same_team`, `already_in_target` | Nothing to move, or the target already lists it. |
+| `same_team` | Nothing to move: it is already on that team only. |
+| `already_in_target` | The target has a *different* entry with the same member id or session name. Nothing was changed. Do not delete either entry; tell the owner, who compares the two entries in the team configs. (The *same* agent listed in both teams is not refused: the move is finished, see above.) |
 | `target_not_found`, `target_archived` | Create or restore the target team first. |
 | `orchestrator` | The orchestrator and its team cannot be moved. |
 | `invalid_parent` | `--reports-to` must name a member of the target team, and is not used with `--as-lead`. |
@@ -89,8 +111,9 @@ there reports to it.
 ## Output
 
 JSON with `member`, `from`, `to`, `updated` (the ids changed), `warnings`,
-`leadOfTarget`, `restartRequired` and a one-line `summary`. Read the warnings and act on them.
+`leadOfTarget`, `restartRequired`, `resumed` and a one-line `summary`. Read the warnings and act on them.
 When `restartRequired` is true the running session still has the old team's
 context: restart the agent (`stop-agent`, then `start-agent` with the new team
-id). Tell the owner in one line who is on which team now. Only the owner and
+id) — after all the moves of this reorganisation are done and checked, not
+between them. Tell the owner in one line who is on which team now. Only the owner and
 the orchestrator may move members; an agent calling this gets 403.

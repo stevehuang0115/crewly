@@ -88,6 +88,17 @@ describe('Agent Status Workflow Integration', () => {
       storageService: {
         getTeams: jest.fn<any>(),
         saveTeam: jest.fn<any>().mockResolvedValue(undefined),
+        // StorageService.updateTeam over this mock: the team the last
+        // getTeams() answered, and the write seen as a saveTeam of it.
+        updateTeam: jest.fn<any>(async (id: string, mutate: (team: any) => unknown) => {
+          const storage = mockApiContext.storageService as any;
+          const reads = storage.getTeams.mock.results;
+          const teams = reads.length > 0 ? await reads[reads.length - 1].value : [];
+          const team = (teams ?? []).find((t: any) => t.id === id);
+          if (!team) return null;
+          if ((await mutate(team)) !== false) await storage.saveTeam(team);
+          return team;
+        }),
         getProjects: jest.fn<any>().mockResolvedValue([]),
       } as any,
       tmuxService: {

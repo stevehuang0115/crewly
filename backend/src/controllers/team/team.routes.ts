@@ -34,7 +34,7 @@ import { getTeamLeadShare, recordLeadSelfWork } from './team-lead-share.controll
 import { getTeamModelTiers, proposeTierChange, startTeamModelTierReview, updateTeamModelTiers } from './team-model-tiers.controller.js';
 import { hidePausedTeamsFromAgents, pauseTeamHandler, resumeTeamHandler } from './team-pause.controller.js';
 import { addTeamTempMember, getTeamTempMembers, removeTeamTempMember, requestTeamSeat } from './team-temp-members.controller.js';
-import { moveTeamMemberHandler } from './team-member-move.controller.js';
+import { membersInTwoTeamsHandler, moveTeamMemberHandler } from './team-member-move.controller.js';
 
 /**
  * Creates team router with all team-related endpoints
@@ -52,6 +52,7 @@ export function createTeamRouter(context: ApiContext): Router {
   // Paused teams are hidden from agents (except the orc) — before the cache,
   // so a cached body is filtered per caller too (specs/2026-10-04-team-pause.md).
   router.get('/', hidePausedTeamsFromAgents, cacheResponse(REDIS_CONSTANTS.KEYS.TEAMS_LIST, REDIS_CONSTANTS.TTL.TEAMS_LIST), getTeams.bind(context));
+  router.get('/members-in-two-teams', membersInTwoTeamsHandler.bind(context));
   router.get('/:id', getTeam.bind(context));
   router.put('/:id', invalidateCache(teamsCacheKeys), updateTeam.bind(context));
   router.patch('/:id', invalidateCache(teamsCacheKeys), updateTeam.bind(context));

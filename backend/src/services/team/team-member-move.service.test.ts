@@ -15,7 +15,7 @@ import type { Trigger } from '../../types/v2/trigger.types.js';
 import { setTeamLead, getTeamLeadIds } from '../../utils/team.utils.js';
 import { createProductionBoardSources } from '../board/board.sources.js';
 import { leadersOf, reportsToOf } from '../board/board-snapshot.builder.js';
-import { moveTeamMember, MoveRefusedError, type MemberRunState, type MoveMemberDeps } from './team-member-move.service.js';
+import { findMembersInTwoTeams, moveTeamMember, MoveRefusedError, type MemberRunState, type MoveMemberDeps } from './team-member-move.service.js';
 
 const NOW = '2026-11-27T00:00:00.000Z';
 const SESSION = 'ce-nova-aaaa1111';
@@ -280,7 +280,7 @@ describe('moveTeamMember', () => {
     target.leaderIds = ['m-lead'];
     deps.storage = {
       getTeams: async () => (await storage.getTeams()).map((t) => (t.id === 'to' && !t.members.some((m) => m.id === 'm-lead') ? { ...t, leaderIds: ['m-lead'] } : t)),
-      saveTeam: (t) => storage.saveTeam(t),
+      updateTeam: (id, mutate) => storage.updateTeam(id, mutate),
       getMemberPrompt: (a, b) => storage.getMemberPrompt(a, b),
       removeMemberPrompt: (a, b) => storage.removeMemberPrompt(a, b),
     };
@@ -397,19 +397,74 @@ describe('moveTeamMember', () => {
     expect(await refusal(move())).toBe('member_is_temporary');
   });
 
-  it('refuses when the target already holds the session', async () => {
+  it('refuses a different entry in the target with the same session, and never advises deleting it', async () => {
     const target = await teamById('to');
     target.members.push(member({ id: 'm-twin', name: 'Twin', sessionName: SESSION }));
     await storage.saveTeam(target);
 
-    expect(await refusal(move())).toBe('already_in_target');
+    const error = await move().then(() => null, (e: unknown) => e as MoveRefusedError);
+
+    expect(error?.code).toBe('already_in_target');
+    expect(error?.message).toContain('Do not delete either one');
+    expect(error?.message).not.toMatch(/Remove the duplicate/);
+    expect(await ids('from')).toEqual(['m-lead', 'm-nova']);
+  });
+
+  describe('a member listed in both teams', () => {
+    /** Nova as a finished target write and an unfinished source write leave her. */
+    const listedInBoth = async (): Promise<void> => {
+      const source = await teamById('from');
+      await storage.updateTeam('to', (t) => {
+        t.members.push({ ...source.members[1], role: 'qa' });
+      });
+    };
+
+    it('is reported, without changing anything', async () => {
+      expect(findMembersInTwoTeams(await storage.getTeams())).toEqual([]);
+      await listedInBoth();
+
+      expect(findMembersInTwoTeams(await storage.getTeams())).toEqual([
+        { memberId: 'm-nova', name: 'Nova', sessionName: SESSION, teams: [{ id: 'from', name: 'Core' }, { id: 'to', name: 'Growth' }] },
+      ]);
+      expect(await ids('from')).toEqual(['m-lead', 'm-nova']);
+    });
+
+    it('is repaired by moving it again: out of the source, the target entry untouched, records brought over', async () => {
+      await listedInBoth();
+      items.push(workItem('wi-1', {}));
+      await cron.create({ cronExpression: '0 9 * * *', targetAgent: SESSION, targetTeamId: 'from', taskDescription: 'daily', createdBy: 'user' });
+
+      const result = await move();
+
+      expect(result.resumed).toBe(true);
+      expect(await ids('from')).toEqual(['m-lead']);
+      expect(await ids('to')).toEqual(['m-boss', 'm-nova']);
+      // The entry the target had is kept as it was.
+      expect((await teamById('to')).members[1].role).toBe('qa');
+      expect(result.updated.workItems).toEqual(['wi-1']);
+      expect(result.updated.cronTasks).toHaveLength(1);
+      expect(sessionTeams).toEqual([[SESSION, 'to']]);
+      expect(result.warnings.join(' ')).toContain('was listed in both');
+      expect(findMembersInTwoTeams(await storage.getTeams())).toEqual([]);
+    });
+
+    it('is repaired even when it is working', async () => {
+      await listedInBoth();
+      state = 'busy';
+
+      const result = await move();
+
+      expect(result.resumed).toBe(true);
+      expect(result.restartRequired).toBe(true);
+      expect(await ids('from')).toEqual(['m-lead']);
+    });
   });
 
   it('undoes the target write when the source cannot be saved', async () => {
-    const real = storage.saveTeam.bind(storage);
-    jest.spyOn(storage, 'saveTeam').mockImplementation(async (t) => {
-      if (t.id === 'from') throw new Error('disk full');
-      await real(t);
+    const real = storage.updateTeam.bind(storage);
+    jest.spyOn(storage, 'updateTeam').mockImplementation(async (id, mutate) => {
+      if (id === 'from') throw new Error('disk full');
+      return real(id, mutate);
     });
 
     await expect(move()).rejects.toThrow('Move failed, nothing changed: disk full');
@@ -419,34 +474,159 @@ describe('moveTeamMember', () => {
     expect(sessionTeams).toEqual([]);
   });
 
-  it('says where the member is listed twice when the undo fails too', async () => {
-    const real = storage.saveTeam.bind(storage);
+  it('says to move again, not to delete, when the undo fails too', async () => {
+    const real = storage.updateTeam.bind(storage);
     let writes = 0;
-    jest.spyOn(storage, 'saveTeam').mockImplementation(async (t) => {
+    jest.spyOn(storage, 'updateTeam').mockImplementation(async (id, mutate) => {
       writes += 1;
       if (writes > 1) throw new Error('disk full');
-      await real(t);
+      return real(id, mutate);
     });
 
-    await expect(move()).rejects.toThrow('may be listed in both teams. Remove it from "Growth"');
+    const error = await move().then(() => null, (e: unknown) => e as Error);
+
+    expect(error?.message).toContain('may be listed in both "Growth" and the team it came from');
+    expect(error?.message).toContain('Run the same move again');
+    expect(error?.message).toContain('Do not delete the member');
   });
 
-  it('removes the member again when a stale write puts it back into the source', async () => {
-    const stale = await teamById('from');
-    const real = storage.saveTeam.bind(storage);
-    let raced = false;
-    jest.spyOn(storage, 'saveTeam').mockImplementation(async (t) => {
-      await real(t);
-      if (t.id === 'from' && !raced) {
-        raced = true;
-        await real(stale);
-      }
+  describe('a writer that read a team before the move', () => {
+    it('does not put the member back into the source (status write through saveTeam)', async () => {
+      const stale = await teamById('from');
+      await move();
+
+      stale.members[1].agentStatus = 'active';
+      await storage.saveTeam(stale);
+
+      expect(await ids('from')).toEqual(['m-lead']);
+      expect(await ids('to')).toEqual(['m-boss', 'm-nova']);
+      expect(findMembersInTwoTeams(await storage.getTeams())).toEqual([]);
     });
 
-    await move();
+    it('does not drop the member from the target (status write through saveTeam)', async () => {
+      const stale = await teamById('to');
+      await move();
 
-    expect(await ids('from')).toEqual(['m-lead']);
-    expect(await ids('to')).toEqual(['m-boss', 'm-nova']);
+      stale.members[0].workingStatus = 'in_progress';
+      await storage.saveTeam(stale);
+
+      expect(await ids('to')).toEqual(['m-boss', 'm-nova']);
+      // The stale writer's own change still landed.
+      expect((await teamById('to')).members[0].workingStatus).toBe('in_progress');
+    });
+
+    it('does not drop a moved-in lead, or its lead, from the target', async () => {
+      const stale = await teamById('to');
+      await move({ asLead: true, allowLead: true });
+
+      await storage.saveTeam(stale);
+
+      const after = await teamById('to');
+      expect(after.members.map((m) => m.id)).toEqual(['m-boss', 'm-nova']);
+      expect(getTeamLeadIds(after)).toContain('m-nova');
+    });
+
+    it('lands between the two writes of the move, in either team, and the move still ends right', async () => {
+      const staleFrom = await teamById('from');
+      const staleTo = await teamById('to');
+      const real = storage.updateTeam.bind(storage);
+      let raced = false;
+      jest.spyOn(storage, 'updateTeam').mockImplementation(async (id, mutate) => {
+        const written = await real(id, mutate);
+        if (!raced) {
+          // Right after the target got the member: both stale copies are saved.
+          raced = true;
+          await storage.saveTeam(staleTo);
+          await storage.saveTeam(staleFrom);
+        }
+        return written;
+      });
+
+      await move();
+
+      expect(await ids('from')).toEqual(['m-lead']);
+      expect(await ids('to')).toEqual(['m-boss', 'm-nova']);
+    });
+
+    it('a status update by session name changes only that member, on the stored team', async () => {
+      await move();
+      // The member list a monitor would have read before the move is not involved at all.
+      await storage.updateAgentStatus(SESSION, 'active');
+
+      expect(await ids('from')).toEqual(['m-lead']);
+      expect((await teamById('to')).members[1].agentStatus).toBe('active');
+    });
+
+    it('still lets a caller add and remove members on the copy it read', async () => {
+      const copy = await teamById('to');
+      copy.members.push(member({ id: 'm-new', name: 'New' }));
+      await storage.saveTeam(copy);
+      expect(await ids('to')).toEqual(['m-boss', 'm-new']);
+
+      copy.members = copy.members.filter((m) => m.id !== 'm-boss');
+      await storage.saveTeam(copy);
+      expect(await ids('to')).toEqual(['m-new']);
+    });
+  });
+
+  describe('cron tasks while the minute tick is running', () => {
+    /** Make every task of a team's store due now. */
+    const makeDue = (teamId: string): void => {
+      const file = cron.getStoreFile(teamId);
+      const store = JSON.parse(fs.readFileSync(file, 'utf-8')) as { tasks: Array<{ nextRunAt: string }> };
+      for (const t of store.tasks) t.nextRunAt = '2020-01-01T00:00:00.000Z';
+      fs.writeFileSync(file, JSON.stringify(store));
+    };
+    const taskIds = async (teamId: string): Promise<string[]> => (await cron.getByTeam(teamId)).map((t) => t.id).sort();
+
+    it('a tick that read the old store before the move does not put the tasks back, and they fire once', async () => {
+      const mine = await cron.create({ cronExpression: '0 9 * * *', targetAgent: SESSION, targetTeamId: 'from', taskDescription: 'daily', createdBy: 'user' });
+      const leads = await cron.create({ cronExpression: '0 9 * * *', targetAgent: 's-m-lead', targetTeamId: 'from', taskDescription: 'lead', createdBy: 'user' });
+      makeDue('from');
+      const fired: string[] = [];
+      let movedDuringTick = false;
+      cron.setExecutionCallback(async (task) => {
+        fired.push(task.id);
+        // The move lands while the tick holds the store it read.
+        if (!movedDuringTick) {
+          movedDuringTick = true;
+          await cron.moveMemberTasks(SESSION, 'from', 'to');
+        }
+      });
+
+      await cron.evaluateTasks();
+      await cron.evaluateTasks();
+
+      expect(await taskIds('from')).toEqual([leads.id]);
+      expect(await taskIds('to')).toEqual([mine.id]);
+      expect(fired.filter((id) => id === mine.id)).toHaveLength(1);
+      expect(fired.filter((id) => id === leads.id)).toHaveLength(1);
+      // The run is recorded where the task lives now.
+      const moved = (await cron.getByTeam('to'))[0];
+      expect(moved.targetTeamId).toBe('to');
+      expect(moved.lastRunAt).toBeTruthy();
+      expect(new Date(moved.nextRunAt as string).getTime()).toBeGreaterThan(Date.now());
+    });
+
+    it('a tick that read the new store before the move does not drop the tasks that arrived', async () => {
+      const mine = await cron.create({ cronExpression: '0 9 * * *', targetAgent: SESSION, targetTeamId: 'from', taskDescription: 'daily', createdBy: 'user' });
+      const boss = await cron.create({ cronExpression: '0 9 * * *', targetAgent: 's-m-boss', targetTeamId: 'to', taskDescription: 'boss', createdBy: 'user' });
+      makeDue('to');
+      let movedDuringTick = false;
+      cron.setExecutionCallback(async (task) => {
+        if (task.id === boss.id && !movedDuringTick) {
+          movedDuringTick = true;
+          await cron.moveMemberTasks(SESSION, 'from', 'to');
+        }
+      });
+
+      await cron.evaluateTasks();
+
+      expect(movedDuringTick).toBe(true);
+      expect(await taskIds('to')).toEqual([boss.id, mine.id].sort());
+      expect(await taskIds('from')).toEqual([]);
+      expect((await cron.getByTeam('to')).find((t) => t.id === boss.id)?.lastRunAt).toBeTruthy();
+    });
   });
 
   it('reports a record that could not be updated and keeps the move', async () => {

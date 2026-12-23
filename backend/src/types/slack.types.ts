@@ -733,10 +733,17 @@ export interface SlackTeamChannelMapping {
    * team (for example the parent team's lead in a room that became a child
    * team's channel). The huddle roster is the team's members plus these, so a
    * team save does not take them out. They hear the channel, can be @'d and
-   * answer there; the channel's lead is still the team's. An entry whose
-   * agent no longer exists on this machine is dropped at the next roster sync.
+   * answer there; the channel's lead is still the team's. An entry is dropped
+   * when its agent joined the team, or after `guestMisses` says it is gone.
    */
   guestSessions?: string[];
+  /**
+   * Team channels only: for each guest, how many roster syncs in a row found
+   * its agent in no team although every team config was read. A guest is
+   * dropped at the third; one sync that finds it clears its count. A read
+   * that is empty or skipped a team counts for nothing.
+   */
+  guestMisses?: Record<string, number>;
   /**
    * Ad-hoc channels only: agents the owner removed in Crewly. They are not
    * added back automatically (by a copy arriving through their own app, or

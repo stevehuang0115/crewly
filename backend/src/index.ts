@@ -5398,6 +5398,22 @@ void (async () => {
 				});
 			});
 
+			// An agent listed in two teams (a move that did not finish) is started
+			// and recovered under whichever is found first: say so at boot.
+			try {
+				const { findMembersInTwoTeams } = await import('./services/team/team-member-move.service.js');
+				const twice = findMembersInTwoTeams(await this.storageService.getTeams());
+				if (twice.length > 0) {
+					this.logger.warn('Members listed in more than one team — move each again to finish (do not delete an entry)', {
+						members: twice.map((m) => ({ name: m.name, sessionName: m.sessionName, teams: m.teams.map((t) => t.name) })),
+					});
+				}
+			} catch (twiceErr) {
+				this.logger.debug('Could not check for members listed in two teams', {
+					error: twiceErr instanceof Error ? twiceErr.message : String(twiceErr),
+				});
+			}
+
 			// Auto-start orchestrator if enabled in settings
 			await this.autoStartOrchestratorIfEnabled();
 

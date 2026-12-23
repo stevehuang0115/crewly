@@ -584,6 +584,26 @@ describe('AgentHeartbeatMonitorService', () => {
 			);
 		});
 
+		it('restarts an agent that was moved to another team on the team that lists it now', async () => {
+			setStartedAtInPast(service);
+			jest.advanceTimersByTime(AGENT_HEARTBEAT_MONITOR_CONSTANTS.HEARTBEAT_REQUEST_THRESHOLD_MS + 1);
+			mockSessionBackend.isChildProcessAlive.mockReturnValue(false);
+			await service.performCheck();
+			await service.performCheck();
+			// Moved while it was being watched: its old team no longer lists it.
+			const [old] = mockTeams;
+			mockStorageService.getTeams.mockResolvedValue([
+				{ ...old, members: [] },
+				{ ...old, id: 'team-2', name: 'Team Two', members: old.members },
+			]);
+
+			await service.performCheck();
+
+			expect(mockAgentRegistrationService.createAgentSession).toHaveBeenCalledWith(
+				expect.objectContaining({ sessionName: 'dev-agent-1', teamId: 'team-2', memberId: 'member-1' })
+			);
+		});
+
 		it('should reset dead check counter when activity resumes', async () => {
 			setStartedAtInPast(service);
 

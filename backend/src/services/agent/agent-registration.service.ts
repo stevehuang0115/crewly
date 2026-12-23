@@ -2651,12 +2651,17 @@ export class AgentRegistrationService {
 
 			const teams = await this.storageService.getTeams();
 			for (const team of teams) {
-				const member = team.members.find(
-					(m) =>
-						(m.sessionName === sessionName) ||
-						(memberId !== undefined && m.id === memberId),
-				);
-				if (member) {
+				const isIt = (m: TeamMember): boolean =>
+					(m.sessionName === sessionName) ||
+					(memberId !== undefined && m.id === memberId);
+				const member = team.members.find(isIt);
+				if (!member) continue;
+				// Only this member's fields, on the team as stored right now: the
+				// copy read above may be out of date (a member moved meanwhile).
+				let registered = false;
+				await this.storageService.updateTeam(team.id, (fresh) => {
+					const member = fresh.members.find(isIt);
+					if (!member) return false;
 					member.agentStatus = 'active';
 					member.workingStatus = 'idle';
 					member.updatedAt = new Date().toISOString();
@@ -2664,7 +2669,10 @@ export class AgentRegistrationService {
 					if (!member.sessionName && sessionName) {
 						member.sessionName = sessionName;
 					}
-					await this.storageService.saveTeam(team);
+					registered = true;
+					return true;
+				});
+				if (registered) {
 					this.logger.info('Member registered as active', { sessionName, teamId: team.id });
 
 					// #167: Drain dead-letter queue for newly active agent

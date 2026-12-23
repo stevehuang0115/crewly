@@ -37,12 +37,14 @@ jest.mock('../session/index.js', () => ({
 
 const mockUpdateAgentStatus = jest.fn().mockResolvedValue(undefined);
 const mockFindMemberBySessionName = jest.fn();
+const mockGetTeams = jest.fn().mockResolvedValue([]);
 
 jest.mock('../core/storage.service.js', () => ({
 	StorageService: {
 		getInstance: () => ({
 			updateAgentStatus: mockUpdateAgentStatus,
 			findMemberBySessionName: mockFindMemberBySessionName,
+			getTeams: mockGetTeams,
 		}),
 	},
 }));
@@ -169,6 +171,23 @@ describe('AgentSuspendService', () => {
 			const [r1, r2] = await Promise.all([p1, p2]);
 			// One should proceed, the other should get early-return true
 			expect(r1 || r2).toBe(true);
+		});
+
+		it('wakes an agent that was moved while suspended on the team that lists it now', async () => {
+			const service = AgentSuspendService.getInstance();
+			service.setDependencies(mockRegistrationService as any);
+			mockFindMemberBySessionName.mockResolvedValue({ member: { agentStatus: 'active' } });
+			await service.suspendAgent('agent-moved', 'team1', 'member1', 'developer');
+			mockGetTeams.mockResolvedValueOnce([
+				{ id: 'team1', name: 'One', members: [] },
+				{ id: 'team2', name: 'Two', members: [{ id: 'member1', name: 'Dev', sessionName: 'agent-moved' }] },
+			]);
+
+			await service.rehydrateAgent('agent-moved');
+
+			expect(mockRegistrationService.createAgentSession).toHaveBeenCalledWith(
+				expect.objectContaining({ sessionName: 'agent-moved', teamId: 'team2', memberId: 'member1' }),
+			);
 		});
 
 		it('should update status to starting during rehydration', async () => {

@@ -139,6 +139,17 @@ describe('Teams Handlers', () => {
     mockStorageService = {
       getTeams: jest.fn<any>(),
       saveTeam: jest.fn<any>(),
+      // StorageService.updateTeam over this mock: the team is the one the
+      // last getTeams() answered (no extra read is consumed), and the write
+      // is seen as a saveTeam of it, as the real one ends in the same write.
+      updateTeam: jest.fn<any>(async (id: string, mutate: (team: any) => unknown) => {
+        const reads = mockStorageService.getTeams.mock.results;
+        const teams = reads.length > 0 ? await reads[reads.length - 1].value : [];
+        const team = (teams ?? []).find((t: any) => t.id === id);
+        if (!team) return null;
+        if ((await mutate(team)) !== false) await mockStorageService.saveTeam(team);
+        return team;
+      }),
       deleteTeam: jest.fn<any>(),
       getProjects: jest.fn<any>(),
       saveProject: jest.fn<any>(),

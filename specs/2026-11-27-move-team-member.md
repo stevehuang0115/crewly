@@ -76,8 +76,10 @@ followed up there.
 
 ## Refusals
 
-Checked before any write: unknown source, target or member; same team; target
-already lists the member; archived target; the orchestrator team or agent; a
+Checked before any write: unknown source, target or member; same team; the
+target holds a *different* entry with the member's id or session name
+(`already_in_target`; the same agent in both teams is resumed, see
+Consistency); archived target; the orchestrator team or agent; a
 temporary member (its headcount and expiry belong to the old team); the source
 lead, unless the target already names it lead, `allowLead` is set, or
 `asLead` leaves the source another lead; a member
@@ -128,6 +130,13 @@ name already exists:
 rules for a channel this machine already maps, so a room can be handed to a
 team by its channel id when the names do not line up.
 
+A channel is only created or converted automatically when the team is
+created while Slack is connected and `autoCreate` is on. A team created with
+Slack disconnected, or with `autoCreate` off, gets no channel and its room
+stays an ad-hoc room: link it afterwards with the same explicit call
+(`POST /api/slack/team-channels { teamId }`, or with `slackChannelId` to name
+the room).
+
 #### Guests of a team channel
 
 An agent of another team that sits in a team's channel (the parent team's lead
@@ -143,9 +152,20 @@ listed in `guestSessions` on the channel's mapping.
   { session }` adds one (its bot is invited when it has one) and `DELETE
   /api/slack/team-channels/:teamId/guests/:session` takes one out (its bot is
   left in Slack). Same access as the other `team-channels` routes.
-- **When a guest goes**: at a roster sync, when its agent no longer exists in
-  any team on this machine, or when it has become a member of the team (it is
-  then on the roster as a member).
+- **When a guest goes**: at a roster sync, when it has become a member of the
+  team (it is then on the roster as a member). A guest whose agent is in no
+  team is dropped only after **three roster syncs in a row** that each read
+  every team config and did not find it; the count is stored on the mapping
+  (`guestMisses`) and one sync that finds the agent clears it. A read that
+  skipped an unreadable team, failed, or returned no team at all counts for
+  nothing, so a transient read failure removes nobody. The same rule holds at
+  conversion: on a partial read every room agent is carried over.
+- **Roster syncs are serialised per team**, so two team saves in quick
+  succession apply their rosters in order.
+- **Tickets in a shared room**: a team channel that has guests keeps the
+  ad-hoc room rule for who files the owner's ticket (the machine whose agent
+  hears the message), because agents of another machine may sit in it; a
+  team channel without guests is its team's machine's, as before.
 - **Routing**: a guest is on the roster like a member. An `@` of it (by name
   or by its bot) is addressed to it and it must answer. A reply in a thread
   goes to whoever spoke last in that thread, guest or not. A message that
@@ -178,20 +198,62 @@ with it.
   member keeps running with the old team's context until someone restarts it
   (`restartRequired: true`).
 - The member is in exactly one of the two teams afterwards, or the error says
-  which team to clean up.
+  to run the same move again. No message ever advises deleting a member:
+  `DELETE` member stops the session and cleans the agent's files.
 - Nothing is removed from Slack and no Slack channel is archived.
 
 ## Consistency
 
 - Moves run one at a time.
+- **Every team write of the move is made on a fresh read.**
+  `storage.updateTeam(teamId, mutate)` reads the config under the team's
+  operation lock, applies the change and writes, so neither the attach to the
+  target nor the detach from the source can write back a copy that was read
+  before somebody else changed the team.
 - The target config is written first, then the source. If the source write
-  fails, the target write is undone. If the undo fails too, the error names the
-  team that must be cleaned up. The member is never lost.
-- Both configs are read again afterwards: a status write that read the old team
-  before the move could save the old member list over it. This narrows the
-  window; team writes have no cross-team lock.
+  fails, the target write is undone. If the undo fails too, the error says to
+  run the same move again. The member is never lost.
+- **Other writers cannot undo a move.** Many callers still do
+  `getTeams()` → change → `saveTeam(team)`. `saveTeam` now merges membership
+  three ways for a team object that came from `getTeams()`: the members the
+  caller added or removed since its read are applied to the member list on
+  disk; a member someone else moved in meanwhile is kept, one someone else
+  moved out is not put back (parent/subordinate links and lead ids are
+  trimmed to match, and a moved-in lead keeps its lead). A team object that
+  did not come from `getTeams()` (a new team, a spread copy) is written as
+  given. On top of that the status writers that touch one member —
+  `updateAgentStatus`, registration (`registerMemberActive`), the activity
+  monitor's dead-session sweep, the activity-status poll and the `starting`
+  write of start-member — use `updateTeam` and change only that member's
+  fields. The start/stop team paths still go through `saveTeam` and rely on
+  the merge.
+- Both configs are read again afterwards as a last check.
+- **A member listed in both teams is repaired by moving it again.** When the
+  target already holds the same member id with the same session, the call
+  resumes the move: the target entry is left as it is, the member is taken
+  out of the source, and the record updates run (they are idempotent). The
+  lead, temporary and busy checks do not apply to a resume. The result says
+  `resumed: true`. `GET /api/teams/members-in-two-teams` lists such members
+  (read only), and the backend logs a warning for them at startup.
 - Record updates run after the move. One that fails is reported in `warnings`
   and does not undo the move.
+- **Cron stores.** `moveMemberTasks` reads and writes each store under that
+  store's lock. The minute tick (and the `nextRunAt` self-heal) no longer
+  writes back the store it read: it applies only the fields it changed on
+  each task (`lastRunAt`, `nextRunAt`, skip fields) to a fresh read under the
+  same lock, and when a task has moved to another store meanwhile it records
+  the run there. So a tick cannot re-add moved tasks to the old store, drop
+  them from the new one, or fire one twice. Create/update/delete of a task
+  are not under that lock (unchanged).
+- **Recovery uses the current team.** The session restore state is saved to
+  disk as soon as the move changes it. The context-window monitor, the
+  heartbeat monitor and the suspend/rehydrate path noted the team when the
+  session started; before they recreate a session they now look the member up
+  in the team configs (`currentTeamIdOf`) and use the team that lists it. If
+  no team lists it (an empty or failed read), the noted team is used.
+- **Moving several agents**: do not start, stop or restart agents between the
+  moves. Move all, check both teams (and `members-in-two-teams`), restart at
+  the end.
 
 ## Next start
 

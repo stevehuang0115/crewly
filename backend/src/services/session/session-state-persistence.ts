@@ -237,6 +237,13 @@ export class SessionStatePersistence {
 		const metadata = this.sessionMetadata.get(name);
 		if (!metadata || metadata.teamId === teamId) return false;
 		metadata.teamId = teamId;
+		// On disk at once: a crash before the next save would restore the
+		// agent into the team it left.
+		this.autoSave().catch((err) => {
+			this.logger.warn('Failed to auto-save after a team change', {
+				error: err instanceof Error ? err.message : String(err),
+			});
+		});
 		return true;
 	}
 
