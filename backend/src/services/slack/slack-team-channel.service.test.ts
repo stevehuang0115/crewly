@@ -5521,7 +5521,7 @@ describe('Crewly channels: ad-hoc rooms managed from Crewly and kept in step wit
   let ops: { info: jest.Mock; invite: jest.Mock; leave: jest.Mock; rename: jest.Mock; post: jest.Mock };
   let list: jest.Mock;
 
-  function roomService() {
+  function roomService(extra: Partial<ConstructorParameters<typeof SlackTeamChannelService>[0]> = {}) {
     storage.teams = crossTeams();
     isLocal = (s) => s === ELLA || s === ATLAS;
     const ids = new FakeIdentities();
@@ -5546,6 +5546,7 @@ describe('Crewly channels: ad-hoc rooms managed from Crewly and kept in step wit
       channelOps: ops,
       getOwnerUserId: () => ownerUserId,
       storePath: path.join(tmpDir, 'slack-team-channels-crewly.json'),
+      ...extra,
     });
   }
 
@@ -5741,6 +5742,188 @@ describe('Crewly channels: ad-hoc rooms managed from Crewly and kept in step wit
     await svc.mirrorOutbound(ownerRow(mapping.chatChannelId, { metadata: { authorAgentSession: ATLAS } }));
     await svc.mirrorOutbound(ownerRow(teamMapping.chatChannelId));
     expect(slack.sent).toEqual([]);
+  });
+
+  describe('an owner message typed in Crewly is routed like one written in the Slack channel (2026-12-22, #daily-info)', () => {
+    const TICKET = { id: '11111111-2222-3333-4444-555555555555', ticketNumber: 7 };
+    let intake: { intakeWithOutcome: jest.Mock; recordSkipped: jest.Mock };
+    let routed: Array<Promise<unknown>>;
+    let handed: SlackIncomingMessage[];
+
+    beforeEach(() => {
+      intake = { intakeWithOutcome: jest.fn(async () => ({ action: 'created', ticket: TICKET })), recordSkipped: jest.fn(async () => undefined) };
+      setTicketIntakeService(intake as unknown as TicketIntakeService);
+      routed = [];
+      handed = [];
+    });
+    afterEach(() => {
+      setTicketIntakeService(null);
+      ownerUserId = 'UOWNER';
+    });
+
+    /** A room with Ella and Atlas whose inbound hand-over is awaited by the test. */
+    async function routedRoom() {
+      let svc: SlackTeamChannelService;
+      // eslint-disable-next-line prefer-const
+      svc = roomService({
+        isAgentAwake: () => true,
+        // The bridge's part: hand the message to routeInbound, as Slack's copy would be.
+        deliverInbound: (message) => {
+          handed.push(message);
+          routed.push(svc.routeInbound(message));
+        },
+      });
+      const mapping = await roomWithElla(svc);
+      await svc.setRoomMembers('C-brief', [ELLA, ATLAS]);
+      dispatcher = {
+        planHuddleTargets: jest.fn(async (_c: ChatChannelDTO, m: ChatMessageDTO) => new Map((m.mentions ?? []).map((s) => [s, 'required' as const]))),
+        dispatchMessage: jest.fn(async (_c: ChatChannelDTO, m: ChatMessageDTO) => ({
+          strategy: 'huddle-broadcast',
+          dispatched: true,
+          huddleOutcomes: (m.mentions ?? []).map((s) => ({ sessionName: s, responseMode: 'required', dispatched: true })),
+        })),
+      };
+      slack.sent = [];
+      slack.reactions = [];
+      intake.intakeWithOutcome.mockClear();
+      return { svc, mapping };
+    }
+
+    /** The owner's row as the chat service stored it. */
+    function storedOwnerRow(channelId: string, extra: Partial<ChatMessageDTO> = {}): ChatMessageDTO {
+      const row = ownerRow(channelId, extra);
+      chat.messages.push(row);
+      return row;
+    }
+
+    it('goes to the same agent, with the same options, ticket and marks as the same words written in Slack', async () => {
+      const { svc, mapping } = await routedRoom();
+      // The same words written in the Slack channel by the owner.
+      await svc.routeInbound(inbound({ channelId: 'C-brief', ts: '950.1', userId: 'UOWNER', text: 'morning all — @Atlas can you check the numbers?' }));
+      const [, viaSlack, slackOptions] = dispatcher!.dispatchMessage.mock.calls[0];
+      const slackIntake = intake.intakeWithOutcome.mock.calls[0][0] as IntakeMessage;
+      dispatcher!.dispatchMessage.mockClear();
+      intake.intakeWithOutcome.mockClear();
+      slack.reactions = [];
+
+      const row = storedOwnerRow(mapping.chatChannelId);
+      const rowsBefore = chat.messages.length;
+      expect(await svc.routeOwnerPost(row)).toBe(true);
+      await Promise.all(routed);
+
+      // One Slack post, by the Crewly bot, and the owner's Slack id on the inbound message.
+      expect(slack.sent).toHaveLength(1);
+      expect(slack.sent[0].text).toMatch(/^\*Owner\* \(from Crewly\): morning all/);
+      const ts = handed[0].ts;
+      expect(handed[0]).toMatchObject({ userId: 'UOWNER', channelId: 'C-brief', text: row.content });
+      expect(handed[0].threadTs).toBeUndefined();
+
+      // Delivered once, as the row that already exists (nothing recorded twice).
+      expect(chat.messages).toHaveLength(rowsBefore);
+      expect(dispatcher!.dispatchMessage).toHaveBeenCalledTimes(1);
+      const [channel, viaPortal, portalOptions] = dispatcher!.dispatchMessage.mock.calls[0];
+      expect(channel.id).toBe(mapping.chatChannelId);
+      expect(viaPortal.id).toBe(row.id);
+      expect(viaPortal.content).toBe(row.content);
+
+      // The same recipient decision as the Slack copy of the same words.
+      expect(viaPortal.mentions).toEqual(viaSlack.mentions);
+      expect(viaPortal.mentions).toEqual([ATLAS]);
+      expect(portalOptions.replyVia).toBe(slackOptions.replyVia);
+      expect(portalOptions.replyVia).toBe('reply-channel');
+      expect(Object.keys(portalOptions).sort()).toEqual(Object.keys(slackOptions).sort());
+      expect(portalOptions.oneResponder).toBeDefined();
+      // The answer goes under the owner's row here, and under its Slack copy there.
+      expect(portalOptions.threadId).toBe(row.id);
+      expect(chat.getMessageForBridge(row.id)?.metadata).toMatchObject({ slackChannelId: 'C-brief', slackThreadTs: ts, slackTs: ts, slackUserId: 'UOWNER' });
+      expect(chat.getMessageForBridge(row.id)?.metadata?.source).toBeUndefined();
+
+      // The same ticket intake (team-channel refs, the @'d agent as assignee) and the marker on the agent's copy.
+      expect(intake.intakeWithOutcome).toHaveBeenCalledTimes(1);
+      const portalIntake = intake.intakeWithOutcome.mock.calls[0][0] as IntakeMessage;
+      expect(portalIntake).toMatchObject({
+        isOwner: true,
+        targetAgent: ATLAS,
+        origin: { channel: 'slack-channel', ref: `slackch-C-brief-${ts}`, author: 'UOWNER' },
+        receipt: { kind: 'slack', slackChannelId: 'C-brief', threadTs: ts },
+      });
+      expect(portalIntake.targetAgent).toBe(slackIntake.targetAgent);
+      expect(portalIntake.origin.channel).toBe(slackIntake.origin.channel);
+      expect(String(viaPortal.metadata.ticketMarker)).toContain('[TICKET:TKT-007');
+
+      // Who took it: 👀 on the Slack copy, and the chosen agent on the owner's row.
+      expect(slack.reactions.filter((r) => r.channelId === 'C-brief' && r.ts === ts && r.emoji === 'eyes').length).toBeGreaterThan(0);
+      expect(chat.getMessageForBridge(row.id)?.metadata?.roomResponders).toEqual([ATLAS]);
+    });
+
+    it('is delivered once: Slack\'s echo of the copy, a second hand-over and the chat listener\'s mirror add nothing', async () => {
+      const { svc, mapping } = await routedRoom();
+      const row = storedOwnerRow(mapping.chatChannelId);
+      // The chat listener mirrors the row while the controller hands it over.
+      const [mirrored, taken] = await Promise.all([svc.mirrorOutbound(row), svc.routeOwnerPost(row)]);
+      await Promise.all(routed);
+      expect(mirrored).toBe(true);
+      expect(taken).toBe(true);
+      expect(slack.sent).toHaveLength(1);
+      expect(dispatcher!.dispatchMessage).toHaveBeenCalledTimes(1);
+
+      // The bot's post coming back in through an agent's app is a repeat.
+      const echo = await svc.routeInbound(inbound({ channelId: 'C-brief', ts: handed[0].ts, userId: 'UCREWLYBOT', text: slack.sent[0].text, receivedVia: ATLAS }));
+      expect(echo?.duplicate).toBe(true);
+      // So is the same row handed over again, and the inbound message replayed.
+      expect(await svc.routeOwnerPost(row)).toBe(true);
+      const replay = await svc.routeInbound(handed[0]);
+      expect(replay?.duplicate).toBe(true);
+      await Promise.all(routed);
+      expect(slack.sent).toHaveLength(1);
+      expect(handed).toHaveLength(1);
+      expect(dispatcher!.dispatchMessage).toHaveBeenCalledTimes(1);
+      expect(intake.intakeWithOutcome).toHaveBeenCalledTimes(1);
+    });
+
+    it('a reply typed in a chat thread goes into that thread and its Slack thread', async () => {
+      const { svc, mapping } = await routedRoom();
+      const root = storedOwnerRow(mapping.chatChannelId, { id: 'owner-root' });
+      expect(await svc.routeOwnerPost(root)).toBe(true);
+      await Promise.all(routed);
+      const rootTs = handed[0].ts;
+      dispatcher!.dispatchMessage.mockClear();
+
+      const reply = storedOwnerRow(mapping.chatChannelId, { id: 'owner-reply', threadId: root.id, content: '@Atlas and the totals too' });
+      expect(await svc.routeOwnerPost(reply)).toBe(true);
+      await Promise.all(routed);
+      expect(slack.sent[1].threadTs).toBe(rootTs);
+      expect(handed[1]).toMatchObject({ threadTs: rootTs, userId: 'UOWNER' });
+      const [, dispatched, options] = dispatcher!.dispatchMessage.mock.calls[0];
+      expect(dispatched.id).toBe(reply.id);
+      expect(options.threadId).toBe(root.id);
+    });
+
+    it('does not take an agent\'s post, an agent-written user turn, a Slack-recorded row or a row of a team channel', async () => {
+      const { svc, mapping } = await routedRoom();
+      const teamMapping = await svc.ensureTeamChannel(crossTeams()[0]);
+      slack.sent = [];
+      expect(await svc.routeOwnerPost(ownerRow(mapping.chatChannelId, { id: 'a1', senderType: 'agent', senderId: ATLAS }))).toBe(false);
+      expect(await svc.routeOwnerPost(ownerRow(mapping.chatChannelId, { id: 'a2', metadata: { authorAgentSession: ATLAS } }))).toBe(false);
+      expect(await svc.routeOwnerPost(ownerRow(mapping.chatChannelId, { id: 'a3', metadata: { remoteAgentSession: 'other-machine-mia' } }))).toBe(false);
+      expect(await svc.routeOwnerPost(ownerRow(mapping.chatChannelId, { id: 'a4', metadata: { source: 'slack', slackTs: '1.2', slackChannelId: 'C-brief' } }))).toBe(false);
+      expect(await svc.routeOwnerPost(ownerRow(teamMapping.chatChannelId, { id: 'a5' }))).toBe(false);
+      expect(await svc.routeOwnerPost(ownerRow('not-a-room', { id: 'a6' }))).toBe(false);
+      expect(slack.sent).toEqual([]);
+      expect(handed).toEqual([]);
+      expect(dispatcher!.dispatchMessage).not.toHaveBeenCalled();
+    });
+
+    it('leaves the message to the caller when Slack cannot take it or the owner\'s Slack user is unknown', async () => {
+      const { svc, mapping } = await routedRoom();
+      slack.connected = false;
+      expect(await svc.routeOwnerPost(storedOwnerRow(mapping.chatChannelId, { id: 'offline' }))).toBe(false);
+      slack.connected = true;
+      ownerUserId = null;
+      expect(await svc.routeOwnerPost(storedOwnerRow(mapping.chatChannelId, { id: 'no-owner' }))).toBe(false);
+      expect(handed).toEqual([]);
+      expect(dispatcher!.dispatchMessage).not.toHaveBeenCalled();
+    });
   });
 
   it('ensureAgentChannel can link an existing huddle (a channel made while Slack was off) without creating a new one', async () => {

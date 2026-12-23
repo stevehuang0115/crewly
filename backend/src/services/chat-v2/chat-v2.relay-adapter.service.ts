@@ -136,6 +136,13 @@ export interface ChatV2RelayAdapterOptions {
    * don't react — verify carefully before relying on this fallback.
    */
   dispatcher?: IChatV2DispatcherLike;
+  /**
+   * Hands a Portal-sent `user` row to the Slack routing of its room, when the
+   * room matches a Slack channel; true means the room took it and nothing is
+   * dispatched here. Defaults to the Slack team channel service's
+   * `routeOwnerPost`.
+   */
+  routeThroughRoom?: (message: ChatMessageDTO) => Promise<boolean>;
   /** Directory provider — backs the `listAgents` RPC method. */
   directory?: IAgentDirectoryProvider;
   /** Presence provider — backs the `getAgentPresence` RPC method. */
@@ -182,6 +189,7 @@ export class ChatV2RelayAdapter {
   private readonly gateway: IChatV2GatewayLike;
   private readonly cloudSync: ICloudSyncLike;
   private readonly dispatcher?: IChatV2DispatcherLike;
+  private readonly routeThroughRoom: (message: ChatMessageDTO) => Promise<boolean>;
   private readonly directory?: IAgentDirectoryProvider;
   private readonly presence?: IAgentPresenceProvider;
   private readonly limits?: ChatV2RelayAdapterOptions['limits'];
@@ -201,6 +209,16 @@ export class ChatV2RelayAdapter {
     this.gateway = options.gateway;
     this.cloudSync = options.cloudSync;
     this.dispatcher = options.dispatcher;
+    this.routeThroughRoom =
+      options.routeThroughRoom ??
+      (async (message) => {
+        try {
+          const { routeOwnerPostThroughRoom } = await import('../slack/slack-team-channel.service.js');
+          return await routeOwnerPostThroughRoom(message);
+        } catch {
+          return false;
+        }
+      });
     this.directory = options.directory;
     this.limits = options.limits;
     this.presence = options.presence;
@@ -512,10 +530,17 @@ export class ChatV2RelayAdapter {
           try {
             const channel = this.service.getChannel(message.channelId, principal);
             const dispatcher = this.dispatcher;
-            // Ticket loop: the portal is an owner surface — intake first so
+            // A room that matches a Slack channel is routed by that room, as
+            // if the owner had written it in Slack; then nothing is dispatched
+            // here (see SlackTeamChannelService.routeOwnerPost). Otherwise —
+            // ticket loop: the portal is an owner surface — intake first so
             // the agent's copy carries the ticket marker.
-            void intakeChatV2OwnerMessage(getTicketIntakeService(), channel, message, 'portal')
-              .then((toDispatch) => dispatcher.dispatchMessage(channel, toDispatch))
+            void this.routeThroughRoom(message)
+              .then(async (taken) => {
+                if (taken) return;
+                const toDispatch = await intakeChatV2OwnerMessage(getTicketIntakeService(), channel, message, 'portal');
+                await dispatcher.dispatchMessage(channel, toDispatch);
+              })
               .catch((err) => {
                 this.logger.warn('Portal-relay dispatch threw (non-fatal)', {
                   channelId: message.channelId,

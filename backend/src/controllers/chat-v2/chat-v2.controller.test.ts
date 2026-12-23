@@ -1388,6 +1388,85 @@ describe('ticket loop intake (specs/ticket-loop.md §2)', () => {
   });
 });
 
+describe('an owner post into a room that matches a Slack channel (2026-12-22, #daily-info)', () => {
+  /**
+   * App with a recording dispatcher, a fake intake and a room router.
+   *
+   * @param takesIt - Whether the room's Slack routing takes a row
+   * @returns App, service and the recorders
+   */
+  function setup(takesIt: (m: ChatMessageDTO) => boolean) {
+    const db = openChatDatabase({ dbPath: ':memory:', inMemory: true, skipIntegrityCheck: true });
+    const service = new ChatV2Service({ config: loadChatV2Config({}), db, getPresence: () => ({ status: 'online', lastSeenAt: 111 }), now: () => 1000 });
+    const dispatched: ChatMessageDTO[] = [];
+    const dispatcher = {
+      dispatchMessage: async (_c: ChatChannelDTO, m: ChatMessageDTO) => {
+        dispatched.push(m);
+        return { strategy: 'huddle-broadcast', dispatched: true };
+      },
+    };
+    const intake = { intakeWithOutcome: jest.fn(async (_m: IntakeMessage): Promise<IntakeOutcome> => ({ action: 'ignored', reason: 'x' })) };
+    setTicketIntakeService(intake as unknown as TicketIntakeService);
+    const routeThroughRoom = jest.fn(async (m: ChatMessageDTO) => takesIt(m));
+    const app = express();
+    app.use(express.json());
+    app.use(ownerUnlessAgentForTests);
+    app.use('/api/chat', createChatV2Router(service, { dispatcher: dispatcher as unknown as ChatV2DispatcherService, routeThroughRoom }));
+    return { app, service, intake, dispatched, routeThroughRoom };
+  }
+
+  afterEach(() => setTicketIntakeService(null));
+
+  /** Wait for post-ack side effects. */
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  it('is left to the room\'s Slack routing: stored and acked, then neither dispatched nor filed here', async () => {
+    const { app, service, intake, dispatched, routeThroughRoom } = setup(() => true);
+    try {
+      const created = await request(app).post('/api/chat/channels').send({ agentSession: 'ella', name: 'Room' });
+      const res = await request(app).post(`/api/chat/channels/${created.body.data.id}/messages`).send({ content: '帮我看看这个 https://example.com/a' });
+      await settle();
+      expect(res.status).toBe(201);
+      expect(routeThroughRoom).toHaveBeenCalledTimes(1);
+      expect(routeThroughRoom.mock.calls[0][0]).toMatchObject({ id: res.body.data.id, senderType: 'user', content: '帮我看看这个 https://example.com/a' });
+      expect(dispatched).toEqual([]);
+      expect(intake.intakeWithOutcome).not.toHaveBeenCalled();
+      const list = await request(app).get(`/api/chat/channels/${created.body.data.id}/messages`);
+      expect(JSON.stringify(list.body)).toContain('帮我看看这个');
+    } finally {
+      service.close();
+    }
+  });
+
+  it('a channel the room routing does not take is dispatched and filed here, as before', async () => {
+    const { app, service, intake, dispatched, routeThroughRoom } = setup(() => false);
+    try {
+      const created = await request(app).post('/api/chat/channels').send({ agentSession: 'ella', name: 'Ella' });
+      await request(app).post(`/api/chat/channels/${created.body.data.id}/messages`).send({ content: 'hello' });
+      await settle();
+      expect(routeThroughRoom).toHaveBeenCalledTimes(1);
+      expect(dispatched).toHaveLength(1);
+      expect(intake.intakeWithOutcome).toHaveBeenCalledTimes(1);
+    } finally {
+      service.close();
+    }
+  });
+
+  it('an agent\'s own reply is never offered to the room routing', async () => {
+    const { app, service, dispatched, routeThroughRoom } = setup(() => true);
+    try {
+      const created = await request(app).post('/api/chat/channels').send({ agentSession: 'ella', name: 'Ella' });
+      const res = await request(app).post(`/api/chat/channels/${created.body.data.id}/messages`).set('X-Agent-Session', 'ella').send({ content: 'done' });
+      await settle();
+      expect(res.body.data.senderType).toBe('agent');
+      expect(routeThroughRoom).not.toHaveBeenCalled();
+      expect(dispatched).toEqual([]);
+    } finally {
+      service.close();
+    }
+  });
+});
+
 describe('buildChatV2SourceId (INBOUND-2)', () => {
   it('builds the canonical chatv2-${channelId}__${messageId} composite (UUID-safe delim)', () => {
     expect(buildChatV2SourceId('c-abc', 'm-xyz')).toBe('chatv2-c-abc__m-xyz');
