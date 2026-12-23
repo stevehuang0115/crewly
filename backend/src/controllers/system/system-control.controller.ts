@@ -10,7 +10,9 @@
  *   (default grace 300 s, max 900)
  * - `POST /api/system/wind-down/skip` — stop waiting for the agents and go ahead
  *
- * Owner only (#999): agents get 403 and a caller without an owner
+ * An agent may POST upgrade / restart with `when: 'idle'` right after the owner
+ * asked that agent for it in a message (services/system/owner-asked.ts).
+ * Otherwise owner only (#999): agents get 403 and a caller without an owner
  * credential (dashboard session, relay, API token) gets 401. Non-loopback
  * callers still need the API token (the global API-token middleware in front
  * of `/api`).
@@ -22,6 +24,8 @@ import type { Request, Response, Router } from 'express';
 import { SAFE_RESTART, SYSTEM_CONTROL_CONSTANTS, TICKET_CONSTANTS } from '../../constants.js';
 import { readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
 import { getCallerIdentity, rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
+import { getOwnerMessageWatchdog } from '../../services/messaging/owner-message-watchdog.service.js';
+import { findOwnerAsk, type OwnerAskCandidate, type OwnerAskKind } from '../../services/system/owner-asked.js';
 import { getClientAddress } from '../../middleware/api-token.middleware.js';
 import { LoggerService } from '../../services/core/logger.service.js';
 import {
@@ -153,6 +157,26 @@ export async function getUpdateStatus(req: Request, res: Response): Promise<void
 }
 
 /**
+ * The owner message that lets this agent start the action: one the owner
+ * wrote to it, still unanswered, recent, and asking for exactly this
+ * (see owner-asked.ts). Never throws.
+ *
+ * @param kind - upgrade or restart
+ * @param session - The calling agent's session, when known
+ * @returns The message, or null
+ */
+function ownerAskHeldBy(kind: OwnerAskKind, session: string | undefined): OwnerAskCandidate | null {
+	if (!session) return null;
+	try {
+		const owed = getOwnerMessageWatchdog()?.owedBy(session) ?? [];
+		return findOwnerAsk(kind, owed, Date.now());
+	} catch (error) {
+		logger.warn('Could not read the owner messages an agent holds', { agentSession: session, error: error instanceof Error ? error.message : String(error) });
+		return null;
+	}
+}
+
+/**
  * Shared body of the two POSTs.
  *
  * @param kind - upgrade or restart
@@ -160,7 +184,15 @@ export async function getUpdateStatus(req: Request, res: Response): Promise<void
  * @param res - Response
  */
 async function handleAction(kind: 'upgrade' | 'restart', req: Request, res: Response): Promise<void> {
-	if (!ensureOwnerCaller(req, res, kind)) return;
+	// An agent gets through only on the owner's own, just-written request.
+	const identity = getCallerIdentity(req);
+	const ownerAsk = identity.kind === 'agent' ? ownerAskHeldBy(kind, identity.session) : null;
+	if (identity.kind === 'agent' && !ownerAsk) {
+		logger.warn(`Refused ${kind} from an agent: no fresh owner message asks for it`, { agentSession: identity.session, via: identity.via });
+		res.status(403).json({ success: false, code: SYSTEM_CONTROL_CONSTANTS.CODES.OWNER_ONLY, error: SYSTEM_CONTROL_CONSTANTS.MESSAGES.AGENT_NEEDS_OWNER_ASK });
+		return;
+	}
+	if (!ownerAsk && !ensureOwnerCaller(req, res, kind)) return;
 	const grace = parseGraceSeconds(req.body);
 	if (grace === 'invalid') {
 		res.status(400).json({ success: false, code: SYSTEM_CONTROL_CONSTANTS.CODES.BAD_REQUEST, error: '`graceSeconds` must be a number from 0 to 900' });
@@ -171,11 +203,20 @@ async function handleAction(kind: 'upgrade' | 'restart', req: Request, res: Resp
 		res.status(400).json({ success: false, code: SYSTEM_CONTROL_CONSTANTS.CODES.BAD_REQUEST, error: "`when` must be 'idle' or 'now'" });
 		return;
 	}
+	const force = (req.body as { force?: unknown } | undefined)?.force === true;
+	if (ownerAsk && (when !== 'idle' || force || grace !== undefined)) {
+		res.status(403).json({ success: false, code: SYSTEM_CONTROL_CONSTANTS.CODES.OWNER_ONLY, error: SYSTEM_CONTROL_CONSTANTS.MESSAGES.AGENT_IDLE_ONLY });
+		return;
+	}
 	const svc = serviceOr503(res);
 	if (!svc) return;
-	const actor = describeActor(req);
+	if (ownerAsk && svc.getAction()?.ownerMessageKey === ownerAsk.key) {
+		res.status(409).json({ success: false, code: SYSTEM_CONTROL_CONSTANTS.CODES.ALREADY_DONE, error: SYSTEM_CONTROL_CONSTANTS.MESSAGES.ALREADY_DONE });
+		return;
+	}
+	const actor = ownerAsk ? `the owner's message to ${identity.session}` : describeActor(req);
 	try {
-		const result = kind === 'upgrade' ? await svc.requestUpgrade({ when, actor, ...((req.body as { force?: unknown } | undefined)?.force === true ? { force: true } : {}) }) : await svc.requestRestart({ when, actor, ...(grace !== undefined ? { graceSeconds: grace } : {}) });
+		const result = kind === 'upgrade' ? await svc.requestUpgrade({ when, actor, ...(force ? { force: true } : {}), ...(ownerAsk ? { ownerMessageKey: ownerAsk.key } : {}) }) : await svc.requestRestart({ when, actor, ...(grace !== undefined ? { graceSeconds: grace } : {}), ...(ownerAsk ? { ownerMessageKey: ownerAsk.key } : {}) });
 		logger.info(`POST /api/system/${kind}`, {
 			when,
 			requestedBy: actor,

@@ -1,9 +1,11 @@
 #!/bin/bash
-# Restarting Crewly is the owner's decision (specs/2026-10-01-upgrade-restart-controls.md):
-# POST /api/system/restart refuses agent sessions with 403. This script no
-# longer calls it; it tells the agent how to ask the owner instead.
+# Restart Crewly on the owner's word. Restarting is the owner's decision
+# (specs/2026-10-01-upgrade-restart-controls.md): POST /api/system/restart
+# lets an agent through only right after the owner asked that agent for it in
+# a message, and only "when idle" (backend/src/services/system/owner-asked.ts).
+# Otherwise it answers 403 and this script prints that refusal.
 set -euo pipefail
-cat <<'JSON'
-{"success":false,"code":"owner-only","error":"Only the owner can restart Crewly. Ask the owner to open the dashboard: Settings > System > Restart (choose 'When idle')."}
-JSON
-exit 1
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/../_common/lib.sh"
+
+api_call POST "/system/restart" '{"when":"idle"}'

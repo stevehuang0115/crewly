@@ -78,6 +78,8 @@ export interface SystemActionRecord {
 	status: SystemActionStatus;
 	/** Who pressed it (e.g. `dashboard from 192.168.1.20`) */
 	requestedBy: string;
+	/** The owner message an agent carried out, when that is how it was asked for (see owner-asked.ts) */
+	ownerMessageKey?: string;
 	requestedAt: string;
 	updatedAt: string;
 	/** Version running when requested */
@@ -227,6 +229,8 @@ export interface SystemControlDeps {
 export interface SystemActionRequest {
 	when: SystemActionWhen;
 	actor: string;
+	/** The owner message this carries out, when an agent asks on the owner's word */
+	ownerMessageKey?: string;
 	/** Owner override: restart onto the new build even when the input-guard check fails */
 	force?: boolean;
 	/** Wind-down grace period (seconds) for a restart now / shutdown */
@@ -692,6 +696,7 @@ export class SystemControlService {
 							? 'winding-down'
 							: 'restarting',
 			requestedBy: request.actor,
+			...(request.ownerMessageKey ? { ownerMessageKey: request.ownerMessageKey } : {}),
 			requestedAt: now,
 			updatedAt: now,
 			fromVersion: this.deps.currentVersion,
