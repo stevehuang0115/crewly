@@ -162,7 +162,9 @@ export class CrewlyChannelService {
    */
   async start(): Promise<void> {
     await this.load();
-    this.deps.chat.setSharedChannelResolver((id) => this.isChannel(id));
+    // A team's own Slack room is opened to the owner too (the portal's team
+    // page reads it); like the channels, it is made under `'system'`.
+    this.deps.chat.setSharedChannelResolver((id) => this.isChannel(id) || this.isTeamSlackRoom(id));
     this.deps.chat.on?.('chat_message', this.onChatMessage);
     if (!this.syncTimer) {
       // Links channels made while Slack was off once it is on, and picks up
@@ -281,6 +283,18 @@ export class CrewlyChannelService {
     if (rec) return !rec.archivedAt;
     const mapping = this.deps.getRooms()?.findByChatChannelId(chatChannelId);
     return !!mapping && isAdhocMapping(mapping);
+  }
+
+  /**
+   * Whether a chat-v2 channel id is the room that mirrors a team's Slack
+   * channel (sync, like {@link isChannel}).
+   *
+   * @param chatChannelId - chat-v2 channel id
+   * @returns True for a team's live Slack room
+   */
+  isTeamSlackRoom(chatChannelId: string): boolean {
+    const mapping = this.deps.getRooms()?.findByChatChannelId(chatChannelId);
+    return !!mapping && !isAdhocMapping(mapping) && !mapping.slackArchived;
   }
 
   // -------------------------------------------------------------------------

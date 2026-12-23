@@ -133,6 +133,9 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/slack/cloud/status' },
   { method: 'GET', prefix: '/slack/agent-identities' },
   { method: 'POST', prefix: '/slack/team-channels' },  // create or link
+  // The owner's reply to a Slack thread shown in the portal: posted into that
+  // thread and handed to the agent as the owner's Slack message.
+  { method: 'POST', prefix: '/slack/thread-reply', exact: true },
   { method: 'POST', prefix: '/slack/cloud/agents/sync' },
   // Live browser view. Reads let an owner who is not at this machine see
   // what an agent is doing in a browser; the writes under /browser/sessions

@@ -12,6 +12,9 @@
  *  - `[Slack File: PATH (NAME, MIME, SIZE)]` markers in the text: a file
  *    someone posted in Slack, downloaded to `~/.crewly/tmp/slack-files`. Text
  *    can be typed by anyone in Slack, so these must resolve inside that folder.
+ *  - `[Slack Image: PATH (WxH), MIME]` markers: a picture someone posted in
+ *    Slack, downloaded to `~/.crewly/tmp/slack-images` as `<slack id>-<name>`.
+ *    The portal shows it by its name without the id.
  *  - `metadata.files[]`: a file an agent shared to Slack (`Shared report.pdf`).
  *    Written by the backend only; the file may be in a project or a temp dir.
  *  - `chat_attachments` rows: a file uploaded into chat, under the
@@ -97,6 +100,8 @@ export interface MessageFileOpenerDeps {
   upload: (file: string, sizeBytes: number, opts: { fileName: string; contentType: string; ttlMinutes: number; timeoutMs: number }) => Promise<{ handoffId: string }>;
   /** `~/.crewly/tmp/slack-files` */
   slackFilesDir: () => string;
+  /** `~/.crewly/tmp/slack-images` (pictures posted in Slack) */
+  slackImagesDir?: () => string;
   /** chat-v2 attachments folder */
   attachmentsDir: () => string;
   /** Crewly's home folders (nothing else inside them may be opened) */
@@ -108,7 +113,12 @@ export interface MessageFileOpenerDeps {
   now?: () => number;
 }
 
-const SLACK_FILE = /\[Slack File:\s*([^\]\n]*)\]/g;
+const SLACK_FILE = /\[Slack File(?: \(linked\))?:\s*([^\]\n]*)\]/g;
+const SLACK_IMAGE = /\[Slack Image:\s*([^\]\n]*)\]/g;
+/** `PATH (WxH), MIME` or `PATH, MIME`: the path ends at its extension. */
+const SLACK_IMAGE_INNER = /^(.*?\.[A-Za-z0-9]{1,6})(?: \(\d+x\d+\))?(?:, ([^,()\s]+))?$/;
+/** Slack's id in front of a downloaded picture's name (`F0CUKDV40GM-IMG_7046.png`). */
+const SLACK_ID_PREFIX = /^F[A-Z0-9]{6,14}-(?=.)/;
 /** `PATH (NAME, MIME, SIZE)`: the path ends at its extension, the name may hold parentheses. */
 const SLACK_FILE_INNER = /^(.*?\.[A-Za-z0-9]{1,6}) \((.*), ([^,()]+), ([^,()]+)\)$/;
 
@@ -171,6 +181,15 @@ export function listMessageFiles(src: MessageFileSources): MessageFileRef[] {
     const parts = inner.match(SLACK_FILE_INNER);
     if (parts) add({ name: parts[2].trim(), path: parts[1].trim(), mimeType: parts[3].trim(), origin: 'slack' });
     else add({ name: path.basename(inner), path: inner, mimeType: '', origin: 'slack' });
+  }
+  for (const m of src.content.matchAll(SLACK_IMAGE)) {
+    const parts = m[1].trim().match(SLACK_IMAGE_INNER);
+    if (!parts) continue;
+    const base = path.basename(parts[1]);
+    const short = base.replace(SLACK_ID_PREFIX, '');
+    // Two pictures of one name in a message: the later one keeps Slack's id in its name (the portal does the same).
+    const name = out.some((f) => f.name === short) ? base : short;
+    add({ name, path: parts[1].trim(), mimeType: (parts[2] ?? '').trim(), origin: 'slack' });
   }
   const files = src.metadata?.['files'];
   if (Array.isArray(files)) {
@@ -279,12 +298,13 @@ export class MessageFileOpener {
 
     const resolveDir = (d: string): string | null => (d ? real(d) : null);
     const slackDir = resolveDir(this.deps.slackFilesDir());
+    const slackImagesDir = resolveDir(this.deps.slackImagesDir?.() ?? '');
     const uploadDir = resolveDir(this.deps.attachmentsDir());
-    const managed = [slackDir, uploadDir].filter((d): d is string => !!d);
+    const managed = [slackDir, slackImagesDir, uploadDir].filter((d): d is string => !!d);
     let allowed: boolean;
     let base: string | null = null;
     if (ref.origin === 'slack') {
-      base = slackDir && within(r, slackDir) ? slackDir : null;
+      base = [slackDir, slackImagesDir].find((d): d is string => !!d && within(r, d)) ?? null;
       allowed = !!base;
     } else if (ref.origin === 'upload') {
       base = uploadDir && within(r, uploadDir) ? uploadDir : null;

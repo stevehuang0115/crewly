@@ -20,6 +20,26 @@ describe('listMessageFiles', () => {
     ]);
   });
 
+  it('reads pictures posted in Slack by their name without Slack\'s id, and linked files', () => {
+    const files = listMessageFiles({
+      content: [
+        'look',
+        '[Slack Image: /h/.crewly/tmp/slack-images/F0CUKDV40GM-IMG_7046.png (1320x2868), image/png]',
+        '[Slack Image: /h/.crewly/tmp/slack-images/F0CUKDV40GN-IMG_7046.png, image/png]',
+        '[Slack Image: /h/.crewly/tmp/slack-images/F0CUKDV40GP-my shot (2).jpg (10x20), image/jpeg]',
+        '[Slack File (linked): /h/.crewly/tmp/slack-files/F2-plan.pdf (plan.pdf, application/pdf, 12KB)]',
+      ].join('\n'),
+      metadata: null,
+      attachments: [],
+    });
+    expect(files).toEqual([
+      { name: 'plan.pdf', path: '/h/.crewly/tmp/slack-files/F2-plan.pdf', mimeType: 'application/pdf', origin: 'slack' },
+      { name: 'IMG_7046.png', path: '/h/.crewly/tmp/slack-images/F0CUKDV40GM-IMG_7046.png', mimeType: 'image/png', origin: 'slack' },
+      { name: 'F0CUKDV40GN-IMG_7046.png', path: '/h/.crewly/tmp/slack-images/F0CUKDV40GN-IMG_7046.png', mimeType: 'image/png', origin: 'slack' },
+      { name: 'my shot (2).jpg', path: '/h/.crewly/tmp/slack-images/F0CUKDV40GP-my shot (2).jpg', mimeType: 'image/jpeg', origin: 'slack' },
+    ]);
+  });
+
   it('guesses a content type from the extension when none was recorded', () => {
     expect(contentTypeFor('', 'a.PNG')).toBe('image/png');
     expect(contentTypeFor('application/octet-stream', 'v.m4a')).toBe('audio/mp4');
@@ -76,6 +96,7 @@ describe('MessageFileOpener', () => {
         return { handoffId: `hf_${uploads.length}` };
       },
       slackFilesDir: () => slackDir,
+      slackImagesDir: () => path.join(home, 'tmp', 'slack-images'),
       attachmentsDir: () => uploadDir,
       crewlyHomes: () => [home],
       projectDirs: async () => [project],
@@ -98,6 +119,17 @@ describe('MessageFileOpener', () => {
       expiresAt: '2026-12-18T10:15:00.000Z',
     });
     expect(uploads[0]).toMatchObject({ file, size: 1234, opts: { fileName: 'Audio Clip (1).m4a', contentType: 'audio/mp4', ttlMinutes: PORTAL_FILE_OPEN_CONSTANTS.TTL_MINUTES } });
+  });
+
+  it('uploads a picture posted in Slack, and refuses an image marker that points elsewhere', async () => {
+    const file = write(path.join(home, 'tmp', 'slack-images', 'F0CUKDV40GM-IMG_7046.png'), 77);
+    const outside = write(path.join(home, 'secrets', 'F0CUKDV40GM-key.png'), 5);
+    msg('m1', { content: `see\n[Slack Image: ${file} (1320x2868), image/png]` });
+    msg('m2', { content: `[Slack Image: ${outside} (1x1), image/png]` });
+    const opened = await opener.open('m1', 'IMG_7046.png');
+    expect(opened).toMatchObject({ fileName: 'IMG_7046.png', mimeType: 'image/png', sizeBytes: 77 });
+    expect(uploads[0]).toMatchObject({ file, opts: { contentType: 'image/png' } });
+    expect(await code(opener.open('m2', 'key.png'))).toBe('refused');
   });
 
   it('reuses an upload while it has a few minutes left, then uploads again', async () => {

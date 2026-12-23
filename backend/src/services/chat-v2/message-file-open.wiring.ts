@@ -7,7 +7,7 @@
 
 import * as os from 'os';
 import * as path from 'path';
-import { SLACK_FILE_DOWNLOAD_CONSTANTS } from '../../constants.js';
+import { SLACK_FILE_DOWNLOAD_CONSTANTS, SLACK_IMAGE_CONSTANTS } from '../../constants.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { StorageService } from '../core/storage.service.js';
 import { getFileHandoffService } from '../file-handoff/file-handoff.wiring.js';
@@ -29,6 +29,7 @@ export function getMessageFileOpener(chat: ChatV2Service): MessageFileOpener {
       getSources: (id) => chat.getMessageFileSources(id),
       upload: (file, size, opts) => getFileHandoffService().uploadFile(file, size, undefined, opts),
       slackFilesDir: () => path.join(os.homedir(), '.crewly', SLACK_FILE_DOWNLOAD_CONSTANTS.TEMP_DIR),
+      slackImagesDir: () => path.join(os.homedir(), '.crewly', SLACK_IMAGE_CONSTANTS.TEMP_DIR),
       attachmentsDir: () => chat.config.storage.attachmentsDir,
       crewlyHomes: () => [path.join(os.homedir(), '.crewly'), getCrewlyHomePath()],
       projectDirs: async () => {

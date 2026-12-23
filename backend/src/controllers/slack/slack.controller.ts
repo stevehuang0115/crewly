@@ -16,6 +16,7 @@ import { getSlackService } from '../../services/slack/slack.service.js';
 import { getSlackOrchestratorBridge } from '../../services/slack/slack-orchestrator-bridge.js';
 import { saveSlackCredentials, deleteSlackCredentials, hasSavedCredentials } from '../../services/slack/slack-credentials.service.js';
 import { getSlackTeamChannelService } from '../../services/slack/slack-team-channel.service.js';
+import { SlackThreadReplyError, SlackThreadReplyService } from '../../services/slack/slack-thread-reply.service.js';
 import { getSlackAgentIdentityService, SlackIdentityCloudError } from '../../services/slack/slack-agent-identity.service.js';
 import { getSlackAgentPostService, SlackAgentPostError } from '../../services/slack/slack-agent-post.service.js';
 import {
@@ -490,6 +491,68 @@ async function planOrchestratorSlackReply(
  * @body threadTs - Thread timestamp for replies (optional)
  * @returns Message timestamp on success
  */
+let threadReplies: SlackThreadReplyService | null = null;
+
+/**
+ * The thread-reply service over the running Slack connection, built on first use.
+ *
+ * @returns The service
+ */
+function getSlackThreadReplyService(): SlackThreadReplyService {
+  if (!threadReplies) {
+    const slack = getSlackService();
+    threadReplies = new SlackThreadReplyService({
+      isConnected: () => slack.isConnected(),
+      sendMessage: (message) => slack.sendMessage(message),
+      ownerUserId: () => slack.getOwnerUserId?.() ?? null,
+      ownerName: async (userId) => {
+        const info = await slack.getUserInfo(userId);
+        return info.realName || info.name || null;
+      },
+      agentBotToken: async (agentSession) => {
+        const identities = getSlackAgentIdentityService();
+        if (!identities) return null;
+        await identities.load();
+        return identities.getInstalled(agentSession)?.botToken ?? null;
+      },
+      deliver: (message) => getSlackOrchestratorBridge().deliverRoutedOwnerMessage(message),
+      errorCode: (err) => describeSlackError(err).slackError,
+    });
+  }
+  return threadReplies;
+}
+
+/**
+ * POST /api/slack/thread-reply
+ *
+ * The owner's reply to a Slack thread, written in the Cloud portal: posted
+ * into the thread and handed to the agent as the owner's message there.
+ * Owner only (this machine's dashboard, or the portal over the relay).
+ *
+ * @param req - Body `{ agentSession, channelId, threadTs, text, clientMessageId? }`
+ * @param res - `{ success, data: { ts } }`
+ */
+router.post('/thread-reply', async (req: Request, res: Response) => {
+  if (rejectNonOwner(req, res)) return;
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const data = await getSlackThreadReplyService().reply({
+      agentSession: body.agentSession as string,
+      channelId: body.channelId as string,
+      threadTs: body.threadTs as string,
+      text: body.text as string,
+      clientMessageId: body.clientMessageId as string | undefined,
+    });
+    res.json({ success: true, data });
+  } catch (err) {
+    if (err instanceof SlackThreadReplyError) {
+      res.status(err.status).json({ success: false, error: err.message, code: err.code });
+      return;
+    }
+    res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 router.post('/send', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { channelId, text, threadTs, conversationId, senderSessionName } = req.body;
