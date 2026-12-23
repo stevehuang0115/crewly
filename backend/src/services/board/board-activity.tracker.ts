@@ -58,6 +58,14 @@ export interface LiveActivity {
 /**
  * Per-session board activity.
  */
+/** A part of a timeline, by time (both ends included; either may be left out). */
+export interface BoardTimelineRange {
+	/** Epoch ms */
+	since?: number;
+	/** Epoch ms */
+	until?: number;
+}
+
 export class BoardActivityTracker {
 	private static instance: BoardActivityTracker | null = null;
 	private readonly sessions = new Map<string, SessionActivity>();
@@ -353,18 +361,26 @@ export class BoardActivityTracker {
 	}
 
 	/**
-	 * A session's recent timeline (24 h, newest last).
+	 * A session's recent timeline (24 h, newest last), optionally only the
+	 * part inside a time range. The range never reaches past what is kept
+	 * (24 h, {@link BOARD_CONSTANTS.TIMELINE_MAX_EVENTS} events).
 	 *
 	 * @param session - Agent session
 	 * @param now - Clock (tests)
+	 * @param range - Keep events at or after `since` and at or before `until` (epoch ms)
 	 * @returns Events
 	 */
-	timeline(session: string, now: number = Date.now()): BoardTimelineEvent[] {
+	timeline(session: string, now: number = Date.now(), range: BoardTimelineRange = {}): BoardTimelineEvent[] {
 		const s = this.sessions.get(session);
 		if (!s) return [];
 		const cutoff = now - C.TIMELINE_MAX_AGE_MS;
 		s.timeline = s.timeline.filter((e) => Date.parse(e.at) >= cutoff);
-		return [...s.timeline];
+		const { since, until } = range;
+		if (since === undefined && until === undefined) return [...s.timeline];
+		return s.timeline.filter((e) => {
+			const at = Date.parse(e.at);
+			return (since === undefined || at >= since) && (until === undefined || at <= until);
+		});
 	}
 
 	/**

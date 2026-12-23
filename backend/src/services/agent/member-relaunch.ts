@@ -40,7 +40,8 @@ export interface StartMemberContext {
 
 /**
  * Whether an agent is mid-turn: its observed working status is
- * `in_progress`, or its PTY printed within `quietMs`.
+ * `in_progress`, a runtime without a terminal has a turn running or queued,
+ * or its PTY printed within `quietMs`.
  *
  * @param sessionName - Session
  * @param quietMs - PTY quiet time that counts as idle
@@ -51,6 +52,12 @@ export async function isAgentBusy(sessionName: string, quietMs: number = RUNTIME
     const { ActivityMonitorService } = await import('../monitoring/activity-monitor.service.js');
     const { PtyActivityTrackerService } = await import('./pty-activity-tracker.service.js');
     if (ActivityMonitorService.getInstance().getObservedWorkingStatus(sessionName) === 'in_progress') return true;
+    // A runtime with no terminal beats a heartbeat into the activity tracker
+    // every few seconds, so "printed recently" is always true for it. Its own
+    // turn queue is the truth.
+    const { getInProcessRuntime } = await import('./crewly-agent/in-process-runtime-registry.js');
+    const inProcess = getInProcessRuntime(sessionName);
+    if (inProcess) return Boolean(inProcess.isBusy?.());
     const tracker = PtyActivityTrackerService.getInstance();
     return tracker.hasActivity(sessionName) && tracker.getIdleTimeMs(sessionName) < quietMs;
   } catch {

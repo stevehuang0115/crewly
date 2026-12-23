@@ -104,6 +104,11 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/cron-tasks' },
   { method: 'POST', prefix: '/triggers/', pattern: /^\/triggers\/[A-Za-z0-9_-]+\/(pause|resume)$/ },
   { method: 'POST', prefix: '/cron-tasks/', pattern: /^\/cron-tasks\/[A-Za-z0-9_-]+\/(pause|resume)$/ },
+  // Owner board: one agent's recent activity (what it read, ran, wrote), for
+  // the portal's agent page. That route only, with its optional
+  // `?since=&until=`; the board snapshot itself reaches the portal through
+  // the Cloud push, not through here.
+  { method: 'GET', prefix: '/board/agents/', pattern: /^\/board\/agents\/[A-Za-z0-9._-]{1,128}\/timeline(\?[^/]*)?$/ },
   // Decision cards: what waits for the owner, and the owner's own answers —
   // pick an option, "remind me tomorrow", skip. This is how a permission
   // prompt from an agent at an asking level is answered away from the

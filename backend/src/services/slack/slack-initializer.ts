@@ -957,6 +957,33 @@ export async function startSlackTeamChannels(): Promise<void> {
         // Turn end keeps a placeholder only for a message the watchdog tracks
         // as owed (specs/2026-10-02-harness-owned-routing.md §5).
         isOwed: (agentSession, p) => isPlaceholderOwed(getOwnerMessageWatchdog()?.owedBy(agentSession) ?? [], p),
+        // The timeout note: in the language of the person it answers, and
+        // with what the agent is doing when the task pool says so.
+        timeoutContext: async (agentSession, p) => {
+          const [{ ownerLanguageOf }, { timeoutActivityOf }, { TaskPoolService }] = await Promise.all([
+            import('../orc/owner-completion-report.wiring.js'),
+            import('./slack-typing-timeout-notice.js'),
+            import('../task-pool/task-pool.service.js'),
+          ]);
+          // A message outside a thread is the root of the thread its answer opens.
+          const threadTs = p.threadTs ?? p.sourceTs;
+          const language = ownerLanguageOf(
+            { kind: 'owner', slackChannelId: p.slackChannelId, ...(threadTs ? { threadTs } : {}) },
+            null,
+            getChatV2Service(),
+            (slackChannelId) =>
+              getSlackTeamChannelService()?.findBySlackChannelId(slackChannelId)?.chatChannelId ??
+              getSlackAgentDmService()?.findBySlackChannelId(slackChannelId)?.chatChannelId ??
+              null,
+          );
+          const [items, teams] = await Promise.all([
+            TaskPoolService.getInstance().getAllItems().catch(() => []),
+            StorageService.getInstance().getTeams().catch(() => []),
+          ]);
+          const names = new Map(teams.flatMap((t) => t.members ?? []).map((m) => [m.sessionName, m.name] as const));
+          const activity = timeoutActivityOf(items, agentSession, { slackChannelId: p.slackChannelId, ...(threadTs ? { threadTs } : {}) }, (s) => names.get(s) || undefined);
+          return { language, activity };
+        },
       });
       setSlackTypingPlaceholderService(typing);
       // The unanswered-owner-message watchdog: a placeholder edited into the

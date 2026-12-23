@@ -162,13 +162,14 @@ export function createDecisionsRouter(deps: DecisionsControllerDeps): Router {
       requireOwner(req);
       const option = (req.body ?? {}).option;
       if (typeof option !== 'string' || !option.trim()) throw new DecisionError(400, 'option is required');
-      return svc(deps).chooseFromDashboard(req.params.id, option.trim());
+      // Answered as soon as the answer is stored: telling a stopped agent outlasts the relay's wait.
+      return svc(deps).chooseFromDashboard(req.params.id, option.trim(), 'dashboard', { background: true });
     }),
   );
   router.post('/:id/remind', (req, res) =>
     respond(res, 200, async () => {
       requireOwner(req);
-      return svc(deps).remindFromDashboard(req.params.id);
+      return svc(deps).remindFromDashboard(req.params.id, { background: true });
     }),
   );
   router.post('/skip-all', (req, res) =>
@@ -180,7 +181,7 @@ export function createDecisionsRouter(deps: DecisionsControllerDeps): Router {
   router.post('/:id/skip', (req, res) =>
     respond(res, 200, async () => {
       requireOwner(req);
-      return svc(deps).skipFromDashboard(req.params.id);
+      return svc(deps).skipFromDashboard(req.params.id, { background: true });
     }),
   );
   router.post('/:id/cancel', (req, res) =>

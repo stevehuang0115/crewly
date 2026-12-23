@@ -1097,6 +1097,230 @@ describe('dashboard', () => {
   });
 });
 
+describe('what a client needs to show the card (portal)', () => {
+  it("carries the asker's display name and this machine's chat channel and thread", async () => {
+    const seen: Array<{ slackChannelId: string; threadTs?: string }> = [];
+    const h = await harness({
+      displayName: async (session) => (session === 'dev-ann' ? 'Ann' : undefined),
+      chatPlaceOf: async (place) => {
+        seen.push(place);
+        return { channelId: 'chat-team-a', kind: 'channel', ...(place.threadTs ? { threadId: 'msg-root-1' } : {}) };
+      },
+    });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    expect(d).toMatchObject({ asker: 'dev-ann', askerName: 'Ann', chat: { channelId: 'chat-team-a', kind: 'channel', threadId: 'msg-root-1' } });
+    expect(seen).toEqual([{ slackChannelId: d.card!.slackChannelId, threadTs: d.card!.threadTs }]);
+    expect(await h.service.get(d.id)).toMatchObject({ askerName: 'Ann', chat: { channelId: 'chat-team-a' } });
+  });
+
+  it('leaves both out when unknown: no name on record, a conversation that is not mirrored, or a failing lookup', async () => {
+    const h = await harness({ chatPlaceOf: async () => null });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    expect(d.card).toBeDefined();
+    expect(d.askerName).toBeUndefined();
+    expect(d.chat).toBeUndefined();
+    const failing = await harness({
+      chatPlaceOf: async () => {
+        throw new Error('chat store closed');
+      },
+    });
+    const e = await failing.service.ask('dev-ann', ticketAsk);
+    expect(e.card).toBeDefined();
+    expect(e.chat).toBeUndefined();
+  });
+});
+
+describe('dashboard answers taken in the background', () => {
+  /** A deliverToAgent that stays pending until released (a stopped agent). */
+  function slowAgent() {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    const delivered: string[] = [];
+    const deliverToAgent = async (_session: string, text: string): Promise<boolean> => {
+      await gate;
+      delivered.push(text);
+      return true;
+    };
+    return { deliverToAgent, delivered, release: () => release() };
+  }
+
+  it('choose returns once the answer is stored, while the asker is still being told', async () => {
+    const agent = slowAgent();
+    const h = await harness({ deliverToAgent: agent.deliverToAgent });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    const answered = await h.service.chooseFromDashboard(d.id, 'b', 'dashboard', { background: true });
+    expect(answered).toMatchObject({ status: 'resolved', chosenKey: 'b', answeredVia: 'dashboard', followUp: 'pending' });
+    expect(agent.delivered).toEqual([]);
+    // Already handled / unknown keep their codes while the follow-up runs.
+    await expect(h.service.chooseFromDashboard(d.id, 'a', 'dashboard', { background: true })).rejects.toMatchObject({ status: 409 });
+    await expect(h.service.chooseFromDashboard('D-404', 'a', 'dashboard', { background: true })).rejects.toMatchObject({ status: 404 });
+    agent.release();
+    await h.service.followUpsIdle();
+    expect(agent.delivered).toHaveLength(1);
+    expect(agent.delivered[0]).toContain(`[DECISION ${d.id}] The owner chose`);
+    expect(h.logged.some((l) => l.line.includes(`owner decision ${d.id}`) && l.clear)).toBe(true);
+    expect(hasActions(h.slack.updates.at(-1)?.blocks)).toBe(false);
+    expect(h.watchdog).toHaveLength(1);
+    expect((await h.service.get(d.id))?.followUp).toBeUndefined();
+  });
+
+  it('skip returns at once too, and is a 409 the second time', async () => {
+    const agent = slowAgent();
+    const h = await harness({ deliverToAgent: agent.deliverToAgent });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    expect(await h.service.skipFromDashboard(d.id, { background: true })).toMatchObject({ status: 'skipped', followUp: 'pending' });
+    await expect(h.service.skipFromDashboard(d.id, { background: true })).rejects.toMatchObject({ status: 409 });
+    agent.release();
+    await h.service.followUpsIdle();
+    expect(agent.delivered[0]).toContain('The owner skipped this');
+    expect((await h.service.get(d.id))?.followUp).toBeUndefined();
+  });
+
+  it('an asker that cannot be reached does not fail the answer: the note is queued for it', async () => {
+    const queued: string[] = [];
+    const h = await harness({
+      deliverToAgent: async () => {
+        throw new Error('agent is stopped');
+      },
+      queueForAgent: (_session, text) => {
+        queued.push(text);
+        return true;
+      },
+    });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    expect((await h.service.chooseFromDashboard(d.id, 'a', 'dashboard', { background: true })).status).toBe('resolved');
+    await h.service.followUpsIdle();
+    expect(queued).toHaveLength(1);
+    expect((await h.service.get(d.id))?.followUp).toBeUndefined();
+  });
+
+  it('the tick does not start a follow-up that is still running', async () => {
+    const agent = slowAgent();
+    const h = await harness({ deliverToAgent: agent.deliverToAgent });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    await h.service.chooseFromDashboard(d.id, 'a', 'dashboard', { background: true });
+    expect(await h.service.tick()).not.toContain(d.id);
+    agent.release();
+    await h.service.followUpsIdle();
+    expect(agent.delivered).toHaveLength(1);
+  });
+
+  it('a tick while the answer is being written does not run the follow-up a second time (choose)', async () => {
+    const onSettled = jest.fn(async (_d: unknown, fallback: string | null) => fallback);
+    DecisionService.registerKindHandler('browser_action', { onSettled });
+    try {
+      const h = await harness();
+      const d = await h.service.ask('dev-ann', ticketAsk);
+      await h.deps.store.update(d.id, () => ({ kind: 'browser_action' }));
+      // Not awaited: the store shows the mark while its file is still being written.
+      const answering = h.service.chooseFromDashboard(d.id, 'a', 'dashboard', { background: true });
+      await new Promise((r) => setImmediate(r));
+      await h.service.tick();
+      await answering;
+      await h.service.followUpsIdle();
+      await h.service.tick();
+      expect(onSettled).toHaveBeenCalledTimes(1);
+      expect(h.delivered.filter((m) => m.text.includes(`[DECISION ${d.id}]`))).toHaveLength(1);
+      expect(h.logged.filter((l) => l.line.includes(`owner decision ${d.id}`))).toHaveLength(1);
+      expect((await h.service.get(d.id))?.followUp).toBeUndefined();
+    } finally {
+      DecisionService.registerKindHandler('browser_action', null);
+    }
+  });
+
+  it('a tick while the skip is being written does not run the follow-up a second time', async () => {
+    const onSettled = jest.fn(async (_d: unknown, fallback: string | null) => fallback);
+    DecisionService.registerKindHandler('browser_action', { onSettled });
+    try {
+      const h = await harness();
+      const d = await h.service.ask('dev-ann', ticketAsk);
+      await h.deps.store.update(d.id, () => ({ kind: 'browser_action' }));
+      const answering = h.service.skipFromDashboard(d.id, { background: true });
+      await new Promise((r) => setImmediate(r));
+      await h.service.tick();
+      await answering;
+      await h.service.followUpsIdle();
+      await h.service.tick();
+      expect(onSettled).toHaveBeenCalledTimes(1);
+      expect(h.delivered.filter((m) => m.text.includes(`[DECISION ${d.id}]`))).toHaveLength(1);
+      expect(h.logged.filter((l) => l.line.includes(`owner decision ${d.id}`))).toHaveLength(1);
+    } finally {
+      DecisionService.registerKindHandler('browser_action', null);
+    }
+  });
+
+  it('two runs of one answer: the one that does not win the mark neither applies it nor tells the asker', async () => {
+    const onSettled = jest.fn(async (_d: unknown, fallback: string | null) => fallback);
+    DecisionService.registerKindHandler('browser_action', { onSettled });
+    try {
+      const h = await harness();
+      const d = await h.service.ask('dev-ann', ticketAsk);
+      await h.deps.store.update(d.id, () => ({ kind: 'browser_action', status: 'resolved', chosenKey: 'a', answeredVia: 'dashboard', resolvedAt: h.clock.now.toISOString(), followUp: 'pending' }));
+      // Two services over one store (nothing in memory keeps them apart).
+      await Promise.all([new DecisionService(h.deps).tick(), new DecisionService(h.deps).tick()]);
+      expect(onSettled).toHaveBeenCalledTimes(1);
+      expect(h.delivered.filter((m) => m.text.includes(`[DECISION ${d.id}]`))).toHaveLength(1);
+    } finally {
+      DecisionService.registerKindHandler('browser_action', null);
+    }
+  });
+
+  it('after a restart the tick finishes an answer whose follow-up never ran', async () => {
+    const h = await harness();
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    // What the store holds when the process died right after the answer was written.
+    await h.deps.store.update(d.id, () => ({ status: 'resolved', chosenKey: 'a', answeredVia: 'dashboard', answeredBy: OWNER, resolvedAt: h.clock.now.toISOString(), followUp: 'pending' }));
+    const restarted = new DecisionService(h.deps);
+    expect(await restarted.tick()).toContain(d.id);
+    expect(h.delivered.filter((m) => m.text.includes(`[DECISION ${d.id}] The owner chose`))).toHaveLength(1);
+    expect(h.logged.filter((l) => l.line.includes(`owner decision ${d.id}`))).toHaveLength(1);
+    expect((await h.service.get(d.id))?.followUp).toBeUndefined();
+    // Done once: the next tick has nothing left.
+    expect(await restarted.tick()).not.toContain(d.id);
+    expect(h.delivered.filter((m) => m.text.includes(`[DECISION ${d.id}]`))).toHaveLength(1);
+  });
+
+  it('a restart while the asker was being told: the note is sent again, the ticket is not logged twice', async () => {
+    const h = await harness();
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    await h.deps.store.update(d.id, () => ({ status: 'skipped', answeredVia: 'dashboard', answeredBy: OWNER, resolvedAt: h.clock.now.toISOString(), followUp: 'notifying' }));
+    await new DecisionService(h.deps).tick();
+    expect(h.delivered.filter((m) => m.text.includes('The owner skipped this'))).toHaveLength(1);
+    expect(h.logged).toHaveLength(0);
+    expect((await h.service.get(d.id))?.followUp).toBeUndefined();
+  });
+
+  it('a restart while a kind handler was acting on the answer: the handler is not run again', async () => {
+    const onSettled = jest.fn(async () => null);
+    DecisionService.registerKindHandler('browser_action', { onSettled });
+    try {
+      const h = await harness();
+      const d = await h.service.ask('dev-ann', ticketAsk);
+      await h.deps.store.update(d.id, () => ({ kind: 'browser_action', status: 'resolved', chosenKey: 'a', answeredVia: 'dashboard', resolvedAt: h.clock.now.toISOString(), followUp: 'notifying' }));
+      const sentBefore = h.slack.sent.length;
+      await new DecisionService(h.deps).tick();
+      expect(onSettled).not.toHaveBeenCalled();
+      expect((await h.service.get(d.id))?.followUp).toBeUndefined();
+      // Not dropped silently: the asker is told to check, and the card thread says so.
+      const told = h.delivered.filter((m) => m.text.includes(`[DECISION ${d.id}]`));
+      expect(told).toHaveLength(1);
+      expect(told[0].text).toContain('applying it was interrupted and it was NOT applied again');
+      expect(told[0].text).toContain('ask again');
+      expect(h.slack.sent.slice(sentBefore).map((m) => m.text)).toEqual([DECISION_CONSTANTS.ANSWER_INTERRUPTED_HINT]);
+      // Once: the next tick has nothing left.
+      await new DecisionService(h.deps).tick();
+      expect(h.delivered.filter((m) => m.text.includes(`[DECISION ${d.id}]`))).toHaveLength(1);
+      // One that had not reached the handler yet is applied.
+      const e = await h.service.ask('dev-ann', { ...ticketAsk, ticket: 'APP-13', question: 'Publish the partner page this week?' });
+      await h.deps.store.update(e.id, () => ({ kind: 'browser_action', status: 'resolved', chosenKey: 'a', answeredVia: 'dashboard', resolvedAt: h.clock.now.toISOString(), followUp: 'pending' }));
+      await new DecisionService(h.deps).tick();
+      expect(onSettled).toHaveBeenCalledTimes(1);
+    } finally {
+      DecisionService.registerKindHandler('browser_action', null);
+    }
+  });
+});
+
 describe('deadlines', () => {
   it('non-sensitive: the default is applied and said in the thread', async () => {
     const h = await harness();

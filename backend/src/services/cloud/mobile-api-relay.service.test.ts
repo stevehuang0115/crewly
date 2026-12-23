@@ -42,6 +42,17 @@ describe('isAllowedMobileApiCall', () => {
     expect(isAllowedMobileApiCall('POST', '/chat/messages/m-1/delete')).toBe(false);
   });
 
+  it("allows reading one agent's board timeline (with a time range), and nothing else under /board", () => {
+    expect(isAllowedMobileApiCall('GET', '/board/agents/ce-cole-member-1/timeline')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/board/agents/ce-cole-member-1/timeline?since=2026-12-01T00:00:00Z&until=1796083200000')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/board/agents/ce-cole-member-1/timeline')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/board')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/board/agents/ce-cole-member-1')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/board/agents/ce-cole-member-1/timeline/extra')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/board/agents/a/b/timeline')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/board/agents/ce-cole-member-1/timeline?x=/../../decisions')).toBe(false);
+  });
+
   it('allows reading and setting agent avatars, and nothing else under that name', () => {
     expect(isAllowedMobileApiCall('GET', '/agent-avatars')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/agent-avatars')).toBe(true);

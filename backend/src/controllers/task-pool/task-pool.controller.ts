@@ -55,6 +55,7 @@ import { isInProcessRuntimeActive } from '../../services/agent/crewly-agent/in-p
 import { getActingFor } from '../../services/people/acting-for.service.js';
 import { pausedRefusalMessage, pausedTeamById, pausedTeamOfSession } from '../../services/team/team-pause.registry.js';
 import { isOwnerCaller } from '../../middleware/caller-identity.middleware.js';
+import { WORKFLOW_STEP_METADATA_KEY } from '../../services/crewly-workflow/workflow-run-view.js';
 import { findDuplicateWorkItem } from '../../utils/duplicate-creation.utils.js';
 import { getTaskTimingService, normalizeTaskKind, parseEtaMinutes } from '../../services/ai/self-improvement/task-timing.service.js';
 
@@ -325,6 +326,27 @@ function takeProjectTicketId(body: Record<string, unknown>): string | undefined 
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
 }
 
+/** A workflow step id as a workflow file may spell it. */
+const WORKFLOW_STEP_ID = /^[A-Za-z0-9_-]{1,80}$/;
+
+/**
+ * Move a workflow step id named at the top of a task-pool body
+ * (`workflowStep`) to `metadata.workflowStep`, where the run page
+ * reads it — so a task belongs to its step without relying on a `[step]` mark
+ * in its title. A value that is not a step id is dropped.
+ *
+ * @param body - Request body (mutated)
+ */
+export function moveWorkflowStepToMetadata(body: Record<string, unknown>): void {
+  const named = body[WORKFLOW_STEP_METADATA_KEY];
+  delete body[WORKFLOW_STEP_METADATA_KEY];
+  const raw = typeof named === 'string' && WORKFLOW_STEP_ID.test(named.trim()) ? named : undefined;
+  if (!raw) return;
+  const meta = body.metadata && typeof body.metadata === 'object' ? (body.metadata as Record<string, unknown>) : {};
+  if (typeof meta[WORKFLOW_STEP_METADATA_KEY] === 'string') return;
+  body.metadata = { ...meta, [WORKFLOW_STEP_METADATA_KEY]: raw.trim() };
+}
+
 /**
  * Display name of a team member by session (falls back to the session).
  *
@@ -434,6 +456,8 @@ export async function addItem(req: Request, res: Response): Promise<void> {
 
     // Project tickets §11: `delegate-task --ticket <ID>`.
     const projectTicketId = takeProjectTicketId(body as Record<string, unknown>);
+    // A workflow run's task may name its step outright.
+    moveWorkflowStepToMetadata(body as Record<string, unknown>);
 
     // Ticket loop: skills may pass the displayed `TKT-123` as --request-id.
     const ticketRefError = await normalizeTicketRequestId(body as Record<string, unknown>);

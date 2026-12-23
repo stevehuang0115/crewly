@@ -19,6 +19,11 @@ jest.mock('../task-pool/task-pool.service.js', () => ({
   TaskPoolService: { getInstance: () => ({ clearHungState }) },
 }));
 
+const inProcessRuntime = jest.fn<{ isBusy?: () => boolean } | undefined, []>(() => undefined);
+jest.mock('./crewly-agent/in-process-runtime-registry.js', () => ({
+  getInProcessRuntime: () => inProcessRuntime(),
+}));
+
 import { isAgentBusy, startMemberSession, stopForRelaunch } from './member-relaunch.js';
 
 describe('member-relaunch', () => {
@@ -40,6 +45,15 @@ describe('member-relaunch', () => {
       await expect(isAgentBusy('s', 20_000)).resolves.toBe(true);
       idleMs.mockReturnValue(25_000);
       await expect(isAgentBusy('s', 20_000)).resolves.toBe(false);
+    });
+
+    it('asks a runtime without a terminal for its own turn queue, whatever its heartbeat recorded', async () => {
+      idleMs.mockReturnValue(1_000);
+      inProcessRuntime.mockReturnValue({ isBusy: () => false });
+      await expect(isAgentBusy('s', 20_000)).resolves.toBe(false);
+      inProcessRuntime.mockReturnValue({ isBusy: () => true });
+      await expect(isAgentBusy('s', 20_000)).resolves.toBe(true);
+      inProcessRuntime.mockReturnValue(undefined);
     });
 
     it('is idle with no PTY activity recorded, and busy when the check fails', async () => {

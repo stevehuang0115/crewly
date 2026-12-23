@@ -15,7 +15,7 @@
 
 import { DECISION_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import type { Team, TeamMember } from '../../types/index.js';
-import type { OwnerDecision } from '../../types/decision.types.js';
+import type { DecisionChatRef, OwnerDecision } from '../../types/decision.types.js';
 import { ACTIVE_OPEN_ITEM_STATUSES } from '../../types/v2/open-item.types.js';
 import type { ProjectTicket } from '../../types/project-ticket.types.js';
 import { getTeamLeads } from '../../utils/team.utils.js';
@@ -112,4 +112,30 @@ export function trackedClosedReason(d: Pick<OwnerDecision, 'requestRef' | 'ticke
   // explicit card moot.
   if (d.ticket && state.ticketStatus === 'cancelled') return R.TICKET_CANCELLED;
   return null;
+}
+
+/** How a Slack place is looked up in this machine's own chat. */
+export interface ChatPlaceLookups {
+  /** Chat channel of an agent's Slack DM with the owner */
+  dmChannelOf: (slackChannelId: string) => string | null | undefined;
+  /** Chat channel a Slack team channel is mirrored in */
+  teamChannelOf: (slackChannelId: string) => string | null | undefined;
+  /** Chat message id of a Slack thread's first message, when recorded */
+  threadRootOf: (chatChannelId: string, threadTs: string) => string | null | undefined;
+}
+
+/**
+ * This machine's own chat channel (and thread) of a Slack place a card was
+ * posted in, so a client that knows no Slack ids can open the conversation.
+ *
+ * @param place - Slack channel and thread of the card
+ * @param lookups - Channel and thread lookups
+ * @returns The chat reference, or null when the Slack conversation is not mirrored here
+ */
+export function chatRefOfSlackPlace(place: { slackChannelId: string; threadTs?: string }, lookups: ChatPlaceLookups): DecisionChatRef | null {
+  const dm = lookups.dmChannelOf(place.slackChannelId);
+  const channelId = dm || lookups.teamChannelOf(place.slackChannelId);
+  if (!channelId) return null;
+  const threadId = place.threadTs ? lookups.threadRootOf(channelId, place.threadTs) : undefined;
+  return { channelId, kind: dm ? 'dm' : 'channel', ...(threadId ? { threadId } : {}) };
 }

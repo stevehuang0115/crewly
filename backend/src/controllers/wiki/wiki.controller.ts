@@ -1831,13 +1831,23 @@ export async function pageHistory(req: Request, res: Response, next: NextFunctio
   }
 }
 
-/** GET /api/wiki/usage?vaultPath=&days=7 — the retrieval ledger summary. */
+/**
+ * GET /api/wiki/usage?vaultPath=&days=7[&agent=<session>] — the retrieval
+ * ledger summary, with how many pages nobody read in the window
+ * (`unreadCount`) and how many have not changed for 90 days (`staleCount`).
+ * `agent` adds that agent's own queries, top pages and writes as `report.agent`.
+ */
 export async function usageReport(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const vaultPath = requireVault(req, res);
     if (!vaultPath) return;
     const days = Number(req.query.days ?? 7);
-    res.json({ success: true, report: await WikiUsageService.getInstance().report(vaultPath, Number.isFinite(days) && days > 0 ? days : 7) });
+    const agent = typeof req.query.agent === 'string' ? req.query.agent.trim() : '';
+    const report = await WikiUsageService.getInstance().report(vaultPath, Number.isFinite(days) && days > 0 ? days : 7, {
+      pageCounts: true,
+      ...(agent ? { agent } : {}),
+    });
+    res.json({ success: true, report });
   } catch (err) {
     next(err);
   }

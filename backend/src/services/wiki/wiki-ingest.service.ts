@@ -32,6 +32,7 @@ import { applyPrivacyGate } from './wiki-redaction.js';
 import { decideWrite } from './wiki-policy.js';
 import { WikiIndexService } from './wiki-index.service.js';
 import { WikiHistoryService } from './wiki-history.service.js';
+import { WikiUsageService } from './wiki-usage.service.js';
 import { WIKI_LOG_CONSTANTS } from '../../constants.js';
 import { WIKI_LOG_HEADER, isNoiseLogBody, logBodyKey, parseLogEntries } from './wiki-log-entries.js';
 
@@ -251,6 +252,7 @@ export class WikiIngestService {
         sourceRef: input.sourceRef,
         bodyBytes: safeInput.sourceBody.length,
       });
+      this.noteWrite(input, target);
       return { ok: true, pagesWritten: [target], logEntry, frozenPathsTouched: [], masked: gate.masked };
     }
 
@@ -364,6 +366,7 @@ export class WikiIngestService {
       callerRole: input.callerRole ?? 'owner',
       appended: !!prior && !input.replace,
     });
+    this.noteWrite(input, finalTarget);
     return {
       ok: true,
       pagesWritten: [finalTarget],
@@ -373,6 +376,18 @@ export class WikiIngestService {
       masked,
       indexUpdated,
     };
+  }
+
+  /**
+   * Put a write by an agent on the vault's usage ledger, so the usage report
+   * can say who writes. Best effort: a write is never failed or slowed by it.
+   *
+   * @param input - The ingest (its `callerSession` is the writer; none = not recorded)
+   * @param relativePath - What was written
+   */
+  private noteWrite(input: WikiIngestInput, relativePath: string): void {
+    if (!input.callerSession) return;
+    void WikiUsageService.getInstance().recordWrite(input.vaultPath, input.callerSession, relativePath).catch(() => undefined);
   }
 
   /**

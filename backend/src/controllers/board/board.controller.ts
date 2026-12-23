@@ -2,7 +2,8 @@
  * Owner Board API (crewly#1247): the local view of what is pushed to Cloud.
  *
  * - `GET /api/board` -> the snapshot (same shape as the Cloud push)
- * - `GET /api/board/agents/:session/timeline` -> the agent's recent activity
+ * - `GET /api/board/agents/:session/timeline[?since=&until=]` -> the agent's
+ *   recent activity, optionally only the part inside a time range
  *
  * @module controllers/board/board.controller
  */
@@ -12,6 +13,20 @@ import { getBoardService, type BoardService } from '../../services/board/board.s
 
 /** Session names the timeline route accepts. */
 const SESSION_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * Read a `since` / `until` query value: an ISO 8601 time or epoch milliseconds.
+ *
+ * @param raw - The query value
+ * @returns Epoch ms; undefined when absent; null when it is not a time
+ */
+export function parseTimelineBound(raw: unknown): number | undefined | null {
+	if (raw === undefined || raw === '') return undefined;
+	if (typeof raw !== 'string') return null;
+	const value = raw.trim();
+	const ms = /^\d{1,16}$/.test(value) ? Number(value) : Date.parse(value);
+	return Number.isFinite(ms) ? ms : null;
+}
 
 /** Where the handlers get the board (tests inject one). */
 export type BoardAccessor = () => BoardService | null;
@@ -50,7 +65,16 @@ export function createBoardHandlers(board: BoardAccessor = getBoardService): {
 				res.status(503).json({ success: false, error: 'board is not ready yet' });
 				return;
 			}
-			res.json({ success: true, data: service.timeline(session) });
+			const since = parseTimelineBound(req.query?.since);
+			const until = parseTimelineBound(req.query?.until);
+			if (since === null || until === null) {
+				res.status(400).json({ success: false, error: 'since and until must be an ISO 8601 time or epoch milliseconds' });
+				return;
+			}
+			res.json({
+				success: true,
+				data: service.timeline(session, { ...(since !== undefined ? { since } : {}), ...(until !== undefined ? { until } : {}) }),
+			});
 		},
 	};
 }

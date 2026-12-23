@@ -203,6 +203,8 @@ export interface BrowserActionSubject {
   pendingId: string;
   /** "visa.careerengine.us/subscribe", when known */
   where?: string;
+  /** The full address of the page it acts on (with query and fragment), when known */
+  url?: string;
   /** What it wants to do, e.g. `click "Submit"` */
   target: string;
   /** Why it was held ("submitting") */
@@ -338,6 +340,9 @@ export type DecisionStatus =
  */
 export type DecisionAnswerVia = 'button' | 'reaction' | 'reply' | 'thread' | 'dashboard' | 'deadline' | 'bulk' | 'voice';
 
+/** Where the work after a stored answer stands ({@link OwnerDecision.followUp}). */
+export type DecisionFollowUp = 'pending' | 'notifying';
+
 /** A file the owner answered with in a card's thread. */
 export interface DecisionAnswerFile {
   name: string;
@@ -361,6 +366,22 @@ export interface DecisionCardRef {
   ownBot: boolean;
   /** `DECISION_CONSTANTS.CARD_RENDER_REV` the card was last drawn with (absent = before revisions existed) */
   renderRev?: number;
+}
+
+/**
+ * Where a decision's card sits in this machine's own chat (chat-v2), so a
+ * client that knows no Slack ids can open the conversation.
+ */
+export interface DecisionChatRef {
+  /** This machine's chat channel id the Slack conversation is mirrored in */
+  channelId: string;
+  /** `channel`: a team channel; `dm`: an agent's direct conversation with the owner */
+  kind: 'channel' | 'dm';
+  /**
+   * Chat message id of the thread's first message, when the card was asked in
+   * a thread this machine recorded (messages of the thread carry it as `threadId`)
+   */
+  threadId?: string;
 }
 
 /** A pending or settled owner decision. */
@@ -398,6 +419,10 @@ export interface OwnerDecision {
   requestedBy: string;
   /** Session that owns the question (assignee / lead / the caller) — its bot posts and it gets the answer */
   asker: string;
+  /** The asker's display name ("Cole"), when it is a team member (absent for harness-owned decisions) */
+  askerName?: string;
+  /** Where the card sits in this machine's own chat, once it is posted in a mirrored conversation */
+  chat?: DecisionChatRef;
   /** Ticket the question belongs to */
   ticket?: { projectId: string; projectPath: string; projectName?: string; id: string; title: string };
   /** Team whose channel carries the card */
@@ -448,6 +473,14 @@ export interface OwnerDecision {
    * buttons on a closed decision). Retried on the tick until Slack takes it.
    */
   cardSyncPending?: boolean;
+  /**
+   * The owner's answer is stored but what follows it is not finished yet
+   * (the answer was taken without making the caller wait): `pending` — the
+   * card redraw, sibling cards, ticket log and hand-off are still to do;
+   * `notifying` — those are done and the asker is being told. Absent once
+   * everything is done. A mark that outlives a restart is finished on the tick.
+   */
+  followUp?: DecisionFollowUp;
   /**
    * Response only, never stored: an ask that matched an open card from the
    * same asker in the same place returns that card instead of posting a new one.

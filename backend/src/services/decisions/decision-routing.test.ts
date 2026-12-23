@@ -1,7 +1,7 @@
 /**
  * Tests for who asks the owner about a ticket (specs/2026-10-01-decision-cards.md §2).
  */
-import { pickTicketAsker, teamOfSession, trackedClosedReason } from './decision-routing.js';
+import { chatRefOfSlackPlace, pickTicketAsker, teamOfSession, trackedClosedReason, type ChatPlaceLookups } from './decision-routing.js';
 import type { Team, TeamMember } from '../../types/index.js';
 
 function member(id: string, sessionName: string, role = 'developer'): TeamMember {
@@ -72,5 +72,25 @@ describe('trackedClosedReason (specs/2026-10-02-decision-card-thread-answers.md 
   it('a derived card (requestRef) of a ticket whose request is done is still withdrawn', () => {
     const derived = { ...reply, ticket: { projectId: 'p', projectPath: '/p', id: 'CE-7', title: 't' } };
     expect(trackedClosedReason(derived, { request: req('done'), ticketStatus: 'done' })).toBe('ticket done');
+  });
+});
+
+describe('chatRefOfSlackPlace', () => {
+  const lookups: ChatPlaceLookups = {
+    dmChannelOf: (c) => (c === 'D-ANN' ? 'chat-dm-ann' : null),
+    teamChannelOf: (c) => (c === 'C-TEAM' ? 'chat-team-a' : null),
+    threadRootOf: (channel, ts) => (channel === 'chat-team-a' && ts === '111.0001' ? 'msg-root-1' : null),
+  };
+
+  it("names this machine's channel of a team channel, and the thread's first message when recorded", () => {
+    expect(chatRefOfSlackPlace({ slackChannelId: 'C-TEAM' }, lookups)).toEqual({ channelId: 'chat-team-a', kind: 'channel' });
+    expect(chatRefOfSlackPlace({ slackChannelId: 'C-TEAM', threadTs: '111.0001' }, lookups)).toEqual({ channelId: 'chat-team-a', kind: 'channel', threadId: 'msg-root-1' });
+    // A thread this machine never recorded: the channel alone.
+    expect(chatRefOfSlackPlace({ slackChannelId: 'C-TEAM', threadTs: '999.9' }, lookups)).toEqual({ channelId: 'chat-team-a', kind: 'channel' });
+  });
+
+  it("names an agent's DM as a dm, and nothing for a conversation that is not mirrored", () => {
+    expect(chatRefOfSlackPlace({ slackChannelId: 'D-ANN' }, lookups)).toEqual({ channelId: 'chat-dm-ann', kind: 'dm' });
+    expect(chatRefOfSlackPlace({ slackChannelId: 'C-OTHER', threadTs: '111.0001' }, lookups)).toBeNull();
   });
 });

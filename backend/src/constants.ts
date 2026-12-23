@@ -2070,6 +2070,14 @@ export const WIKI_KB_CONSTANTS = {
 	/** Retrieval ledger (JSONL): every query, what it read, and misses. */
 	USAGE_FILENAME: 'usage.jsonl',
 	USAGE_WINDOW_DAYS: 7,
+	/** `via` of a ledger line that records a write (a page or a log entry), not a read. */
+	USAGE_WRITE_VIA: 'write',
+	/** Most pages listed as an agent's top pages in the usage report. */
+	USAGE_TOP_PAGES: 20,
+	/** A page whose file has not changed for this many days counts as stale in the usage report. */
+	STALE_AFTER_DAYS: 90,
+	/** How long the usage report reuses the list of a vault's pages and their change times (ms). */
+	USAGE_PAGE_STATS_TTL_MS: 60 * 1000,
 	USAGE_MAX_BYTES: 4 * 1024 * 1024,
 	/** Pages written by `proposed_only` roles wait here until a canonical role accepts. */
 	PROPOSED_DIR: 'llm-curated/_proposed',
@@ -2587,6 +2595,20 @@ export const SLACK_TYPING_CONSTANTS = {
 	FAILED_TEXT: "⚠️ {name} couldn't take this message just now — Crewly will keep trying and the reply will follow here if it gets through.",
 	/** What the placeholder becomes when the agent has not replied in time */
 	TIMEOUT_TEXT: '⏱ {name} is still working on this — the reply will follow.',
+	/** TIMEOUT_TEXT when the agent is running a task that came from this same thread */
+	TIMEOUT_TASK_TEXT: '⏱ {name} is still working on this (now on: {task}) — the reply will follow.',
+	/** TIMEOUT_TEXT when the agent handed this thread's work to teammates and is waiting for them */
+	TIMEOUT_WAITING_TEXT: '⏱ {name} is still working on this (waiting for {who}) — the reply will follow.',
+	/** The three timeout notes for a person who writes Chinese (shown to that person in Slack) */
+	TIMEOUT_TEXT_ZH: '⏱ {name} 还在处理这件事，稍后回复。',
+	TIMEOUT_TASK_TEXT_ZH: '⏱ {name} 还在处理这件事（正在做：{task}），稍后回复。',
+	TIMEOUT_WAITING_TEXT_ZH: '⏱ {name} 还在处理这件事（在等 {who}），稍后回复。',
+	/** Most teammates named in a "waiting for" timeout note */
+	TIMEOUT_WAITING_MAX_NAMES: 3,
+	/** Follow-up prefixes of a task title that are not shown in a timeout note */
+	TIMEOUT_TASK_TITLE_PREFIX: /^(?:\s*(?:Verify|Review|Retry\s+\d+\s*\/\s*\d+(?:\s*\([^)]*\))?)\s*:\s*)+/i,
+	/** How long the timeout note waits for its language and activity lookups before going out plain (ms) */
+	TIMEOUT_CONTEXT_WAIT_MS: 3 * 1000,
 	/** How long a placeholder waits for the reply before it is edited to TIMEOUT_TEXT */
 	TIMEOUT_MS: 5 * 60 * 1000,
 	/** Slack errors meaning the agent's bot cannot post in that channel at all (not a member of a private channel, or gone) */
@@ -8828,6 +8850,8 @@ export const REFUSED_DECISION_REPLY_CONSTANTS = {
 export const DECISION_CONSTANTS = {
 	/** Posted once in a card's thread when it is used on an install with no known Slack owner */
 	NO_OWNER_HINT: 'Only the owner can answer this card. Sign Crewly into this Slack workspace with Crewly Cloud, or set SLACK_ALLOWED_USERS.',
+	/** Posted in a card's thread when acting on its answer was interrupted and is not tried again */
+	ANSWER_INTERRUPTED_HINT: 'Your answer is recorded, but applying it was interrupted and it was not tried again. The agent will check what happened and ask again if it is still needed.',
 	/**
 	 * Layout revision of the card blocks. Bump whenever the card layout changes
 	 * (buttons added/removed): open cards drawn with an older revision are
