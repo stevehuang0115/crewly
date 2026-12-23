@@ -403,6 +403,20 @@ describe('allowlist additions — Cloud Portal Marketplace', () => {
     expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/choose/extra')).toBe(false);
     expect(isAllowedMobileApiCall('GET', '/decisions/dec_8f2c-1/anything')).toBe(false);
     expect(isAllowedMobileApiCall('GET', '/decisions-export')).toBe(false);
+    // "知道了" on an interrupted answer: that one action, POST only.
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/follow-up/ack')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/decisions/D-12/follow-up/ack')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/decisions/dec_8f2c-1/follow-up/ack')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/follow-up')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/follow-up/')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/follow-up/ack/extra')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/follow-up/retry')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/follow-upXack')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/ack')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/follow-up/ack')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/skip-all/follow-up/ack')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/dec_8f2c-1/follow-up/ack?x=1')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/decisions/../decisions/dec_8f2c-1/follow-up/ack')).toBe(false);
   });
 
   it('lets the portal read schedules, pause one and start it again, and nothing else', () => {

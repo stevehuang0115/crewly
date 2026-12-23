@@ -8,6 +8,7 @@
  * - POST /api/decisions/:id/choose    — `{ option }` (owner only: an owner credential, #999)
  * - POST /api/decisions/:id/remind    — "Remind me tomorrow" (owner only)
  * - POST /api/decisions/:id/skip      — "Skip" (owner only; sensitive / system cards get their safe "No")
+ * - POST /api/decisions/:id/follow-up/ack — the owner saw that acting on their answer was interrupted (owner only; idempotent)
  * - POST /api/decisions/skip-all      — `{ olderThan?: ISO, source?: 'backfill' | 'all', dryRun? }` (owner only)
  * - POST /api/decisions/:id/cancel    — withdraw (the asker, the requester, the orchestrator or the owner)
  * - POST /api/slack/interactivity     — a Cloud-forwarded envelope or Slack's signed `payload=` form
@@ -182,6 +183,12 @@ export function createDecisionsRouter(deps: DecisionsControllerDeps): Router {
     respond(res, 200, async () => {
       requireOwner(req);
       return svc(deps).skipFromDashboard(req.params.id, { background: true });
+    }),
+  );
+  router.post('/:id/follow-up/ack', (req, res) =>
+    respond(res, 200, async () => {
+      requireOwner(req);
+      return svc(deps).ackFollowUpInterrupted(req.params.id);
     }),
   );
   router.post('/:id/cancel', (req, res) =>

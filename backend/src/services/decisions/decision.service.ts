@@ -503,8 +503,8 @@ export class DecisionService {
   /**
    * Follow-ups of answers taken with `background` that are still running in
    * this process, by decision id. The tick resumes a decision whose
-   * {@link OwnerDecision.followUp} mark is set and that is NOT in here — one
-   * a restart interrupted.
+   * {@link OwnerDecision.followUp} mark is `pending` or `notifying` and that
+   * is NOT in here — one a restart interrupted.
    */
   private readonly followUps = new Map<string, Promise<void>>();
   /**
@@ -1696,7 +1696,7 @@ export class DecisionService {
    */
   async list(which: 'open' | 'all' = 'open'): Promise<OwnerDecision[]> {
     const all = await this.deps.store.list(which === 'open' ? (d) => PENDING_DECISION_STATUSES.has(d.status) : undefined);
-    return all.slice(0, DECISION_CONSTANTS.MAX_LISTED);
+    return Promise.all(all.slice(0, DECISION_CONSTANTS.MAX_LISTED).map((d) => this.withoutStaleInterruptedMark(d)));
   }
 
   /**
@@ -1717,8 +1717,74 @@ export class DecisionService {
    * @param id - Decision id
    * @returns Decision or null
    */
-  get(id: string): Promise<OwnerDecision | null> {
-    return this.deps.store.get(id);
+  async get(id: string): Promise<OwnerDecision | null> {
+    const d = await this.deps.store.get(id);
+    return d ? this.withoutStaleInterruptedMark(d) : null;
+  }
+
+  /**
+   * Whether a decision carries an `interrupted` follow-up mark that is past
+   * {@link DECISION_CONSTANTS.FOLLOW_UP_INTERRUPTED_KEEP_MS} (or has no
+   * readable time): nobody acknowledged it, and it is not shown any more.
+   *
+   * @param d - Decision
+   * @returns True when the mark is to be dropped
+   */
+  private interruptedMarkIsStale(d: OwnerDecision): boolean {
+    if (d.followUp !== 'interrupted') return false;
+    return !(Date.parse(d.followUpInterruptedAt ?? '') > this.now().getTime() - DECISION_CONSTANTS.FOLLOW_UP_INTERRUPTED_KEEP_MS);
+  }
+
+  /**
+   * Drop a stale `interrupted` mark from the store and from the copy handed
+   * back. Anything else comes back untouched.
+   *
+   * @param d - Decision as read
+   * @returns The decision without a stale mark
+   */
+  private async withoutStaleInterruptedMark(d: OwnerDecision): Promise<OwnerDecision> {
+    if (!this.interruptedMarkIsStale(d)) return d;
+    const cleared = await this.deps.store
+      .update(d.id, (cur) => (this.interruptedMarkIsStale(cur) ? { followUp: undefined, followUpInterruptedAt: undefined } : null))
+      .catch(() => null);
+    const out = { ...(cleared ?? d) };
+    delete out.followUp;
+    delete out.followUpInterruptedAt;
+    return out;
+  }
+
+  /**
+   * Drop every stale `interrupted` mark. Called on every tick, so marks the
+   * owner never opens do not pile up.
+   *
+   * @returns How many were dropped
+   */
+  private async sweepInterruptedMarks(): Promise<number> {
+    const stale = await this.deps.store.list((d) => this.interruptedMarkIsStale(d));
+    for (const d of stale) await this.withoutStaleInterruptedMark(d);
+    return stale.length;
+  }
+
+  /**
+   * The owner saw that acting on their answer was interrupted: remove the
+   * `interrupted` mark. Idempotent — a decision without the mark comes back
+   * as it is. Never touches `pending` / `notifying`: that work is still due.
+   *
+   * @param id - Decision id
+   * @returns The decision, without the mark
+   * @throws DecisionError(404) when there is no such decision
+   */
+  async ackFollowUpInterrupted(id: string): Promise<OwnerDecision> {
+    const cleared = await this.deps.store.update(id, (cur) => (cur.followUp === 'interrupted' ? { followUp: undefined, followUpInterruptedAt: undefined } : null));
+    if (cleared) {
+      this.logger.info('The owner acknowledged an interrupted answer', { decisionId: id });
+      delete cleared.followUp;
+      delete cleared.followUpInterruptedAt;
+      return cleared;
+    }
+    const d = await this.get(id);
+    if (!d) throw new DecisionError(404, `Decision ${id} not found`);
+    return d;
   }
 
   private async requirePending(id: string): Promise<OwnerDecision> {
@@ -1846,6 +1912,7 @@ export class DecisionService {
     const user = d.answeredBy;
     const skipped = d.status === 'skipped';
     const marked = d.followUp !== undefined;
+    let interrupted = false;
     await this.refreshCard(d);
     const siblings = await this.closeSiblings(d);
     const answer = skipped
@@ -1882,12 +1949,18 @@ export class DecisionService {
       const what = skipped ? 'skipped this' : `answered ${answer}`;
       await this.tellAsker(d, `[DECISION ${d.id}] The owner ${what} — the answer is recorded, but applying it was interrupted and it was NOT applied again. Check whether it took effect; if it did not and it is still needed, ask again.`, { owner: true });
       await this.postInThread(d, DECISION_CONSTANTS.ANSWER_INTERRUPTED_HINT);
+      interrupted = true;
     } else {
       const note = skipped ? `${this.skipNote(d)}${siblingsLine(siblings)}` : `${this.answerNote(d)}${siblingsLine(siblings)}${handedOff ? ` ${handedOff}` : ''}`;
       await this.notifyAsker(d, note, batchNotes, { owner: true });
     }
     this.closeWatchdog(d);
-    if (marked) await this.deps.store.update(d.id, (cur) => (cur.followUp ? { followUp: undefined } : null)).catch(() => null);
+    // An interrupted answer keeps a mark the owner can see away from Slack
+    // (GET /decisions/:id); nothing resumes it. Anything else is done: no mark.
+    if (marked) {
+      const done: Partial<OwnerDecision> = interrupted ? { followUp: 'interrupted', followUpInterruptedAt: this.now().toISOString() } : { followUp: undefined };
+      await this.deps.store.update(d.id, (cur) => (cur.followUp && cur.followUp !== 'interrupted' ? done : null)).catch(() => null);
+    }
     this.failedFollowUps.delete(d.id);
     if (resumed) {
       this.logger.info('Finished an owner answer a restart had interrupted', { decisionId: d.id, from: resumed });
@@ -1957,7 +2030,7 @@ export class DecisionService {
    * @returns Ids finished
    */
   private async resumeFollowUps(): Promise<string[]> {
-    const due = await this.deps.store.list((d) => d.followUp !== undefined && !this.followUps.has(d.id) && !this.reservedFollowUps.has(d.id) && (d.status === 'resolved' || d.status === 'skipped'));
+    const due = await this.deps.store.list((d) => (d.followUp === 'pending' || d.followUp === 'notifying') && !this.followUps.has(d.id) && !this.reservedFollowUps.has(d.id) && (d.status === 'resolved' || d.status === 'skipped'));
     const done: string[] = [];
     for (const d of due) {
       try {
@@ -2107,6 +2180,7 @@ export class DecisionService {
       acted.push(...(await this.postWaitReminders(reminders, now)));
       acted.push(...(await this.retryCardSync(now)));
       acted.push(...(await this.resumeFollowUps()));
+      await this.sweepInterruptedMarks().catch(() => 0);
       acted.push(...(await this.withdrawMootCards(now)));
       await this.deps.store.prune().catch(() => 0);
     } finally {

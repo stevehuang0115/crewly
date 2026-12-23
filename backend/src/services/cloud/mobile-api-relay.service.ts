@@ -115,8 +115,10 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // machine (specs/2026-12-22-agent-permission-levels.md, phase 2). Asking
   // (`POST /decisions`), cancelling and skip-all are deliberately NOT here:
   // agents ask on the machine, and nothing remote clears the whole list.
+  // `follow-up/ack`: the owner saw that acting on their answer was
+  // interrupted ("知道了" in the portal) — it only removes that mark.
   { method: 'GET', prefix: '/decisions', pattern: /^\/decisions(\/[A-Za-z0-9_-]+)?(\?.*)?$/ },
-  { method: 'POST', prefix: '/decisions/', pattern: /^\/decisions\/(?!skip-all\/)[A-Za-z0-9_-]+\/(choose|remind|skip)$/ },
+  { method: 'POST', prefix: '/decisions/', pattern: /^\/decisions\/(?!skip-all\/)[A-Za-z0-9_-]+\/(choose|remind|skip|follow-up\/ack)$/ },
   { method: 'GET', prefix: '/chat/' },      // LAN-parity chat reads (messages incl. ?cursor=)
   // An agent's merged timeline across surfaces (specs/unified-conversations-cloud-store.md
   // §A.5). Already under `/chat/`; listed on its own so narrowing that entry
