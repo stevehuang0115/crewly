@@ -718,7 +718,8 @@ describe('TeamModal Component', () => {
       await act(async () => {
         render(<TeamModal {...defaultProps} team={{ ...mockTeam, members: [] }} />);
       });
-      const added = () => screen.queryAllByDisplayValue('Fullstack Developer');
+      // The name fields only: the role picker shows the same words.
+      const added = () => memberNames().filter((name) => name === 'Fullstack Developer');
       expect(added().length).toBe(0);
 
       for (let i = 0; i < 3; i += 1) fireEvent.click(screen.getByText('Add Team Member'));
