@@ -60,8 +60,7 @@ describe('StorageService team writes on a fresh read', () => {
 
     it('never loses one of two concurrent changes to different members', async () => {
       await Promise.all([
-        storage.updateTeam('t', async (t) => {
-          await new Promise((resolve) => setTimeout(resolve, 20));
+        storage.updateTeam('t', (t) => {
           (t.members.find((m) => m.id === 'a') as { workingStatus: string }).workingStatus = 'in_progress';
         }),
         storage.updateTeam('t', (t) => {
@@ -72,6 +71,25 @@ describe('StorageService team writes on a fresh read', () => {
       const after = await read('t');
       expect(after.members.map((m) => m.id)).toEqual(['a']);
       expect(after.members[0].workingStatus).toBe('in_progress');
+    });
+  });
+
+  describe('updateTeam with a mutator that is not synchronous', () => {
+    it('refuses it and writes nothing, because the team lock is held while it runs', async () => {
+      const file = path.join(home, 'teams', 't', 'config.json');
+      const before = fs.readFileSync(file, 'utf-8');
+      const asyncMutator = (async (t: Team) => {
+        t.members = [];
+      }) as unknown as (t: Team) => void;
+
+      await expect(storage.updateTeam('t', asyncMutator)).rejects.toThrow('must be synchronous');
+
+      expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+      // The lock was released: the next change goes through.
+      const next = await storage.updateTeam('t', (t) => {
+        t.name = 'renamed';
+      });
+      expect(next?.name).toBe('renamed');
     });
   });
 

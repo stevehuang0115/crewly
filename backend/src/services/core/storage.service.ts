@@ -631,10 +631,15 @@ export class StorageService {
    * disk by then. Here the mutator always sees the stored team, and no other
    * write to that team can land between the read and the save.
    *
+   * The mutator is synchronous on purpose. The team's lock is held while it
+   * runs and the lock is not re-entrant: a mutator that awaited `saveTeam` or
+   * `updateTeam` for the same team would wait for itself forever. Read what
+   * the change needs before the call, and do other writes after it.
+   *
    * @param teamId - Team id
-   * @param mutate - Changes the team in place. Return `false` to save nothing
+   * @param mutate - Changes the team in place, synchronously. Return `false` to save nothing
    * @returns The team as stored afterwards, or null when there is no such team
-   * @throws When the stored config cannot be read, or the write fails
+   * @throws When the stored config cannot be read, the write fails, or the mutator returns a promise
    *
    * @example
    * ```typescript
@@ -645,14 +650,20 @@ export class StorageService {
    * });
    * ```
    */
-  async updateTeam(teamId: string, mutate: (team: Team) => void | boolean | Promise<void | boolean>): Promise<Team | null> {
+  async updateTeam(teamId: string, mutate: (team: Team) => void | boolean): Promise<Team | null> {
     const teamDir = this.getTeamDir(teamId);
     const teamFile = path.join(teamDir, 'config.json');
     return withOperationLock(teamDir, async () => {
       if (!existsSync(teamFile)) return null;
       const team = TeamModel.fromJSON(JSON.parse(await fs.readFile(teamFile, 'utf-8'))).toJSON() as Team;
       this.noteMembersAsRead(team);
-      if ((await mutate(team)) === false) return team;
+      const result: unknown = mutate(team);
+      if (typeof (result as { then?: unknown } | null | undefined)?.then === 'function') {
+        // Nothing is written: the mutator may still be changing the team.
+        (result as Promise<unknown>).catch(() => undefined);
+        throw new Error('updateTeam: the mutator must be synchronous (it runs under the team lock)');
+      }
+      if (result === false) return team;
       await this.writeTeamLocked(team, false);
       return team;
     });

@@ -18,6 +18,7 @@ import { setRuntimeFallbackHooks, type RuntimeFallbackHooks } from '../runtime-f
 import { RuntimeServiceFactory } from './runtime-service.factory.js';
 import { CREWLY_CONSTANTS, RUNTIME_TYPES, TUI_INPUT_GUARD, AGENT_FYI_CONSTANTS, AUTORUN_CONSTANTS } from '../../constants.js';
 import { isPlannedRelaunch } from './planned-relaunch.registry.js';
+import { teamStorageDouble } from '../../__tests__/team-storage-double.js';
 
 // Mock dependencies
 // The stored conversation is assumed to exist on disk in these tests; the
@@ -5892,6 +5893,16 @@ describe('AgentRegistrationService', () => {
 	});
 
 	describe('registerMemberActive', () => {
+		/** The team as written by the last `updateTeam` (a fresh copy, never the object `getTeams` returned). */
+		const savedTeam = (): any => (mockStorageService.saveTeam as jest.Mock).mock.calls.at(-1)?.[0];
+
+		beforeEach(() => {
+			mockStorageService.saveTeam = jest.fn().mockResolvedValue(undefined) as any;
+			const double = teamStorageDouble(() => mockStorageService.saveTeam as any);
+			double.getTeams.mockResolvedValue([]);
+			Object.assign(mockStorageService, { getTeams: double.getTeams, updateTeam: double.updateTeam });
+		});
+
 		it('should use updateOrchestratorStatus for orchestrator session', async () => {
 			const result = await (service as any).registerMemberActive(
 				'crewly-orc',
@@ -5910,7 +5921,6 @@ describe('AgentRegistrationService', () => {
 				],
 			} as any;
 			mockStorageService.getTeams.mockResolvedValue([mockTeam]);
-			mockStorageService.saveTeam = jest.fn().mockResolvedValue(undefined);
 
 			const result = await (service as any).registerMemberActive(
 				'dev-session',
@@ -5918,8 +5928,10 @@ describe('AgentRegistrationService', () => {
 			);
 
 			expect(result).toBe(true);
-			expect(mockTeam.members[0].agentStatus).toBe('active');
-			expect(mockStorageService.saveTeam).toHaveBeenCalledWith(mockTeam);
+			expect(mockStorageService.saveTeam).toHaveBeenCalledTimes(1);
+			expect(savedTeam().members[0]).toMatchObject({ id: 'member-1', agentStatus: 'active', workingStatus: 'idle' });
+			// Written on the stored team, not on the copy that was read.
+			expect(mockTeam.members[0].agentStatus).toBe('inactive');
 		});
 
 		it('should find team member by memberId when sessionName does not match', async () => {
@@ -5930,7 +5942,6 @@ describe('AgentRegistrationService', () => {
 				],
 			} as any;
 			mockStorageService.getTeams.mockResolvedValue([mockTeam]);
-			mockStorageService.saveTeam = jest.fn().mockResolvedValue(undefined);
 
 			const result = await (service as any).registerMemberActive(
 				'new-session',
@@ -5939,8 +5950,43 @@ describe('AgentRegistrationService', () => {
 			);
 
 			expect(result).toBe(true);
-			expect(mockTeam.members[0].agentStatus).toBe('active');
-			expect(mockTeam.members[0].sessionName).toBe('new-session');
+			expect(savedTeam().members[0]).toMatchObject({ agentStatus: 'active', sessionName: 'new-session' });
+		});
+
+		it('registers the member where it is now when it moved teams between the read and the write', async () => {
+			const entry = () => ({ id: 'member-1', sessionName: 'dev-session', agentStatus: 'inactive', workingStatus: 'idle' });
+			const inOld = [{ id: 'team-old', members: [entry()] }, { id: 'team-new', members: [] }];
+			const inNew = [{ id: 'team-old', members: [] }, { id: 'team-new', members: [entry()] }];
+			let reads = 0;
+			// The first read still sees the member in its old team, and the move
+			// lands before the write: every later read sees it in the new team.
+			mockStorageService.getTeams.mockImplementation(async () => (reads++ === 0 ? inOld : inNew) as any);
+			const realUpdate = (mockStorageService as any).updateTeam;
+			let firstWrite = true;
+			(mockStorageService as any).updateTeam = jest.fn(async (id: string, mutate: (team: any) => void | boolean) => {
+				if (firstWrite) {
+					firstWrite = false;
+					await mockStorageService.getTeams(); // the stored state is now "in the new team"
+					reads = 1;
+				}
+				return realUpdate(id, mutate);
+			});
+
+			const result = await (service as any).registerMemberActive('dev-session', 'developer');
+
+			expect(result).toBe(true);
+			expect(mockStorageService.saveTeam).toHaveBeenCalledTimes(1);
+			expect(savedTeam()).toMatchObject({ id: 'team-new', members: [{ id: 'member-1', agentStatus: 'active', workingStatus: 'idle' }] });
+		});
+
+		it('reads the teams once more, and only once, when the member is in none', async () => {
+			mockStorageService.getTeams.mockResolvedValue([{ id: 'team-1', members: [] }] as any);
+
+			const result = await (service as any).registerMemberActive('unknown-session', 'developer');
+
+			expect(result).toBe(false);
+			expect(mockStorageService.getTeams).toHaveBeenCalledTimes(2);
+			expect(mockStorageService.saveTeam).not.toHaveBeenCalled();
 		});
 
 		it('should return false when member not found in any team', async () => {

@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import * as teamsHandlers from './team/team.controller.js';
 import type { ApiContext } from './types.js';
 import { Team } from '../types/index.js';
+import { teamStorageDouble } from '../__tests__/team-storage-double.js';
 import { ownerAuthHeaders } from '../middleware/caller-identity.testing.js';
 
 /**
@@ -86,19 +87,13 @@ describe('Agent Status Workflow Integration', () => {
 
     mockApiContext = {
       storageService: {
-        getTeams: jest.fn<any>(),
+        // getTeams + StorageService.updateTeam over a snapshot of each read:
+        // the mutator runs on a fresh clone of the stored team.
+        ...(() => {
+          const double = teamStorageDouble(() => (mockApiContext.storageService as any).saveTeam);
+          return { getTeams: double.getTeams, updateTeam: double.updateTeam };
+        })(),
         saveTeam: jest.fn<any>().mockResolvedValue(undefined),
-        // StorageService.updateTeam over this mock: the team the last
-        // getTeams() answered, and the write seen as a saveTeam of it.
-        updateTeam: jest.fn<any>(async (id: string, mutate: (team: any) => unknown) => {
-          const storage = mockApiContext.storageService as any;
-          const reads = storage.getTeams.mock.results;
-          const teams = reads.length > 0 ? await reads[reads.length - 1].value : [];
-          const team = (teams ?? []).find((t: any) => t.id === id);
-          if (!team) return null;
-          if ((await mutate(team)) !== false) await storage.saveTeam(team);
-          return team;
-        }),
         getProjects: jest.fn<any>().mockResolvedValue([]),
       } as any,
       tmuxService: {

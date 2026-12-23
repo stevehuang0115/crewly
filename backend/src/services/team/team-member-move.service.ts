@@ -66,7 +66,7 @@ export interface MoveMemberDeps {
      * Every write of the move goes through it, so none is made from a copy
      * that was read before somebody else changed the team.
      */
-    updateTeam(teamId: string, mutate: (team: Team) => void | boolean | Promise<void | boolean>): Promise<Team | null>;
+    updateTeam(teamId: string, mutate: (team: Team) => void | boolean): Promise<Team | null>;
     getMemberPrompt(teamId: string, memberId: string): Promise<string | null>;
     removeMemberPrompt(teamId: string, memberId: string): Promise<void>;
   };

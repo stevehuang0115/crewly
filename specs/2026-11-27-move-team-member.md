@@ -162,24 +162,28 @@ listed in `guestSessions` on the channel's mapping.
   conversion: on a partial read every room agent is carried over.
 - **Roster syncs are serialised per team**, so two team saves in quick
   succession apply their rosters in order.
-- **Tickets in a shared room**: a team channel that has guests keeps the
-  ad-hoc room rule for who files the owner's ticket (the machine whose agent
-  hears the message), because agents of another machine may sit in it; a
-  team channel without guests is its team's machine's, as before.
-- **Routing**: a guest is on the roster like a member. An `@` of it (by name
-  or by its bot) is addressed to it and it must answer. A reply in a thread
-  goes to whoever spoke last in that thread, guest or not. A message that
-  `@`s nobody is offered to one awake agent of the channel: the team's lead
-  when awake, else the awake agent that spoke last in the channel (a guest
-  included), else the first by session name; the others get it as context.
-  When nobody is awake, the **team's** lead is woken, never a guest; only a
-  team that has no member in the channel falls back to the room rule (the
-  lead of the first team that has an agent there).
+- **Tickets**: the owner's message in a team channel is ticketed on the team's
+  machine, with or without guests. The one exception, for a channel with
+  guests only: Cloud's presence says another machine has the message (its
+  agent is awake in the room, it owns the room for this message, or Cloud
+  named it to wake someone) *and* nobody here hears it — then that machine
+  files the ticket. A message nobody is awake for anywhere is still ticketed
+  here.
+- **Routing**: a guest is on the roster like a member, and is there to be
+  asked. An `@` of it (by name or by its bot) is addressed to it and it must
+  answer. A reply in a thread goes to whoever spoke last in that thread,
+  guest or not. A message that `@`s nobody is the **team's**, exactly as in a
+  channel without guests: it is offered to one awake member of the team (the
+  lead when awake, else the awake member that spoke last, else the first by
+  session name) and the others, guests included, get it as context. When no
+  member of the team is awake the team's lead is woken — also when a guest
+  is awake: an awake guest never takes the team's un-`@`'d messages. Only a
+  team that has no member in the channel leaves them to its guests.
 - **What changes for the room**: as an ad-hoc room, an un-`@`'d message with
   nobody awake went to the lead of the first team with an agent in the room —
   for the CE rooms, the CE lead. As a team channel it goes to the child
-  team's lead. The CE lead still answers what is addressed to it, the threads
-  it is in, and un-`@`'d messages while it is the one awake.
+  team's lead, awake or not. The CE lead still answers what is addressed to
+  it and the threads it is in.
 
 In the first two cases the mapping is stored with `autoCreated: false`. Such a
 channel is not Crewly's: it is not renamed when the team is renamed, its
@@ -209,7 +213,10 @@ with it.
   `storage.updateTeam(teamId, mutate)` reads the config under the team's
   operation lock, applies the change and writes, so neither the attach to the
   target nor the detach from the source can write back a copy that was read
-  before somebody else changed the team.
+  before somebody else changed the team. The mutator is synchronous: the lock
+  is held while it runs and is not re-entrant, so a mutator that returned a
+  promise (and could await another save of the same team) is refused and
+  nothing is written.
 - The target config is written first, then the source. If the source write
   fails, the target write is undone. If the undo fails too, the error says to
   run the same move again. The member is never lost.
@@ -225,8 +232,16 @@ with it.
   `updateAgentStatus`, registration (`registerMemberActive`), the activity
   monitor's dead-session sweep, the activity-status poll and the `starting`
   write of start-member — use `updateTeam` and change only that member's
-  fields. The start/stop team paths still go through `saveTeam` and rely on
-  the merge.
+  fields. So does deleting a project (it only unlinks the project from its
+  teams). The activity-status poll writes what it found only to a member
+  that still has the session it looked at: a session found gone makes the
+  member `inactive` when it is still `active`, and a member restarted or
+  starting again meanwhile is left alone. Registration reads the teams once
+  more when the member is no longer in the team it was found in (moved
+  meanwhile). The start/stop team paths still go through `saveTeam` and rely
+  on the merge. Restoring an archived team (`team-move-archive`) writes the
+  archived config as a whole on purpose: the team was detached at archive
+  time, so there is no stored team to merge with.
 - Both configs are read again afterwards as a last check.
 - **A member listed in both teams is repaired by moving it again.** When the
   target already holds the same member id with the same session, the call
@@ -243,8 +258,13 @@ with it.
   each task (`lastRunAt`, `nextRunAt`, skip fields) to a fresh read under the
   same lock, and when a task has moved to another store meanwhile it records
   the run there. So a tick cannot re-add moved tasks to the old store, drop
-  them from the new one, or fire one twice. Create/update/delete of a task
-  are not under that lock (unchanged).
+  them from the new one, or fire one twice. Create, update and delete of a
+  task and the one-time migration of the legacy global store take the same
+  lock for their read-modify-write, so none of them can write over a move
+  or over each other. The lock is not re-entrant; no path takes one store's
+  lock twice: two store locks are only nested as global → team (migration)
+  or team → team in sorted file order (a move), and a move within one team
+  returns at once.
 - **Recovery uses the current team.** The session restore state is saved to
   disk as soon as the move changes it. The context-window monitor, the
   heartbeat monitor and the suspend/rehydrate path noted the team when the

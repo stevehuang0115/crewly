@@ -3123,6 +3123,12 @@ export async function getTeamActivityStatus(this: ApiContext, req: Request, res:
       });
     }
 
+    // What this poll looked at: member id → the session it checked, and the
+    // members whose session it found gone. At save time its findings go only
+    // to a member that still has that session.
+    const polledSessions = new Map<string, string>();
+    const sessionsFoundGone = new Set<string>();
+
     // Process all teams with concurrency limit to prevent overwhelming the system
     const CONCURRENCY_LIMIT = 2; // Reduced to be more conservative
     const MAX_OUTPUT_SIZE = 1024; // Max 1KB per member terminal output
@@ -3136,6 +3142,7 @@ export async function getTeamActivityStatus(this: ApiContext, req: Request, res:
         for (const member of team.members) {
           const mutableMember = member as MutableTeamMember;
           if (member.agentStatus === CREWLY_CONSTANTS.AGENT_STATUSES.ACTIVE && member.sessionName) {
+            polledSessions.set(member.id, member.sessionName);
             try {
               // Add timeout to prevent hanging
               const sessionExists = await Promise.race([
@@ -3146,6 +3153,7 @@ export async function getTeamActivityStatus(this: ApiContext, req: Request, res:
               ]);
 
               if (!sessionExists) {
+                sessionsFoundGone.add(member.id);
                 mutableMember.agentStatus = CREWLY_CONSTANTS.AGENT_STATUSES.INACTIVE;
                 mutableMember.workingStatus = CREWLY_CONSTANTS.WORKING_STATUSES.IDLE;
                 mutableMember.lastActivityCheck = now;
@@ -3268,6 +3276,20 @@ export async function getTeamActivityStatus(this: ApiContext, req: Request, res:
         for (const polled of team.members as MutableTeamMember[]) {
           const freshMember = fresh.members.find((m) => m.id === polled.id) as MutableTeamMember | undefined;
           if (!freshMember) continue;
+          // Only a member the poll looked at, and only while it still has the
+          // session that was looked at (not restarted under another one).
+          const polledSession = polledSessions.get(polled.id);
+          if (polledSession === undefined || freshMember.sessionName !== polledSession) continue;
+          // The poll found the session gone: the member is inactive — unless
+          // it already left "active" another way (starting again, suspended)
+          // while the poll ran, which is then left as it is.
+          if (sessionsFoundGone.has(polled.id)) {
+            if (freshMember.agentStatus === CREWLY_CONSTANTS.AGENT_STATUSES.ACTIVE) {
+              freshMember.agentStatus = CREWLY_CONSTANTS.AGENT_STATUSES.INACTIVE;
+            } else if (freshMember.agentStatus !== CREWLY_CONSTANTS.AGENT_STATUSES.INACTIVE) {
+              continue;
+            }
+          }
           freshMember.workingStatus = polled.workingStatus;
           if (polled.lastActivityCheck !== undefined) freshMember.lastActivityCheck = polled.lastActivityCheck;
           if (polled.lastTerminalOutput !== undefined) freshMember.lastTerminalOutput = polled.lastTerminalOutput;

@@ -2649,30 +2649,34 @@ export class AgentRegistrationService {
 				return true;
 			}
 
-			const teams = await this.storageService.getTeams();
-			for (const team of teams) {
-				const isIt = (m: TeamMember): boolean =>
-					(m.sessionName === sessionName) ||
-					(memberId !== undefined && m.id === memberId);
-				const member = team.members.find(isIt);
-				if (!member) continue;
-				// Only this member's fields, on the team as stored right now: the
-				// copy read above may be out of date (a member moved meanwhile).
-				let registered = false;
-				await this.storageService.updateTeam(team.id, (fresh) => {
-					const member = fresh.members.find(isIt);
-					if (!member) return false;
-					member.agentStatus = 'active';
-					member.workingStatus = 'idle';
-					member.updatedAt = new Date().toISOString();
-					// Pre-populate sessionName so register_self tool can find this member
-					if (!member.sessionName && sessionName) {
-						member.sessionName = sessionName;
-					}
-					registered = true;
-					return true;
-				});
-				if (registered) {
+			const isIt = (m: TeamMember): boolean =>
+				(m.sessionName === sessionName) ||
+				(memberId !== undefined && m.id === memberId);
+			// Two passes: the member may be moved to another team between the
+			// read that finds its team and the write. On a miss the teams are
+			// read once more, so the agent is registered where it is now.
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const teams = await this.storageService.getTeams();
+				for (const team of teams) {
+					if (!team.members.some(isIt)) continue;
+					// Only this member's fields, on the team as stored right now: the
+					// copy read above may be out of date (a member moved meanwhile).
+					const hit: { member?: TeamMember } = {};
+					const stored = await this.storageService.updateTeam(team.id, (fresh) => {
+						const member = fresh.members.find(isIt);
+						if (!member) return false;
+						member.agentStatus = 'active';
+						member.workingStatus = 'idle';
+						member.updatedAt = new Date().toISOString();
+						// Pre-populate sessionName so register_self tool can find this member
+						if (!member.sessionName && sessionName) {
+							member.sessionName = sessionName;
+						}
+						hit.member = member;
+						return true;
+					});
+					const registered = hit.member;
+					if (!registered || !stored) continue;
 					this.logger.info('Member registered as active', { sessionName, teamId: team.id });
 
 					// #167: Drain dead-letter queue for newly active agent
@@ -2686,7 +2690,7 @@ export class AgentRegistrationService {
 					}
 
 					// Architecture Upgrade Phase 6: set up standing task event subscriptions
-					this.setupStandingSubscriptions(sessionName, canMemberDelegate(team, member) ? 'team-lead' : 'executor', team.id);
+					this.setupStandingSubscriptions(sessionName, canMemberDelegate(stored, registered) ? 'team-lead' : 'executor', team.id);
 
 					return true;
 				}

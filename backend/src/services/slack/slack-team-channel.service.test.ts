@@ -6428,6 +6428,8 @@ describe('a team whose channel name already exists', () => {
   describe('routing in the converted channel', () => {
     const optionsOf = () => dispatcher!.dispatchMessage.mock.calls[dispatcher!.dispatchMessage.mock.calls.length - 1][2] as { room?: { awakeHere: string[] } };
     const messageOf = () => dispatcher!.dispatchMessage.mock.calls[dispatcher!.dispatchMessage.mock.calls.length - 1][1] as { mentions?: string[] };
+    /** Alpha names no lead, so its channel's leader is its first member. */
+    const LEAD = 'crewly-alpha-sam';
 
     it('an @ of the guest reaches the guest, by name and by its bot', async () => {
       identities = new FakeIdentities();
@@ -6445,7 +6447,7 @@ describe('a team whose channel name already exists', () => {
       expect(byBot?.mentions).toEqual(['crewly-beta-kim']);
     });
 
-    it('an un-@\'d message is offered to the awake agents of the channel, the guest among them', async () => {
+    it('an un-@\'d message is the team\'s: its awake members hear it, an awake guest does not take it', async () => {
       awake = () => true;
       const room = await roomNamedLikeTheTeam();
       await service.ensureTeamChannel(team());
@@ -6453,7 +6455,127 @@ describe('a team whose channel name already exists', () => {
       const res = await service.routeInbound(inbound({ channelId: room.slackChannelId, text: 'anyone there?' }));
 
       expect(res?.mentions).toEqual([]);
-      expect([...optionsOf().room!.awakeHere].sort()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
+      expect([...optionsOf().room!.awakeHere].sort()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam']);
+    });
+
+    it('with only the guest awake, nobody is "awake here": the team\'s lead is woken, as in a channel without guests', async () => {
+      awake = (s) => s === 'crewly-beta-kim';
+      const room = await roomNamedLikeTheTeam();
+      await service.ensureTeamChannel(team());
+
+      await service.routeInbound(inbound({ channelId: room.slackChannelId, text: 'anyone there?' }));
+
+      // No Cloud presence: awakeHere is empty and wakeWhenAllAsleep is left
+      // undefined, which is the dispatcher's "wake the channel's leader".
+      const state = optionsOf().room as { awakeHere: string[]; awakeElsewhere: boolean; wakeWhenAllAsleep?: unknown };
+      expect(state.awakeHere).toEqual([]);
+      expect(state.awakeElsewhere).toBe(false);
+      expect(state.wakeWhenAllAsleep).toBeUndefined();
+
+      // With Cloud presence, whether or not Cloud lists the guest: the team's lead.
+      isLocal = (s) => s.startsWith('crewly-');
+      for (const [ts, members] of [
+        ['201.1', [{ agentSession: 'crewly-beta-kim', displayName: 'Kim', instanceId: 'mac', deviceName: 'mac', awake: true }]],
+        ['201.2', [{ agentSession: 'crewly-alpha-sam', displayName: 'Sam', instanceId: 'mac', deviceName: 'mac', awake: false }]],
+      ] as Array<[string, NonNullable<SlackIncomingMessage['room']>['members']]>) {
+        await service.routeInbound(inbound({ channelId: room.slackChannelId, id: ts, ts, eventTs: ts, text: 'anyone there?', room: { members } }));
+        const withCloud = optionsOf().room as { awakeHere: string[]; wakeWhenAllAsleep?: unknown };
+        expect(withCloud.awakeHere).toEqual([]);
+        expect(withCloud.wakeWhenAllAsleep).toEqual({ agentSession: LEAD, kind: 'team-leader' });
+      }
+      isLocal = () => false;
+    });
+
+    it('a team with no member in its channel leaves an un-@\'d message to its guests', async () => {
+      awake = () => true;
+      storage.teams = [beta(), team({ members: [] })];
+      const room = await roomNamedLikeTheTeam();
+      await service.ensureTeamChannel(team({ members: [] }));
+
+      await service.routeInbound(inbound({ channelId: room.slackChannelId, text: 'anyone there?' }));
+
+      expect([...optionsOf().room!.awakeHere].sort()).toEqual(['crewly-beta-kim']);
+    });
+
+    describe('the owner\'s ticket', () => {
+      const TICKET = { id: '11111111-2222-3333-4444-555555555555', ticketNumber: 12 };
+      const CLOUD_ROOM = (extra: NonNullable<SlackIncomingMessage['room']>['members'] = []): NonNullable<SlackIncomingMessage['room']> => ({
+        members: [
+          { agentSession: LEAD, displayName: 'Lead', instanceId: 'mac', deviceName: 'mac', awake: false },
+          { agentSession: 'crewly-beta-kim', displayName: 'Kim', instanceId: 'mac', deviceName: 'mac', awake: true },
+          ...extra,
+        ],
+      });
+      let intake: { intakeWithOutcome: jest.Mock; recordSkipped: jest.Mock };
+      let slackChannelId: string;
+
+      beforeEach(async () => {
+        intake = { intakeWithOutcome: jest.fn(async () => ({ action: 'created', ticket: TICKET })), recordSkipped: jest.fn(async () => undefined) };
+        setTicketIntakeService(intake as unknown as TicketIntakeService);
+        isLocal = (s) => s.startsWith('crewly-');
+        slackChannelId = (await roomNamedLikeTheTeam()).slackChannelId;
+        await service.ensureTeamChannel(team());
+        expect(service.findByTeamId('team-alpha')?.guestSessions).toEqual(['crewly-beta-kim']);
+      });
+
+      afterEach(() => {
+        setTicketIntakeService(null);
+        isLocal = () => false;
+      });
+
+      it('is filed for an un-@\'d message that wakes the team\'s lead (Cloud presence, the guest awake)', async () => {
+        awake = (s) => s === 'crewly-beta-kim';
+        // The dispatcher's plan for that state: the lead, woken, optional.
+        dispatcher = { ...dispatcher!, planHuddleTargets: jest.fn().mockResolvedValue(new Map([[LEAD, 'optional']])) };
+
+        await service.routeInbound(inbound({ channelId: slackChannelId, text: 'please fix the export', userId: 'UOWNER', ts: '900.1', room: CLOUD_ROOM() }));
+
+        expect((dispatcher.planHuddleTargets!.mock.calls[0][2] as { room: unknown }).room).toMatchObject({
+          awakeHere: [],
+          wakeWhenAllAsleep: { agentSession: LEAD, kind: 'team-leader' },
+        });
+        expect(intake.intakeWithOutcome).toHaveBeenCalledTimes(1);
+        expect((intake.intakeWithOutcome.mock.calls[0][0] as IntakeMessage).isOwner).toBe(true);
+        expect(intake.recordSkipped).not.toHaveBeenCalled();
+        expect(dispatcher.dispatchMessage).toHaveBeenCalled();
+      });
+
+      it('is still filed when nobody here is planned and no other machine has the message', async () => {
+        awake = () => false;
+        dispatcher = { ...dispatcher!, planHuddleTargets: jest.fn().mockResolvedValue(new Map()) };
+        const room = CLOUD_ROOM();
+        room.members[1].awake = false;
+
+        await service.routeInbound(inbound({ channelId: slackChannelId, text: 'please fix the export', userId: 'UOWNER', ts: '900.2', room }));
+
+        expect(intake.intakeWithOutcome).toHaveBeenCalledTimes(1);
+        expect(intake.recordSkipped).not.toHaveBeenCalled();
+      });
+
+      it('is left to another machine only when that machine\'s agent is awake in the room and nobody here hears it', async () => {
+        awake = () => false;
+        dispatcher = { ...dispatcher!, planHuddleTargets: jest.fn().mockResolvedValue(new Map()) };
+        isLocal = (s) => s.startsWith('crewly-');
+        const room = CLOUD_ROOM([{ agentSession: 'remote-team-mia', displayName: 'Mia', instanceId: 'air', deviceName: 'air', awake: true }]);
+        room.members[1].awake = false;
+
+        await service.routeInbound(inbound({ channelId: slackChannelId, text: 'please fix the export', userId: 'UOWNER', ts: '900.3', room }));
+
+        expect(intake.intakeWithOutcome).not.toHaveBeenCalled();
+        expect(intake.recordSkipped).toHaveBeenCalledWith(expect.anything(), 'room_owned_elsewhere');
+      });
+
+      it('names the guest when the owner @s the guest, and the guest gets the message', async () => {
+        awake = () => true;
+        dispatcher = { ...dispatcher!, planHuddleTargets: jest.fn().mockResolvedValue(new Map([['crewly-beta-kim', 'required']])) };
+
+        const res = await service.routeInbound(inbound({ channelId: slackChannelId, text: '@Kim can you look?', userId: 'UOWNER', ts: '900.4', room: CLOUD_ROOM() }));
+
+        expect(res?.mentions).toEqual(['crewly-beta-kim']);
+        expect(messageOf().mentions).toEqual(['crewly-beta-kim']);
+        expect(intake.intakeWithOutcome).toHaveBeenCalledTimes(1);
+        expect(intake.intakeWithOutcome.mock.calls[0][0]).toMatchObject({ isOwner: true, targetAgent: 'crewly-beta-kim' });
+      });
     });
 
     it('a guest taken out is neither resolved by name nor offered the message', async () => {

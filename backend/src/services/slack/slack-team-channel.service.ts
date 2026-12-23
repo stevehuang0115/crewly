@@ -2557,7 +2557,10 @@ export class SlackTeamChannelService {
       // the single intake. Started now, awaited just before dispatch, so the
       // receipt and the agent's `[TICKET:…]` marker do not hold up the eyes /
       // placeholders below.
-      const ticketPromise = this.intakeTicket(message, mapping, resolved.mentions, planned, handoffTo, remoteAgent, persisted);
+      // Another machine has this message: its agents are awake, it owns the
+      // room for it, or Cloud named it to wake someone.
+      const heardElsewhere = !!presence && (!!presence.deferredElsewhere || presence.state.awakeElsewhere || !!presence.fallbackElsewhere);
+      const ticketPromise = this.intakeTicket(message, mapping, resolved.mentions, planned, handoffTo, remoteAgent, persisted, heardElsewhere);
 
       await this.bounded(this.acknowledgeSeen(message, mapping, resolved.mentions, planned), undefined, 'seen reaction', message);
 
@@ -3905,6 +3908,8 @@ export class SlackTeamChannelService {
    * @param planned - Dispatch plan (session → required/optional), when known
    * @param handoffTo - Local agent the room's router handed it to
    * @param remoteAgent - Authoring agent, when an agent wrote it
+   * @param delivered - The stored copy that is dispatched (a late ticket is linked to it)
+   * @param heardElsewhere - Cloud's presence says another machine has this message
    * @returns The ticket the message belongs to, or null
    */
   private async intakeTicket(
@@ -3915,6 +3920,7 @@ export class SlackTeamChannelService {
     handoffTo: string | null,
     remoteAgent: string | null,
     delivered?: ChatMessageDTO,
+    heardElsewhere = false,
   ): Promise<Request | null> {
     try {
       const intake = getTicketIntakeService();
@@ -3957,12 +3963,17 @@ export class SlackTeamChannelService {
       // @. A room with no cross-machine presence is this machine's alone.
       // 2026-10-13: requiring a *required* target dropped every un-@'d owner
       // ask in an ad-hoc room.
-      // A team channel is its team's machine's — except one that came from a
-      // shared room and still has guests: other machines' agents may sit in
-      // it too, so it keeps the room rule.
-      const roomRule = isAdhocMapping(mapping) || (mapping.guestSessions ?? []).length > 0;
-      const ownsMessage =
-        !roomRule || !!handoffTo || required.length > 0 || (planned?.size ?? 0) > 0 || !message.room;
+      // A team channel is its team's machine's. One that came from a shared
+      // room and still has guests may have other machines' agents in it too,
+      // so there the ticket is left to another machine only when Cloud's
+      // presence says that machine has the message and nobody here hears it.
+      // Otherwise it is filed here, as in any team channel: an un-@'d owner
+      // ask that nobody is awake for is still the team's, and must not end
+      // up without a ticket because the channel has a guest.
+      const hearsItHere = !!handoffTo || required.length > 0 || (planned?.size ?? 0) > 0;
+      const ownsMessage = isAdhocMapping(mapping)
+        ? hearsItHere || !message.room
+        : (mapping.guestSessions ?? []).length === 0 || hearsItHere || !message.room || !heardElsewhere;
       if (!ownsMessage) {
         this.logger.info('Owner message left to the machine that hears it — no ticket filed here', {
           slackChannel: `#${mapping.slackChannelName}`,
@@ -4016,11 +4027,25 @@ export class SlackTeamChannelService {
     const teamMembers = team ? teamChannelMembers(team) : null;
     const isAwake = this.deps.isAgentAwake;
     if (!isAwake) return null;
-    // An awake guest of a team channel hears an un-@'d message like a member.
-    const localMembers = team
-      ? teamChannelRoster(team, mapping, await this.deps.storage.getTeams()).map((m) => m.sessionName)
-      : (mapping.members ?? []);
+    // A message that @s nobody in a team channel is the team's: its awake
+    // members hear it, and when none is awake its lead is woken — the same
+    // with and without guests. A guest (an agent of another team, there to
+    // be asked) hears it only when @'d, handed it, or continuing a thread;
+    // an awake guest must not take the team's un-@'d messages while the
+    // team's lead sleeps. Only a team with no member in the channel leaves
+    // them to its guests.
+    const own = teamMembers ? teamMembers.map((m) => m.sessionName) : [];
+    const guests =
+      team && (mapping.guestSessions ?? []).length > 0
+        ? teamChannelRoster(team, mapping, await this.deps.storage.getTeams())
+            .map((m) => m.sessionName)
+            .filter((s) => !own.includes(s))
+        : [];
+    const localMembers = team ? (own.length > 0 ? own : guests) : (mapping.members ?? []);
     const awakeHere = localMembers.filter((m) => isAwake(m));
+    // Cloud's roster may not list a guest, or may count it as the room's one
+    // awake agent: either way the team's lead is the one to wake.
+    const onlyGuestsAwakeHere = own.length > 0 && awakeHere.length === 0 && guests.some((g) => isAwake(g));
     const room = message.room;
     if (!room) return { state: { awakeHere, awakeElsewhere: false } };
 
@@ -4036,7 +4061,7 @@ export class SlackTeamChannelService {
     if (room.fallback) {
       const here = me ? room.fallback.instanceId === me : (this.deps.isLocalAgent?.(localAgentSession(room.fallback.agentSession)) ?? false);
       if (here) wakeWhenAllAsleep = { agentSession: localAgentSession(room.fallback.agentSession), kind: room.fallback.kind };
-    } else if (!awakeElsewhere && awakeHere.length === 0 && room.members.some((m) => isHere(m) && m.awake)) {
+    } else if (!awakeElsewhere && awakeHere.length === 0 && (onlyGuestsAwakeHere || room.members.some((m) => isHere(m) && m.awake))) {
       const leader = team && teamMembers ? teamChannelLeader(team, teamMembers) : undefined;
       wakeWhenAllAsleep = leader
         ? { agentSession: leader.sessionName, kind: 'team-leader' }

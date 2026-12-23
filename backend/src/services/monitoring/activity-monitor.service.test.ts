@@ -11,6 +11,7 @@ import { CREWLY_CONSTANTS, CONTINUATION_CONSTANTS, PTY_CONSTANTS, ACTIVITY_MONIT
 import { stripAnsiCodes } from '../../utils/terminal-output.utils.js';
 import { PtyActivityTrackerService } from '../agent/pty-activity-tracker.service.js';
 import { getWaiting, resetWaitingRegistry } from './agent-attention-registry.js';
+import { teamStorageDouble } from '../../__tests__/team-storage-double.js';
 
 // Mock dependencies
 jest.mock('node-pty', () => ({ spawn: jest.fn() }));
@@ -94,20 +95,16 @@ describe('ActivityMonitorService', () => {
     (LoggerService.getInstance as jest.Mock).mockReturnValue(mockLoggerService);
 
     mockStorageService = {
-      getTeams: jest.fn().mockResolvedValue([]),
+      // getTeams + StorageService.updateTeam over a snapshot of each read:
+      // the mutator runs on a fresh clone of the stored team.
+      ...(() => {
+        const double = teamStorageDouble(() => mockStorageService.saveTeam as any);
+        double.getTeams.mockResolvedValue([]);
+        return { getTeams: double.getTeams, updateTeam: double.updateTeam };
+      })(),
       getProjects: jest.fn().mockResolvedValue([]),
       updateAgentStatus: jest.fn().mockResolvedValue(undefined),
       saveTeam: jest.fn().mockResolvedValue(undefined),
-      // StorageService.updateTeam over this mock: the team the last
-      // getTeams() answered, and the write seen as a saveTeam of it.
-      updateTeam: jest.fn(async (id: string, mutate: (team: any) => unknown) => {
-        const reads = (mockStorageService.getTeams as jest.Mock).mock.results;
-        const teams = reads.length > 0 ? await reads[reads.length - 1].value : [];
-        const team = (teams ?? []).find((t: any) => t.id === id);
-        if (!team) return null;
-        if ((await mutate(team)) !== false) await mockStorageService.saveTeam(team);
-        return team;
-      }),
     } as any;
     (StorageService.getInstance as jest.Mock).mockReturnValue(mockStorageService);
 
