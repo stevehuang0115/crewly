@@ -6243,11 +6243,19 @@ describe('a team created with no members', () => {
 describe('a team whose channel name already exists', () => {
   const ROOM = ['crewly-alpha-sam', 'crewly-beta-kim'];
 
+  /** Kim's own team: she is in the room, and is not on Alpha. */
+  const beta = (): Team => team({ id: 'team-beta', name: 'Beta Team', members: [member('Kim', 'tech-lead', { sessionName: 'crewly-beta-kim' })] });
+
+  beforeEach(() => {
+    storage.teams = [beta(), team()];
+  });
+
   /** An ad-hoc room called like the team's channel would be. */
   const roomNamedLikeTheTeam = () => service.ensureAgentChannel({ name: 'alpha-team', purpose: '', memberSessions: ROOM, applyPrefix: false });
 
   it('uses a channel Slack already has, but never as one Crewly created', async () => {
     slack.channels.set('CREAL', { id: 'CREAL', name: 'alpha-team', isArchived: false, isPrivate: false });
+    storage.teams = [team()];
     slack.createChannel = async () => ({ ...slack.channels.get('CREAL')!, existed: true });
     await service.start();
 
@@ -6285,18 +6293,142 @@ describe('a team whose channel name already exists', () => {
     expect([...(chat.members.get(room.chatChannelId) ?? [])]).toEqual(ROOM);
   });
 
-  it('merges the room roster with the team at conversion; later syncs follow the team', async () => {
+  it('keeps the room\'s other agents as guests: at conversion, at every later sync and team save', async () => {
+    await service.start();
     const room = await roomNamedLikeTheTeam();
 
     const mapping = await service.ensureTeamChannel(team());
 
-    expect([...(chat.members.get(room.chatChannelId) ?? [])].sort()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
+    const roster = () => [...(chat.members.get(room.chatChannelId) ?? [])].sort();
+    expect(mapping.guestSessions).toEqual(['crewly-beta-kim']);
+    expect(roster()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
 
     await service.syncTeamMembers(team(), mapping);
+    expect(roster()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
+
+    // A team save that drops a member drops that member only.
+    const smaller = team({ members: [member('Leo', 'qa')] });
+    storage.teams = [beta(), smaller];
+    await storage.emit({ kind: 'team-saved', team: smaller, created: false });
+    expect(roster()).toEqual(['crewly-alpha-leo', 'crewly-beta-kim']);
+    expect(service.findByTeamId('team-alpha')?.guestSessions).toEqual(['crewly-beta-kim']);
+    expect((await service.listMappedRooms()).find((r) => r.slackChannelId === room.slackChannelId)?.members).toEqual(['crewly-alpha-leo', 'crewly-beta-kim']);
+  });
+
+  it('a team with no members yet keeps its guests through a sync', async () => {
+    const room = await roomNamedLikeTheTeam();
+    const empty = team({ members: [] });
+    storage.teams = [beta(), team({ id: 'team-old', name: 'Old' }), empty];
+
+    const mapping = await service.ensureTeamChannel(empty);
+    await service.syncTeamMembers(empty, mapping);
+
+    expect(mapping.guestSessions).toEqual(ROOM);
+    expect([...(chat.members.get(room.chatChannelId) ?? [])]).toEqual(ROOM);
+  });
+
+  it('does not carry over a room entry whose agent is gone, and drops a guest once its agent is', async () => {
+    const room = await service.ensureAgentChannel({ name: 'alpha-team', purpose: '', memberSessions: [...ROOM, 'crewly-gone-zed'], applyPrefix: false });
+
+    const mapping = await service.ensureTeamChannel(team());
+
+    expect(mapping.guestSessions).toEqual(['crewly-beta-kim']);
+    expect([...(chat.members.get(room.chatChannelId) ?? [])]).not.toContain('crewly-gone-zed');
+
+    // Kim's team no longer has her: the next sync takes her off.
+    storage.teams = [team()];
+    await service.syncTeamMembers(team(), mapping);
+    expect(mapping.guestSessions).toBeUndefined();
     expect([...(chat.members.get(room.chatChannelId) ?? [])].sort()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam']);
   });
 
+  it('a guest that joins the team is a member from then on, not a guest', async () => {
+    await roomNamedLikeTheTeam();
+    const mapping = await service.ensureTeamChannel(team());
+    const joined = team({ members: [...team().members, member('Kim', 'tech-lead', { sessionName: 'crewly-beta-kim' })] });
+    storage.teams = [team({ id: 'team-beta', name: 'Beta Team', members: [] }), joined];
+
+    await service.syncTeamMembers(joined, mapping);
+
+    expect(mapping.guestSessions).toBeUndefined();
+    expect([...(chat.members.get(mapping.chatChannelId) ?? [])].sort()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
+  });
+
+  describe('routing in the converted channel', () => {
+    const optionsOf = () => dispatcher!.dispatchMessage.mock.calls[dispatcher!.dispatchMessage.mock.calls.length - 1][2] as { room?: { awakeHere: string[] } };
+    const messageOf = () => dispatcher!.dispatchMessage.mock.calls[dispatcher!.dispatchMessage.mock.calls.length - 1][1] as { mentions?: string[] };
+
+    it('an @ of the guest reaches the guest, by name and by its bot', async () => {
+      identities = new FakeIdentities();
+      service = makeService();
+      const room = await roomNamedLikeTheTeam();
+      await service.ensureTeamChannel(team());
+      await identities.provision('crewly-beta-kim', 'Kim');
+      Object.assign(identities.records.get('crewly-beta-kim')!, { status: 'installed', botUserId: 'UBKIM', botToken: 'xoxb-test-kim' });
+
+      const byName = await service.routeInbound(inbound({ channelId: room.slackChannelId, text: '@Kim can you look?' }));
+      expect(byName?.mentions).toEqual(['crewly-beta-kim']);
+      expect(messageOf().mentions).toEqual(['crewly-beta-kim']);
+
+      const byBot = await service.routeInbound(inbound({ channelId: room.slackChannelId, id: '101.1', ts: '101.1', eventTs: '101.1', text: '<@UBKIM> and this?' }));
+      expect(byBot?.mentions).toEqual(['crewly-beta-kim']);
+    });
+
+    it('an un-@\'d message is offered to the awake agents of the channel, the guest among them', async () => {
+      awake = () => true;
+      const room = await roomNamedLikeTheTeam();
+      await service.ensureTeamChannel(team());
+
+      const res = await service.routeInbound(inbound({ channelId: room.slackChannelId, text: 'anyone there?' }));
+
+      expect(res?.mentions).toEqual([]);
+      expect([...optionsOf().room!.awakeHere].sort()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
+    });
+
+    it('a guest taken out is neither resolved by name nor offered the message', async () => {
+      awake = () => true;
+      const room = await roomNamedLikeTheTeam();
+      await service.ensureTeamChannel(team());
+      await service.removeTeamChannelGuest('team-alpha', 'crewly-beta-kim');
+
+      const res = await service.routeInbound(inbound({ channelId: room.slackChannelId, text: '@Kim can you look?' }));
+
+      expect(res?.mentions).toEqual([]);
+      expect([...optionsOf().room!.awakeHere].sort()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam']);
+    });
+  });
+
+  describe('guests managed from Crewly', () => {
+    it('adds an agent of another team, once, and takes it out again', async () => {
+      const mapping = await service.ensureTeamChannel(team());
+      const roster = () => [...(chat.members.get(mapping.chatChannelId) ?? [])].sort();
+
+      expect(await service.addTeamChannelGuest('team-alpha', ' crewly-beta-kim ')).toMatchObject({ guests: ['crewly-beta-kim'], added: true });
+      expect(await service.addTeamChannelGuest('team-alpha', 'crewly-beta-kim')).toMatchObject({ guests: ['crewly-beta-kim'], added: false });
+      expect(roster()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
+      // Survives a restart and a sync.
+      service = makeService();
+      await service.syncTeamMembers(team());
+      expect(roster()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam', 'crewly-beta-kim']);
+
+      expect(await service.removeTeamChannelGuest('team-alpha', 'crewly-beta-kim')).toEqual({ guests: [], removed: true });
+      expect(await service.removeTeamChannelGuest('team-alpha', 'crewly-beta-kim')).toEqual({ guests: [], removed: false });
+      expect(roster()).toEqual(['crewly-alpha-leo', 'crewly-alpha-sam']);
+      expect((await service.listMappings())[0].guestSessions).toBeUndefined();
+    });
+
+    it('refuses a team member, an unknown session and a team without a channel', async () => {
+      await service.ensureTeamChannel(team());
+
+      await expect(service.addTeamChannelGuest('team-alpha', 'crewly-alpha-sam')).rejects.toThrow(/is a member of this team/);
+      await expect(service.addTeamChannelGuest('team-alpha', 'crewly-nobody')).rejects.toThrow(/Not an agent of this machine/);
+      await expect(service.addTeamChannelGuest('team-beta', 'crewly-alpha-sam')).rejects.toThrow(/No Slack channel is linked/);
+      await expect(service.removeTeamChannelGuest('team-beta', 'crewly-alpha-sam')).rejects.toThrow(/No Slack channel is linked/);
+    });
+  });
+
   it('never archives the converted room in Slack when its team is archived or deleted', async () => {
+    storage.teams = [team()];
     await service.start();
     await roomNamedLikeTheTeam();
     await storage.emit({ kind: 'team-saved', team: team(), created: true });

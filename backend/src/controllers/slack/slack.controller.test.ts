@@ -1341,6 +1341,28 @@ describe('Slack Controller', () => {
       expect(fake.ensureTeamChannel).toHaveBeenCalledWith(expect.objectContaining({ id: 't1' }), { slackChannelId: 'C9' });
     });
 
+    it('guests: POST adds one, DELETE takes it out, errors map to 400/404', async () => {
+      const fake = installFake({
+        addTeamChannelGuest: jest.fn().mockResolvedValue({ guests: ['ce-owen'], added: true, invited: false }),
+        removeTeamChannelGuest: jest.fn().mockResolvedValue({ guests: [], removed: true }),
+      });
+      expect((await request(app).post('/api/slack/team-channels/t1/guests').send({})).status).toBe(400);
+      const added = await request(app).post('/api/slack/team-channels/t1/guests').send({ session: 'ce-owen' });
+      expect(added.status).toBe(200);
+      expect(added.body.data.guests).toEqual(['ce-owen']);
+      expect(fake.addTeamChannelGuest).toHaveBeenCalledWith('t1', 'ce-owen');
+      fake.addTeamChannelGuest.mockRejectedValueOnce(new Error('Not an agent of this machine: x'));
+      expect((await request(app).post('/api/slack/team-channels/t1/guests').send({ session: 'x' })).status).toBe(400);
+      fake.addTeamChannelGuest.mockRejectedValueOnce(new Error('No Slack channel is linked to this team: t9'));
+      expect((await request(app).post('/api/slack/team-channels/t9/guests').send({ session: 'ce-owen' })).status).toBe(404);
+
+      const removed = await request(app).delete('/api/slack/team-channels/t1/guests/ce-owen');
+      expect(removed.status).toBe(200);
+      expect(fake.removeTeamChannelGuest).toHaveBeenCalledWith('t1', 'ce-owen');
+      fake.removeTeamChannelGuest.mockResolvedValueOnce({ guests: [], removed: false });
+      expect((await request(app).delete('/api/slack/team-channels/t1/guests/nobody')).status).toBe(404);
+    });
+
     it('POST surfaces a Slack failure as a 500 error body', async () => {
       installFake({ ensureTeamChannel: jest.fn().mockRejectedValue(new Error('Slack is not connected')) });
       const res = await request(app).post('/api/slack/team-channels').send({ teamId: 't1' });

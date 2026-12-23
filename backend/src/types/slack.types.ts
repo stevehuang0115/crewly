@@ -729,6 +729,15 @@ export interface SlackTeamChannelMapping {
   /** Ad-hoc channels only: the local agents @'d there so far (the huddle roster). */
   members?: string[];
   /**
+   * Team channels only: agents in the channel that are not members of its
+   * team (for example the parent team's lead in a room that became a child
+   * team's channel). The huddle roster is the team's members plus these, so a
+   * team save does not take them out. They hear the channel, can be @'d and
+   * answer there; the channel's lead is still the team's. An entry whose
+   * agent no longer exists on this machine is dropped at the next roster sync.
+   */
+  guestSessions?: string[];
+  /**
    * Ad-hoc channels only: agents the owner removed in Crewly. They are not
    * added back automatically (by a copy arriving through their own app, or
    * by the periodic Slack member read) — only an explicit add or an @-mention

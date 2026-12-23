@@ -118,15 +118,48 @@ name already exists:
 - **It is one of this machine's ad-hoc rooms** (e.g. team "CE Posts" and the
   room `mini-ce-posts`): the room becomes the team channel. Its mapping is
   changed in place, so the Slack channel has one mapping and keeps its huddle
-  and history; the roster is the room's agents plus the team's (later syncs
-  follow the team, and an empty team removes nobody); nothing is posted; no
-  bot is removed. The room leaves the Crewly channels list.
+  and history; the roster is the team's members plus the room's other agents,
+  which stay as **guests** (below); nothing is posted; no bot is removed. The
+  room leaves the Crewly channels list.
 - **It exists in Slack but is not mapped here**: it is linked.
 - **It is another team's channel**: refused, the team gets no channel.
 
 `POST /api/slack/team-channels { teamId, slackChannelId }` follows the same
 rules for a channel this machine already maps, so a room can be handed to a
 team by its channel id when the names do not line up.
+
+#### Guests of a team channel
+
+An agent of another team that sits in a team's channel (the parent team's lead
+in the rooms that became "CE Posts" / "CE Visa") is a guest: its session is
+listed in `guestSessions` on the channel's mapping.
+
+- **Roster**: every roster sync sets the huddle to *team members ∪ guests*, so
+  saving the team never takes a guest out. A team with no members keeps its
+  guests.
+- **Who is a guest**: at conversion, each room agent that is not a member of
+  the team and still exists on this machine (a room entry whose agent is gone
+  is not carried over). Later, `POST /api/slack/team-channels/:teamId/guests
+  { session }` adds one (its bot is invited when it has one) and `DELETE
+  /api/slack/team-channels/:teamId/guests/:session` takes one out (its bot is
+  left in Slack). Same access as the other `team-channels` routes.
+- **When a guest goes**: at a roster sync, when its agent no longer exists in
+  any team on this machine, or when it has become a member of the team (it is
+  then on the roster as a member).
+- **Routing**: a guest is on the roster like a member. An `@` of it (by name
+  or by its bot) is addressed to it and it must answer. A reply in a thread
+  goes to whoever spoke last in that thread, guest or not. A message that
+  `@`s nobody is offered to one awake agent of the channel: the team's lead
+  when awake, else the awake agent that spoke last in the channel (a guest
+  included), else the first by session name; the others get it as context.
+  When nobody is awake, the **team's** lead is woken, never a guest; only a
+  team that has no member in the channel falls back to the room rule (the
+  lead of the first team that has an agent there).
+- **What changes for the room**: as an ad-hoc room, an un-`@`'d message with
+  nobody awake went to the lead of the first team with an agent in the room —
+  for the CE rooms, the CE lead. As a team channel it goes to the child
+  team's lead. The CE lead still answers what is addressed to it, the threads
+  it is in, and un-`@`'d messages while it is the one awake.
 
 In the first two cases the mapping is stored with `autoCreated: false`. Such a
 channel is not Crewly's: it is not renamed when the team is renamed, its

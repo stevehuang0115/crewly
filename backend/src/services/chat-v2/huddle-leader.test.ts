@@ -25,4 +25,16 @@ describe('resolveHuddleLeader', () => {
     expect(resolveHuddleLeader([ce], new Set(['someone-else']))).toBeNull();
     expect(resolveHuddleLeader([ce], new Set())).toBeNull();
   });
+
+  it('a team\'s own channel is led by that team, not by a guest from a team listed earlier', () => {
+    const posts = { id: 't-posts', name: 'CE Posts', members: [m('p', 'Pia', 'developer'), m('q', 'Quinn', 'tech-lead')] } as unknown as Team;
+    const room = new Set(['ce-owen-o', 'ce-pia-p', 'ce-quinn-q']);
+    // Without the channel's team, the first team with someone in the room wins: the guest's.
+    expect(resolveHuddleLeader([ce, posts], room)).toBe('ce-owen-o');
+    expect(resolveHuddleLeader([ce, posts], room, 't-posts')).toBe('ce-quinn-q');
+    // The team has nobody in the channel yet: the room's rule still finds someone.
+    expect(resolveHuddleLeader([ce, { ...posts, members: [] } as unknown as Team], room, 't-posts')).toBe('ce-owen-o');
+    // An ad-hoc room's id names no team: unchanged.
+    expect(resolveHuddleLeader([ce, posts], room, 'adhoc:C1')).toBe('ce-owen-o');
+  });
 });

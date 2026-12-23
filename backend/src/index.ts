@@ -3431,7 +3431,9 @@ void (async () => {
 						const members = new Set(chatService.queryHuddleMembersForDispatch(channelId));
 						if (members.size === 0) return null;
 						const { resolveHuddleLeader } = await import('./services/chat-v2/huddle-leader.js');
-						return resolveHuddleLeader(await this.storageService.getTeams(), members);
+						const { getSlackTeamChannelService } = await import('./services/slack/slack-team-channel.service.js');
+						// A team's Slack channel is led by that team, whoever else sits in it as a guest.
+						return resolveHuddleLeader(await this.storageService.getTeams(), members, getSlackTeamChannelService()?.findByChatChannelId(channelId)?.teamId);
 					},
 					// Activate-on-send: messaging an offline agent wakes it, then
 					// the dispatcher retries delivery. User-initiated, so it uses
@@ -3477,7 +3479,8 @@ void (async () => {
 						if (channel.type === 'huddle') {
 							const members = new Set(chatService.queryHuddleMembersForDispatch(channel.id));
 							const { resolveHuddleLeader } = await import('./services/chat-v2/huddle-leader.js');
-							leader = members.size > 0 ? await resolveHuddleLeader(await this.storageService.getTeams(), members) : null;
+							const { getSlackTeamChannelService } = await import('./services/slack/slack-team-channel.service.js');
+							leader = members.size > 0 ? await resolveHuddleLeader(await this.storageService.getTeams(), members, getSlackTeamChannelService()?.findByChatChannelId(channel.id)?.teamId) : null;
 						}
 						const input = trackInputFromDispatch(channel, message, result, {
 							ownerSlackUserId: getSlackService().getOwnerUserId?.() ?? null,

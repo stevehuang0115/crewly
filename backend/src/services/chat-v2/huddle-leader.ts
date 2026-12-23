@@ -21,11 +21,15 @@ import { resolveMemberSessionName } from '../../utils/member-session-name.utils.
  *
  * @param teams - All teams
  * @param huddleMembers - Sessions in the huddle
+ * @param ownTeamId - The team the huddle is the Slack channel of, when it is
+ *   one: that team is looked at first, so an agent of another team that sits
+ *   in the channel as a guest never takes the lead from the team's own
  * @returns The leader's session, or null when no team matches the huddle
  */
-export function resolveHuddleLeader(teams: readonly Team[], huddleMembers: ReadonlySet<string>): string | null {
+export function resolveHuddleLeader(teams: readonly Team[], huddleMembers: ReadonlySet<string>, ownTeamId?: string | null): string | null {
   if (huddleMembers.size === 0) return null;
-  for (const team of teams) {
+  const own = ownTeamId ? teams.find((t) => t.id === ownTeamId) : undefined;
+  for (const team of own ? [own, ...teams.filter((t) => t !== own)] : teams) {
     const roster = (team.members ?? [])
       .map((m) => ({ m, session: resolveMemberSessionName(team.name, m) }))
       .filter(({ session }) => session && huddleMembers.has(session));
