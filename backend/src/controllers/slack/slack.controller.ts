@@ -7,6 +7,7 @@
  * @module controllers/slack
  */
 
+import { toSlackMrkdwn } from '../../services/slack/slack-mrkdwn.js';
 import { Router, Request, Response, NextFunction } from 'express';
 import { describeSlackError, isSlackPlatformError } from './slack-error.utils.js';
 import { promises as fs } from 'fs';
@@ -529,9 +530,12 @@ router.post('/send', async (req: Request, res: Response, next: NextFunction) => 
       return;
     }
 
+    // Agents write markdown; Slack shows `**bold**` and `- item` as typed
+    // unless it is turned into mrkdwn first (2026-12-22: an orchestrator
+    // reply reached the owner full of asterisks).
     const messageTs = await slackService.sendMessage({
       channelId: orcRoute.channelId,
-      text,
+      text: typeof text === 'string' ? toSlackMrkdwn(text) : text,
       threadTs: orcRoute.threadTs,
     });
 

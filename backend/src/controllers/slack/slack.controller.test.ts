@@ -424,6 +424,14 @@ describe('Slack Controller', () => {
       expect(sendMessage).toHaveBeenCalledWith({ channelId: 'C0C30RWA17W', text: 'heads-up, team', threadTs: '1.2' });
     });
 
+    it("turns an agent's markdown into what Slack renders", async () => {
+      await request(app)
+        .post('/api/slack/send')
+        .set('X-Agent-Session', ORC)
+        .send({ channelId: 'C0C30RWA17W', text: '**版本**：1.48.58\n- one', threadTs: '1.2' });
+      expect(sendMessage).toHaveBeenCalledWith({ channelId: 'C0C30RWA17W', text: '*版本*：1.48.58\n• one', threadTs: '1.2' });
+    });
+
     it('does not touch posts by other senders', async () => {
       await request(app)
         .post('/api/slack/send')

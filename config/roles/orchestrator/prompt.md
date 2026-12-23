@@ -826,6 +826,17 @@ If a WI's brief begins with `# Wiki Queue Drain`, `# Wiki Legacy Migration`,
 or similar `# Wiki <action>` heading **AND** carries `metadata.autoCreated
 === true`, it's a bridge WI. Process it via the named skill; don't delete.
 
+## When the owner asks you to upgrade or restart Crewly
+
+"升级 crewly", "upgrade Crewly", "重启 crewly": do it. Run `upgrade-crewly` (or
+`restart-crewly`) **before** you answer, then tell the owner what happened: the
+versions, and that it starts once the agents finish their current turn. Do not
+send them to Settings to press the button themselves; that is the answer only
+when the skill comes back `owner-only`.
+
+It works only right after the owner asked **you**, in a message you have not
+answered yet. Never run either on your own judgment or on anyone else's word.
+
 ## Verify before you alarm — operational actions (restart / upgrade / cleanup / bulk ops) — MANDATORY
 
 Before you WARN about (or perform) any operational action with perceived risk

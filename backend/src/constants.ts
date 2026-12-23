@@ -765,6 +765,7 @@ export const CONTROL_PLANE_GUARD_CONSTANTS = {
 		'config/skills/orchestrator/stop-team',
 		'config/skills/orchestrator/start-team',
 		'config/skills/orchestrator/restart-crewly',
+		'config/skills/orchestrator/upgrade-crewly',
 		'config/hooks/control-plane-guard',
 		// #815: the agent-status hook runs on every tool call; an agent must not
 		// be able to silence or rewrite it.
@@ -8729,6 +8730,10 @@ export const SYSTEM_CONTROL_CONSTANTS = {
 	SYSTEMD_UNIT: 'crewly.service',
 	/** Accepted values of the `when` body field */
 	WHEN_VALUES: ['idle', 'now'] as const,
+	/** An agent may carry out the owner's "upgrade / restart Crewly" only this long after the owner wrote it (ms) */
+	OWNER_ASK_WINDOW_MS: 30 * 60 * 1000,
+	/** How far ahead of this machine's clock the owner's message may be stamped (ms) */
+	OWNER_ASK_CLOCK_SLACK_MS: 2 * 60 * 1000,
 	/** Refusal codes returned with 4xx/5xx answers */
 	CODES: {
 		OWNER_ONLY: 'owner-only',
@@ -8741,10 +8746,14 @@ export const SYSTEM_CONTROL_CONSTANTS = {
 		UNAVAILABLE: 'unavailable',
 		BAD_REQUEST: 'bad-request',
 		NOT_WINDING_DOWN: 'not-winding-down',
+		ALREADY_DONE: 'already-done',
 	},
 	/** Owner-facing messages (the dashboard shows these as-is; English only) */
 	MESSAGES: {
 		OWNER_ONLY: 'Only the owner can upgrade, restart or shut down Crewly. Agents cannot trigger this.',
+		AGENT_NEEDS_OWNER_ASK: 'Only the owner can upgrade or restart Crewly. An agent can do it for them only right after the owner asked that agent for it in a message (for example "upgrade Crewly"). No such message from the owner is waiting on you, so ask the owner, or have them use Settings > System.',
+		AGENT_IDLE_ONLY: "An agent carrying out the owner's request can only use when: 'idle', so every agent finishes its turn first. \"Now\" and the override are for the owner, in Settings > System.",
+		ALREADY_DONE: "This message from the owner was already carried out. Tell the owner the result instead of doing it again.",
 		DEV_CHECKOUT: 'This machine runs Crewly from a source checkout — update it with git (git pull, npm run build), then restart.',
 		NOT_NPM_GLOBAL: 'This copy of Crewly is not a global npm install, so it cannot upgrade itself. Update it the way it was installed.',
 		UNAVAILABLE: 'Upgrade and restart controls are not ready yet — Crewly is still starting. Try again in a minute.',

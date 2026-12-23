@@ -18,6 +18,7 @@ jest.mock('../../services/core/logger.service.js', () => ({
 import { describeActor, parseWhen, registerSystemControlRoutes } from './system-control.controller.js';
 import { SystemControlService } from '../../services/system/system-control.service.js';
 import { SYSTEM_CONTROL_CONSTANTS } from '../../constants.js';
+import { setOwnerMessageWatchdog, type OwnerMessageWatchdogService } from '../../services/messaging/owner-message-watchdog.service.js';
 import { ownerAuthHeaders, ownerUnlessAgentForTests } from '../../middleware/caller-identity.testing.js';
 
 /**
@@ -41,6 +42,7 @@ const fakeService = {
 	requestRestart: jest.fn(async () => ({ ok: true, action: { id: 'a2', kind: 'restart', status: 'restarting' } })),
 	requestShutdown: jest.fn(async (_r?: unknown) => ({ ok: true, action: { id: 'a3', kind: 'shutdown', status: 'winding-down' } })),
 	skipWindDown: jest.fn((_actor?: string) => true),
+	getAction: jest.fn((): { ownerMessageKey?: string } | null => null),
 	runInputGuardCheck: jest.fn(async (_build?: string) => ({ ok: true, checkedAt: 'x', agents: [] }) as unknown),
 };
 
@@ -76,6 +78,79 @@ describe('system control endpoints', () => {
 		it('also refuses the legacy agent session header', async () => {
 			const res = await request(makeApp()).post('/api/system/restart').set('X-Crewly-Agent-Session', 'dev-1').send({});
 			expect(res.status).toBe(403);
+			expect(fakeService.requestRestart).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("an agent carrying out the owner's own request", () => {
+		/** Makes `session` hold these still-unanswered owner messages. */
+		const owes = (session: string, messages: Array<{ key: string; preview: string; minutesAgo?: number }>): void => {
+			setOwnerMessageWatchdog({
+				owedBy: (who: string) => (who === session ? messages.map((m) => ({ key: m.key, preview: m.preview, receivedAt: Date.now() - (m.minutesAgo ?? 1) * 60_000 })) : []),
+			} as unknown as OwnerMessageWatchdogService);
+		};
+		const asOrc = (url: string, body: Record<string, unknown>) => request(makeApp()).post(url).set('X-Agent-Session', 'crewly-orc').send(body);
+
+		afterEach(() => {
+			setOwnerMessageWatchdog(null);
+			fakeService.getAction.mockReturnValue(null);
+		});
+
+		it('upgrades when idle after the owner wrote "升级 crewly" to that agent', async () => {
+			owes('crewly-orc', [{ key: 'slack:C1:111.222', preview: '升级 crewly' }]);
+			const res = await asOrc('/api/system/upgrade', { when: 'idle' });
+			expect(res.status).toBe(202);
+			expect(fakeService.requestUpgrade).toHaveBeenCalledWith({ when: 'idle', actor: "the owner's message to crewly-orc", ownerMessageKey: 'slack:C1:111.222' });
+		});
+
+		it('restarts when idle after the owner asked for a restart', async () => {
+			owes('crewly-orc', [{ key: 'chat:m1', preview: 'restart Crewly please' }]);
+			const res = await asOrc('/api/system/restart', { when: 'idle' });
+			expect(res.status).toBe(202);
+			expect(fakeService.requestRestart).toHaveBeenCalledWith({ when: 'idle', actor: "the owner's message to crewly-orc", ownerMessageKey: 'chat:m1' });
+		});
+
+		it('refuses "now", the override and a grace period: those stay the owner\'s', async () => {
+			owes('crewly-orc', [{ key: 'k', preview: '升级 crewly' }, { key: 'k2', preview: '重启 crewly' }]);
+			for (const [url, body] of [
+				['/api/system/upgrade', { when: 'now' }],
+				['/api/system/upgrade', { when: 'idle', force: true }],
+				['/api/system/restart', { when: 'idle', graceSeconds: 0 }],
+			] as const) {
+				const res = await asOrc(url, body);
+				expect(res.status).toBe(403);
+				expect(res.body).toMatchObject({ code: SYSTEM_CONTROL_CONSTANTS.CODES.OWNER_ONLY, error: SYSTEM_CONTROL_CONSTANTS.MESSAGES.AGENT_IDLE_ONLY });
+			}
+			expect(fakeService.requestUpgrade).not.toHaveBeenCalled();
+			expect(fakeService.requestRestart).not.toHaveBeenCalled();
+		});
+
+		it('refuses when the owner asked for something else, asked another agent, or asked long ago', async () => {
+			owes('crewly-orc', [{ key: 'k', preview: '今天的日报呢' }, { key: 'old', preview: '升级 crewly', minutesAgo: 90 }]);
+			expect((await asOrc('/api/system/upgrade', { when: 'idle' })).status).toBe(403);
+			owes('ce-owen', [{ key: 'k', preview: '升级 crewly' }]);
+			const res = await asOrc('/api/system/upgrade', { when: 'idle' });
+			expect(res.status).toBe(403);
+			expect(res.body).toMatchObject({ code: SYSTEM_CONTROL_CONSTANTS.CODES.OWNER_ONLY, error: SYSTEM_CONTROL_CONSTANTS.MESSAGES.AGENT_NEEDS_OWNER_ASK });
+			expect(fakeService.requestUpgrade).not.toHaveBeenCalled();
+		});
+
+		it('does not let an upgrade request restart, shut down or skip the wait', async () => {
+			owes('crewly-orc', [{ key: 'k', preview: '升级 crewly' }]);
+			expect((await asOrc('/api/system/restart', { when: 'idle' })).status).toBe(403);
+			expect((await asOrc('/api/system/shutdown', {})).status).toBe(403);
+			expect((await asOrc('/api/system/wind-down/skip', {})).status).toBe(403);
+			expect(fakeService.requestRestart).not.toHaveBeenCalled();
+			expect(fakeService.requestShutdown).not.toHaveBeenCalled();
+			expect(fakeService.skipWindDown).not.toHaveBeenCalled();
+		});
+
+		it('carries one message out once', async () => {
+			owes('crewly-orc', [{ key: 'slack:C1:111.222', preview: '重启 crewly' }]);
+			fakeService.getAction.mockReturnValue({ ownerMessageKey: 'slack:C1:111.222' });
+			const res = await asOrc('/api/system/restart', { when: 'idle' });
+			expect(res.status).toBe(409);
+			expect(res.body).toMatchObject({ code: SYSTEM_CONTROL_CONSTANTS.CODES.ALREADY_DONE });
 			expect(fakeService.requestRestart).not.toHaveBeenCalled();
 		});
 	});
