@@ -8926,6 +8926,8 @@ export const DECISION_CONSTANTS = {
 		'account_inactive',
 		'cannot_dm_bot',
 	] as readonly string[],
+	/** An `interrupted` follow-up mark the owner never acknowledged is dropped after this long (ms) */
+	FOLLOW_UP_INTERRUPTED_KEEP_MS: 7 * 24 * 60 * 60 * 1000,
 	/** Resolved decisions are kept this long, then pruned (ms) */
 	RESOLVED_KEEP_MS: 30 * 24 * 60 * 60 * 1000,
 	/** Sensitive categories (never auto-applied) */

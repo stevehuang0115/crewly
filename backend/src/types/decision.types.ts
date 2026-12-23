@@ -341,7 +341,7 @@ export type DecisionStatus =
 export type DecisionAnswerVia = 'button' | 'reaction' | 'reply' | 'thread' | 'dashboard' | 'deadline' | 'bulk' | 'voice';
 
 /** Where the work after a stored answer stands ({@link OwnerDecision.followUp}). */
-export type DecisionFollowUp = 'pending' | 'notifying';
+export type DecisionFollowUp = 'pending' | 'notifying' | 'interrupted';
 
 /** A file the owner answered with in a card's thread. */
 export interface DecisionAnswerFile {
@@ -479,8 +479,15 @@ export interface OwnerDecision {
    * card redraw, sibling cards, ticket log and hand-off are still to do;
    * `notifying` — those are done and the asker is being told. Absent once
    * everything is done. A mark that outlives a restart is finished on the tick.
+   * `interrupted` — acting on the answer was cut short and is not tried
+   * again (the asker was told to check): kept so the owner sees it away from
+   * Slack too, until they acknowledge it or it is
+   * {@link DECISION_CONSTANTS.FOLLOW_UP_INTERRUPTED_KEEP_MS} old. Nothing
+   * resumes an `interrupted` mark.
    */
   followUp?: DecisionFollowUp;
+  /** When {@link followUp} became `interrupted` (ISO); absent otherwise */
+  followUpInterruptedAt?: string;
   /**
    * Response only, never stored: an ask that matched an open card from the
    * same asker in the same place returns that card instead of posting a new one.

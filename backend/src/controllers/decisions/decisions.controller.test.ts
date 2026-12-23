@@ -27,6 +27,10 @@ function fakeService() {
     remindFromDashboard: jest.fn(async (id: string) => ({ id, remindAt: 'x' })),
     cancelWhere: jest.fn(async () => 1),
     skipFromDashboard: jest.fn(async (id: string) => ({ id, status: 'skipped' })),
+    ackFollowUpInterrupted: jest.fn(async (id: string) => {
+      if (id !== 'D-1') throw new DecisionError(404, `Decision ${id} not found`);
+      return { id, status: 'resolved' };
+    }),
     skipAll: jest.fn(async (input: Record<string, unknown>) => ({ dryRun: input.dryRun === true, matched: 2, settled: input.dryRun ? [] : ['D-1', 'D-2'], rows: [] })),
   };
 }
@@ -137,6 +141,40 @@ describe('decisions API', () => {
     expect((svc.cancelWhere as jest.Mock).mock.calls[1][1]).toBe('ticket done');
     await request(a).post('/api/decisions/D-1/cancel').set('X-Agent-Session', 'dev-ann').send({});
     expect((svc.cancelWhere as jest.Mock).mock.calls[2][1]).toBeUndefined();
+  });
+
+  it('GET /:id returns the interrupted follow-up mark and its time as stored', async () => {
+    const svc = fakeService();
+    (svc.get as jest.Mock).mockResolvedValueOnce({ id: 'D-1', asker: 'dev-ann', status: 'resolved', chosenKey: 'a', followUp: 'interrupted', followUpInterruptedAt: '2026-10-01T11:58:00.000Z' });
+    (svc.list as jest.Mock).mockResolvedValueOnce([{ id: 'D-1', status: 'resolved', followUp: 'interrupted', followUpInterruptedAt: '2026-10-01T11:58:00.000Z' }]);
+    const { app: a } = app(svc);
+    expect((await request(a).get('/api/decisions/D-1')).body).toEqual({
+      success: true,
+      data: { id: 'D-1', asker: 'dev-ann', status: 'resolved', chosenKey: 'a', followUp: 'interrupted', followUpInterruptedAt: '2026-10-01T11:58:00.000Z' },
+    });
+    expect((await request(a).get('/api/decisions?status=all')).body.data[0]).toMatchObject({ followUp: 'interrupted', followUpInterruptedAt: '2026-10-01T11:58:00.000Z' });
+  });
+
+  it('follow-up/ack is owner-only, answers the decision without the mark, twice the same, and keeps 404', async () => {
+    const svc = fakeService();
+    const { app: a } = app(svc);
+    expect((await request(a).post('/api/decisions/D-1/follow-up/ack').set('X-Agent-Session', 'dev-ann')).status).toBe(403);
+    expect((await request(a).post('/api/decisions/D-1/follow-up/ack').set(agentAuthHeaders('dev-ann'))).status).toBe(403);
+    const anon = await request(a).post('/api/decisions/D-1/follow-up/ack').set('X-Test-Anonymous', '1');
+    expect(anon.status).toBe(401);
+    expect(anon.body.error).toBe('owner_auth_required');
+    expect(svc.ackFollowUpInterrupted).not.toHaveBeenCalled();
+    const first = await request(a).post('/api/decisions/D-1/follow-up/ack');
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({ success: true, data: { id: 'D-1', status: 'resolved' } });
+    const second = await request(a).post('/api/decisions/D-1/follow-up/ack');
+    expect(second.status).toBe(200);
+    expect(second.body).toEqual(first.body);
+    expect(svc.ackFollowUpInterrupted).toHaveBeenCalledTimes(2);
+    expect((await request(a).post('/api/decisions/D-9/follow-up/ack')).status).toBe(404);
+    // Not reachable by other verbs or as a longer path.
+    expect((await request(a).get('/api/decisions/D-1/follow-up/ack')).status).toBe(404);
+    expect((await request(a).post('/api/decisions/D-1/follow-up')).status).toBe(404);
   });
 
   it('503 before the service is wired', async () => {

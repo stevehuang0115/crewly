@@ -1300,7 +1300,9 @@ describe('dashboard answers taken in the background', () => {
       const sentBefore = h.slack.sent.length;
       await new DecisionService(h.deps).tick();
       expect(onSettled).not.toHaveBeenCalled();
-      expect((await h.service.get(d.id))?.followUp).toBeUndefined();
+      // The store keeps what happened, for the owner away from Slack (the portal reads GET /decisions/:id).
+      expect(await h.deps.store.get(d.id)).toMatchObject({ status: 'resolved', followUp: 'interrupted', followUpInterruptedAt: h.clock.now.toISOString() });
+      expect(await h.service.get(d.id)).toMatchObject({ followUp: 'interrupted', followUpInterruptedAt: h.clock.now.toISOString() });
       // Not dropped silently: the asker is told to check, and the card thread says so.
       const told = h.delivered.filter((m) => m.text.includes(`[DECISION ${d.id}]`));
       expect(told).toHaveLength(1);
@@ -1318,6 +1320,109 @@ describe('dashboard answers taken in the background', () => {
     } finally {
       DecisionService.registerKindHandler('browser_action', null);
     }
+  });
+});
+
+describe('an interrupted answer stays visible to the owner (followUp: interrupted)', () => {
+  /** A decision whose kind handler was cut short by a restart, after the tick found it. */
+  async function interruptedDecision() {
+    DecisionService.registerKindHandler('browser_action', { onSettled: jest.fn(async () => null) });
+    const h = await harness();
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    await h.deps.store.update(d.id, () => ({ kind: 'browser_action', status: 'resolved', chosenKey: 'a', answeredVia: 'dashboard', resolvedAt: h.clock.now.toISOString(), followUp: 'notifying' }));
+    await new DecisionService(h.deps).tick();
+    return { h, d, markedAt: h.clock.now.toISOString() };
+  }
+  afterEach(() => DecisionService.registerKindHandler('browser_action', null));
+
+  it('the mark is stored with its time, comes back from get and the full list, and is not a pending decision again', async () => {
+    const { h, d, markedAt } = await interruptedDecision();
+    expect(await h.deps.store.get(d.id)).toMatchObject({ followUp: 'interrupted', followUpInterruptedAt: markedAt });
+    expect(await h.service.get(d.id)).toMatchObject({ id: d.id, status: 'resolved', followUp: 'interrupted', followUpInterruptedAt: markedAt });
+    expect((await h.service.list('all')).find((x) => x.id === d.id)).toMatchObject({ followUp: 'interrupted', followUpInterruptedAt: markedAt });
+    expect((await h.service.list('open')).map((x) => x.id)).not.toContain(d.id);
+    // Survives a reload of the file.
+    const reloaded = new DecisionStore(path.join(dir, 'decisions.json'), () => h.clock.now);
+    expect(await reloaded.get(d.id)).toMatchObject({ followUp: 'interrupted', followUpInterruptedAt: markedAt });
+  });
+
+  it('nothing resumes it: later ticks tell nobody and post nothing', async () => {
+    const { h, d } = await interruptedDecision();
+    const sent = h.slack.sent.length;
+    const delivered = h.delivered.length;
+    h.clock.now = new Date(h.clock.now.getTime() + 60 * 60_000);
+    expect(await new DecisionService(h.deps).tick()).not.toContain(d.id);
+    expect(h.slack.sent).toHaveLength(sent);
+    expect(h.delivered).toHaveLength(delivered);
+    expect((await h.service.get(d.id))?.followUp).toBe('interrupted');
+  });
+
+  it('ack removes the mark, and a second ack changes nothing', async () => {
+    const { h, d } = await interruptedDecision();
+    const sent = h.slack.sent.length;
+    const first = await h.service.ackFollowUpInterrupted(d.id);
+    expect(first).toMatchObject({ id: d.id, status: 'resolved', chosenKey: 'a' });
+    expect(first).not.toHaveProperty('followUp');
+    expect(first).not.toHaveProperty('followUpInterruptedAt');
+    const stored = await h.deps.store.get(d.id);
+    expect(stored?.followUp).toBeUndefined();
+    expect(stored?.followUpInterruptedAt).toBeUndefined();
+    const again = await h.service.ackFollowUpInterrupted(d.id);
+    expect(again).toMatchObject({ id: d.id, status: 'resolved' });
+    expect(again.followUp).toBeUndefined();
+    expect((await h.deps.store.get(d.id))?.updatedAt).toBe(stored?.updatedAt);
+    // Slack is not involved, and the answer is not followed up a second time.
+    expect(h.slack.sent).toHaveLength(sent);
+    await expect(h.service.ackFollowUpInterrupted('D-999')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('ack leaves a follow-up that is still due alone', async () => {
+    const h = await harness();
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    for (const mark of ['pending', 'notifying'] as const) {
+      await h.deps.store.update(d.id, () => ({ status: 'resolved', chosenKey: 'a', answeredVia: 'dashboard', resolvedAt: h.clock.now.toISOString(), followUp: mark }));
+      expect((await h.service.ackFollowUpInterrupted(d.id)).followUp).toBe(mark);
+      expect((await h.deps.store.get(d.id))?.followUp).toBe(mark);
+    }
+  });
+
+  it('a mark older than 7 days is dropped on read', async () => {
+    const { h, d } = await interruptedDecision();
+    h.clock.now = new Date(h.clock.now.getTime() + DECISION_CONSTANTS.FOLLOW_UP_INTERRUPTED_KEEP_MS - 60_000);
+    expect((await h.service.get(d.id))?.followUp).toBe('interrupted');
+    expect((await h.service.list('all')).find((x) => x.id === d.id)?.followUp).toBe('interrupted');
+    h.clock.now = new Date(h.clock.now.getTime() + 2 * 60_000);
+    const read = await h.service.get(d.id);
+    expect(read).toMatchObject({ id: d.id, status: 'resolved' });
+    expect(read).not.toHaveProperty('followUp');
+    expect(read).not.toHaveProperty('followUpInterruptedAt');
+    const stored = await h.deps.store.get(d.id);
+    expect(stored?.followUp).toBeUndefined();
+    expect(stored?.followUpInterruptedAt).toBeUndefined();
+  });
+
+  it('a mark older than 7 days is dropped by the list and by the tick sweep', async () => {
+    const a = await interruptedDecision();
+    a.h.clock.now = new Date(a.h.clock.now.getTime() + DECISION_CONSTANTS.FOLLOW_UP_INTERRUPTED_KEEP_MS + 60_000);
+    expect((await a.h.service.list('all')).find((x) => x.id === a.d.id)).not.toHaveProperty('followUp');
+    expect((await a.h.deps.store.get(a.d.id))?.followUp).toBeUndefined();
+
+    const b = await interruptedDecision();
+    const sent = b.h.slack.sent.length;
+    b.h.clock.now = new Date(b.h.clock.now.getTime() + DECISION_CONSTANTS.FOLLOW_UP_INTERRUPTED_KEEP_MS + 60_000);
+    await new DecisionService(b.h.deps).tick();
+    const stored = await b.h.deps.store.get(b.d.id);
+    expect(stored).toMatchObject({ id: b.d.id, status: 'resolved' });
+    expect(stored?.followUp).toBeUndefined();
+    expect(stored?.followUpInterruptedAt).toBeUndefined();
+    expect(b.h.slack.sent).toHaveLength(sent);
+  });
+
+  it('a mark with no readable time is dropped too', async () => {
+    const h = await harness();
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    await h.deps.store.update(d.id, () => ({ status: 'resolved', chosenKey: 'a', answeredVia: 'dashboard', resolvedAt: h.clock.now.toISOString(), followUp: 'interrupted' }));
+    expect(await h.service.get(d.id)).not.toHaveProperty('followUp');
   });
 });
 
