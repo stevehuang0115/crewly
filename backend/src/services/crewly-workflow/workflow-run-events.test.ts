@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
-import { deriveWorkflowRunEvents, sortRunEvents, WorkflowRunEventLog, WORKFLOW_RUN_EVENTS_DIR, WORKFLOW_RUN_EVENT_TEXT_MAX } from './workflow-run-events.js';
+import { deriveWorkflowRunEvents, sortRunEvents, stepOfMessage, WorkflowRunEventLog, WORKFLOW_RUN_EVENTS_DIR, WORKFLOW_RUN_EVENT_TEXT_MAX } from './workflow-run-events.js';
 import type { WorkflowRun } from './workflow-run.service.js';
 
 const run: WorkflowRun = {
@@ -46,6 +46,17 @@ describe('deriveWorkflowRunEvents', () => {
     ]);
     expect(events[1]).toMatchObject({ fromName: 'Ella', toName: 'Luna', text: '[write] Draft A', taskId: 't1' });
     expect(events[3]).toMatchObject({ id: 't1:done_by_worker:2026-12-20T12:30:00.000Z', text: 'Draft A is in drafts/a.md' });
+  });
+
+  it('puts the step on every event of a check and a retry, from the task they follow', () => {
+    const events = deriveWorkflowRunEvents(run, request('open'), [
+      item('t1', 'Draft A', 'rejected', 'team-luna', { metadata: { workflowStep: 'write' }, statusChangedAt: '2026-12-20T12:30:00.000Z', error: 'Too long' }),
+      item('t1:verify:t1', 'Verify: Draft A', 'done', 'team-ella', { parentWorkItemId: 't1', createdAt: '2026-12-20T12:20:00.000Z', statusChangedAt: '2026-12-20T12:29:00.000Z' }),
+      item('t1:retry:1', 'Retry 1/3: Draft A', 'running', 'team-luna', { parentWorkItemId: 't1', createdAt: '2026-12-20T12:31:00.000Z', startedAt: '2026-12-20T12:32:00.000Z' }),
+    ], team);
+    const ofTasks = events.filter((e) => e.taskId);
+    expect(ofTasks.length).toBeGreaterThanOrEqual(6);
+    expect(ofTasks.every((e) => e.step === 'write')).toBe(true);
   });
 
   it('reads each end state with who gave it to whom, and the reason when there is one', () => {
@@ -99,6 +110,22 @@ describe('deriveWorkflowRunEvents', () => {
   });
 });
 
+describe('stepOfMessage', () => {
+  const dana = 'team-dana';
+  it('is the one step the open tasks of both agents share', () => {
+    const items = [item('t1', '[write] Draft A', 'running', 'team-luna'), item('t0', '[judge] Old score', 'verified', 'team-luna')];
+    expect(stepOfMessage(run, items, 'team-ella', 'team-luna')).toBe('write');
+    expect(stepOfMessage(run, items, 'team-luna', 'team-ella')).toBe('write');
+  });
+  it('falls back to the one step of whoever is not the lead, and names none when the tasks do not single one out', () => {
+    const items = [item('t1', '[write] Draft A', 'running', 'team-luna'), item('t2', '[judge] Score A', 'running', 'team-ella'), item('t3', '[judge] Score B', 'queued', dana)];
+    expect(stepOfMessage(run, items, 'team-ella', 'team-luna')).toBe('write');
+    expect(stepOfMessage(run, items, 'team-luna', dana)).toBeUndefined();
+    expect(stepOfMessage(run, [], 'team-ella', 'team-luna')).toBeUndefined();
+    expect(stepOfMessage({ ...run, steps: undefined }, items, 'team-ella', 'team-luna')).toBeUndefined();
+  });
+});
+
 describe('WorkflowRunEventLog', () => {
   let home: string;
   let log: WorkflowRunEventLog;
@@ -120,6 +147,15 @@ describe('WorkflowRunEventLog', () => {
     const lines = (await readFile(path.join(home, WORKFLOW_RUN_EVENTS_DIR, 'run-1.jsonl'), 'utf8')).trim().split('\n');
     expect(lines).toHaveLength(3);
     expect(await log.read('run-1')).toHaveLength(3);
+  });
+
+  it('returns a hand-off kept without its step with the step a later look reads for it', async () => {
+    const log = new WorkflowRunEventLog(home);
+    const before = deriveWorkflowRunEvents(run, request('open'), [item('t1:verify:t1', 'Verify: Draft A', 'queued', 'team-ella')], team);
+    expect((await log.record('run-1', before)).find((e) => e.taskId)?.step).toBeUndefined();
+    const after = deriveWorkflowRunEvents(run, request('open'), [item('t1:verify:t1', 'Verify: [write] Draft A', 'queued', 'team-ella')], team);
+    const all = await log.record('run-1', after);
+    expect(all.filter((e) => e.taskId).map((e) => e.step)).toEqual(['write']);
   });
 
   it('skips a broken line and reads nothing for a run it never saw', async () => {

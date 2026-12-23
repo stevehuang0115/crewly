@@ -23,7 +23,7 @@ import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { renderWorkflowBrief } from './workflow-brief.js';
 import { checkWorkflowFit, type WorkflowFitDeps } from './workflow-fit.js';
-import { deriveWorkflowRunEvents, WorkflowRunEventLog, WORKFLOW_RUN_EVENT_TEXT_MAX, type WorkflowRunEvent } from './workflow-run-events.js';
+import { deriveWorkflowRunEvents, stepOfMessage, WorkflowRunEventLog, WORKFLOW_RUN_EVENT_TEXT_MAX, type WorkflowRunEvent } from './workflow-run-events.js';
 import { buildWorkflowRunView, type WorkflowRunView } from './workflow-run-view.js';
 import type { WorkflowBundledSkill, WorkflowDefinition, WorkflowFit } from './workflow.types.js';
 
@@ -297,6 +297,8 @@ export class WorkflowRunService {
       const names = new Map((team?.members ?? []).map((m) => [m.sessionName, m.name]));
       if (!names.has(message.from) || !names.has(message.to)) continue;
       const one = message.text.replace(/\s+/g, ' ').trim();
+      const tasks = this.deps.listTasks ? await this.deps.listTasks(run.requestId).catch(() => []) : [];
+      const step = stepOfMessage(run, tasks, message.from, message.to);
       const event: WorkflowRunEvent = {
         id: `message:${message.id}`,
         at: this.now().toISOString(),
@@ -305,6 +307,7 @@ export class WorkflowRunService {
         fromName: names.get(message.from),
         to: message.to,
         toName: names.get(message.to),
+        ...(step ? { step } : {}),
         text: one.length > WORKFLOW_RUN_EVENT_TEXT_MAX ? `${one.slice(0, WORKFLOW_RUN_EVENT_TEXT_MAX - 1)}…` : one,
       };
       await this.events.record(run.runId, [event]);

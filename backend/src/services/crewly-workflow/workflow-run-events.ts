@@ -24,7 +24,7 @@ import type { Team } from '../../types/index.js';
 import type { Request as CrewlyRequest } from '../../types/v2/request.types.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
 import type { WorkflowRun } from './workflow-run.service.js';
-import { stepOfTitle } from './workflow-run-view.js';
+import { stepOfItem } from './workflow-run-view.js';
 
 /** Folder of the event files, under the Crewly home. */
 export const WORKFLOW_RUN_EVENTS_DIR = 'workflow-run-events';
@@ -85,7 +85,11 @@ export interface WorkflowRunEvent {
   /** Absent when nothing changed hands (an agent started its own task). */
   to?: string;
   toName?: string;
-  /** Step of the workflow the task belongs to. */
+  /**
+   * Step of the workflow the hand-off belongs to, on every event where it is
+   * known: a task's own step (a check or a retry has the step of the task it
+   * follows), and for a message the step both agents are working on.
+   */
   step?: string;
   taskId?: string;
   /** Title of the task, or the reason given. */
@@ -148,7 +152,7 @@ export function deriveWorkflowRunEvents(run: WorkflowRun, request: CrewlyRequest
     if (!who) continue;
     // Whoever holds the parent task gave this one; otherwise the lead did.
     const giver = (item.parentWorkItemId ? byId.get(item.parentWorkItemId)?.target : undefined) ?? lead;
-    const step = stepOfTitle(item.title, stepIds) ?? undefined;
+    const step = stepOfItem(item, stepIds, byId) ?? undefined;
     const about = { taskId: item.id, ...(step ? { step } : {}) };
     add({ id: `${item.id}:assigned`, at: item.createdAt, kind: 'assigned', from: giver, to: who, text: item.title, ...about });
     if (item.startedAt) add({ id: `${item.id}:started`, at: item.startedAt, kind: 'started', from: who, ...about });
@@ -192,6 +196,40 @@ export function deriveWorkflowRunEvents(run: WorkflowRun, request: CrewlyRequest
   }
 
   return sortRunEvents(out);
+}
+
+/** Statuses of a task nobody works on any more. */
+const FINISHED_STATUSES: ReadonlySet<WorkItem['status']> = new Set<WorkItem['status']>(['done', 'verified', 'cancelled', 'failed']);
+
+/**
+ * The step a message between two agents of a run is about, read from the
+ * tasks they hold right now: the one step all of their open tasks share, else
+ * the one step the open tasks of whoever is not the lead share.
+ *
+ * @param run - The run (its steps and its lead)
+ * @param items - The tasks under the run's Request
+ * @param from - Sender session
+ * @param to - Receiver session
+ * @returns The step id, or undefined when the tasks do not single one out
+ */
+export function stepOfMessage(run: Pick<WorkflowRun, 'steps' | 'decomposerSession'>, items: readonly WorkItem[], from: string, to: string): string | undefined {
+  const stepIds = (run.steps ?? []).map((s) => s.id);
+  if (stepIds.length === 0) return undefined;
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const stepsOf = (sessions: readonly string[]): string[] => {
+    const found = new Set<string>();
+    for (const item of items) {
+      if (!item.target || !sessions.includes(item.target) || FINISHED_STATUSES.has(item.status)) continue;
+      const step = stepOfItem(item, stepIds, byId);
+      if (step) found.add(step);
+    }
+    return [...found];
+  };
+  const both = stepsOf([from, to]);
+  if (both.length === 1) return both[0];
+  const others = [from, to].filter((s) => s !== run.decomposerSession);
+  const theirs = others.length < 2 ? stepsOf(others) : [];
+  return theirs.length === 1 ? theirs[0] : undefined;
 }
 
 /** Order within one instant: a task is given before it is started, and so on. */
@@ -268,7 +306,9 @@ export class WorkflowRunEventLog {
 
   /**
    * Adds the events not kept yet, and returns everything known for the run.
-   * When the file cannot be written the seen events are still returned.
+   * When the file cannot be written the seen events are still returned. A
+   * kept event without a step is returned with the step `seen` has for it
+   * (the file is not rewritten).
    *
    * @param runId - The run
    * @param seen - Events read from the present state
@@ -288,7 +328,10 @@ export class WorkflowRunEventLog {
           // Shown now, not kept: the next look tries again.
         }
       }
-      return sortRunEvents([...kept, ...fresh]);
+      // A hand-off kept before its step could be read gets the step this look read for it.
+      const stepNow = new Map(seen.filter((e) => e.step).map((e) => [e.id, e.step as string]));
+      const known = kept.map((e) => (!e.step && stepNow.has(e.id) ? { ...e, step: stepNow.get(e.id) } : e));
+      return sortRunEvents([...known, ...fresh]);
     });
     this.writing = work.catch(() => undefined);
     return work;

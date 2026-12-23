@@ -27,7 +27,7 @@ import {
   handoffItem,
   appendItemNote,
 } from './task-pool.controller.js';
-import { actingForOfCreator } from './task-pool.controller.js';
+import { actingForOfCreator, moveWorkflowStepToMetadata } from './task-pool.controller.js';
 import { ActingForService, setActingForForTesting } from '../../services/people/acting-for.service.js';
 import { ForbiddenTransitionError } from '../../types/v2/work-item.types.js';
 import { TaskPoolService, WorkItemClaimedError } from '../../services/task-pool/task-pool.service.js';
@@ -2551,6 +2551,26 @@ describe('scoreItem', () => {
         data: expect.objectContaining({ examined: 1, teams: [expect.objectContaining({ teamId: 'unassigned', giveUps: 1 })] }),
       });
     });
+  });
+});
+
+describe('moveWorkflowStepToMetadata', () => {
+  it('moves a step id named on the body to metadata.workflowStep, keeping other metadata', () => {
+    const body: Record<string, unknown> = { title: 'Draft A', workflowStep: ' write ', metadata: { teamId: 't1' } };
+    moveWorkflowStepToMetadata(body);
+    expect(body).toEqual({ title: 'Draft A', metadata: { teamId: 't1', workflowStep: 'write' } });
+  });
+
+  it('keeps a step the metadata already names, and drops a value that is not a step id', () => {
+    const named: Record<string, unknown> = { workflowStep: 'judge', metadata: { workflowStep: 'write' } };
+    moveWorkflowStepToMetadata(named);
+    expect(named).toEqual({ metadata: { workflowStep: 'write' } });
+    const bad: Record<string, unknown> = { title: 'x', workflowStep: 'not a step id!' };
+    moveWorkflowStepToMetadata(bad);
+    expect(bad).toEqual({ title: 'x' });
+    const none: Record<string, unknown> = { title: 'x' };
+    moveWorkflowStepToMetadata(none);
+    expect(none).toEqual({ title: 'x' });
   });
 });
 

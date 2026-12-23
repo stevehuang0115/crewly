@@ -273,6 +273,12 @@ describe('WorkflowRunService', () => {
       expect(kept).toHaveLength(1);
       expect(kept?.[0]).toMatchObject({ id: 'message:m1', from: a, to: b, text: 'Draft A is ready for scoring', fromName: contentTeam().members![0].name });
 
+      // A message carries the step its agents are working on, when their tasks single one out.
+      const stepId = contentWorkflow().steps[1].id;
+      deps.listTasks = async () => [{ id: 't1', title: `[${stepId}] Draft A`, status: 'running', target: b, requestId: run.requestId, createdAt: now.toISOString() } as never];
+      await service.noteMessage({ id: 'm5', from: a, to: b, text: 'How far is draft A?' });
+      expect((await service.view(run.runId))?.events?.find((e) => e.id === 'message:m5')?.step).toBe(stepId);
+
       requests.get(run.requestId)!.status = 'done';
       await service.checkDeadlines();
       expect(await service.noteMessage({ id: 'm4', from: a, to: b, text: 'after the run' })).toBeNull();
