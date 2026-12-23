@@ -8,6 +8,14 @@
  * checks it, and uploads that one file as a short-lived Cloud handoff
  * (15 minutes). The portal then plays or shows it from a signed URL.
  *
+ * Two ways to ask:
+ *  - `open`: the answer waits for the whole upload. For files up to 50 MB (a
+ *    portal from before large files, and anything that wants one answer).
+ *  - `openTracked`: the upload runs on its own and each answer says how far it
+ *    is, so a long video (up to 2 GB) does not have to fit in one request's
+ *    wait. The file is streamed from disk straight to Cloud's storage; a copy
+ *    over 50 MB lives an hour, long enough to watch it.
+ *
  * Where a message's files come from:
  *  - `[Slack File: PATH (NAME, MIME, SIZE)]` markers in the text: a file
  *    someone posted in Slack, downloaded to `~/.crewly/tmp/slack-files`. Text
@@ -62,14 +70,37 @@ export interface OpenedFile {
   expiresAt: string;
 }
 
-/** Why a file could not be opened. */
-export type OpenFileErrorCode = 'message_not_found' | 'file_not_found' | 'file_missing' | 'too_large' | 'refused' | 'upload_failed';
+/** An upload still running: what a portal that follows it is told. */
+export interface OpenProgress {
+  status: 'uploading';
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  /** Bytes sent to Cloud so far */
+  sentBytes: number;
+}
+
+/** One answer of a followed open: the file is in Cloud, or how far the upload is. */
+export type TrackedOpen = { ready: OpenedFile } | { uploading: OpenProgress };
+
+/**
+ * Why a file could not be opened. `cloud_full`: the account's temporary space
+ * in Cloud is taken (it frees itself as copies expire). `busy`: this machine is
+ * already uploading as many files as it does at once.
+ */
+export type OpenFileErrorCode = 'message_not_found' | 'file_not_found' | 'file_missing' | 'too_large' | 'refused' | 'upload_failed' | 'cloud_full' | 'busy';
 
 /** A refusal with a code the portal can word. */
 export class OpenFileError extends Error {
   constructor(
     readonly code: OpenFileErrorCode,
     message: string,
+    /**
+     * For `too_large`: the largest size that would have been taken (when only
+     * known to be less than the file, one byte less). Always given, so the
+     * portal can tell this machine from one that stops at 50 MB and says nothing.
+     */
+    readonly maxBytes?: number,
   ) {
     super(message);
     this.name = 'OpenFileError';
@@ -86,6 +117,10 @@ export class OpenFileError extends Error {
         return 413;
       case 'refused':
         return 403;
+      case 'cloud_full':
+        return 507;
+      case 'busy':
+        return 429;
       default:
         return 502;
     }
@@ -140,7 +175,7 @@ export async function fetchSlackFileOfMessage(
       return await get(fileRef, { maxBytes });
     } catch (err) {
       const code = (err as { code?: unknown } | null)?.code;
-      if (code === 'too_large') throw new OpenFileError('too_large', `The file is larger than ${Math.round(maxBytes / 1024 / 1024)} MB.`);
+      if (code === 'too_large') throw new OpenFileError('too_large', `The file is larger than ${Math.round(maxBytes / 1024 / 1024)} MB.`, maxBytes);
       throw new OpenFileError('file_missing', `Slack did not give the file: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
@@ -162,7 +197,11 @@ export async function fetchSlackFileOfMessage(
 export interface MessageFileOpenerDeps {
   getSources: (messageId: string) => MessageFileSources | null;
   /** Upload one checked file as a short-lived handoff (FileHandoffService.uploadFile) */
-  upload: (file: string, sizeBytes: number, opts: { fileName: string; contentType: string; ttlMinutes: number; timeoutMs: number }) => Promise<{ handoffId: string }>;
+  upload: (
+    file: string,
+    sizeBytes: number,
+    opts: { fileName: string; contentType: string; ttlMinutes: number; timeoutMs: number; onProgress?: (sentBytes: number) => void },
+  ) => Promise<{ handoffId: string }>;
   /** `~/.crewly/tmp/slack-files` */
   slackFilesDir: () => string;
   /** `~/.crewly/tmp/slack-images` (pictures posted in Slack) */
@@ -181,6 +220,27 @@ export interface MessageFileOpenerDeps {
    */
   fetchSlackFile?: (req: SlackRemoteFileRequest) => Promise<{ path: string; mimeType: string }>;
   now?: () => number;
+  /** How long one answer of a followed open waits for the upload (default TRACKED_WAIT_MS; tests) */
+  trackedWaitMs?: number;
+}
+
+/** A followed upload. */
+interface TrackedJob {
+  progress: OpenProgress;
+  /** Settles (never rejects) when the upload ends either way */
+  done: Promise<void>;
+  /** Why it failed, kept until a caller is told */
+  error?: OpenFileError;
+  endedAtMs?: number;
+}
+
+/** A message's file, found and checked. */
+interface PreparedFile {
+  ref: MessageFileRef;
+  /** Real path */
+  real: string;
+  size: number;
+  contentType: string;
 }
 
 const SLACK_CHANNEL_ID = /^[CDG][A-Z0-9]{6,20}$/;
@@ -296,6 +356,7 @@ function real(p: string): string | null {
 export class MessageFileOpener {
   private readonly cache = new Map<string, { opened: OpenedFile; expiresAtMs: number }>();
   private readonly inFlight = new Map<string, Promise<OpenedFile>>();
+  private readonly jobs = new Map<string, TrackedJob>();
   private readonly now: () => number;
 
   constructor(private readonly deps: MessageFileOpenerDeps) {
@@ -319,35 +380,136 @@ export class MessageFileOpener {
     const work = this.upload(messageId, name).finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, work);
     const opened = await work;
-    this.cache.set(key, { opened, expiresAtMs: Date.parse(opened.expiresAt) });
-    while (this.cache.size > C.CACHE_MAX) this.cache.delete(this.cache.keys().next().value as string);
+    this.remember(key, opened);
     return opened;
   }
 
+  /**
+   * Open one file of a message for a portal that follows the upload: the
+   * upload runs on its own, and this answers as soon as it is done or after a
+   * short wait with how far it is. Asking again (same message, same name)
+   * follows the same upload. A failure is told to the next caller, once.
+   *
+   * @param messageId - The chat-v2 message id (Cloud's `localId`)
+   * @param name - The file's name, as the portal shows it
+   * @returns Where the portal fetches it, or the upload's progress
+   * @throws OpenFileError
+   */
+  async openTracked(messageId: string, name: string): Promise<TrackedOpen> {
+    const key = `${messageId}\u0000${name}`;
+    const ready = (): OpenedFile | null => {
+      const hit = this.cache.get(key);
+      return hit && hit.expiresAtMs - this.now() >= C.REUSE_MIN_LEFT_MS ? hit.opened : null;
+    };
+    const known = ready();
+    if (known) return { ready: known };
+    let job = this.liveJob(key);
+    if (job?.error) {
+      this.jobs.delete(key);
+      throw job.error;
+    }
+    if (!job) {
+      for (const k of [...this.jobs.keys()]) this.liveJob(k);
+      const active = [...this.jobs.values()].filter((j) => !j.endedAtMs).length;
+      if (active >= C.TRACKED_MAX_ACTIVE) throw new OpenFileError('busy', 'This computer is already sending other files. Try again when one has finished.');
+      const prepared = await this.prepare(messageId, name, C.TRACKED_MAX_FILE_BYTES);
+      // Another request for the same file may have started it while this one was checking.
+      job = this.liveJob(key) ?? this.startJob(key, prepared);
+    }
+    // A small file is there within the wait, so its first answer is the file; a long one reports progress.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      job.done,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, this.deps.trackedWaitMs ?? C.TRACKED_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    const opened = ready();
+    if (opened) return { ready: opened };
+    if (job.error) {
+      this.jobs.delete(key);
+      throw job.error;
+    }
+    return { uploading: { ...job.progress } };
+  }
+
+  /** The followed upload of a key, unless it failed too long ago to matter. */
+  private liveJob(key: string): TrackedJob | undefined {
+    const job = this.jobs.get(key);
+    if (job?.endedAtMs && this.now() - job.endedAtMs > C.TRACKED_FAILURE_HOLD_MS) {
+      this.jobs.delete(key);
+      return undefined;
+    }
+    return job;
+  }
+
+  private startJob(key: string, prepared: PreparedFile): TrackedJob {
+    const job: TrackedJob = {
+      progress: { status: 'uploading', fileName: prepared.ref.name, mimeType: prepared.contentType, sizeBytes: prepared.size, sentBytes: 0 },
+      done: Promise.resolve(),
+    };
+    job.done = this.send(prepared, C.TRACKED_IDLE_TIMEOUT_MS, (sent) => {
+      job.progress.sentBytes = Math.min(prepared.size, Math.max(job.progress.sentBytes, sent));
+    }).then(
+      (opened) => {
+        this.remember(key, opened);
+        if (this.jobs.get(key) === job) this.jobs.delete(key);
+      },
+      (err: unknown) => {
+        job.error = err instanceof OpenFileError ? err : new OpenFileError('upload_failed', err instanceof Error ? err.message : String(err));
+        job.endedAtMs = this.now();
+      },
+    );
+    this.jobs.set(key, job);
+    return job;
+  }
+
+  private remember(key: string, opened: OpenedFile): void {
+    this.cache.delete(key);
+    this.cache.set(key, { opened, expiresAtMs: Date.parse(opened.expiresAt) });
+    while (this.cache.size > C.CACHE_MAX) this.cache.delete(this.cache.keys().next().value as string);
+  }
+
   private async upload(messageId: string, name: string): Promise<OpenedFile> {
+    return this.send(await this.prepare(messageId, name, C.MAX_FILE_BYTES), C.UPLOAD_TIMEOUT_MS);
+  }
+
+  /** Find the file through the message and check it. */
+  private async prepare(messageId: string, name: string, maxBytes: number): Promise<PreparedFile> {
     const src = this.deps.getSources(messageId);
     if (!src) throw new OpenFileError('message_not_found', 'That message is not on this machine.');
     const ref = listMessageFiles(src).find((f) => f.name === name) ?? (await this.fetchFromSlack(src, name));
     if (!ref) throw new OpenFileError('file_not_found', 'That message has no such file.');
-    const checked = await this.check(ref);
-    const contentType = contentTypeFor(ref.mimeType, ref.name);
+    const checked = await this.check(ref, maxBytes);
+    return { ref, real: checked.real, size: checked.size, contentType: contentTypeFor(ref.mimeType, ref.name) };
+  }
+
+  /** Upload a checked file; a copy over the one-answer cap lives longer, so a long video can be watched. */
+  private async send(file: PreparedFile, timeoutMs: number, onProgress?: (sentBytes: number) => void): Promise<OpenedFile> {
+    const ttlMinutes = file.size > C.MAX_FILE_BYTES ? C.LARGE_TTL_MINUTES : C.TTL_MINUTES;
     let handoffId: string;
     try {
-      ({ handoffId } = await this.deps.upload(checked.real, checked.size, {
-        fileName: ref.name,
-        contentType,
-        ttlMinutes: C.TTL_MINUTES,
-        timeoutMs: C.UPLOAD_TIMEOUT_MS,
+      ({ handoffId } = await this.deps.upload(file.real, file.size, {
+        fileName: file.ref.name,
+        contentType: file.contentType,
+        ttlMinutes,
+        timeoutMs,
+        ...(onProgress ? { onProgress } : {}),
       }));
     } catch (err) {
-      throw new OpenFileError('upload_failed', `Could not upload the file to Cloud: ${err instanceof Error ? err.message : String(err)}`);
+      const text = err instanceof Error ? err.message : String(err);
+      const cloudCode = (err as { code?: unknown } | null)?.code;
+      if (cloudCode === 'quota_exceeded') throw new OpenFileError('cloud_full', `Cloud has no room for the file right now: ${text}`);
+      if (cloudCode === 'too_large') throw new OpenFileError('too_large', `Cloud does not take a file this large: ${text}`, Math.min(file.size - 1, C.TRACKED_MAX_FILE_BYTES));
+      throw new OpenFileError('upload_failed', `Could not upload the file to Cloud: ${text}`);
     }
     return {
       handoffId,
-      fileName: ref.name,
-      mimeType: contentType,
-      sizeBytes: checked.size,
-      expiresAt: new Date(this.now() + C.TTL_MINUTES * 60_000).toISOString(),
+      fileName: file.ref.name,
+      mimeType: file.contentType,
+      sizeBytes: file.size,
+      expiresAt: new Date(this.now() + ttlMinutes * 60_000).toISOString(),
     };
   }
 
@@ -384,7 +546,7 @@ export class MessageFileOpener {
    * Resolve and check one file: it must still exist, be a regular file under
    * the cap, sit in a folder its origin allows, and not look like a secret.
    */
-  private async check(ref: MessageFileRef): Promise<{ real: string; size: number }> {
+  private async check(ref: MessageFileRef, maxBytes: number): Promise<{ real: string; size: number }> {
     if (!path.isAbsolute(ref.path)) throw new OpenFileError('refused', 'The file has no absolute path.');
     const r = real(ref.path);
     if (!r) throw new OpenFileError('file_missing', 'The file is no longer on this machine.');
@@ -396,7 +558,7 @@ export class MessageFileOpener {
     }
     if (!st.isFile()) throw new OpenFileError('refused', 'Not a regular file.');
     if (st.size === 0) throw new OpenFileError('file_missing', 'The file is empty.');
-    if (st.size > C.MAX_FILE_BYTES) throw new OpenFileError('too_large', `The file is larger than ${Math.round(C.MAX_FILE_BYTES / 1024 / 1024)} MB.`);
+    if (st.size > maxBytes) throw new OpenFileError('too_large', `The file is larger than ${Math.round(maxBytes / 1024 / 1024)} MB.`, maxBytes);
 
     const resolveDir = (d: string): string | null => (d ? real(d) : null);
     const slackDir = resolveDir(this.deps.slackFilesDir());

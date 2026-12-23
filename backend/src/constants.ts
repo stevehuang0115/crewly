@@ -11707,7 +11707,7 @@ export const SLACK_THREAD_REPLY_CONSTANTS = {
  * file as a short-lived handoff and the portal plays or shows it.
  */
 export const PORTAL_FILE_OPEN_CONSTANTS = {
-	/** Largest file the portal can open (a voice note, a photo, a PDF, a short video) */
+	/** Largest file opened in one answer (a voice note, a photo, a PDF, a short video): the asker waits for the whole upload */
 	MAX_FILE_BYTES: 50 * 1024 * 1024,
 	/** Minutes the uploaded copy lives in Cloud before it is deleted */
 	TTL_MINUTES: 15,
@@ -11717,6 +11717,22 @@ export const PORTAL_FILE_OPEN_CONSTANTS = {
 	CACHE_MAX: 100,
 	/** Per-file upload ceiling (the portal waits for the answer) */
 	UPLOAD_TIMEOUT_MS: 75 * 1000,
+	/**
+	 * Largest file a portal that follows the upload's progress can open (a long
+	 * video an agent made). Cloud takes one handoff of up to 2 GB, streamed from
+	 * disk straight to its storage.
+	 */
+	TRACKED_MAX_FILE_BYTES: 2 * 1024 * 1024 * 1024,
+	/** Minutes a copy over {@link PORTAL_FILE_OPEN_CONSTANTS.MAX_FILE_BYTES} lives in Cloud (long enough to watch it) */
+	LARGE_TTL_MINUTES: 60,
+	/** A followed upload fails after this long without a byte going out (ms) */
+	TRACKED_IDLE_TIMEOUT_MS: 120 * 1000,
+	/** How long one answer of a followed upload waits for it to finish before it reports progress (ms) */
+	TRACKED_WAIT_MS: 3 * 1000,
+	/** Followed uploads running at once; another file waits its turn */
+	TRACKED_MAX_ACTIVE: 3,
+	/** A failed followed upload nobody asked about is forgotten after this long (ms) */
+	TRACKED_FAILURE_HOLD_MS: 60 * 1000,
 } as const;
 
 export const FILE_HANDOFF_CONSTANTS = {

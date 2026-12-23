@@ -37,12 +37,19 @@ function requireChatWriter(req: Request, res: Response, next: NextFunction): voi
 /**
  * `POST /chat/messages/:id/files/open` `{ name }` → `{ success, data: { handoffId, fileName, mimeType, sizeBytes, expiresAt } }`,
  * or `{ success: false, code, error }` (`message_not_found`, `file_not_found`,
- * `file_missing`, `too_large`, `refused`, `upload_failed`).
+ * `file_missing`, `too_large` (with `maxBytes`), `refused`, `upload_failed`, `cloud_full`, `busy`).
+ *
+ * With `{ name, progress: true }` the upload is followed instead of waited
+ * for, so a file of up to 2 GB can be opened: the answer is the same 200 when
+ * the file is in Cloud, or `202 { success, data: { status: 'uploading',
+ * fileName, mimeType, sizeBytes, sentBytes } }` while it is on its way; the
+ * portal asks again until it is 200. A machine from before this ignores
+ * `progress` and answers the old way.
  *
  * @param opener - The opener (lazy, so tests and older callers need no Cloud)
  * @returns The handler
  */
-export function openMessageFile(opener: () => Pick<MessageFileOpener, 'open'>) {
+export function openMessageFile(opener: () => Pick<MessageFileOpener, 'open'> & Partial<Pick<MessageFileOpener, 'openTracked'>>) {
   return async (req: Request, res: Response): Promise<void> => {
     const id = req.params['id'];
     const name = (req.body as { name?: unknown } | undefined)?.name;
@@ -50,11 +57,19 @@ export function openMessageFile(opener: () => Pick<MessageFileOpener, 'open'>) {
       res.status(400).json({ success: false, code: 'validation', error: 'A message id and a file name are required.' });
       return;
     }
+    const follow = (req.body as { progress?: unknown }).progress === true;
     try {
-      res.json({ success: true, data: await opener().open(id, name) });
+      const o = opener();
+      if (follow && o.openTracked) {
+        const state = await o.openTracked(id, name);
+        if ('ready' in state) res.json({ success: true, data: state.ready });
+        else res.status(202).json({ success: true, data: state.uploading });
+        return;
+      }
+      res.json({ success: true, data: await o.open(id, name) });
     } catch (err) {
       if (err instanceof OpenFileError) {
-        res.status(err.status).json({ success: false, code: err.code, error: err.message });
+        res.status(err.status).json({ success: false, code: err.code, error: err.message, ...(err.maxBytes ? { maxBytes: err.maxBytes } : {}) });
         return;
       }
       res.status(500).json({ success: false, code: 'internal', error: 'Could not open the file.' });
@@ -89,7 +104,7 @@ export function openMessageFile(opener: () => Pick<MessageFileOpener, 'open'>) {
  */
 export function createChatV2Router(
   service: ChatV2Service,
-  deps: ChatV2ControllerDeps & { fileOpener?: Pick<MessageFileOpener, 'open'> } = {},
+  deps: ChatV2ControllerDeps & { fileOpener?: Pick<MessageFileOpener, 'open'> & Partial<Pick<MessageFileOpener, 'openTracked'>> } = {},
 ): Router {
   const router = Router();
   const handlers = createChatV2Controller(service, deps);
