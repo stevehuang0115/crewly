@@ -11555,6 +11555,8 @@ export const BOARD_CONSTANTS = {
 	MAX_WAITING: 50,
 	MAX_STUCK: 30,
 	MAX_SUMMARY_PHRASES: 6,
+	/** Leaders sent per team card */
+	MAX_TEAM_LEADERS: 8,
 	/** A queued WorkItem older than this is "stuck" (ms) */
 	STUCK_QUEUED_MS: 2 * 60 * 60 * 1000,
 	/** A running WorkItem older than this is "stuck" (ms) */
