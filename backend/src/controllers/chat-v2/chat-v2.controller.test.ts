@@ -1971,6 +1971,51 @@ describe('POST /chat/messages/:id/files/open (the portal opens a file)', () => {
     }
   });
 
+  it('follows an upload for a portal that asks with progress: 202 while it runs, 200 when the file is in Cloud', async () => {
+    const { OpenFileError } = await import('../../services/chat-v2/message-file-open.js');
+    const answers: unknown[] = [
+      { uploading: { status: 'uploading', fileName: 'film.mp4', mimeType: 'video/mp4', sizeBytes: 100, sentBytes: 40 } },
+      { ready: { handoffId: 'hf_x', fileName: 'film.mp4', mimeType: 'video/mp4', sizeBytes: 100, expiresAt: 'later' } },
+    ];
+    const open = jest.fn(async () => ({ handoffId: 'hf_sync', fileName: 'film.mp4', mimeType: 'video/mp4', sizeBytes: 100, expiresAt: 'later' }));
+    const openTracked = jest.fn(async () => {
+      const next = answers.shift();
+      if (!next) throw new OpenFileError('too_large', 'too big', 2048);
+      return next;
+    });
+    const db = openChatDatabase({ dbPath: ':memory:', inMemory: true, skipIntegrityCheck: true });
+    const service = new ChatV2Service({ config: loadChatV2Config({}), db, now: () => 1000 });
+    const app = express();
+    app.use(express.json());
+    app.use(ownerUnlessAgentForTests);
+    app.use('/api/chat', createChatV2Router(service, { fileOpener: { open: open as never, openTracked: openTracked as never } }));
+    try {
+      const post = (body: Record<string, unknown>) => request(app).post('/api/chat/messages/m1/files/open').set(relayAuthHeaders()).send(body);
+      const running = await post({ name: 'film.mp4', progress: true });
+      expect(running.status).toBe(202);
+      expect(running.body).toEqual({ success: true, data: { status: 'uploading', fileName: 'film.mp4', mimeType: 'video/mp4', sizeBytes: 100, sentBytes: 40 } });
+      const done = await post({ name: 'film.mp4', progress: true });
+      expect(done.status).toBe(200);
+      expect(done.body).toEqual({ success: true, data: expect.objectContaining({ handoffId: 'hf_x' }) });
+      const refused = await post({ name: 'film.mp4', progress: true });
+      expect(refused.status).toBe(413);
+      expect(refused.body).toEqual({ success: false, code: 'too_large', error: 'too big', maxBytes: 2048 });
+      expect(openTracked).toHaveBeenCalledWith('m1', 'film.mp4');
+      expect(open).not.toHaveBeenCalled();
+      // A portal from before this (no `progress`, or anything but `true`) gets the one-answer way.
+      for (const body of [{ name: 'film.mp4' }, { name: 'film.mp4', progress: 'yes' }]) {
+        const old = await post(body);
+        expect(old.status).toBe(200);
+        expect(old.body.data.handoffId).toBe('hf_sync');
+      }
+      expect(openTracked).toHaveBeenCalledTimes(3);
+      // An agent still cannot ask.
+      await request(app).post('/api/chat/messages/m1/files/open').set(agentAuthHeaders('pia')).send({ name: 'film.mp4', progress: true }).expect(403);
+    } finally {
+      service.close();
+    }
+  });
+
   it('the service hands the opener a message\'s text and shared files', () => {
     const { service } = appWith(async () => null);
     try {

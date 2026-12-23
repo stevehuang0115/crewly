@@ -36,7 +36,14 @@ export interface HandoffApi {
 }
 
 /** Streams a local file to a presigned URL. */
-export type PutFileFn = (target: { url: string; headers: Record<string, string> }, file: string, sizeBytes: number, timeoutMs: number) => Promise<void>;
+export type PutFileFn = (
+  target: { url: string; headers: Record<string, string> },
+  file: string,
+  sizeBytes: number,
+  timeoutMs: number,
+  /** Told how many bytes have been read from disk for sending, as they go */
+  onProgress?: (sentBytes: number) => void,
+) => Promise<void>;
 /** Streams a presigned URL to a local file. */
 export type GetFileFn = (url: string, dest: string, timeoutMs: number) => Promise<void>;
 
@@ -208,7 +215,7 @@ function safeName(name: string): string {
 // ---------------------------------------------------------------------------
 
 /** Default {@link PutFileFn}: a streamed `PUT` with an exact Content-Length. */
-export const putFileStreamed: PutFileFn = (target, file, sizeBytes, timeoutMs) =>
+export const putFileStreamed: PutFileFn = (target, file, sizeBytes, timeoutMs, onProgress) =>
   new Promise<void>((resolve, reject) => {
     const url = new URL(target.url);
     const lib = url.protocol === 'http:' ? http : https;
@@ -220,6 +227,14 @@ export const putFileStreamed: PutFileFn = (target, file, sizeBytes, timeoutMs) =
     req.on('error', reject);
     const src = fs.createReadStream(file);
     src.on('error', (e) => req.destroy(e));
+    if (onProgress) {
+      // The pipe stops reading while the socket is full, so bytes read stay close to bytes sent.
+      let sent = 0;
+      src.on('data', (chunk) => {
+        sent += chunk.length;
+        onProgress(sent);
+      });
+    }
     src.pipe(req);
   });
 
@@ -318,7 +333,8 @@ export class FileHandoffService {
    * @param sizeBytes - Size
    * @param agent - Agent session to attribute the upload to
    * @param opts - `fileName` / `contentType` to store instead of the defaults;
-   *   `ttlMinutes` shortens how long Cloud keeps it; `timeoutMs` caps the upload
+   *   `ttlMinutes` shortens how long Cloud keeps it; `timeoutMs` caps the upload;
+   *   `onProgress` hears how many bytes have gone
    * @returns The handoff
    * @throws When Cloud or the storage upload fails (the half-made handoff is withdrawn)
    */
@@ -326,7 +342,7 @@ export class FileHandoffService {
     file: string,
     sizeBytes: number,
     agent?: string,
-    opts: { fileName?: string; contentType?: string; ttlMinutes?: number; timeoutMs?: number } = {},
+    opts: { fileName?: string; contentType?: string; ttlMinutes?: number; timeoutMs?: number; onProgress?: (sentBytes: number) => void } = {},
   ): Promise<HandoffAttachment> {
     const api = this.deps.api();
     const attr = agent ? { agent } : { asOwner: true };
@@ -344,7 +360,7 @@ export class FileHandoffService {
     const url = created.upload?.url;
     if (!id || !url) throw new Error('Cloud answered without an upload URL');
     try {
-      await this.putFile({ url, headers: created.upload?.headers ?? {} }, file, sizeBytes, opts.timeoutMs ?? C.UPLOAD_TIMEOUT_MS);
+      await this.putFile({ url, headers: created.upload?.headers ?? {} }, file, sizeBytes, opts.timeoutMs ?? C.UPLOAD_TIMEOUT_MS, ...(opts.onProgress ? [opts.onProgress] : []));
       await api.request('POST', `/handoffs/${id}/complete`, attr);
     } catch (err) {
       await api.request('DELETE', `/handoffs/${id}`, attr).catch(() => undefined);

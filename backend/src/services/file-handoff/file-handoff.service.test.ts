@@ -160,6 +160,15 @@ describe('FileHandoffService', () => {
       expect(putFile).toHaveBeenCalledWith({ url: 'http://storage.test/put', headers: { 'x-h': '1' } }, expect.stringContaining('report.txt'), 11, expect.any(Number));
     });
 
+    it('passes a progress listener to the upload only when one is given', async () => {
+      const f = write('out/clip.mp4');
+      const onProgress = jest.fn();
+      await service.uploadFile(f, 11, undefined, { onProgress, timeoutMs: 5 });
+      expect(putFile).toHaveBeenLastCalledWith(expect.anything(), f, 11, 5, onProgress);
+      await service.uploadFile(f, 11);
+      expect(putFile.mock.calls[1]).toHaveLength(4);
+    });
+
     it('auto-attaches paths written in the text, leaving the text as it is', async () => {
       const f = write('out/report.txt');
       const text = `Report is at ${f} - please review`;

@@ -229,6 +229,7 @@ describe('MessageFileOpener', () => {
       const tooLarge = Object.assign(new Error('File is 99 bytes; the limit is 10'), { code: 'too_large' });
       const req = { channelId: 'C0ROOM0001', ts: '1766000000.000200', name: 'a.mp4' };
       expect(await code(fetchSlackFileOfMessage(async () => Promise.reject(tooLarge), req, 10))).toBe('too_large');
+      expect(await fetchSlackFileOfMessage(async () => Promise.reject(tooLarge), req, 10).catch((e: unknown) => e)).toMatchObject({ maxBytes: 10 });
       expect(await code(fetchSlackFileOfMessage(async () => Promise.reject(Object.assign(new Error('gone'), { code: 'file_deleted' })), req, 10))).toBe('file_missing');
     });
   });
@@ -318,5 +319,157 @@ describe('MessageFileOpener', () => {
       projectDirs: async () => [],
     });
     expect(await code(failing.open('m3', 'ok.m4a'))).toBe('upload_failed');
+  });
+
+  describe('openTracked (a portal that follows the upload)', () => {
+    type Upload = (file: string, size: number, opts: { ttlMinutes: number; timeoutMs: number; onProgress?: (sent: number) => void }) => Promise<{ handoffId: string }>;
+    const tracked = (upload: Upload, extra: { trackedWaitMs?: number } = {}): MessageFileOpener =>
+      new MessageFileOpener({
+        getSources: (id) => sources.get(id) ?? null,
+        upload: upload as never,
+        slackFilesDir: () => slackDir,
+        attachmentsDir: () => uploadDir,
+        crewlyHomes: () => [home],
+        projectDirs: async () => [project],
+        tempDirs: () => [temp],
+        now: () => clock,
+        trackedWaitMs: extra.trackedWaitMs ?? 20,
+      });
+    const sparse = (file: string, bytes: number): string => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, '');
+      fs.truncateSync(file, bytes);
+      return file;
+    };
+    /** An upload the test finishes by hand. */
+    const held = (): { upload: Upload; calls: Array<Parameters<Upload>>; finish: (i?: number) => void; fail: (err: unknown, i?: number) => void } => {
+      const calls: Array<Parameters<Upload>> = [];
+      const ends: Array<{ resolve: (v: { handoffId: string }) => void; reject: (e: unknown) => void }> = [];
+      return {
+        calls,
+        upload: (file, size, opts) =>
+          new Promise((resolve, reject) => {
+            calls.push([file, size, opts]);
+            ends.push({ resolve, reject });
+          }),
+        finish: (i = ends.length - 1) => ends[i].resolve({ handoffId: `hf_big${i + 1}` }),
+        fail: (err, i = ends.length - 1) => ends[i].reject(err),
+      };
+    };
+
+    it('answers a small file in one go, as a 15-minute copy', async () => {
+      const file = write(path.join(slackDir, 'F1-a.m4a'), 100);
+      msg('m1', { content: slackMarker(file, 'a.m4a') });
+      const t = tracked(async (f, size, opts) => {
+        uploads.push({ file: f, size, opts });
+        return { handoffId: 'hf_small' };
+      });
+      expect(await t.openTracked('m1', 'a.m4a')).toEqual({
+        ready: { handoffId: 'hf_small', fileName: 'a.m4a', mimeType: 'audio/mp4', sizeBytes: 100, expiresAt: '2026-12-18T10:15:00.000Z' },
+      });
+      expect(uploads[0].opts).toMatchObject({ ttlMinutes: PORTAL_FILE_OPEN_CONSTANTS.TTL_MINUTES, timeoutMs: PORTAL_FILE_OPEN_CONSTANTS.TRACKED_IDLE_TIMEOUT_MS });
+      // Asked again: the same copy, no second upload.
+      expect(await t.openTracked('m1', 'a.m4a')).toMatchObject({ ready: { handoffId: 'hf_small' } });
+      expect(uploads).toHaveLength(1);
+    });
+
+    it('opens a video over 50 MB: progress while it uploads, then an hour-long copy; the one-answer way still refuses it', async () => {
+      const size = PORTAL_FILE_OPEN_CONSTANTS.MAX_FILE_BYTES * 3;
+      const big = sparse(path.join(project, 'out', 'film.mp4'), size);
+      msg('m1', { content: 'Shared film.mp4', metadata: { files: [{ name: 'film.mp4', path: big }] } });
+      const h = held();
+      const t = tracked(h.upload);
+
+      const first = await t.openTracked('m1', 'film.mp4');
+      expect(first).toEqual({ uploading: { status: 'uploading', fileName: 'film.mp4', mimeType: 'video/mp4', sizeBytes: size, sentBytes: 0 } });
+      expect(h.calls[0][2]).toMatchObject({ ttlMinutes: PORTAL_FILE_OPEN_CONSTANTS.LARGE_TTL_MINUTES });
+
+      h.calls[0][2].onProgress?.(size / 2);
+      expect(await t.openTracked('m1', 'film.mp4')).toMatchObject({ uploading: { sentBytes: size / 2 } });
+      // Progress never runs backwards or past the end.
+      h.calls[0][2].onProgress?.(10);
+      h.calls[0][2].onProgress?.(size * 2);
+      expect(await t.openTracked('m1', 'film.mp4')).toMatchObject({ uploading: { sentBytes: size } });
+      expect(h.calls).toHaveLength(1);
+
+      h.finish();
+      expect(await t.openTracked('m1', 'film.mp4')).toEqual({
+        ready: { handoffId: 'hf_big1', fileName: 'film.mp4', mimeType: 'video/mp4', sizeBytes: size, expiresAt: '2026-12-18T11:00:00.000Z' },
+      });
+      // The copy is reused until it has only a few minutes left; then the file is sent again.
+      clock += 50 * 60_000;
+      expect(await t.openTracked('m1', 'film.mp4')).toMatchObject({ ready: { handoffId: 'hf_big1' } });
+      clock += 8 * 60_000;
+      expect(await t.openTracked('m1', 'film.mp4')).toMatchObject({ uploading: { sentBytes: 0 } });
+      expect(h.calls).toHaveLength(2);
+
+      expect(await code(t.open('m1', 'film.mp4'))).toBe('too_large');
+    });
+
+    it('two requests for the same file follow one upload', async () => {
+      const big = sparse(path.join(project, 'film.mp4'), PORTAL_FILE_OPEN_CONSTANTS.MAX_FILE_BYTES + 1);
+      msg('m1', { content: '', metadata: { files: [{ name: 'film.mp4', path: big }] } });
+      const h = held();
+      const t = tracked(h.upload);
+      const [a, b] = await Promise.all([t.openTracked('m1', 'film.mp4'), t.openTracked('m1', 'film.mp4')]);
+      expect(a).toHaveProperty('uploading');
+      expect(b).toHaveProperty('uploading');
+      expect(h.calls).toHaveLength(1);
+    });
+
+    it('checks the file before anything is sent: over 2 GB, gone, a secret, outside the allowed folders', async () => {
+      const huge = sparse(path.join(project, 'huge.mp4'), PORTAL_FILE_OPEN_CONSTANTS.TRACKED_MAX_FILE_BYTES + 1);
+      msg('m1', { content: '', metadata: { files: [{ name: 'huge.mp4', path: huge }, { name: 'gone.mp4', path: path.join(project, 'gone.mp4') }, { name: '.env', path: write(path.join(project, '.env')) }, { name: 'x.mp4', path: write(path.join(root, 'elsewhere', 'x.mp4')) }] } });
+      const h = held();
+      const t = tracked(h.upload);
+      const err = await t.openTracked('m1', 'huge.mp4').catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(OpenFileError);
+      expect(err).toMatchObject({ code: 'too_large', status: 413, maxBytes: PORTAL_FILE_OPEN_CONSTANTS.TRACKED_MAX_FILE_BYTES });
+      expect(await code(t.openTracked('m1', 'gone.mp4'))).toBe('file_missing');
+      expect(await code(t.openTracked('m1', '.env'))).toBe('refused');
+      expect(await code(t.openTracked('m1', 'x.mp4'))).toBe('refused');
+      expect(await code(t.openTracked('nope', 'x.mp4'))).toBe('message_not_found');
+      expect(h.calls).toHaveLength(0);
+    });
+
+    it('tells a failed upload once, in words the portal knows, and the next request starts again', async () => {
+      const big = sparse(path.join(project, 'film.mp4'), PORTAL_FILE_OPEN_CONSTANTS.MAX_FILE_BYTES + 1);
+      msg('m1', { content: '', metadata: { files: [{ name: 'film.mp4', path: big }] } });
+      const h = held();
+      const t = tracked(h.upload);
+      expect(await t.openTracked('m1', 'film.mp4')).toHaveProperty('uploading');
+      h.fail(Object.assign(new Error('This account already has 50 handoffs waiting'), { code: 'quota_exceeded' }));
+      const full = await t.openTracked('m1', 'film.mp4').catch((e: unknown) => e);
+      expect(full).toMatchObject({ code: 'cloud_full', status: 507 });
+
+      expect(await t.openTracked('m1', 'film.mp4')).toHaveProperty('uploading');
+      expect(h.calls).toHaveLength(2);
+      h.fail(Object.assign(new Error('A handoff can be at most 100 MB.'), { code: 'too_large' }));
+      expect(await t.openTracked('m1', 'film.mp4').catch((e: unknown) => e)).toMatchObject({ code: 'too_large', maxBytes: PORTAL_FILE_OPEN_CONSTANTS.MAX_FILE_BYTES });
+
+      expect(await t.openTracked('m1', 'film.mp4')).toHaveProperty('uploading');
+      h.fail(new Error('upload timed out'));
+      // Nobody asked for a while: the old failure is forgotten and the file is simply sent again.
+      await new Promise((r) => setTimeout(r, 5));
+      clock += PORTAL_FILE_OPEN_CONSTANTS.TRACKED_FAILURE_HOLD_MS + 1;
+      expect(await t.openTracked('m1', 'film.mp4')).toHaveProperty('uploading');
+      expect(h.calls).toHaveLength(4);
+      h.fail(new Error('upload timed out'));
+      expect(await code(t.openTracked('m1', 'film.mp4'))).toBe('upload_failed');
+    });
+
+    it('sends only a few files at once', async () => {
+      const files = Array.from({ length: PORTAL_FILE_OPEN_CONSTANTS.TRACKED_MAX_ACTIVE + 1 }, (_, i) => ({ name: `v${i}.mp4`, path: sparse(path.join(project, `v${i}.mp4`), 1000) }));
+      msg('m1', { content: '', metadata: { files } });
+      const h = held();
+      const t = tracked(h.upload);
+      for (let i = 0; i < PORTAL_FILE_OPEN_CONSTANTS.TRACKED_MAX_ACTIVE; i++) expect(await t.openTracked('m1', `v${i}.mp4`)).toHaveProperty('uploading');
+      const last = `v${PORTAL_FILE_OPEN_CONSTANTS.TRACKED_MAX_ACTIVE}.mp4`;
+      const busy = await t.openTracked('m1', last).catch((e: unknown) => e);
+      expect(busy).toMatchObject({ code: 'busy', status: 429 });
+      h.finish(0);
+      expect(await t.openTracked('m1', 'v0.mp4')).toHaveProperty('ready');
+      expect(await t.openTracked('m1', last)).toHaveProperty('uploading');
+    });
   });
 });
