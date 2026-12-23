@@ -19,6 +19,11 @@
  *    Written by the backend only; the file may be in a project or a temp dir.
  *  - `chat_attachments` rows: a file uploaded into chat, under the
  *    attachments folder.
+ *  - `metadata.slackFiles[]` / an `[attachments: …]` line on a row recorded
+ *    from a Slack thread read: a file of a Slack post this machine never
+ *    downloaded. It is fetched from Slack when the card is opened — only the
+ *    files of that very Slack message (channel and ts come from metadata the
+ *    backend wrote), into `~/.crewly/tmp/slack-files`.
  *
  * Every file is resolved with realpath (so a link cannot escape its folder),
  * must be a regular file under the size cap, and is refused when it looks
@@ -30,7 +35,8 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { PORTAL_FILE_OPEN_CONSTANTS as C } from '../../constants.js';
+import { PORTAL_FILE_OPEN_CONSTANTS as C, SLACK_MESSAGE_DISPLAY_CONSTANTS } from '../../constants.js';
+import { slackFilesOfRow } from '../slack/slack-message-files.js';
 import { isSecretPath } from '../file-handoff/file-handoff.service.js';
 
 /** Where a file of a message came from. */
@@ -93,6 +99,65 @@ export interface MessageFileSources {
   attachments: Array<{ name: string | null; mimeType: string; path: string }>;
 }
 
+/** A file of a Slack message that is not on this machine yet. */
+export interface SlackRemoteFileRequest {
+  /** Slack file id, when the row kept it */
+  fileId?: string;
+  /** Slack channel of the message */
+  channelId: string;
+  /** Slack ts of the message */
+  ts: string;
+  /** Thread root ts, when the message is a reply */
+  threadTs?: string;
+  /** The file's name, as the card shows it */
+  name: string;
+}
+
+/** A Slack file fetched to disk (the part of `SlackFileFetchService.get` used here). */
+export interface FetchedSlackFile {
+  meta: { name: string; mimetype: string; otherFileIds?: string[] };
+  localPath: string;
+}
+
+/**
+ * Fetch one file of a Slack message to disk: by its id when the row kept it,
+ * else through the message (its first file, then its other files, until the
+ * name matches).
+ *
+ * @param get - `SlackFileFetchService.get` (file id or message link → saved file)
+ * @param req - Which file of which message
+ * @param maxBytes - Size cap for each fetch
+ * @returns Where the file was saved and its type
+ * @throws OpenFileError `too_large`, `file_missing` (Slack would not give it) or `file_not_found` (no file of that name on the message)
+ */
+export async function fetchSlackFileOfMessage(
+  get: (fileRef: string, opts: { maxBytes: number }) => Promise<FetchedSlackFile>,
+  req: SlackRemoteFileRequest,
+  maxBytes: number,
+): Promise<{ path: string; mimeType: string }> {
+  const fetchOne = async (fileRef: string): Promise<FetchedSlackFile> => {
+    try {
+      return await get(fileRef, { maxBytes });
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 'too_large') throw new OpenFileError('too_large', `The file is larger than ${Math.round(maxBytes / 1024 / 1024)} MB.`);
+      throw new OpenFileError('file_missing', `Slack did not give the file: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  if (req.fileId) {
+    const got = await fetchOne(req.fileId);
+    return { path: got.localPath, mimeType: got.meta.mimetype };
+  }
+  const threaded = req.threadTs && req.threadTs !== req.ts ? `?thread_ts=${req.threadTs}` : '';
+  const first = await fetchOne(`https://slack.com/archives/${req.channelId}/p${req.ts.replace('.', '')}${threaded}`);
+  if (first.meta.name === req.name) return { path: first.localPath, mimeType: first.meta.mimetype };
+  for (const id of (first.meta.otherFileIds ?? []).slice(0, SLACK_MESSAGE_DISPLAY_CONSTANTS.MAX_FILES_PER_MESSAGE)) {
+    const other = await fetchOne(id);
+    if (other.meta.name === req.name) return { path: other.localPath, mimeType: other.meta.mimetype };
+  }
+  throw new OpenFileError('file_not_found', 'That Slack message has no such file.');
+}
+
 /** Dependencies (injectable for tests). */
 export interface MessageFileOpenerDeps {
   getSources: (messageId: string) => MessageFileSources | null;
@@ -110,9 +175,17 @@ export interface MessageFileOpenerDeps {
   projectDirs: () => Promise<string[]>;
   /** Temp folders an agent's shared file may live in */
   tempDirs?: () => string[];
+  /**
+   * Fetch a file of a Slack message into `slackFilesDir`
+   * ({@link fetchSlackFileOfMessage}). Without it such files cannot be opened.
+   */
+  fetchSlackFile?: (req: SlackRemoteFileRequest) => Promise<{ path: string; mimeType: string }>;
   now?: () => number;
 }
 
+const SLACK_CHANNEL_ID = /^[CDG][A-Z0-9]{6,20}$/;
+const SLACK_TS = /^\d{10}\.\d{6}$/;
+const SLACK_FILE_ID = /^F[A-Z0-9]{6,20}$/;
 const SLACK_FILE = /\[Slack File(?: \(linked\))?:\s*([^\]\n]*)\]/g;
 const SLACK_IMAGE = /\[Slack Image:\s*([^\]\n]*)\]/g;
 /** `PATH (WxH), MIME` or `PATH, MIME`: the path ends at its extension. */
@@ -254,7 +327,7 @@ export class MessageFileOpener {
   private async upload(messageId: string, name: string): Promise<OpenedFile> {
     const src = this.deps.getSources(messageId);
     if (!src) throw new OpenFileError('message_not_found', 'That message is not on this machine.');
-    const ref = listMessageFiles(src).find((f) => f.name === name);
+    const ref = listMessageFiles(src).find((f) => f.name === name) ?? (await this.fetchFromSlack(src, name));
     if (!ref) throw new OpenFileError('file_not_found', 'That message has no such file.');
     const checked = await this.check(ref);
     const contentType = contentTypeFor(ref.mimeType, ref.name);
@@ -276,6 +349,35 @@ export class MessageFileOpener {
       sizeBytes: checked.size,
       expiresAt: new Date(this.now() + C.TTL_MINUTES * 60_000).toISOString(),
     };
+  }
+
+  /**
+   * A file the message only describes (a Slack post read back from its
+   * thread): fetch it from Slack now. Channel and ts are read from metadata
+   * the backend wrote, never from the text, so only the files of that Slack
+   * message can be fetched.
+   *
+   * @param src - The message's text and metadata
+   * @param name - The file's name, as the portal shows it
+   * @returns The fetched file, or null when the message describes no such Slack file
+   * @throws OpenFileError when Slack does not give it
+   */
+  private async fetchFromSlack(src: MessageFileSources, name: string): Promise<MessageFileRef | null> {
+    if (!this.deps.fetchSlackFile) return null;
+    const card = slackFilesOfRow(src.content, src.metadata)?.files.find((f) => f.name === name);
+    if (!card) return null;
+    const channelId = src.metadata?.['slackChannelId'];
+    const ts = src.metadata?.['slackTs'];
+    const threadTs = src.metadata?.['slackThreadTs'];
+    if (typeof channelId !== 'string' || !SLACK_CHANNEL_ID.test(channelId) || typeof ts !== 'string' || !SLACK_TS.test(ts)) return null;
+    const fetched = await this.deps.fetchSlackFile({
+      ...(typeof card.id === 'string' && SLACK_FILE_ID.test(card.id) ? { fileId: card.id } : {}),
+      channelId,
+      ts,
+      ...(typeof threadTs === 'string' && SLACK_TS.test(threadTs) ? { threadTs } : {}),
+      name,
+    });
+    return { name, path: fetched.path, mimeType: card.mimeType ?? fetched.mimeType, origin: 'slack' };
   }
 
   /**

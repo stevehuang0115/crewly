@@ -242,6 +242,13 @@ describe('SlackThreadContextService', () => {
     const svc = new SlackThreadContextService({ fetchImpl, logger: makeLogger() });
     const ctx = await svc.getContext({ channelId: CH, ts: '5.5', threadTs: '5.1' }, ['t']);
     expect(ctx?.messages[0].text).toBe('see these [attachments: image "IMG_4821.jpg" — alt: the venue entrance; PDF "deck.pdf" — Q4 deck; txt file "notes"]');
+    // The same files as data, for a file card and a later fetch.
+    expect(ctx?.messages[0].filesText).toBe('[attachments: image "IMG_4821.jpg" — alt: the venue entrance; PDF "deck.pdf" — Q4 deck; txt file "notes"]');
+    expect(ctx?.messages[0].files).toEqual([
+      { name: 'IMG_4821.jpg', kind: 'image', mimeType: 'image/jpeg', fileType: 'jpg', altText: 'the venue entrance' },
+      { name: 'deck.pdf', kind: 'pdf', fileType: 'pdf', title: 'Q4 deck' },
+      { name: 'notes', kind: 'file', fileType: 'txt' },
+    ]);
     expect(describeSlackFiles(undefined)).toBe('');
     expect(describeSlackFiles([{ name: 'clip.mp4', mimetype: 'video/mp4' }])).toBe('[attachments: video "clip.mp4"]');
   });

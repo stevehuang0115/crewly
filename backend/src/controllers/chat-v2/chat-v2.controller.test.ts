@@ -1775,6 +1775,80 @@ describe('chat-v2 controller — owner posts to a shared channel (crewly#1543 sl
   });
 });
 
+describe('GET /chat/channels/:id/messages — Slack-authored rows for a reader', () => {
+  function appWith(presentMessages?: (messages: readonly ChatMessageDTO[]) => ChatMessageDTO[] | Promise<ChatMessageDTO[]>) {
+    const db = openChatDatabase({ dbPath: ':memory:', inMemory: true, skipIntegrityCheck: true });
+    const service = new ChatV2Service({ config: loadChatV2Config({}), db, now: () => 1000 });
+    const app = express();
+    app.use(express.json());
+    app.use(ownerUnlessAgentForTests);
+    app.use('/api/chat', createChatV2Router(service, presentMessages ? { presentMessages } : {}));
+    return { app, service };
+  }
+  function slackRow(service: ChatV2Service): string {
+    const channelId = service.ensureDmChannel({ agentSession: 'ella', principal: { userId: 'dev-user-001', source: 'oss' } }).channel.id;
+    service.recordTurn({
+      channelId,
+      senderType: 'user',
+      senderId: 'U0STEVE001',
+      content: '[attachments: video "xhs28_sidebyside.mp4"]',
+      metadata: { source: 'slack', slackChannelId: 'C0ROOM0001', slackTs: '1766000000.000200', slackUserId: 'U0STEVE001', slackBackfill: true },
+    });
+    return channelId;
+  }
+
+  it('sends what the presenter returns, also when it has to wait for a name', async () => {
+    const { app, service } = appWith(async (messages) => messages.map((m) => ({ ...m, metadata: { ...m.metadata, slackUserName: 'Steve Huang', slackAuthorIsOwner: true } })));
+    try {
+      const channelId = slackRow(service);
+      const res = await request(app).get(`/api/chat/channels/${channelId}/messages`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.channelId).toBe(channelId);
+      expect(res.body.data.messages).toHaveLength(1);
+      expect(res.body.data.messages[0]).toMatchObject({ senderId: 'U0STEVE001', metadata: { slackUserId: 'U0STEVE001', slackUserName: 'Steve Huang', slackAuthorIsOwner: true } });
+    } finally {
+      service.close();
+    }
+  });
+
+  it('sends the rows as stored when the presenter fails, thrown or rejected', async () => {
+    for (const broken of [
+      () => {
+        throw new Error('boom');
+      },
+      async () => {
+        throw new Error('boom later');
+      },
+    ]) {
+      const { app, service } = appWith(broken);
+      try {
+        const channelId = slackRow(service);
+        const res = await request(app).get(`/api/chat/channels/${channelId}/messages`);
+        expect(res.status).toBe(200);
+        expect(res.body.data.messages[0].metadata).not.toHaveProperty('slackUserName');
+      } finally {
+        service.close();
+      }
+    }
+  });
+
+  it('by default turns the stored [attachments: …] line into file cards', async () => {
+    const { app, service } = appWith();
+    try {
+      const channelId = slackRow(service);
+      const res = await request(app).get(`/api/chat/channels/${channelId}/messages`);
+      expect(res.status).toBe(200);
+      expect(res.body.data.messages[0].content).toBe('[attachments: video "xhs28_sidebyside.mp4"]');
+      expect(res.body.data.messages[0].metadata).toMatchObject({
+        slackFiles: [{ name: 'xhs28_sidebyside.mp4', kind: 'video' }],
+        slackFilesText: '[attachments: video "xhs28_sidebyside.mp4"]',
+      });
+    } finally {
+      service.close();
+    }
+  });
+});
+
 describe('POST /chat/messages/:id/files/open (the portal opens a file)', () => {
   function appWith(open: (id: string, name: string) => Promise<unknown>) {
     const db = openChatDatabase({ dbPath: ':memory:', inMemory: true, skipIntegrityCheck: true });

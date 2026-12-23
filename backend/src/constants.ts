@@ -2778,6 +2778,38 @@ export const SLACK_THREAD_CONTEXT_CONSTANTS = {
 } as const;
 
 /**
+ * How a Slack-authored chat row is shown to a reader (the Cloud portal, the
+ * local chat): who wrote it, by name, and which Slack files it carries.
+ * Display only — none of these keys is evidence of who said what
+ * ({@link OWNER_EVIDENCE_METADATA} is).
+ */
+export const SLACK_MESSAGE_DISPLAY_CONSTANTS = {
+	/** Metadata key: the Slack author's display name (`Steve Huang`) */
+	USER_NAME_METADATA_KEY: 'slackUserName',
+	/** Metadata key: true when the Slack author is the owner's Slack user (naming only, never approval) */
+	AUTHOR_IS_OWNER_METADATA_KEY: 'slackAuthorIsOwner',
+	/** Metadata key: the Slack files of the message, as `SlackMessageFileCard[]` */
+	FILES_METADATA_KEY: 'slackFiles',
+	/** Metadata key: the exact `[attachments: …]` text in `content` that `slackFiles` replaces */
+	FILES_TEXT_METADATA_KEY: 'slackFilesText',
+	/** A sender "name" that is really a raw Slack user / bot id */
+	RAW_USER_ID_PATTERN: /^[UWB][A-Z0-9]{6,}$/,
+	/** How long a resolved display name is reused */
+	NAME_CACHE_TTL_MS: 6 * 60 * 60 * 1000,
+	/** How long a failed lookup is not repeated */
+	NAME_MISS_TTL_MS: 5 * 60 * 1000,
+	/** Most names kept */
+	NAME_CACHE_MAX: 2000,
+	/** Longest a message list waits for names it does not have yet (ms) */
+	READ_NAME_TIMEOUT_MS: 1500,
+	/** Most distinct users looked up for one message list */
+	MAX_READ_NAME_LOOKUPS: 10,
+	/** Most files described on one message */
+	MAX_FILES_PER_MESSAGE: 10,
+} as const;
+
+
+/**
  * Crewly channels (specs/2026-10-07-crewly-channels.md): a named room whose
  * members are agents from any team, matched to a Slack channel when Slack is
  * connected.

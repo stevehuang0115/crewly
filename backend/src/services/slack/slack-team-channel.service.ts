@@ -30,6 +30,7 @@ import { isRecentSlackTs } from './slack-owner.util.js';
 import { isSessionPaused, pausedTeamOfSession } from '../team/team-pause.registry.js';
 import { pausedSlackNotice, pausedThreadNotices } from '../team/team-pause-notice.js';
 import { notePerson } from '../people/people-directory.service.js';
+import { getSlackUserNames, isRawSlackUserId } from './slack-user-names.service.js';
 import { dedicatedDecisionFor } from '../people/dedicated-agent.js';
 import { getTicketIntakeService } from '../v3/ticket-intake.service.js';
 import { intakeWithin, slackIntakeMessage, ticketOfOutcome, markAndLinkTicket, linkLateTicket, isOwnerChatMessage } from '../v3/ticket-channel-hooks.js';
@@ -86,7 +87,7 @@ import { getOwnerMessageWatchdog, type OwnerMessageTrackInput } from '../messagi
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { warnUnlessOfflineRepeat } from '../core/network-status.service.js';
 import { getSlackDirectoryService } from './slack-directory.service.js';
-import { SLACK_TEAM_CHANNEL_CONSTANTS, OWNER_EVIDENCE_METADATA, SLACK_THREAD_KEY_CONSTANTS, SLACK_THREAD_CONTEXT_CONSTANTS } from '../../constants.js';
+import { SLACK_TEAM_CHANNEL_CONSTANTS, OWNER_EVIDENCE_METADATA, SLACK_THREAD_KEY_CONSTANTS, SLACK_THREAD_CONTEXT_CONSTANTS, SLACK_MESSAGE_DISPLAY_CONSTANTS } from '../../constants.js';
 import { parseSlackThreadKey } from './slack-thread-key.js';
 import { withTopicLine } from '../orc/work-item-destination.js';
 import { resolveSlackMentions, extractNativeMentionIds, leadingNameMention, type MentionCandidate, type ResolvedSlackMentions } from './slack-mention-resolver.js';
@@ -2132,6 +2133,10 @@ export class SlackTeamChannelService {
     // colleagues it @'d, so it is dispatched from a transient turn and not
     // recorded a second time.
     const localAuthor = !!remoteAgent && (this.deps.isLocalAgent?.(remoteAgent) ?? false);
+    // The person's display name, for whoever shows this row (the event only
+    // carries their id). Never waited for: a name not cached yet is looked up
+    // in the background and filled in when the row is read.
+    const slackUserName = remoteAgent ? undefined : this.slackAuthorName(message.userId, message.user?.realName || message.user?.name);
     const turn = {
       channelId: mapping.chatChannelId,
       senderType: 'user' as const,
@@ -2146,6 +2151,7 @@ export class SlackTeamChannelService {
         slackThreadTs,
         slackTs: message.ts,
         slackUserId: message.userId,
+        ...(slackUserName ? { [SLACK_MESSAGE_DISPLAY_CONSTANTS.USER_NAME_METADATA_KEY]: slackUserName } : {}),
         ...(message.teamId ? { slackTeamId: message.teamId } : {}),
         ...(addresseePeople.length > 0
           ? { [SLACK_TEAM_CHANNEL_CONSTANTS.PEOPLE_MENTIONS_METADATA_KEY]: addresseePeople }
@@ -3209,6 +3215,7 @@ export class SlackTeamChannelService {
         } else {
           senderId = m.authorName || m.userId || 'slack-user';
         }
+        const slackUserName = m.isBot ? undefined : this.slackAuthorName(m.userId, m.authorName);
         this.deps.chat.recordTurn({
           channelId: chatChannelId,
           senderType: 'user',
@@ -3224,6 +3231,10 @@ export class SlackTeamChannelService {
             slackThreadTs: threadTs,
             slackTs: m.ts,
             ...(m.userId ? { slackUserId: m.userId } : {}),
+            ...(slackUserName ? { [SLACK_MESSAGE_DISPLAY_CONSTANTS.USER_NAME_METADATA_KEY]: slackUserName } : {}),
+            // The files as data (the text only names them): a reader draws a
+            // card, and the bytes are fetched from Slack when it is opened.
+            ...(m.files && m.files.length > 0 ? { [SLACK_MESSAGE_DISPLAY_CONSTANTS.FILES_METADATA_KEY]: m.files } : {}),
             ...(message.teamId ? { slackTeamId: message.teamId } : {}),
             [SLACK_THREAD_CONTEXT_CONSTANTS.BACKFILL_METADATA_KEY]: true,
             // Agent-authored: never read as the owner's approval (#730).
@@ -3249,6 +3260,31 @@ export class SlackTeamChannelService {
       });
     }
     return recorded.length;
+  }
+
+  /**
+   * A Slack author's display name for a chat row, without waiting for Slack:
+   * the name that came with the post, else the cached one. An unknown name is
+   * looked up in the background. Never throws.
+   *
+   * @param userId - Slack user id
+   * @param given - Name the post came with (may be the id itself)
+   * @returns The name, or undefined when it is not known yet
+   */
+  private slackAuthorName(userId: string | undefined, given: string | undefined): string | undefined {
+    try {
+      const names = getSlackUserNames();
+      const name = (given ?? '').trim();
+      if (name && name !== userId && !isRawSlackUserId(name)) {
+        names.remember(userId, name);
+        return name;
+      }
+      const cached = names.peek(userId);
+      if (!cached) names.warm(userId);
+      return cached;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

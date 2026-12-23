@@ -2,7 +2,16 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { PORTAL_FILE_OPEN_CONSTANTS } from '../../constants.js';
-import { contentTypeFor, listMessageFiles, MessageFileOpener, OpenFileError, type MessageFileSources } from './message-file-open.js';
+import {
+  contentTypeFor,
+  fetchSlackFileOfMessage,
+  listMessageFiles,
+  MessageFileOpener,
+  OpenFileError,
+  type FetchedSlackFile,
+  type MessageFileSources,
+  type SlackRemoteFileRequest,
+} from './message-file-open.js';
 
 describe('listMessageFiles', () => {
   it('reads Slack markers, shared files and uploads by the name the portal shows', () => {
@@ -119,6 +128,109 @@ describe('MessageFileOpener', () => {
       expiresAt: '2026-12-18T10:15:00.000Z',
     });
     expect(uploads[0]).toMatchObject({ file, size: 1234, opts: { fileName: 'Audio Clip (1).m4a', contentType: 'audio/mp4', ttlMinutes: PORTAL_FILE_OPEN_CONSTANTS.TTL_MINUTES } });
+  });
+
+  describe('a Slack file this machine never downloaded', () => {
+    const line = '[attachments: video "xhs28_sidebyside.mp4"]';
+    const meta = { source: 'slack', slackChannelId: 'C0ROOM0001', slackTs: '1766000000.000200', slackThreadTs: '1766000000.000100', slackBackfill: true };
+    let requests: SlackRemoteFileRequest[];
+    const withFetch = (fetchSlackFile: (req: SlackRemoteFileRequest) => Promise<{ path: string; mimeType: string }>): void => {
+      requests = [];
+      opener = new MessageFileOpener({
+        getSources: (id) => sources.get(id) ?? null,
+        upload: async (file, size, opts) => {
+          uploads.push({ file, size, opts });
+          return { handoffId: `hf_${uploads.length}` };
+        },
+        slackFilesDir: () => slackDir,
+        attachmentsDir: () => uploadDir,
+        crewlyHomes: () => [home],
+        projectDirs: async () => [project],
+        tempDirs: () => [temp],
+        now: () => clock,
+        fetchSlackFile: async (req) => {
+          requests.push(req);
+          return fetchSlackFile(req);
+        },
+      });
+    };
+
+    it('is fetched from Slack through the message when the row only has the [attachments: …] line', async () => {
+      withFetch(async () => ({ path: write(path.join(slackDir, 'F0VIDEO0001-xhs28_sidebyside.mp4'), 500), mimeType: 'video/mp4' }));
+      msg('m1', { content: line, metadata: meta });
+      const opened = await opener.open('m1', 'xhs28_sidebyside.mp4');
+      expect(opened).toMatchObject({ handoffId: 'hf_1', fileName: 'xhs28_sidebyside.mp4', mimeType: 'video/mp4', sizeBytes: 500 });
+      expect(requests).toEqual([{ channelId: 'C0ROOM0001', ts: '1766000000.000200', threadTs: '1766000000.000100', name: 'xhs28_sidebyside.mp4' }]);
+    });
+
+    it('is fetched by its Slack id when the row kept it', async () => {
+      withFetch(async () => ({ path: write(path.join(slackDir, 'F0VIDEO0001-a.mp4'), 9), mimeType: 'application/octet-stream' }));
+      msg('m1', { content: line, metadata: { ...meta, slackFiles: [{ id: 'F0VIDEO0001', name: 'a.mp4', kind: 'video', mimeType: 'video/mp4' }] } });
+      expect(await opener.open('m1', 'a.mp4')).toMatchObject({ fileName: 'a.mp4', mimeType: 'video/mp4' });
+      expect(requests[0]).toMatchObject({ fileId: 'F0VIDEO0001', name: 'a.mp4' });
+    });
+
+    it('passes on why Slack did not give it, and refuses a fetched path outside the Slack folder', async () => {
+      withFetch(async () => {
+        throw new OpenFileError('too_large', 'The file is larger than 25 MB.');
+      });
+      msg('m1', { content: line, metadata: meta });
+      expect(await code(opener.open('m1', 'xhs28_sidebyside.mp4'))).toBe('too_large');
+      withFetch(async () => ({ path: write(path.join(project, 'elsewhere.mp4')), mimeType: 'video/mp4' }));
+      expect(await code(opener.open('m1', 'xhs28_sidebyside.mp4'))).toBe('refused');
+    });
+
+    it('asks Slack for nothing unless the row is from Slack, names that file, and has a real channel and ts', async () => {
+      withFetch(async () => ({ path: write(path.join(slackDir, 'x.mp4')), mimeType: 'video/mp4' }));
+      msg('other-name', { content: line, metadata: meta });
+      msg('not-slack', { content: line, metadata: { ...meta, source: 'web_chat' } });
+      msg('typed', { content: line, metadata: null });
+      msg('bad-channel', { content: line, metadata: { ...meta, slackChannelId: '../../etc' } });
+      msg('bad-ts', { content: line, metadata: { ...meta, slackTs: 'p1' } });
+      expect(await code(opener.open('other-name', 'secret.mp4'))).toBe('file_not_found');
+      for (const id of ['not-slack', 'typed', 'bad-channel', 'bad-ts']) {
+        expect(await code(opener.open(id, 'xhs28_sidebyside.mp4'))).toBe('file_not_found');
+      }
+      expect(requests).toEqual([]);
+    });
+
+    it('without a Slack fetcher such a file is simply not found', async () => {
+      msg('m1', { content: line, metadata: meta });
+      expect(await code(opener.open('m1', 'xhs28_sidebyside.mp4'))).toBe('file_not_found');
+    });
+  });
+
+  describe('fetchSlackFileOfMessage', () => {
+    const file = (name: string, others?: string[]): FetchedSlackFile => ({ meta: { name, mimetype: 'video/mp4', ...(others ? { otherFileIds: others } : {}) }, localPath: `/s/${name}` });
+
+    it('fetches by id, or through the message link (thread reply included)', async () => {
+      const refs: string[] = [];
+      const get = async (ref: string): Promise<FetchedSlackFile> => {
+        refs.push(ref);
+        return file('a.mp4');
+      };
+      expect(await fetchSlackFileOfMessage(get, { fileId: 'F0VIDEO0001', channelId: 'C0ROOM0001', ts: '1766000000.000200', name: 'a.mp4' }, 10)).toEqual({ path: '/s/a.mp4', mimeType: 'video/mp4' });
+      await fetchSlackFileOfMessage(get, { channelId: 'C0ROOM0001', ts: '1766000000.000200', threadTs: '1766000000.000100', name: 'a.mp4' }, 10);
+      await fetchSlackFileOfMessage(get, { channelId: 'C0ROOM0001', ts: '1766000000.000200', threadTs: '1766000000.000200', name: 'a.mp4' }, 10);
+      expect(refs).toEqual([
+        'F0VIDEO0001',
+        'https://slack.com/archives/C0ROOM0001/p1766000000000200?thread_ts=1766000000.000100',
+        'https://slack.com/archives/C0ROOM0001/p1766000000000200',
+      ]);
+    });
+
+    it('finds the named file among a message\'s other files', async () => {
+      const get = async (ref: string): Promise<FetchedSlackFile> => (ref.startsWith('https://') ? file('first.png', ['F0SECOND001', 'F0THIRD0001']) : file(ref === 'F0THIRD0001' ? 'third.mp4' : 'second.pdf'));
+      expect(await fetchSlackFileOfMessage(get, { channelId: 'C0ROOM0001', ts: '1766000000.000200', name: 'third.mp4' }, 10)).toEqual({ path: '/s/third.mp4', mimeType: 'video/mp4' });
+      expect(await code(fetchSlackFileOfMessage(get, { channelId: 'C0ROOM0001', ts: '1766000000.000200', name: 'nope.mp4' }, 10))).toBe('file_not_found');
+    });
+
+    it('words a file over the cap as too large and any other Slack refusal as missing', async () => {
+      const tooLarge = Object.assign(new Error('File is 99 bytes; the limit is 10'), { code: 'too_large' });
+      const req = { channelId: 'C0ROOM0001', ts: '1766000000.000200', name: 'a.mp4' };
+      expect(await code(fetchSlackFileOfMessage(async () => Promise.reject(tooLarge), req, 10))).toBe('too_large');
+      expect(await code(fetchSlackFileOfMessage(async () => Promise.reject(Object.assign(new Error('gone'), { code: 'file_deleted' })), req, 10))).toBe('file_missing');
+    });
   });
 
   it('uploads a picture posted in Slack, and refuses an image marker that points elsewhere', async () => {

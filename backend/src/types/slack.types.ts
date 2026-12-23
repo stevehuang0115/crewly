@@ -512,6 +512,38 @@ export interface SlackContextMessage {
   text: string;
   /** User / bot ids the message @-mentioned (`<@U…>`), in order */
   mentionIds?: string[];
+  /** The message's Slack files, for a file card (the bytes are not fetched here) */
+  files?: SlackMessageFileCard[];
+  /** The `[attachments: …]` text appended to `text` for those files */
+  filesText?: string;
+}
+
+/** What kind of file a Slack file is, for the icon of its card. */
+export type SlackMessageFileKind = 'image' | 'video' | 'audio' | 'pdf' | 'file';
+
+/**
+ * One Slack file of a chat row, as a reader draws it (`metadata.slackFiles[]`):
+ * enough for a file card, and for this machine to fetch the bytes from Slack
+ * when the card is opened.
+ */
+export interface SlackMessageFileCard {
+  /** Slack file id (`F…`); absent on rows recorded before ids were kept */
+  id?: string;
+  /** File name, also the name the file is opened by */
+  name: string;
+  kind: SlackMessageFileKind;
+  /** Slack mimetype, when known */
+  mimeType?: string;
+  /** Slack filetype (`mp4`, `pdf`, …), when known */
+  fileType?: string;
+  /** Size in bytes, when known */
+  size?: number;
+  /** Slack title, when it differs from the name */
+  title?: string;
+  /** Alt text of a picture */
+  altText?: string;
+  /** Slack permalink of the file, when Slack gave one */
+  permalink?: string;
 }
 
 /** What {@link SlackThreadContextService.getContext} returns. */
