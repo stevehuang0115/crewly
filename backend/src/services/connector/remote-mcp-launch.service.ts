@@ -12,10 +12,15 @@
  * |---|---|
  * | Claude Code | `--mcp-config '<CREWLY_HOME>/runtime/remote-mcp/<session>/claude-mcp.json'` (adds to the project `.mcp.json`; no `--strict-mcp-config`) |
  * | Codex | `-c "mcp_servers.<id>.url=$(cat '<file>')"` (+ `http_headers`), so the secret never appears on the typed command line |
- * | Gemini CLI, Antigravity, OpenCode, crewly-agent | skipped with a log line |
+ * | Antigravity (`agy`) | no flag: `<session dir>/antigravity-bridge.json` lists the proxy URLs, and one `crewly-connections` stdio entry in agy's global `~/.gemini/config/mcp_config.json` runs a bridge that serves them with the session's own identity (see remote-mcp-antigravity-bridge) |
+ * | Gemini CLI, OpenCode, crewly-agent | skipped with a log line |
  *
  * Every file is written under CREWLY_HOME with mode 0600 (directory 0700),
  * never into the project. The returned flags carry only file paths.
+ *
+ * Each launch also leaves `<session dir>/delivered.json` — which servers the
+ * session got, at which revision — so Connections can say which running
+ * agents need a restart to see the current set (remote-mcp-apply.service).
  *
  * @module services/connector/remote-mcp-launch.service
  */
@@ -28,6 +33,7 @@ import { REMOTE_MCP_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import { RemoteMcpService, writeSecretJson, type RemoteMcpServer } from './remote-mcp.service.js';
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
 import { mintAgentBadge } from '../core/owner-auth.service.js';
+import { syncAntigravityMcpBridge, type AntigravityBridgeServer } from './remote-mcp-antigravity-bridge.js';
 
 const C = REMOTE_MCP_CONSTANTS;
 
@@ -45,6 +51,19 @@ export interface RemoteMcpLaunchInput {
   service?: RemoteMcpService;
   /** Override the backend base URL (tests). */
   apiBaseUrl?: string;
+  /** HOME the runtime runs with (Antigravity on another account; tests). Default: this process's. */
+  homeDir?: string;
+}
+
+/** What a session was handed at launch (no secrets). */
+export interface RemoteMcpDeliveredRecord {
+  sessionName: string;
+  role: string;
+  runtimeType: string;
+  /** ISO time of the launch. */
+  at: string;
+  /** Server id → the revision it had. */
+  servers: Record<string, number>;
 }
 
 /** What {@link buildRemoteMcpLaunchFlags} decided. */
@@ -153,23 +172,53 @@ export async function buildRemoteMcpLaunchFlags(input: RemoteMcpLaunchInput): Pr
   const apiBaseUrl = input.apiBaseUrl || getLocalApiBaseUrl();
   const dir = remoteMcpSessionDir(crewlyHome, sessionName);
   try {
-    const servers = await (input.service ?? RemoteMcpService.getInstance()).serversForRole(role);
+    const store = input.service ?? RemoteMcpService.getInstance();
+    const servers = await store.serversForRole(role);
     // Start clean: a server removed or a role narrowed since the last launch must be gone.
     await fs.rm(dir, { recursive: true, force: true });
-    if (servers.length === 0) return { flags: [], servers: [], skipped: 'no-servers' };
+    if (servers.length === 0) {
+      // Antigravity: nothing connected at all → take Crewly's entry out of agy's config.
+      if (runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI && (await store.list()).length === 0) {
+        const result = syncAntigravityMcpBridge({ enabled: false, crewlyHome, ...(input.homeDir ? { homeDir: input.homeDir } : {}) });
+        if (result === 'removed') logger.info('Remote MCP servers: none connected — removed the Antigravity bridge entry', { sessionName });
+      }
+      return { flags: [], servers: [], skipped: 'no-servers' };
+    }
     const ids = servers.map((s) => s.id);
 
-    if (runtimeType !== RUNTIME_TYPES.CLAUDE_CODE && runtimeType !== RUNTIME_TYPES.CODEX_CLI) {
+    if (!C.DELIVERY_RUNTIMES.includes(runtimeType)) {
       logger.info('Remote MCP servers: not supported for this runtime — skipped', { sessionName, runtimeType, servers: ids });
       return { flags: [], servers: [], skipped: 'unsupported-runtime' };
     }
 
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     await fs.chmod(dir, 0o700);
+    const delivered: RemoteMcpDeliveredRecord = {
+      sessionName,
+      role,
+      runtimeType,
+      at: new Date().toISOString(),
+      servers: Object.fromEntries(servers.map((s) => [s.id, s.rev ?? 1])),
+    };
+
+    if (runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI) {
+      const bridgeServers: AntigravityBridgeServer[] = servers.map((s) => ({ id: s.id, label: s.label, url: remoteMcpProxyUrl(apiBaseUrl, s.id) }));
+      await writeSecretJson(path.join(dir, C.ANTIGRAVITY_SESSION_FILE), { servers: bridgeServers });
+      const result = syncAntigravityMcpBridge({ enabled: true, crewlyHome, ...(input.homeDir ? { homeDir: input.homeDir } : {}) });
+      if (result === 'skipped-not-object') {
+        logger.warn('Remote MCP servers: agy\'s mcp_config.json is not plain JSON — left alone; this agent starts without connections', { sessionName, servers: ids });
+        await fs.rm(dir, { recursive: true, force: true });
+        return { flags: [], servers: [], skipped: 'error' };
+      }
+      await writeSecretJson(path.join(dir, C.DELIVERED_FILE), delivered);
+      logger.info('Remote MCP servers: added via the Antigravity bridge', { sessionName, role, servers: ids, config: result });
+      return { flags: [], servers: ids };
+    }
 
     if (runtimeType === RUNTIME_TYPES.CLAUDE_CODE) {
       const file = path.join(dir, C.CLAUDE_CONFIG_FILE);
       await writeSecretJson(file, buildClaudeMcpConfig(servers, sessionName, apiBaseUrl));
+      await writeSecretJson(path.join(dir, C.DELIVERED_FILE), delivered);
       logger.info('Remote MCP servers: added via --mcp-config', { sessionName, role, servers: ids });
       return { flags: ['--mcp-config', shq(file)], servers: ids };
     }
@@ -184,6 +233,7 @@ export async function buildRemoteMcpLaunchFlags(input: RemoteMcpLaunchInput): Pr
       await writeSecretText(headersFile, headersToml);
       flags.push('-c', `"mcp_servers.${s.id}.http_headers=$(cat ${shq(headersFile)})"`);
     }
+    await writeSecretJson(path.join(dir, C.DELIVERED_FILE), delivered);
     logger.info('Remote MCP servers: added via codex -c mcp_servers', { sessionName, role, servers: ids });
     return { flags, servers: ids };
   } catch (err) {

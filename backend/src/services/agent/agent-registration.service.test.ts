@@ -1200,6 +1200,9 @@ describe('AgentRegistrationService', () => {
 				);
 				expect(service.isInProcessRuntimeActive('agy-stream-session')).toBe(true);
 				expect(await (service as any).resolveSessionRuntimeType('agy-stream-session')).toBe(RUNTIME_TYPES.ANTIGRAVITY_CLI);
+				// The role's connections are handed over at launch (agy takes no flag: bridge files only).
+				const remote = jest.requireMock('../connector/remote-mcp-launch.service.js').buildRemoteMcpLaunchFlags as jest.Mock;
+				expect(remote).toHaveBeenCalledWith(expect.objectContaining({ sessionName: 'agy-stream-session', role: 'developer', runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI }));
 
 				// Delivering a Slack-tagged message skips auto-routing because run_command already called reply-slack
 				const delivered = await service.sendMessageToAgent(

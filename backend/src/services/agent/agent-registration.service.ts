@@ -4669,6 +4669,10 @@ Loop until done, blocked, or explicitly reassigned:
 					...telemetryEnv,
 					...apiKeyEnv,
 				};
+				// Remote MCP servers the role may use: agy takes no flag — a per-session
+				// file plus one bridge entry in agy's own MCP config (under the HOME this
+				// session runs with). See remote-mcp-antigravity-bridge.
+				await buildRemoteMcpLaunchFlags({ sessionName, role, runtimeType, ...(childEnv.HOME ? { homeDir: childEnv.HOME } : {}) });
 				// Moved by the runtime fallback onto the Gemini API key (its Google
 				// login ran out of quota): this session alone runs on the key.
 				const geminiApiKeyMode = effectiveAntigravityApiKey(sessionName);

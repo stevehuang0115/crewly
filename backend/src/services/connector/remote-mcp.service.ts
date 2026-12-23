@@ -10,6 +10,16 @@
  * committed). Agents get them through per-session files under CREWLY_HOME
  * (see remote-mcp-launch.service).
  *
+ * A pasted token (GitHub / Supabase personal access token, a custom
+ * server's key) is kept apart from the headers: encrypted with the install's
+ * master key (`tokenEnc`, AES-256-GCM) and turned back into an
+ * `Authorization: Bearer` header only in memory, by {@link RemoteMcpService.list}
+ * and {@link RemoteMcpService.get}.
+ *
+ * Each server also carries what the owner needs to see without a secret:
+ * its settings (read-only, Supabase project), the identity its last passing
+ * check connected as, and that check's result and time.
+ *
  * Each server is a gated connector `mcp:<id>` in
  * {@link ConnectorAccessService}: open to every agent until the owner picks
  * roles.
@@ -23,11 +33,44 @@ import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
 import { ConnectorAccessService } from './connector-access.service.js';
+import { decrypt, encrypt, ensureMasterKey } from '../../utils/encryption.utils.js';
 
 const C = REMOTE_MCP_CONSTANTS;
 
 /** Catalog preset a server was added from. */
-export type RemoteMcpProvider = 'zoho' | 'custom';
+export type RemoteMcpProvider = 'zoho' | 'github' | 'supabase' | 'custom';
+
+/** Non-secret settings of a connection. */
+export interface RemoteMcpSettings {
+  /** Agents can only read (GitHub: owner's choice; Supabase: always). */
+  readOnly?: boolean;
+  /** The one Supabase project the connection is limited to. */
+  projectRef?: string;
+}
+
+/** Who a passing check connected as. */
+export interface RemoteMcpIdentity {
+  kind: 'github_login' | 'supabase_project' | 'server_name';
+  /** e.g. the GitHub login. */
+  value: string;
+  /** ISO time of the check that saw it. */
+  checkedAt: string;
+}
+
+/** The last check of a connection (no secrets). */
+export interface RemoteMcpLastCheck {
+  ok: boolean;
+  /** ISO time. */
+  at: string;
+  toolCount?: number;
+  /** Tool names (bounded). */
+  tools?: string[];
+  serverName?: string;
+  /** Owner-facing failure (already scrubbed of the URL and token). */
+  error?: string;
+  /** The server wants a sign-in. */
+  needsAuth?: boolean;
+}
 
 /** One stored server (secrets included — never send this to a client). */
 export interface RemoteMcpServer {
@@ -43,7 +86,29 @@ export interface RemoteMcpServer {
   provider?: RemoteMcpProvider;
   /** ISO time it was added. */
   createdAt: string;
+  /** ISO time of the last change to its settings or credentials. */
+  updatedAt?: string;
+  /** Read-only / project scope. */
+  settings?: RemoteMcpSettings;
+  /** A pasted token is on file (it arrives in `headers.Authorization`). */
+  hasToken?: boolean;
+  /** Who the last passing check connected as. */
+  identity?: RemoteMcpIdentity;
+  /** The last check. */
+  lastCheck?: RemoteMcpLastCheck;
+  /**
+   * Bumped when what an agent sees of this server changes (its tool set:
+   * the read-only switch). An agent launched on an older revision needs a
+   * restart to see the current tools.
+   */
+  rev?: number;
 }
+
+/** On disk: the token is encrypted, never in `headers`. */
+type StoredRemoteMcpServer = Omit<RemoteMcpServer, 'hasToken'> & {
+  /** base64 of the AES-256-GCM token blob. */
+  tokenEnc?: string;
+};
 
 /** What the API returns: no secrets. */
 export interface RemoteMcpServerView {
@@ -57,6 +122,19 @@ export interface RemoteMcpServerView {
   createdAt: string;
   /** Key of its role allowlist in connector access. */
   connectorId: string;
+  /** Host agents' calls go to, e.g. `api.githubcopilot.com`. */
+  host: string;
+  /** Read-only connection? Undefined when the server has no such switch. */
+  readOnly?: boolean;
+  /** Supabase project the connection is limited to. */
+  projectRef?: string;
+  /** A pasted token is on file (its value is never returned). */
+  hasToken: boolean;
+  /** Who the last passing check connected as. */
+  identity?: RemoteMcpIdentity;
+  /** The last check: result, time, tool count and names. */
+  lastCheck?: RemoteMcpLastCheck;
+  updatedAt?: string;
 }
 
 /** Input for {@link RemoteMcpService.add}. */
@@ -65,6 +143,27 @@ export interface AddRemoteMcpInput {
   url: string;
   headers?: Record<string, string>;
   provider?: string;
+  settings?: RemoteMcpSettings;
+  /** Pasted token; stored encrypted and sent as `Authorization: Bearer`. */
+  token?: string;
+  /** A check that already passed for exactly this input. */
+  lastCheck?: RemoteMcpLastCheck;
+  identity?: RemoteMcpIdentity;
+}
+
+/** Changes {@link RemoteMcpService.update} applies; an absent key is left alone. */
+export interface UpdateRemoteMcpPatch {
+  label?: string;
+  /** New endpoint (the read-only switch moves GitHub's). */
+  url?: string;
+  /** Replaces the static headers; `null` clears them. */
+  headers?: Record<string, string> | null;
+  /** Replaces the token; `null` removes it. */
+  token?: string | null;
+  settings?: RemoteMcpSettings;
+  lastCheck?: RemoteMcpLastCheck;
+  /** `null` forgets the identity (the credential changed and was not checked). */
+  identity?: RemoteMcpIdentity | null;
 }
 
 /** A validation failure the API turns into a 400. */
@@ -173,8 +272,38 @@ export function deriveRemoteMcpId(label: string, taken: Set<string>): string {
   let base = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
   if (!base || !/^[a-z0-9]/.test(base)) base = 'mcp';
   let id = base;
-  for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+  const used = (candidate: string): boolean => taken.has(candidate) || C.RESERVED_IDS.includes(candidate);
+  for (let n = 2; used(id); n++) id = `${base}-${n}`;
   return id;
+}
+
+/**
+ * The host of a server URL, for display.
+ *
+ * @param url - Stored URL
+ * @returns e.g. `api.githubcopilot.com`, or `(hidden)` when it does not parse
+ */
+export function remoteMcpHost(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return '(hidden)';
+  }
+}
+
+/**
+ * Remove every occurrence of a secret from a message.
+ *
+ * @param message - Text that may quote the secret
+ * @param secrets - Tokens / header values
+ * @returns The text with each secret replaced by `(hidden)`
+ */
+export function maskSecrets(message: string, secrets: Array<string | undefined>): string {
+  let out = message;
+  for (const secret of secrets) {
+    if (secret && secret.length >= 4) out = out.split(secret).join('(hidden)');
+  }
+  return out;
 }
 
 /**
@@ -184,14 +313,23 @@ export function deriveRemoteMcpId(label: string, taken: Set<string>): string {
  * @returns The view (no URL, no header values)
  */
 export function toView(server: RemoteMcpServer): RemoteMcpServerView {
+  // The Authorization header a token was hydrated into is reported as `hasToken`, not as a header.
+  const headerNames = Object.keys(server.headers ?? {}).filter((n) => !(server.hasToken && n.toLowerCase() === 'authorization'));
   return {
     id: server.id,
     label: server.label,
     provider: server.provider ?? 'custom',
     urlMasked: maskRemoteMcpUrl(server.url),
-    headerNames: Object.keys(server.headers ?? {}),
+    headerNames,
     createdAt: server.createdAt,
     connectorId: remoteMcpConnectorId(server.id),
+    host: remoteMcpHost(server.url),
+    ...(server.settings?.readOnly !== undefined ? { readOnly: server.settings.readOnly } : {}),
+    ...(server.settings?.projectRef ? { projectRef: server.settings.projectRef } : {}),
+    hasToken: Boolean(server.hasToken),
+    ...(server.identity ? { identity: server.identity } : {}),
+    ...(server.lastCheck ? { lastCheck: server.lastCheck } : {}),
+    ...(server.updatedAt ? { updatedAt: server.updatedAt } : {}),
   };
 }
 
@@ -202,6 +340,7 @@ export class RemoteMcpService {
   private static instance: RemoteMcpService | null = null;
   private readonly logger: ComponentLogger;
   private readonly filePath: string;
+  private readonly masterKeyPath: string;
   private readonly access: () => ConnectorAccessService;
   private writeChain: Promise<unknown> = Promise.resolve();
 
@@ -212,6 +351,7 @@ export class RemoteMcpService {
   constructor(crewlyHome?: string, access?: ConnectorAccessService) {
     this.logger = LoggerService.getInstance().createComponentLogger('RemoteMcp');
     this.filePath = path.join(crewlyHome || getCrewlyHomePath(), C.STORE_FILE);
+    this.masterKeyPath = path.join(crewlyHome || getCrewlyHomePath(), C.OAUTH_MASTER_KEY_FILE);
     this.access = () => access ?? ConnectorAccessService.getInstance();
   }
 
@@ -231,11 +371,53 @@ export class RemoteMcpService {
   }
 
   /**
-   * Every stored server, with secrets. Unreadable entries are dropped.
+   * Every stored server, with secrets: a stored token is decrypted into
+   * `headers.Authorization`. Unreadable entries are dropped.
    *
    * @returns Servers in the order they were added
    */
   async list(): Promise<RemoteMcpServer[]> {
+    return Promise.all((await this.readStored()).map((s) => this.hydrate(s)));
+  }
+
+  /**
+   * A stored server as the rest of the backend uses it: the encrypted token
+   * becomes an in-memory `Authorization: Bearer` header. A token that cannot
+   * be decrypted (the master key changed) leaves the header out — the next
+   * check fails and the owner pastes the token again.
+   *
+   * @param stored - Server as on disk
+   * @returns Server with usable headers and `hasToken`
+   */
+  private async hydrate(stored: StoredRemoteMcpServer): Promise<RemoteMcpServer> {
+    const { tokenEnc, ...rest } = stored;
+    if (!tokenEnc) return rest;
+    let token: string | null = null;
+    try {
+      token = await decrypt(Buffer.from(tokenEnc, 'base64'), this.masterKeyPath);
+    } catch {
+      this.logger.error('Remote MCP token could not be decrypted — paste the token again in Connections', { id: stored.id });
+    }
+    return { ...rest, hasToken: true, ...(token ? { headers: { ...(rest.headers ?? {}), Authorization: `Bearer ${token}` } } : {}) };
+  }
+
+  /**
+   * Encrypt a token for the store.
+   *
+   * @param token - Plain token
+   * @returns base64 blob
+   */
+  private async seal(token: string): Promise<string> {
+    await ensureMasterKey(this.masterKeyPath);
+    return (await encrypt(token, this.masterKeyPath)).toString('base64');
+  }
+
+  /**
+   * The store as written (tokens still encrypted).
+   *
+   * @returns Stored servers
+   */
+  private async readStored(): Promise<StoredRemoteMcpServer[]> {
     let raw: string;
     try {
       raw = await fs.readFile(this.filePath, 'utf8');
@@ -252,7 +434,7 @@ export class RemoteMcpService {
     }
     const servers = (parsed as { servers?: unknown })?.servers;
     if (!Array.isArray(servers)) return [];
-    return servers.filter((s): s is RemoteMcpServer =>
+    return servers.filter((s): s is StoredRemoteMcpServer =>
       !!s && typeof s.id === 'string' && C.ID_PATTERN.test(s.id) && typeof s.url === 'string' && typeof s.label === 'string');
   }
 
@@ -277,15 +459,101 @@ export class RemoteMcpService {
     const label = normalizeRemoteMcpLabel(input.label);
     const url = validateRemoteMcpUrl(input.url);
     const headers = validateRemoteMcpHeaders(input.headers);
-    const provider: RemoteMcpProvider = input.provider === 'zoho' ? 'zoho' : 'custom';
-    return this.mutate(async (servers) => {
+    const provider: RemoteMcpProvider = input.provider && C.PROVIDERS.includes(input.provider) ? (input.provider as RemoteMcpProvider) : 'custom';
+    const tokenEnc = input.token ? await this.seal(input.token) : undefined;
+    const settings = cleanSettings(input.settings);
+    const stored = await this.mutate(async (servers) => {
       if (servers.length >= C.MAX_SERVERS) throw new RemoteMcpValidationError(`At most ${C.MAX_SERVERS} servers.`);
-      if (servers.some((s) => s.url === url)) throw new RemoteMcpValidationError('That server is already connected.');
+      if (servers.some((s) => sameEndpoint(s.url, url))) throw new RemoteMcpValidationError('That server is already connected.');
       const id = deriveRemoteMcpId(label, new Set(servers.map((s) => s.id)));
-      const server: RemoteMcpServer = { id, label, url, ...(headers ? { headers } : {}), provider, createdAt: new Date().toISOString() };
-      this.logger.info('Remote MCP server added', { id, provider, host: maskRemoteMcpUrl(url) });
+      const server: StoredRemoteMcpServer = {
+        id,
+        label,
+        url,
+        ...(headers ? { headers } : {}),
+        provider,
+        createdAt: new Date().toISOString(),
+        ...(settings ? { settings } : {}),
+        ...(tokenEnc ? { tokenEnc } : {}),
+        ...(input.identity ? { identity: input.identity } : {}),
+        ...(input.lastCheck ? { lastCheck: input.lastCheck } : {}),
+        rev: 1,
+      };
+      this.logger.info('Remote MCP server added', { id, provider, host: maskRemoteMcpUrl(url), hasToken: Boolean(tokenEnc) });
       return { servers: [...servers, server], result: server };
     });
+    return this.hydrate(stored);
+  }
+
+  /**
+   * Change a server in place: its name, token, static headers, endpoint or
+   * settings. The id — and so its MCP name, allowlist and agents' configs —
+   * stays. `rev` is bumped when the read-only switch moves, because agents
+   * then see a different tool set.
+   *
+   * @param id - Server id
+   * @param patch - What to change (absent keys are left alone)
+   * @returns The updated server, or undefined when there is none
+   * @throws RemoteMcpValidationError on a bad value, or an endpoint another server already uses
+   */
+  async update(id: string, patch: UpdateRemoteMcpPatch): Promise<RemoteMcpServer | undefined> {
+    const label = patch.label !== undefined ? normalizeRemoteMcpLabel(patch.label) : undefined;
+    const url = patch.url !== undefined ? validateRemoteMcpUrl(patch.url) : undefined;
+    const headers = patch.headers === null ? null : patch.headers !== undefined ? validateRemoteMcpHeaders(patch.headers) ?? null : undefined;
+    const tokenEnc = typeof patch.token === 'string' ? await this.seal(patch.token) : undefined;
+    const settings = patch.settings !== undefined ? cleanSettings(patch.settings) : undefined;
+    const stored = await this.mutate(async (servers) => {
+      const idx = servers.findIndex((s) => s.id === id);
+      if (idx < 0) return { servers, result: undefined };
+      if (url !== undefined && servers.some((s, i) => i !== idx && sameEndpoint(s.url, url))) {
+        throw new RemoteMcpValidationError('Another connection already uses that server.');
+      }
+      const current = servers[idx];
+      const next: StoredRemoteMcpServer = { ...current };
+      if (label !== undefined) next.label = label;
+      if (url !== undefined) next.url = url;
+      if (headers === null) delete next.headers;
+      else if (headers !== undefined) next.headers = headers;
+      if (patch.token === null) delete next.tokenEnc;
+      else if (tokenEnc) next.tokenEnc = tokenEnc;
+      if (patch.settings !== undefined) {
+        if (settings) next.settings = settings;
+        else delete next.settings;
+      }
+      if (patch.lastCheck !== undefined) next.lastCheck = patch.lastCheck;
+      if (patch.identity === null) delete next.identity;
+      else if (patch.identity !== undefined) next.identity = patch.identity;
+      if ((current.settings?.readOnly ?? undefined) !== (next.settings?.readOnly ?? undefined)) next.rev = (current.rev ?? 1) + 1;
+      next.updatedAt = new Date().toISOString();
+      const nextServers = [...servers];
+      nextServers[idx] = next;
+      this.logger.info('Remote MCP server updated', {
+        id,
+        changed: Object.keys(patch).filter((k) => (patch as Record<string, unknown>)[k] !== undefined),
+        readOnly: next.settings?.readOnly,
+      });
+      return { servers: nextServers, result: next };
+    });
+    return stored ? this.hydrate(stored) : undefined;
+  }
+
+  /**
+   * Remember a check's result (and the identity it saw) on a server.
+   *
+   * @param id - Server id
+   * @param lastCheck - The result
+   * @param identity - Who it connected as, when the check found out
+   * @returns The updated server, or undefined when there is none
+   */
+  async recordCheck(id: string, lastCheck: RemoteMcpLastCheck, identity?: RemoteMcpIdentity): Promise<RemoteMcpServer | undefined> {
+    const stored = await this.mutate(async (servers) => {
+      const idx = servers.findIndex((s) => s.id === id);
+      if (idx < 0) return { servers, result: undefined };
+      const next = [...servers];
+      next[idx] = { ...next[idx], lastCheck, ...(identity ? { identity } : {}) };
+      return { servers: next, result: next[idx] };
+    });
+    return stored ? this.hydrate(stored) : undefined;
   }
 
   /**
@@ -297,7 +565,7 @@ export class RemoteMcpService {
    */
   async rename(id: string, label: string): Promise<RemoteMcpServer | undefined> {
     const clean = normalizeRemoteMcpLabel(label);
-    return this.mutate(async (servers) => {
+    const stored = await this.mutate(async (servers) => {
       const idx = servers.findIndex((s) => s.id === id);
       if (idx < 0) return { servers, result: undefined };
       const next = [...servers];
@@ -305,6 +573,7 @@ export class RemoteMcpService {
       this.logger.info('Remote MCP server renamed', { id });
       return { servers: next, result: next[idx] };
     });
+    return stored ? this.hydrate(stored) : undefined;
   }
 
   /**
@@ -347,15 +616,42 @@ export class RemoteMcpService {
    * @param fn - Change to apply
    * @returns The change's result
    */
-  private async mutate<T>(fn: (servers: RemoteMcpServer[]) => Promise<{ servers: RemoteMcpServer[]; result: T }>): Promise<T> {
+  private async mutate<T>(fn: (servers: StoredRemoteMcpServer[]) => Promise<{ servers: StoredRemoteMcpServer[]; result: T }>): Promise<T> {
     const run = this.writeChain.then(async () => {
-      const { servers, result } = await fn(await this.list());
+      const { servers, result } = await fn(await this.readStored());
       await writeSecretJson(this.filePath, { servers });
       return result;
     });
     this.writeChain = run.catch(() => undefined);
     return run;
   }
+}
+
+/**
+ * Keep only the settings this store knows, dropping empty ones.
+ *
+ * @param raw - Settings input
+ * @returns Clean settings, or undefined when there are none
+ */
+function cleanSettings(raw: RemoteMcpSettings | undefined): RemoteMcpSettings | undefined {
+  if (!raw) return undefined;
+  const out: RemoteMcpSettings = {};
+  if (typeof raw.readOnly === 'boolean') out.readOnly = raw.readOnly;
+  if (typeof raw.projectRef === 'string' && raw.projectRef) out.projectRef = raw.projectRef;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Do two URLs name the same connection? GitHub's read-only path is the same
+ * server as its read-write one, so only one GitHub connection can exist.
+ *
+ * @param a - A stored URL
+ * @param b - Another URL
+ * @returns True when they are the same endpoint
+ */
+function sameEndpoint(a: string, b: string): boolean {
+  const norm = (u: string): string => (u === C.GITHUB_READONLY_URL ? C.GITHUB_URL : u);
+  return norm(a) === norm(b);
 }
 
 /**

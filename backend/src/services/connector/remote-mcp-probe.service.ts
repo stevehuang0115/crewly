@@ -11,14 +11,68 @@
  */
 
 import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
-import type { RemoteMcpServer } from './remote-mcp.service.js';
+import { maskSecrets, type RemoteMcpServer } from './remote-mcp.service.js';
 
 const C = REMOTE_MCP_CONSTANTS;
 
 /** Result of a probe. */
 export type RemoteMcpProbeResult =
-  | { ok: true; serverName?: string; toolCount: number; tools: string[] }
-  | { ok: false; error: string; /** The server answered 401 with a Bearer challenge: it wants OAuth. */ needsAuth?: boolean; /** Its `WWW-Authenticate` value (no secrets: metadata URL + scope). */ wwwAuthenticate?: string };
+  | { ok: true; serverName?: string; toolCount: number; tools: string[]; /** What the identity tool said (e.g. the GitHub login). */ identity?: string }
+  | {
+      ok: false;
+      error: string;
+      /** The server answered 401 with a Bearer challenge: it wants OAuth. */
+      needsAuth?: boolean;
+      /** Its `WWW-Authenticate` value (no secrets: metadata URL + scope). */
+      wwwAuthenticate?: string;
+      /** The pasted token was refused (401 / 403). */
+      tokenRejected?: boolean;
+    };
+
+/** Extras for {@link probeRemoteMcp}. */
+export interface RemoteMcpProbeOptions {
+  /**
+   * A tool that names the connected account (GitHub: `get_me`). Called with
+   * no arguments when the server lists it; its `login` (or `name`) becomes
+   * `identity`. A failure here does not fail the probe.
+   */
+  identityTool?: string;
+  /**
+   * The request carries a pasted token: a 401 then means "token refused",
+   * not "start an OAuth sign-in".
+   */
+  staticToken?: boolean;
+}
+
+/**
+ * Read the account name out of an identity tool's result: `structuredContent`
+ * or the JSON in its first text block, field `login`, else `name`.
+ *
+ * @param result - `tools/call` result
+ * @returns The name, or undefined
+ */
+export function identityFromToolResult(result: Record<string, unknown>): string | undefined {
+  const pick = (value: unknown): string | undefined => {
+    if (!value || typeof value !== 'object') return undefined;
+    const obj = value as { login?: unknown; name?: unknown };
+    const found = typeof obj.login === 'string' && obj.login ? obj.login : typeof obj.name === 'string' && obj.name ? obj.name : undefined;
+    return found ? found.slice(0, 100) : undefined;
+  };
+  if (result.isError === true) return undefined;
+  const direct = pick(result.structuredContent);
+  if (direct) return direct;
+  const content = Array.isArray(result.content) ? (result.content as Array<{ type?: unknown; text?: unknown }>) : [];
+  for (const block of content) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue;
+    try {
+      const found = pick(JSON.parse(block.text));
+      if (found) return found;
+    } catch {
+      /* not JSON — try the next block */
+    }
+  }
+  return undefined;
+}
 
 /** Minimal fetch signature (injectable for tests). */
 export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<{
@@ -95,10 +149,18 @@ export function parseRpcBody(contentType: string, body: string, id: number): Jso
  *
  * @param server - Stored server (URL and headers)
  * @param fetchImpl - fetch (tests)
- * @returns Tool count and names, or a safe error
+ * @param options - Identity tool, pasted-token handling
+ * @returns Tool count and names (and the identity), or a safe error: never the URL, a header value or the token
  */
-export async function probeRemoteMcp(server: Pick<RemoteMcpServer, 'url' | 'headers'>, fetchImpl: FetchLike = fetch as unknown as FetchLike): Promise<RemoteMcpProbeResult> {
+export async function probeRemoteMcp(
+  server: Pick<RemoteMcpServer, 'url' | 'headers'>,
+  fetchImpl: FetchLike = fetch as unknown as FetchLike,
+  options: RemoteMcpProbeOptions = {},
+): Promise<RemoteMcpProbeResult> {
   const { url } = server;
+  // Header values (and a bare token inside "Bearer <token>") must never surface in a result.
+  const secrets = Object.values(server.headers ?? {}).flatMap((v) => [v, v.replace(/^Bearer\s+/i, '')]);
+  let refused = false;
   let sessionId: string | null = null;
   let protocolVersion: string = C.PROTOCOL_VERSION;
 
@@ -121,7 +183,12 @@ export async function probeRemoteMcp(server: Pick<RemoteMcpServer, 'url' | 'head
   const call = async (id: number, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
     const res = await post({ jsonrpc: '2.0', id, method, params });
     if (res.status === 401 || res.status === 403) {
-      throw new Error(`The server refused the request (${res.status}). Check the URL — it may have been regenerated.`);
+      refused = true;
+      throw new Error(
+        options.staticToken
+          ? `The server refused the token (${res.status}). Check that it was copied whole, has not expired, and is allowed to use this server.`
+          : `The server refused the request (${res.status}). Check the URL — it may have been regenerated.`,
+      );
     }
     if (res.status === 404) throw new Error('The server was not found (404). Check the URL.');
     if (res.status < 200 || res.status >= 300) throw new Error(`The server answered ${res.status} to ${method}.`);
@@ -151,11 +218,20 @@ export async function probeRemoteMcp(server: Pick<RemoteMcpServer, 'url' | 'head
       cursor = typeof result.nextCursor === 'string' && result.nextCursor ? result.nextCursor : undefined;
       if (!cursor) break;
     }
+    let identity: string | undefined;
+    if (options.identityTool && names.includes(options.identityTool)) {
+      try {
+        identity = identityFromToolResult(await call(100, 'tools/call', { name: options.identityTool, arguments: {} }));
+      } catch {
+        identity = undefined; // the connection works; it just did not say who it is
+      }
+    }
     return {
       ok: true,
-      ...(typeof serverInfo?.name === 'string' ? { serverName: scrubUrl(serverInfo.name, url) } : {}),
+      ...(typeof serverInfo?.name === 'string' ? { serverName: maskSecrets(scrubUrl(serverInfo.name, url), secrets) } : {}),
       toolCount: names.length,
       tools: names.slice(0, C.MAX_TOOL_NAMES),
+      ...(identity ? { identity: maskSecrets(identity, secrets) } : {}),
     };
   } catch (err) {
     const raw = err instanceof Error
@@ -164,9 +240,12 @@ export async function probeRemoteMcp(server: Pick<RemoteMcpServer, 'url' | 'head
     const cause = err instanceof Error && err.cause instanceof Error ? ` (${err.cause.message})` : '';
     // Assigned inside `post`, so TypeScript cannot see it here.
     const seen = challenge as string | null;
+    if (options.staticToken && refused) {
+      return { ok: false, error: maskSecrets(scrubUrl(raw, url), secrets), tokenRejected: true };
+    }
     if (seen && /\bBearer\b/i.test(seen)) {
       return { ok: false, error: 'The server wants you to sign in (OAuth).', needsAuth: true, wwwAuthenticate: seen };
     }
-    return { ok: false, error: scrubUrl(`${raw}${cause}`, url) };
+    return { ok: false, error: maskSecrets(scrubUrl(`${raw}${cause}`, url), secrets) };
   }
 }
