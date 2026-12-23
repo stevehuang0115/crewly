@@ -41,7 +41,8 @@ export type MoveRefusalCode =
   | 'orchestrator'
   | 'member_is_lead'
   | 'member_is_temporary'
-  | 'member_busy';
+  | 'member_busy'
+  | 'invalid_parent';
 
 /** A move that must not happen. */
 export class MoveRefusedError extends Error {
@@ -70,8 +71,11 @@ export interface MoveMemberDeps {
     getAllItems(): Promise<WorkItem[]>;
     patchMetadata(workItemId: string, key: string, value: unknown): Promise<WorkItem | null>;
   };
-  /** Make the member THE lead of a team that holds it (the set-team-lead path) */
-  makeLead(team: Team, memberId: string): Promise<unknown>;
+  /**
+   * Make the member a lead of a team that holds it (the set-team-lead path):
+   * `set` = THE lead, `add` = one more lead.
+   */
+  makeLead(team: Team, memberId: string, mode: MoveLeadMode): Promise<unknown>;
   /** Absent when the trigger engine is not running */
   triggers?: {
     list(): Trigger[];
@@ -81,7 +85,19 @@ export interface MoveMemberDeps {
   /** Absent when owner decisions are not set up */
   decisions?: { reassignTeam(sessions: ReadonlySet<string>, fromTeamId: string, toTeamId: string): Promise<string[]> };
   sessionState: { setTeamId(sessionName: string, teamId: string): boolean };
+  /** Project tickets. Absent when the ticket service is not set up */
+  tickets?: {
+    projects(): Promise<Array<{ id: string; name: string; path: string }>>;
+    list(projectPath: string): Promise<Array<{ id: string; status: string; assignee?: string | null; team?: string | null }>>;
+    setTeam(projectPath: string, ticketId: string, teamId: string, note: string): Promise<unknown>;
+  };
 }
+
+/** How `asLead` changes the target's leads: replace them, or join them. */
+export type MoveLeadMode = 'set' | 'add';
+
+/** Ticket statuses that no longer need a team to work them. */
+const CLOSED_TICKET_STATUSES: ReadonlySet<string> = new Set(['done', 'cancelled']);
 
 /** What to move. */
 export interface MoveMemberInput {
@@ -95,6 +111,17 @@ export interface MoveMemberInput {
    * then needs no `allowLead` as long as the source keeps another lead.
    */
   asLead?: boolean;
+  /**
+   * With `asLead`: `set` (default) makes the member THE lead, replacing the
+   * target's leads; `add` makes it one more lead and keeps them.
+   */
+  leadMode?: MoveLeadMode;
+  /**
+   * Who the member reports to in the target. Must be a member of the target.
+   * Without it the member reports to the lead of a hierarchical target and to
+   * nobody elsewhere. Not combined with `asLead`.
+   */
+  parentMemberId?: string;
 }
 
 /** What a move did. */
@@ -111,6 +138,8 @@ export interface MoveMemberResult {
     triggers: string[];
     cronTasks: string[];
     decisions: string[];
+    /** Open tickets assigned to the member whose team is now the target */
+    tickets: string[];
     sessionState: boolean;
   };
   /** Things the caller should look at */
@@ -165,7 +194,7 @@ async function readTeam(deps: MoveMemberDeps, teamId: string): Promise<Team | un
  * @param intent - `allowLead` / `asLead` from the request
  * @throws {MoveRefusedError}
  */
-function assertMovable(source: Team, target: Team, member: TeamMember, sessionName: string, intent: Pick<MoveMemberInput, 'allowLead' | 'asLead'>): void {
+function assertMovable(source: Team, target: Team, member: TeamMember, sessionName: string, intent: Pick<MoveMemberInput, 'allowLead' | 'asLead' | 'parentMemberId'>): void {
   if (sessionName === ORCHESTRATOR_SESSION_NAME) {
     throw new MoveRefusedError('orchestrator', 'The orchestrator cannot be moved.');
   }
@@ -188,6 +217,15 @@ function assertMovable(source: Team, target: Team, member: TeamMember, sessionNa
       `${member.name} leads "${source.name}". Give the team another lead first (set-team-lead), or pass allowLead to move the lead anyway.`,
     );
   }
+  const parentId = intent.parentMemberId;
+  if (parentId !== undefined) {
+    if (intent.asLead === true) {
+      throw new MoveRefusedError('invalid_parent', 'A member that moves in as lead reports to nobody; leave out parentMemberId or asLead.', 400);
+    }
+    if (parentId === member.id || !target.members.some((m) => m.id === parentId)) {
+      throw new MoveRefusedError('invalid_parent', `"${target.name}" has no member "${parentId}" for ${member.name} to report to.`, 400);
+    }
+  }
 }
 
 /**
@@ -209,6 +247,10 @@ function detach(team: Team, memberId: string): string[] {
   }
   if (team.leaderIds) team.leaderIds = team.leaderIds.filter((id) => id !== memberId);
   if (team.leaderId === memberId) team.leaderId = team.leaderIds?.[0];
+  // No explicit lead left: drop both fields so the role rule decides again,
+  // instead of an empty list next to a stale single id.
+  if (team.leaderIds && team.leaderIds.length === 0) delete team.leaderIds;
+  if (team.leaderId === undefined) delete team.leaderId;
   team.updatedAt = new Date().toISOString();
   return orphaned;
 }
@@ -249,19 +291,27 @@ function entryForTarget(member: TeamMember, source: Team, target: Team, prompt: 
 }
 
 /**
- * Put the member into the target and, on a hierarchical team, under its lead.
+ * Put the member into the target: under `parentId` when one is given, else,
+ * on a hierarchical team, under its lead.
  *
  * @param target - Target team (mutated)
  * @param entry - Member entry (mutated)
+ * @param parentId - Member of the target it reports to
  */
-function attach(target: Team, entry: TeamMember): void {
+function attach(target: Team, entry: TeamMember, parentId?: string): void {
   const namedLead = Boolean(target.leaderIds?.includes(entry.id) || target.leaderId === entry.id);
-  const lead = target.hierarchical && !namedLead ? getTeamLeads(target)[0] : undefined;
-  if (lead) {
-    entry.parentMemberId = lead.id;
-    entry.hierarchyLevel = (lead.hierarchyLevel ?? 1) + 1;
-    entry.canDelegate = false;
-    lead.subordinateIds = [...(lead.subordinateIds ?? []), entry.id];
+  const asked = parentId ? target.members.find((m) => m.id === parentId && m.id !== entry.id) : undefined;
+  const parent = asked ?? (target.hierarchical && !namedLead ? getTeamLeads(target)[0] : undefined);
+  if (parent) {
+    entry.parentMemberId = parent.id;
+    if (target.hierarchical) {
+      entry.hierarchyLevel = (parent.hierarchyLevel ?? 1) + 1;
+      entry.canDelegate = false;
+    }
+    parent.subordinateIds = [...new Set([...(parent.subordinateIds ?? []), entry.id])];
+  } else {
+    // Whatever the entry carried pointed into another team.
+    delete entry.parentMemberId;
   }
   target.members.push(entry);
   target.updatedAt = new Date().toISOString();
@@ -284,7 +334,7 @@ async function settle(deps: MoveMemberDeps, input: MoveMemberInput, entry: TeamM
     const inTarget = Boolean(target?.members.some((m) => m.id === entry.id));
     if (!inSource && inTarget) return true;
     if (target && !inTarget) {
-      attach(target, { ...entry });
+      attach(target, { ...entry }, input.parentMemberId);
       await deps.storage.saveTeam(target);
     }
     if (source && inSource) {
@@ -308,7 +358,7 @@ async function settle(deps: MoveMemberDeps, input: MoveMemberInput, entry: TeamM
  */
 async function writeTeams(deps: MoveMemberDeps, input: MoveMemberInput, target: Team, entry: TeamMember): Promise<string[]> {
   const targetName = target.name;
-  attach(target, entry);
+  attach(target, entry, input.parentMemberId);
   await deps.storage.saveTeam(target);
   try {
     const source = await readTeam(deps, input.fromTeamId);
@@ -386,17 +436,22 @@ async function performMove(deps: MoveMemberDeps, input: MoveMemberInput): Promis
     try {
       const current = await readTeam(deps, toTeamId);
       if (!current) throw new Error('the team disappeared');
-      const replaced = getTeamLeads(current).filter((m) => m.id !== member.id).map((m) => m.name);
-      await deps.makeLead(current, member.id);
+      const mode: MoveLeadMode = input.leadMode === 'add' ? 'add' : 'set';
+      const others = getTeamLeads(current).filter((m) => m.id !== member.id).map((m) => m.name);
+      await deps.makeLead(current, member.id, mode);
       leadOfTarget = true;
-      if (replaced.length > 0) warnings.push(`${member.name} replaced ${replaced.join(', ')} as lead of "${target.name}".`);
+      if (others.length > 0) {
+        warnings.push(mode === 'add'
+          ? `${member.name} now leads "${target.name}" together with ${others.join(', ')}.`
+          : `${member.name} replaced ${others.join(', ')} as lead of "${target.name}".`);
+      }
     } catch (error) {
       warnings.push(`${member.name} moved but was NOT made lead of "${target.name}" (${error instanceof Error ? error.message : String(error)}). Run set-team-lead.`);
     }
   }
 
   const ids: ReadonlySet<string> = new Set([sessionName, entry.agentId as string, member.id]);
-  const updated: MoveMemberResult['updated'] = { workItems: [], triggers: [], cronTasks: [], decisions: [], sessionState: false };
+  const updated: MoveMemberResult['updated'] = { workItems: [], triggers: [], cronTasks: [], decisions: [], tickets: [], sessionState: false };
   /** Run one record update; a failure must not hide that the member moved. */
   const step = async (what: string, run: () => Promise<void>): Promise<void> => {
     try {
@@ -418,18 +473,22 @@ async function performMove(deps: MoveMemberDeps, input: MoveMemberInput): Promis
       warnings.push('The trigger engine is not running; followups were not checked.');
       return;
     }
+    // A row saved before triggers were marked counts as the team's own while
+    // the team's spec names it: the reconciler adopts exactly those.
+    const specNames = new Set((source.triggers ?? []).map((spec) => spec.name));
     for (const trigger of deps.triggers.list()) {
       if (trigger.teamId !== fromTeamId) continue;
       const aimedAt = trigger.action.createWorkItem?.target ?? trigger.action.sendMessage?.target;
       const aimsAtMember = typeof aimedAt === 'string' && ids.has(aimedAt);
-      if (isSpecManaged(trigger)) {
+      const teamOwned = isSpecManaged(trigger) || (trigger.managedBy === undefined && trigger.name !== undefined && specNames.has(trigger.name));
+      if (teamOwned) {
         // The team's own schedule: it stays, but it still names the agent that left.
         if (aimsAtMember) warnings.push(`"${source.name}" has a team schedule "${trigger.name ?? trigger.id}" aimed at ${member.name}; edit the team's triggers.`);
         continue;
       }
       const madeByMemberForItself = !aimedAt && trigger.createdBySession !== undefined && ids.has(trigger.createdBySession);
-      const wakes = trigger.action.wakeWorkItemId;
-      const wakesMemberWork = wakes !== undefined && updated.workItems.includes(wakes);
+      // A wake of, or a recheck for, one of the work items that just moved.
+      const wakesMemberWork = [trigger.action.wakeWorkItemId, trigger.forWorkItemId].some((id) => id !== undefined && updated.workItems.includes(id));
       if (!aimsAtMember && !madeByMemberForItself && !wakesMemberWork) continue;
       if (await deps.triggers.moveToTeam(trigger.id, toTeamId)) updated.triggers.push(trigger.id);
     }
@@ -439,6 +498,27 @@ async function performMove(deps: MoveMemberDeps, input: MoveMemberInput): Promis
   });
   await step('open owner decisions', async () => {
     if (deps.decisions) updated.decisions = await deps.decisions.reassignTeam(ids, fromTeamId, toTeamId);
+  });
+  await step('tickets', async () => {
+    if (!deps.tickets) return;
+    const kept: string[] = [];
+    for (const project of await deps.tickets.projects()) {
+      // A ticket names a team that works on its project, so only the source's projects can hold one.
+      if (!(source.projectIds ?? []).includes(project.id)) continue;
+      const targetWorksHere = (target.projectIds ?? []).includes(project.id);
+      for (const ticket of await deps.tickets.list(project.path)) {
+        if (ticket.team !== fromTeamId || !ticket.assignee || !ids.has(ticket.assignee) || CLOSED_TICKET_STATUSES.has(ticket.status)) continue;
+        if (!targetWorksHere) {
+          kept.push(ticket.id);
+          continue;
+        }
+        await deps.tickets.setTeam(project.path, ticket.id, toTeamId, `${member.name} moved from ${source.name} to ${target.name}; the ticket follows.`);
+        updated.tickets.push(ticket.id);
+      }
+    }
+    if (kept.length > 0) {
+      warnings.push(`${kept.join(', ')} ${kept.length === 1 ? 'is' : 'are'} assigned to ${member.name} but still filed under "${source.name}": "${target.name}" does not work on that project. Add the project to "${target.name}" or reassign.`);
+    }
   });
   await step('session restore state', async () => {
     updated.sessionState = deps.sessionState.setTeamId(sessionName, toTeamId);

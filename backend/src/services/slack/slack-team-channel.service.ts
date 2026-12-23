@@ -1432,9 +1432,15 @@ export class SlackTeamChannelService {
 
   /**
    * Make sure `team` has a Slack channel and a huddle. Creates the Slack
-   * channel (or reuses one with the same name) unless `slackChannelId`
-   * names an existing channel to link. Idempotent: an existing mapping is
-   * returned after a roster sync.
+   * channel unless `slackChannelId` names an existing channel to link.
+   * Idempotent: an existing mapping is returned after a roster sync.
+   *
+   * A channel that already exists under the team's derived name is used, but
+   * never as one Crewly created (`autoCreated: false`): it is not renamed with
+   * the team and not archived with it. When that channel is one of this
+   * machine's ad-hoc rooms, the room BECOMES the team channel: one mapping,
+   * the same huddle, its roster plus the team's, and no welcome post. A
+   * channel that is another team's is refused.
    *
    * @param team - The team
    * @param options - `slackChannelId` to link an existing channel instead of creating
@@ -1476,15 +1482,28 @@ export class SlackTeamChannelService {
       } else {
         const store = await this.load();
         derived = slackChannelNameFor(team.name, store.channelPrefix);
+        // A room this machine already maps under that name (it may be private,
+        // where Slack would only answer name_taken): it becomes the team's.
+        const namedRoom = store.mappings.find((m) => isAdhocMapping(m) && !m.slackArchived && m.slackChannelName === derived);
+        if (namedRoom) return this.convertRoomToTeamChannel(namedRoom, team);
         channel = await this.deps.slack.createChannel(derived);
-        autoCreated = true;
-        ownerInvited = await this.inviteOwner(channel.id, channel.name);
-        const purpose = team.description?.trim() || `Crewly team "${team.name}"`;
-        await this.deps.slack.setChannelPurpose(channel.id, purpose).catch((err: unknown) => {
-          this.logger.debug('setPurpose failed (non-critical)', {
-            error: err instanceof Error ? err.message : String(err),
+        const held = store.mappings.find((m) => m.slackChannelId === channel.id);
+        if (held && !isAdhocMapping(held)) {
+          throw new Error(`#${channel.name} is already the channel of another team; rename this team or link another channel`);
+        }
+        if (held) return this.convertRoomToTeamChannel(held, team);
+        // Slack handed back a channel that was already there: not ours to
+        // rename, re-purpose or archive.
+        autoCreated = channel.existed !== true;
+        if (autoCreated) {
+          ownerInvited = await this.inviteOwner(channel.id, channel.name);
+          const purpose = team.description?.trim() || `Crewly team "${team.name}"`;
+          await this.deps.slack.setChannelPurpose(channel.id, purpose).catch((err: unknown) => {
+            this.logger.debug('setPurpose failed (non-critical)', {
+              error: err instanceof Error ? err.message : String(err),
+            });
           });
-        });
+        }
       }
 
       const members = teamChannelMembers(team);
@@ -1527,6 +1546,43 @@ export class SlackTeamChannelService {
   }
 
   /**
+   * Turn an ad-hoc room into a team's channel. The mapping is changed in
+   * place, so the Slack channel keeps exactly one mapping and its huddle (and
+   * with it the conversation so far). The roster is the room's agents plus the
+   * team's; later roster syncs follow the team. Nothing is posted, nobody's
+   * bot is removed, and the channel is recorded as not created by Crewly, so
+   * it is never renamed or archived with the team.
+   *
+   * @param room - The ad-hoc mapping (mutated)
+   * @param team - The team that takes it
+   * @returns The same mapping, now the team's
+   */
+  private async convertRoomToTeamChannel(room: SlackTeamChannelMapping, team: Team): Promise<SlackTeamChannelMapping> {
+    const teamSessions = teamChannelMembers(team).map((m) => m.sessionName);
+    const roster = [...new Set([...(room.members ?? []), ...teamSessions])];
+    const formerId = room.teamId;
+    room.teamId = team.id;
+    room.autoCreated = false;
+    delete room.derivedName;
+    delete room.members;
+    delete room.excluded;
+    delete room.crewlyAppHintAt;
+    if (roster.length > 0) this.deps.chat.setHuddleMembers(room.chatChannelId, roster);
+    await this.save();
+    this.deps.onRoomsChanged?.();
+    this.logger.info('Ad-hoc room became a team channel', {
+      teamId: team.id,
+      teamName: team.name,
+      slackChannel: `#${room.slackChannelName}`,
+      was: formerId,
+      huddle: room.chatChannelId,
+      roster,
+    });
+    await this.ensureIdentities(team, room);
+    return room;
+  }
+
+  /**
    * Make sure an extra channel for a set of agents exists (solution bundles:
    * e.g. an approvals channel with the lead and the writer). It is stored
    * like an ad-hoc channel (`adhoc:<channelId>` with a member roster), so
@@ -1556,6 +1612,12 @@ export class SlackTeamChannelService {
     return this.serialised(`agent-channel:${derived}`, async () => {
       if (!this.deps.slack.isConnected()) throw new Error('Slack is not connected');
       const current = await this.load();
+      // Only a room is reused. A team's channel is never given a room roster
+      // (a room that became a team channel keeps its Slack channel and huddle).
+      const teamHeld = current.mappings.find(
+        (m) => !isAdhocMapping(m) && ((!!input.existingChannelId && m.slackChannelId === input.existingChannelId) || (!!input.chatChannelId && m.chatChannelId === input.chatChannelId)),
+      );
+      if (teamHeld) throw new Error(`#${teamHeld.slackChannelName} is already linked to a team`);
       let mapping =
         (input.existingChannelId ? current.mappings.find((m) => m.slackChannelId === input.existingChannelId) : undefined) ??
         (input.chatChannelId ? current.mappings.find((m) => m.chatChannelId === input.chatChannelId) : undefined) ??
@@ -1812,7 +1874,10 @@ export class SlackTeamChannelService {
   async handleStorageEvent(event: StorageEvent): Promise<void> {
     try {
       if (event.kind === 'team-deleted') {
-        await this.unlinkTeam(event.teamId, { archiveSlackChannel: true });
+        await this.load();
+        // Only a channel Crewly created goes with its team; a linked or
+        // pre-existing one is the owner's and is left as it is.
+        await this.unlinkTeam(event.teamId, { archiveSlackChannel: this.findByTeamId(event.teamId)?.autoCreated === true });
         return;
       }
       // A team that moved to another machine keeps its Slack channel (Cloud
@@ -1822,7 +1887,7 @@ export class SlackTeamChannelService {
       await this.load();
       const mapping = this.findByTeamId(team.id);
       if (team.archived) {
-        if (mapping) await this.unlinkTeam(team.id, { archiveSlackChannel: true });
+        if (mapping) await this.unlinkTeam(team.id, { archiveSlackChannel: mapping.autoCreated === true });
         return;
       }
       if (mapping) {

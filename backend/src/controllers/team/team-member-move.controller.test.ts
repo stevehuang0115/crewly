@@ -4,6 +4,9 @@
  * how a member's run state is read.
  */
 
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import type { Request, Response } from 'express';
 import type { TeamMember } from '../../types/index.js';
 import type { ApiContext } from '../types.js';
@@ -35,6 +38,7 @@ jest.mock('../../services/workflow/cron-task.service.js', () => ({ CronTaskServi
 jest.mock('../../services/decisions/decision.service.js', () => ({ DecisionService: { getInstance: () => null } }));
 
 import { recordActivity } from '../../services/activity/activity-log.service.js';
+import { ProjectTicketService } from '../../services/project-tickets/project-ticket.service.js';
 import { MoveRefusedError } from '../../services/team/team-member-move.service.js';
 import { buildMoveDeps, memberRunState, moveTeamMemberHandler } from './team-member-move.controller.js';
 
@@ -97,6 +101,22 @@ describe('POST /api/teams/:id/members/:memberId/move', () => {
     expect(moveTeamMember).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ asLead: true }));
   });
 
+  it('passes leadMode add and parentMemberId on, and leaves them out otherwise', async () => {
+    moveTeamMember.mockResolvedValue({ member: { id: 'm1', name: 'Nova' }, from: {}, to: {} });
+    await call({ toTeamId: 'to', asLead: true, leadMode: 'add' });
+    expect(moveTeamMember).toHaveBeenLastCalledWith(expect.anything(), { fromTeamId: 'from', memberId: 'm1', toTeamId: 'to', allowLead: false, asLead: true, leadMode: 'add' });
+    await call({ toTeamId: 'to', parentMemberId: ' m9 ', leadMode: 'set' });
+    expect(moveTeamMember).toHaveBeenLastCalledWith(expect.anything(), { fromTeamId: 'from', memberId: 'm1', toTeamId: 'to', allowLead: false, asLead: false, parentMemberId: 'm9' });
+  });
+
+  it('refuses a leadMode or parentMemberId it does not understand', async () => {
+    for (const body of [{ toTeamId: 'to', leadMode: 'replace' }, { toTeamId: 'to', parentMemberId: 7 }, { toTeamId: 'to', parentMemberId: ' ' }]) {
+      const res = await call(body);
+      expect(res.status).toHaveBeenCalledWith(400);
+    }
+    expect(moveTeamMember).not.toHaveBeenCalled();
+  });
+
   it('answers a refusal with its status, code and message', async () => {
     moveTeamMember.mockRejectedValue(new MoveRefusedError('member_busy', 'Nova is working right now.'));
     const res = await call({ toTeamId: 'to' });
@@ -117,6 +137,34 @@ describe('buildMoveDeps', () => {
   it('leaves decisions out when owner decisions are not set up', () => {
     expect(buildMoveDeps(context, { type: 'owner' } as never).decisions).toBeUndefined();
     expect(buildMoveDeps(context, { type: 'owner' } as never).storage).toBe(context.storageService);
+  });
+});
+
+describe('buildMoveDeps: tickets (the real ticket files in a temp project)', () => {
+  let project: string;
+
+  beforeEach(() => {
+    project = fs.mkdtempSync(path.join(os.tmpdir(), 'move-tickets-'));
+    ProjectTicketService.resetInstance();
+  });
+  afterEach(() => {
+    ProjectTicketService.resetInstance();
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
+  it('lists the projects, reads a ticket\'s team and assignee, and files it under the new team with a Log note', async () => {
+    const storageService = { getProjects: async () => [{ id: 'p1', name: 'App', path: project, teams: {}, status: 'active' }] };
+    const created = await ProjectTicketService.getInstance().create(project, 'App', { title: 'Ship the page', team: 'from', assignee: 's-nova', status: 'ready' }, 'owner');
+    const { tickets } = buildMoveDeps({ storageService } as unknown as ApiContext, { type: 'owner' } as never);
+
+    expect(await tickets?.projects()).toEqual([{ id: 'p1', name: 'App', path: project }]);
+    expect(await tickets?.list(project)).toEqual([expect.objectContaining({ id: created.id, team: 'from', assignee: 's-nova', status: 'ready' })]);
+
+    await tickets?.setTeam(project, created.id, 'to', 'Nova moved from Core to Growth; the ticket follows.');
+
+    const after = await ProjectTicketService.getInstance().get(project, created.id);
+    expect(after).toMatchObject({ team: 'to', assignee: 's-nova', status: 'ready' });
+    expect(fs.readdirSync(ProjectTicketService.getInstance().ticketsDir(project)).map((f) => fs.readFileSync(path.join(ProjectTicketService.getInstance().ticketsDir(project), f), 'utf-8')).join('\n')).toContain('the ticket follows');
   });
 });
 

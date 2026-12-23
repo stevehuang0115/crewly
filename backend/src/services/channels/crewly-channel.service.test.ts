@@ -380,6 +380,24 @@ describe('CrewlyChannelService — Slack comes later', () => {
     expect(slack.created).toEqual(['later-room']);
   });
 
+  it('a channel that became a team\'s Slack channel leaves the list and is not linked a second time', async () => {
+    const ch = await service.create({ name: 'Research', memberSessions: ['research-ella', 'eng-atlas'] });
+    expect(ch.slack?.channelName).toBe('research');
+
+    // The team "Research" is given its channel: the room of that name becomes it.
+    const mapping = await rooms!.ensureTeamChannel(TEAMS[0]);
+    expect(mapping).toMatchObject({ teamId: 't-research', chatChannelId: ch.id, autoCreated: false });
+
+    expect(await service.refresh()).toEqual([]);
+    await service.refresh();
+    expect(slack.created).toEqual(['research']);
+    expect((await rooms!.listMappings()).map((m) => m.teamId)).toEqual(['t-research']);
+    expect((await service.list({ includeArchived: true })).map((c) => c.id)).toEqual([ch.id]);
+    // The huddle stays readable as the team's room.
+    expect(chat.shared?.(ch.id)).toBe(true);
+    expect(chat.channels.get(ch.id)?.archivedAt).toBeNull();
+  });
+
   it('does not link while Slack is disconnected', async () => {
     const saved = rooms;
     rooms = null;

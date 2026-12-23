@@ -52,6 +52,8 @@ bash config/skills/orchestrator/move-team-member/execute.sh '{"member":"core-nov
 | `--to` / `to` | Yes | Target team name or id (it must exist) |
 | `--from` / `from` | No | Source team, when the name is not unique |
 | `--as-lead` / `asLead` | No | Make the agent THE lead of the target (same effect as `set-team-lead`) |
+| `--co-lead` / `coLead` | No | Make the agent one more lead of the target and keep the leads it has |
+| `--reports-to` / `reportsTo` | No | A member of the target team the agent reports to (name, session or id). Not with `--as-lead` |
 | `--allow-lead` / `allowLead` | No | Move the source team's lead anyway |
 
 ## Into a new team
@@ -67,8 +69,10 @@ bash config/skills/orchestrator/move-team-member/execute.sh --member Wren --to S
 ## What follows the agent
 
 Its open work items, followups and watchers, cron tasks, open decision
-questions, saved prompt and session restore record. The old team keeps its own
-schedules and its history.
+questions, its open tickets (when the target team works on the same project),
+saved prompt and session restore record. The old team keeps its own schedules
+and its history. It no longer reports to anyone on the old team, and nobody
+there reports to it.
 
 ## Refusals (nothing changes)
 
@@ -80,6 +84,7 @@ schedules and its history.
 | `same_team`, `already_in_target` | Nothing to move, or the target already lists it. |
 | `target_not_found`, `target_archived` | Create or restore the target team first. |
 | `orchestrator` | The orchestrator and its team cannot be moved. |
+| `invalid_parent` | `--reports-to` must name a member of the target team, and is not used with `--as-lead`. |
 
 ## Output
 

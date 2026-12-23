@@ -13,6 +13,8 @@ import type { Team, TeamMember } from '../../types/index.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
 import type { Trigger } from '../../types/v2/trigger.types.js';
 import { setTeamLead, getTeamLeadIds } from '../../utils/team.utils.js';
+import { createProductionBoardSources } from '../board/board.sources.js';
+import { leadersOf, reportsToOf } from '../board/board-snapshot.builder.js';
 import { moveTeamMember, MoveRefusedError, type MemberRunState, type MoveMemberDeps } from './team-member-move.service.js';
 
 const NOW = '2026-11-27T00:00:00.000Z';
@@ -92,8 +94,8 @@ describe('moveTeamMember', () => {
       storage,
       runState: async () => state,
       // The same code path set-team-lead uses; only its activity entry is skipped.
-      makeLead: async (t, memberId) => {
-        setTeamLead(t, memberId);
+      makeLead: async (t, memberId, mode) => {
+        setTeamLead(t, memberId, mode);
         await storage.saveTeam(t);
       },
       workItems: {
@@ -462,5 +464,203 @@ describe('moveTeamMember', () => {
     expect(first.status).toBe('fulfilled');
     expect(second.status).toBe('rejected');
     expect(await ids('to')).toEqual(['m-boss', 'm-nova']);
+  });
+
+  describe('who the member reports to', () => {
+    /** Nova reports to Ada, and Kit reports to Nova, on a flat team. */
+    const reportingLines = async (): Promise<void> => {
+      const source = await teamById('from');
+      source.members.push(member({ id: 'm-kit', name: 'Kit', parentMemberId: 'm-nova' }));
+      const [ada, novaEntry] = source.members;
+      novaEntry.parentMemberId = 'm-lead';
+      novaEntry.subordinateIds = ['m-kit'];
+      ada.subordinateIds = ['m-nova'];
+      await storage.saveTeam(source);
+    };
+
+    it('drops the manager left behind, and the reports left behind lose theirs', async () => {
+      await reportingLines();
+
+      const result = await move();
+
+      const moved = (await teamById('to')).members.find((m) => m.id === 'm-nova') as TeamMember;
+      expect(moved.parentMemberId).toBeUndefined();
+      expect(moved.subordinateIds).toBeUndefined();
+      const [ada, kit] = (await teamById('from')).members;
+      expect(ada.subordinateIds).toEqual([]);
+      expect(kit.parentMemberId).toBeUndefined();
+      expect(result.warnings.join('\n')).toContain('Kit reported to Nova and now have no manager');
+    });
+
+    it('reports to the member of the target named in parentMemberId', async () => {
+      const target = await teamById('to');
+      target.members.push(member({ id: 'm-sub', name: 'Sol' }));
+      await storage.saveTeam(target);
+
+      await move({ parentMemberId: 'm-sub' });
+
+      const after = await teamById('to');
+      expect(after.members.find((m) => m.id === 'm-nova')?.parentMemberId).toBe('m-sub');
+      expect(after.members.find((m) => m.id === 'm-sub')?.subordinateIds).toEqual(['m-nova']);
+    });
+
+    it.each([
+      ['someone still on the old team', { parentMemberId: 'm-lead' }],
+      ['itself', { parentMemberId: 'm-nova' }],
+      ['anyone when it moves in as lead', { parentMemberId: 'm-boss', asLead: true }],
+    ])('refuses to report to %s and changes nothing', async (_who, over) => {
+      const error = await move(over).then(() => null, (e: unknown) => e as MoveRefusedError);
+
+      expect(error).toMatchObject({ code: 'invalid_parent', status: 400 });
+      expect(await ids('from')).toEqual(['m-lead', 'm-nova']);
+      expect(await ids('to')).toEqual(['m-boss']);
+    });
+  });
+
+  describe('leads on both sides', () => {
+    it('leaves the old team with consistent lead fields when one of two leads moves out', async () => {
+      const source = await teamById('from');
+      source.leaderIds = ['m-nova', 'm-lead'];
+      source.leaderId = 'm-nova';
+      await storage.saveTeam(source);
+
+      await move({ allowLead: true });
+
+      const after = await teamById('from');
+      expect(after.leaderIds).toEqual(['m-lead']);
+      expect(after.leaderId).toBe('m-lead');
+    });
+
+    it('names nobody that left when the only named lead moves out', async () => {
+      const source = await teamById('from');
+      source.leaderIds = ['m-nova'];
+      source.leaderId = 'm-nova';
+      await storage.saveTeam(source);
+
+      const result = await move({ allowLead: true });
+
+      // No stale id is left in either field; Ada has a lead role, so the role
+      // rule (which the team save writes back) names her again.
+      const after = await teamById('from');
+      expect([after.leaderId, ...(after.leaderIds ?? [])]).not.toContain('m-nova');
+      expect(after.leaderId === undefined || after.leaderId === 'm-lead').toBe(true);
+      expect(getTeamLeadIds(after)).toEqual(['m-lead']);
+      expect(result.warnings).toContain('"Core" is now led by Ada.');
+    });
+
+    it('joins the leads of the target with leadMode add', async () => {
+      const result = await move({ asLead: true, leadMode: 'add' });
+
+      const after = await teamById('to');
+      expect(after.leaderIds).toEqual(['m-boss', 'm-nova']);
+      expect(after.leaderId).toBe('m-boss');
+      expect(result.leadOfTarget).toBe(true);
+      expect(result.warnings).toContain('Nova now leads "Growth" together with Bo.');
+    });
+  });
+
+  it('keeps an unmarked old row the team spec names, and moves a recheck of moved work', async () => {
+    const source = await teamById('from');
+    source.triggers = [{ name: 'weekly-kickoff' } as NonNullable<Team['triggers']>[number]];
+    await storage.saveTeam(source);
+    items = [workItem('open', {})];
+    triggers = [
+      trigger('weekly-kickoff', { managedBy: undefined, action: { createWorkItem: { target: SESSION } } }),
+      trigger('recheck', { forWorkItemId: 'open', createdBy: 'system' }),
+      trigger('recheck-of-other-work', { forWorkItemId: 'someone-elses' }),
+    ];
+
+    const result = await move();
+
+    expect(result.updated.triggers).toEqual(['recheck']);
+    expect(triggers.map((t) => t.teamId)).toEqual(['from', 'to', 'from']);
+    expect(result.warnings.join('\n')).toContain('team schedule "weekly-kickoff"');
+  });
+
+  describe('tickets', () => {
+    type TicketRow = { id: string; status: string; assignee: string | null; team: string | null };
+    let rows: Record<string, TicketRow[]>;
+    let notes: string[];
+
+    beforeEach(async () => {
+      for (const [id, projectIds] of [['from', ['p-app', 'p-site']], ['to', ['p-app']]] as const) {
+        const t = await teamById(id);
+        t.projectIds = [...projectIds];
+        await storage.saveTeam(t);
+      }
+      rows = {
+        '/p/app': [
+          { id: 'APP-1', status: 'in_progress', assignee: SESSION, team: 'from' },
+          { id: 'APP-2', status: 'done', assignee: SESSION, team: 'from' },
+          { id: 'APP-3', status: 'ready', assignee: 's-m-lead', team: 'from' },
+          { id: 'APP-4', status: 'review', assignee: SESSION, team: null },
+          { id: 'APP-5', status: 'cancelled', assignee: SESSION, team: 'from' },
+        ],
+        '/p/site': [{ id: 'SITE-1', status: 'ready', assignee: SESSION, team: 'from' }],
+        '/p/other': [{ id: 'OTH-1', status: 'ready', assignee: SESSION, team: 'from' }],
+      };
+      notes = [];
+      deps.tickets = {
+        projects: async () => [
+          { id: 'p-app', name: 'App', path: '/p/app' },
+          { id: 'p-site', name: 'Site', path: '/p/site' },
+          { id: 'p-other', name: 'Other', path: '/p/other' },
+        ],
+        list: async (projectPath) => rows[projectPath],
+        setTeam: async (projectPath, ticketId, teamId, note) => {
+          (rows[projectPath].find((t) => t.id === ticketId) as TicketRow).team = teamId;
+          notes.push(note);
+        },
+      };
+    });
+
+    it('hands the member\'s open tickets to the new team when it works on the project', async () => {
+      const result = await move();
+
+      expect(result.updated.tickets).toEqual(['APP-1']);
+      expect(rows['/p/app'].map((t) => t.team)).toEqual(['to', 'from', 'from', null, 'from']);
+      expect(notes).toEqual(['Nova moved from Core to Growth; the ticket follows.']);
+    });
+
+    it('leaves a ticket of a project the new team does not work on, and says so', async () => {
+      const result = await move();
+
+      expect(rows['/p/site'][0].team).toBe('from');
+      expect(rows['/p/other'][0].team).toBe('from');
+      expect(result.warnings.join('\n')).toContain('SITE-1 is assigned to Nova but still filed under "Core"');
+      expect(result.warnings.join('\n')).not.toContain('OTH-1');
+    });
+
+    it('keeps the move when the tickets cannot be read', async () => {
+      (deps.tickets as NonNullable<MoveMemberDeps['tickets']>).list = async () => {
+        throw new Error('disk');
+      };
+
+      const result = await move();
+
+      expect(result.warnings).toContain('Could not update tickets: disk');
+      expect(await ids('to')).toContain('m-nova');
+    });
+  });
+
+  it('shows on the board: the member under its new team, its lead and who it reports to', async () => {
+    const parent = await teamById('from');
+    const child = team('child', 'Core Posts', [], { parentTeamId: 'from' });
+    await storage.saveTeam(child);
+    parent.members.push(member({ id: 'm-kit', name: 'Kit' }));
+    await storage.saveTeam(parent);
+
+    await move({ toTeamId: 'child', asLead: true });
+    await move({ memberId: 'm-kit', toTeamId: 'child', parentMemberId: 'm-nova' });
+
+    const board = await createProductionBoardSources({ storage }).teams();
+    const core = board.find((t) => t.teamId === 'from');
+    const posts = board.find((t) => t.teamId === 'child') as (typeof board)[number];
+    expect(core?.members.map((m) => m.id)).toEqual(['m-lead']);
+    expect(posts.parentTeamId).toBe('from');
+    expect(posts.members.map((m) => m.session)).toEqual([SESSION, 's-m-kit']);
+    expect(leadersOf(posts)).toEqual([SESSION]);
+    expect(reportsToOf(posts.members[1], posts)).toBe(SESSION);
+    expect(reportsToOf(posts.members[0], posts)).toBeUndefined();
   });
 });

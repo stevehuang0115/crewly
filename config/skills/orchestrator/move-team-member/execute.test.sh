@@ -66,6 +66,15 @@ check "--as-lead is sent" 'POST /teams/t-core/members/m1/move {"toTeamId":"t-gro
 run '{"member":"Nova","to":"t-growth","asLead":true}'
 check "JSON asLead is sent" '"asLead":true'
 
+run --member Nova --to t-growth --co-lead
+check "--co-lead joins the leads" 'POST /teams/t-core/members/m1/move {"toTeamId":"t-growth","allowLead":false,"asLead":true,"leadMode":"add"}'
+
+run --member Nova --to t-growth --reports-to kai
+check "--reports-to is looked up in the target team" 'POST /teams/t-core/members/m1/move {"toTeamId":"t-growth","allowLead":false,"asLead":false,"parentMemberId":"m3"}'
+
+run --member Nova --to t-growth --reports-to Nobody
+check_no_call "a --reports-to outside the target makes no move"
+
 run '{"member":"Kai","from":"Core","to":"Growth Team"}'
 check "JSON form; --from picks between two members of the same name" 'POST /teams/t-core/members/m2/move'
 

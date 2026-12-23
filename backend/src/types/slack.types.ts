@@ -710,7 +710,11 @@ export interface SlackTeamChannelMapping {
   chatChannelId: string;
   /** ISO timestamp the mapping was created */
   createdAt: string;
-  /** True when Crewly created the Slack channel (vs. linked an existing one) */
+  /**
+   * True when Crewly created the Slack channel for this mapping. False for a
+   * channel that was linked, or that already existed under the name Crewly
+   * asked for: that one is never renamed or archived with its team.
+   */
   autoCreated: boolean;
   /**
    * The channel name Crewly last derived from the team name.
@@ -775,6 +779,11 @@ export interface SlackChannelInfo {
   name: string;
   isArchived: boolean;
   isPrivate: boolean;
+  /**
+   * Set by `createChannel` when Slack said the name was taken and the channel
+   * of that name was handed back instead: Crewly did not create it.
+   */
+  existed?: boolean;
 }
 
 /**

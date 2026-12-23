@@ -3,7 +3,8 @@
  * (specs/2026-11-27-move-team-member.md):
  *
  * - `POST /api/teams/:id/members/:memberId/move` — the owner or the
- *   orchestrator (`move-team-member`): `{ toTeamId, allowLead?, asLead? }`.
+ *   orchestrator (`move-team-member`):
+ *   `{ toTeamId, allowLead?, asLead?, leadMode?, parentMemberId? }`.
  *
  * @module controllers/team/team-member-move.controller
  */
@@ -17,6 +18,7 @@ import { actorFromRequest, recordActivity, type ActivityActor } from '../../serv
 import { isAgentBusy } from '../../services/agent/member-relaunch.js';
 import { LoggerService } from '../../services/core/logger.service.js';
 import { DecisionService } from '../../services/decisions/decision.service.js';
+import { ProjectTicketService } from '../../services/project-tickets/project-ticket.service.js';
 import { getSessionBackendSync, getSessionStatePersistence } from '../../services/session/index.js';
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
 import { MoveRefusedError, moveTeamMember, type MemberRunState, type MoveMemberDeps } from '../../services/team/team-member-move.service.js';
@@ -25,6 +27,9 @@ import { TriggerEngine } from '../../services/v3/trigger-engine.service.js';
 import { CronTaskService } from '../../services/workflow/cron-task.service.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('TeamMemberMove');
+
+/** Who a ticket's Log names for the team change that follows a move. */
+const TICKET_ACTOR = 'crewly';
 
 /**
  * What a member's session is doing. A session that cannot be read counts as
@@ -54,10 +59,16 @@ export async function memberRunState(member: TeamMember, sessionName: string): P
  */
 export function buildMoveDeps(context: Pick<ApiContext, 'storageService'>, actor: ActivityActor): MoveMemberDeps {
   const decisions = DecisionService.getInstance();
+  const tickets = ProjectTicketService.getInstance();
   return {
     storage: context.storageService,
     runState: memberRunState,
-    makeLead: (team, memberId) => applyTeamLead({ storage: context.storageService, team, memberId, actor }),
+    makeLead: (team, memberId, mode) => applyTeamLead({ storage: context.storageService, team, memberId, mode, actor }),
+    tickets: {
+      projects: async () => (await context.storageService.getProjects()).map((p) => ({ id: p.id, name: p.name, path: p.path })),
+      list: async (projectPath) => (await tickets.list(projectPath)).tickets,
+      setTeam: (projectPath, ticketId, teamId, note) => tickets.update(projectPath, ticketId, { team: teamId }, TICKET_ACTOR, note),
+    },
     workItems: TaskPoolService.getInstance(),
     // Empty until the engine has loaded at boot, so nothing is written before then.
     triggers: TriggerEngine.getInstance(),
@@ -70,17 +81,26 @@ export function buildMoveDeps(context: Pick<ApiContext, 'storageService'>, actor
 /**
  * `POST /api/teams/:id/members/:memberId/move`.
  *
- * @param req - `{ toTeamId, allowLead?, asLead? }`
+ * @param req - `{ toTeamId, allowLead?, asLead?, leadMode?, parentMemberId? }`
  * @param res - The move result, or the refusal
  */
 export async function moveTeamMemberHandler(this: ApiContext, req: Request, res: Response): Promise<void> {
   if (rejectNonOwnerOrOrchestrator(req, res)) return;
   const { id, memberId } = req.params;
-  const body = (req.body ?? {}) as { toTeamId?: unknown; allowLead?: unknown; asLead?: unknown };
+  const body = (req.body ?? {}) as { toTeamId?: unknown; allowLead?: unknown; asLead?: unknown; leadMode?: unknown; parentMemberId?: unknown };
   if (typeof body.toTeamId !== 'string' || !body.toTeamId.trim()) {
     res.status(400).json({ success: false, error: 'toTeamId is required' });
     return;
   }
+  if (body.leadMode !== undefined && body.leadMode !== 'set' && body.leadMode !== 'add') {
+    res.status(400).json({ success: false, error: 'leadMode must be "set" or "add"' });
+    return;
+  }
+  if (body.parentMemberId !== undefined && body.parentMemberId !== null && (typeof body.parentMemberId !== 'string' || !body.parentMemberId.trim())) {
+    res.status(400).json({ success: false, error: 'parentMemberId must be a member id of the target team' });
+    return;
+  }
+  const parentMemberId = typeof body.parentMemberId === 'string' ? body.parentMemberId.trim() : undefined;
   try {
     const actor = actorFromRequest(req);
     const result = await moveTeamMember(buildMoveDeps(this, actor), {
@@ -89,6 +109,8 @@ export async function moveTeamMemberHandler(this: ApiContext, req: Request, res:
       toTeamId: body.toTeamId.trim(),
       allowLead: body.allowLead === true,
       asLead: body.asLead === true,
+      ...(body.leadMode === 'add' ? { leadMode: 'add' as const } : {}),
+      ...(parentMemberId ? { parentMemberId } : {}),
     });
     recordActivity({
       actor,

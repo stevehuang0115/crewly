@@ -2400,7 +2400,7 @@ export class SlackService extends EventEmitter {
    * name-taken fallback).
    *
    * @param name - Channel name without `#`, already sanitised by the caller
-   * @returns The created (or pre-existing) channel
+   * @returns The created channel, or the pre-existing one marked `existed`
    * @throws Error when the client is not initialised or Slack refuses
    */
   async createChannel(name: string): Promise<SlackChannelInfo> {
@@ -2417,7 +2417,7 @@ export class SlackService extends EventEmitter {
           // The bot may not be in a channel it did not create; joining is
           // idempotent and needed before it can post or read there.
           await this.joinChannel(existing.id).catch(() => undefined);
-          return existing;
+          return { ...existing, existed: true };
         }
       }
       throw error;
