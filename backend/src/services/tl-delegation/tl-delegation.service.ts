@@ -16,6 +16,11 @@
  * Owner work delivered to a lead also carries a one-line roster of the
  * members that are free to take it ({@link buildRosterBlock}, §8).
  *
+ * A lead with members is also a dispatcher in two more places: an owner
+ * message handed to it mid-turn tells it to stop and answer now, naming the
+ * free members ({@link buildLeadOwnerNote}), and a scheduled job delivered
+ * to it asks it to hand the work to a member ({@link buildScheduledWorkNote}).
+ *
  * @module services/tl-delegation/tl-delegation.service
  */
 
@@ -208,6 +213,70 @@ export function buildRosterBlock(members: readonly NudgeMember[], liveWorkTarget
 }
 
 /**
+ * What an owner message handed to a busy team lead at a tool boundary says
+ * (English harness text, without the note's tag): stop and answer the owner
+ * now — a real answer, or "X is on it" after handing the request to a named
+ * free member — before going back to the other work. The reminder (shown
+ * once, when the first hand-over went unanswered) is firmer and says how
+ * long the owner has waited.
+ *
+ * @param free - Members free to take the request (may be empty)
+ * @param opts - `reminder`: the message was already shown once; `waitedMinutes`: since the owner wrote
+ * @returns The text
+ *
+ * @example
+ * ```typescript
+ * buildLeadOwnerNote([{ name: 'Mia', role: 'developer', availability: 'idle' }], { reminder: false, waitedMinutes: 0 });
+ * // 'The owner wrote to you while you were working. You are the team lead: stop and answer the owner now, …'
+ * ```
+ */
+export function buildLeadOwnerNote(free: readonly NudgeMember[], opts: { reminder: boolean; waitedMinutes: number }): string {
+  const names = free.map(memberPhrase).join(', ');
+  const example = free.length > 0 ? `"${free[0].name} is on it"` : '';
+  if (opts.reminder) {
+    const waited = opts.waitedMinutes === 1 ? '1 minute' : `${opts.waitedMinutes} minutes`;
+    return (
+      `Second notice. The owner has waited ${waited} and you have not answered this message. ` +
+      'Stop your other work now. Your next step must be a reply to the owner, in the conversation the message came from. ' +
+      (free.length > 0
+        ? `Say what you know in one or two sentences. Or hand the request to a free member with delegate-task --thread <key> and tell the owner who has it, for example ${example}. Free now: ${names}. `
+        : 'Say what you know in one or two sentences. ') +
+      'Do nothing else first.'
+    );
+  }
+  return (
+    'The owner wrote to you while you were working. ' +
+    'You are the team lead: stop and answer the owner now, in the conversation the message came from, before you go back to your other work. ' +
+    (free.length > 0
+      ? `Give a real answer. Or hand the request to a free member with delegate-task --thread <key>, then tell the owner who has it, for example ${example}. Free now: ${names}.`
+      : 'Give a real answer, even a short one.')
+  );
+}
+
+/**
+ * The note added to a scheduled job (cron task or trigger) delivered to a
+ * team lead (English harness text): it is routine work, so a member does it
+ * and the lead reviews.
+ *
+ * @param free - Members free to take the job (at least one)
+ * @returns The note
+ *
+ * @example
+ * ```typescript
+ * buildScheduledWorkNote([{ name: 'Mia', role: 'developer', availability: 'idle' }]);
+ * // '[TEAM] This is a routine scheduled job, and you are the team lead. Claim it, then hand the work to a member …'
+ * ```
+ */
+export function buildScheduledWorkNote(free: readonly NudgeMember[]): string {
+  return (
+    `${TL_DELEGATION_CONSTANTS.ROSTER_TAG} This is a routine scheduled job, and you are the team lead. ` +
+    'Claim it, then hand the work to a member with delegate-task and review the result. ' +
+    `Free now: ${free.map(memberPhrase).join(', ')}. ` +
+    'Do it yourself only if it takes a few minutes or truly needs you.'
+  );
+}
+
+/**
  * Local date key (YYYY-MM-DD).
  *
  * @param ms - Epoch ms
@@ -380,24 +449,12 @@ export class TlDelegationService {
    * @returns The block, or null
    */
   async rosterBlockFor(session: string): Promise<string | null> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const now = this.now();
       const last = this.rosterAt.get(session);
       if (last !== undefined && now - last < TL_DELEGATION_CONSTANTS.ROSTER_COOLDOWN_MS) return null;
-      const timeout = new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), TL_DELEGATION_CONSTANTS.ROSTER_TIMEOUT_MS);
-        timer.unref?.();
-      });
-      const build = (async (): Promise<string | null> => {
-        const lead = await this.deps.leadContext(session);
-        if (!lead || lead.members.length === 0) return null;
-        const live = await (this.deps.liveWorkTargets ?? liveWorkTargetsFromPool)();
-        return buildRosterBlock(lead.members, live);
-      })();
-      // A lookup that loses the race may still reject later: swallow it.
-      build.catch(() => undefined);
-      const block = await Promise.race([build, timeout]);
+      const lead = await this.leadWithFreeMembers(session);
+      const block = lead ? buildRosterBlock(lead.free, new Set()) : null;
       if (!block) return null;
       this.rosterAt.set(session, now);
       this.logger.info('Team roster added to owner work for a lead', { session });
@@ -405,6 +462,91 @@ export class TlDelegationService {
     } catch (err) {
       this.logger.debug('Roster block failed — delivering without it', { session, error: err instanceof Error ? err.message : String(err) });
       return null;
+    }
+  }
+
+  /**
+   * What to tell `session` about an owner message handed to it at a tool
+   * boundary while it works: only for a team lead with at least one member.
+   * The first hand-over says to stop and answer now (a real answer, or
+   * "X is on it" after handing it to a named free member); the reminder —
+   * the queue shows an unanswered message once more after
+   * `OWNER_HOOK_MESSAGE_CONSTANTS.RESURFACE_AFTER_MS`, at most
+   * `OWNER_HOOK_MESSAGE_CONSTANTS.MAX_SURFACES` times in all — is firmer
+   * and is logged. Never throws; any failure or a slow lookup means null,
+   * and the note keeps its usual wording.
+   *
+   * @param session - The agent the owner message is handed to
+   * @param message - Times it was shown (1 = first) and when the owner's message was queued (epoch ms)
+   * @returns The text (no tag), or null for anyone who is not a lead with members
+   */
+  async ownerAnswerNoteFor(session: string, message: { surfaceCount: number; queuedAt: number }): Promise<string | null> {
+    try {
+      const lead = await this.leadWithFreeMembers(session);
+      if (!lead) return null;
+      const reminder = message.surfaceCount > 1;
+      const waitedMinutes = Math.max(1, Math.round((this.now() - message.queuedAt) / 60000));
+      const text = buildLeadOwnerNote(lead.free, { reminder, waitedMinutes });
+      if (reminder) {
+        this.logger.info('Team lead reminded: owner message still unanswered', { session, teamId: lead.teamId, waitedMinutes, surfaceCount: message.surfaceCount, free: lead.free.length });
+      } else {
+        this.logger.info('Team lead told to answer the owner now', { session, teamId: lead.teamId, free: lead.free.length });
+      }
+      return text;
+    } catch (err) {
+      this.logger.debug('Lead owner note failed — the usual note goes', { session, error: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  }
+
+  /**
+   * The note for a scheduled job (cron task or trigger) about to be
+   * delivered to `session`: only for a team lead with at least one member
+   * free right now. The job stays with the lead; the note asks it to hand
+   * the work on. Never throws; any failure or a slow lookup means null.
+   *
+   * @param session - Receiving agent session
+   * @param workItemId - The scheduled work item (for the log)
+   * @returns The note, or null
+   */
+  async scheduledWorkNoteFor(session: string, workItemId?: string): Promise<string | null> {
+    try {
+      const lead = await this.leadWithFreeMembers(session);
+      if (!lead || lead.free.length === 0) return null;
+      this.logger.info('Scheduled job for a lead: delegation note added', { session, teamId: lead.teamId, ...(workItemId ? { workItemId } : {}), free: lead.free.length });
+      return buildScheduledWorkNote(lead.free);
+    } catch (err) {
+      this.logger.debug('Scheduled-job note failed — delivering without it', { session, error: err instanceof Error ? err.message : String(err) });
+      return null;
+    }
+  }
+
+  /**
+   * The team `session` leads and its members free right now (idle or
+   * stopped, no live work item). Null when it is not a lead with members,
+   * or when the lookup takes longer than
+   * {@link TL_DELEGATION_CONSTANTS.ROSTER_TIMEOUT_MS} (a delivery never
+   * waits for it).
+   *
+   * @param session - Agent session
+   * @returns Team id and free members (ranked, capped), or null
+   */
+  private async leadWithFreeMembers(session: string): Promise<{ teamId: string; free: NudgeMember[] } | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), TL_DELEGATION_CONSTANTS.ROSTER_TIMEOUT_MS);
+        timer.unref?.();
+      });
+      const build = (async (): Promise<{ teamId: string; free: NudgeMember[] } | null> => {
+        const lead = await this.deps.leadContext(session);
+        if (!lead || lead.members.length === 0) return null;
+        const live = await (this.deps.liveWorkTargets ?? liveWorkTargetsFromPool)();
+        return { teamId: lead.teamId, free: freeMembers(lead.members, live) };
+      })();
+      // A lookup that loses the race may still reject later: swallow it.
+      build.catch(() => undefined);
+      return await Promise.race([build, timeout]);
     } finally {
       if (timer) clearTimeout(timer);
     }

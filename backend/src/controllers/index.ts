@@ -22,6 +22,7 @@ import { createWorkspaceRouter } from './workspace/workspace.routes.js';
 import { createAgentStreamRouter } from './agent-stream/agent-stream.routes.js';
 import { createExpertRouter } from './expert/index.js';
 import { createContentApprovalsRouter } from './content-approvals/content-approvals.routes.js';
+import { createAgentAvatarRouter } from './agent-avatars/agent-avatars.controller.js';
 
 /**
  * Creates the main API router that aggregates all feature routers.
@@ -56,6 +57,7 @@ export function createApiRouter(context: ApiContext): Router {
   router.use('/agents', createAgentStreamRouter());
   router.use('/experts', createExpertRouter());
   router.use('/content-approvals', createContentApprovalsRouter());
+  router.use('/agent-avatars', createAgentAvatarRouter(context));
 
   return router;
 }

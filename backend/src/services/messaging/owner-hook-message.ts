@@ -33,6 +33,12 @@ export type OwnerMessageOverflowWriter = (fullText: string) => string | null;
 export interface OwnerHookNoteOptions {
 	/** Where an owner message too long for the note is written in full */
 	overflow?: OwnerMessageOverflowWriter;
+	/**
+	 * What to tell a team lead with members instead of the usual opening
+	 * (stop and answer now, who is free): `TlDelegationService.ownerAnswerNoteFor`.
+	 * Not used for a Drive mode message, which asks for its own quick ack.
+	 */
+	leadNote?: string;
 }
 
 /**
@@ -57,7 +63,9 @@ export function buildOwnerHookNote(
 	const head = drive
 		? `${C.TAG} The owner is in Drive mode, LISTENING on the phone. Acknowledge NOW, before your next step: ` +
 			`reply --drive ${drive} --ack "<one short sentence>". Then carry on, and send the result with reply --drive ${drive} "<conclusion first>" when done.`
-		: message.surfaceCount > 1
+		: options.leadNote
+			? `${C.TAG} ${options.leadNote}`
+			: message.surfaceCount > 1
 			? `${C.TAG} Reminder: Crewly handed you this message from the owner a few minutes ago and you have not answered it yet. ` +
 				'Answer it now, in the conversation it came from, before your next step of the current work; then carry on.'
 			: `${C.TAG} Crewly delivered this message from the owner while you were working. ` +
@@ -254,6 +262,30 @@ export function ownerHookNoteFor(
 	overflow: OwnerMessageOverflowWriter = defaultOverflowWriter(sessionName),
 	noteSurfaced: (session: string, text: string) => void = noteMidTurnDelivery,
 ): string | null {
+	const message = takeOwnerHookMessage(sessionName, env, queue, noteSurfaced);
+	if (!message) return null;
+	return buildOwnerHookNote(message, maxChars, { overflow });
+}
+
+/**
+ * Take the owner message to hand to an agent's PostToolUse hook, without
+ * building its note: the caller that needs to look something up first (who
+ * is free in a lead's team) builds it with {@link buildOwnerHookNote}. Same
+ * rules as {@link ownerHookNoteFor}: one message at most per call, off with
+ * the kill switch, and the text is recorded as the agent's latest input.
+ *
+ * @param sessionName - The agent
+ * @param env - Environment (kill switch)
+ * @param queue - The message queue
+ * @param noteSurfaced - Records the handed-over text as a delivery
+ * @returns The surfaced message, or null
+ */
+export function takeOwnerHookMessage(
+	sessionName: string,
+	env: NodeJS.ProcessEnv = process.env,
+	queue: SubAgentMessageQueue = SubAgentMessageQueue.getInstance(),
+	noteSurfaced: (session: string, text: string) => void = noteMidTurnDelivery,
+): SurfacedOwnerMessage | null {
 	const C = OWNER_HOOK_MESSAGE_CONSTANTS;
 	if (env[C.KILL_SWITCH_ENV] === C.KILL_SWITCH_OFF_VALUE) return null;
 	const message = queue.takeOwnerMessageForHook(sessionName);
@@ -263,7 +295,7 @@ export function ownerHookNoteFor(
 	} catch {
 		// Bookkeeping only: the note still goes.
 	}
-	return buildOwnerHookNote(message, maxChars, { overflow });
+	return message;
 }
 
 /**

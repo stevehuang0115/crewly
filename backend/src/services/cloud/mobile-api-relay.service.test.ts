@@ -42,12 +42,29 @@ describe('isAllowedMobileApiCall', () => {
     expect(isAllowedMobileApiCall('POST', '/chat/messages/m-1/delete')).toBe(false);
   });
 
+  it('allows reading and setting agent avatars, and nothing else under that name', () => {
+    expect(isAllowedMobileApiCall('GET', '/agent-avatars')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/agent-avatars')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/agent-avatars/other')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/agent-avatars-old')).toBe(false);
+  });
+
   it('allows the owner Upgrade / Restart controls but not other system mutations', () => {
     expect(isAllowedMobileApiCall('GET', '/system/update-status')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/system/upgrade')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/system/restart')).toBe(true);
     expect(isAllowedMobileApiCall('PATCH', '/system/config')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/system/config/default')).toBe(false);
+  });
+
+  it('allows the usage breakdown read and nothing else about usage', () => {
+    expect(isAllowedMobileApiCall('GET', '/usage/breakdown')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/usage/breakdown?period=7d&by=task')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/usage/breakdown')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/usage/breakdown/extra')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/system/usage')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/usage/boost')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/usage-ledger/report')).toBe(false);
   });
 
   it('allows Talk voice transcription (status, clip, setup) and nothing else under /talk', () => {
@@ -411,6 +428,19 @@ describe('allowlist additions — Cloud Portal Marketplace', () => {
     expect(isAllowedMobileApiCall('POST', '/cron-tasks//resume')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/cron-tasks/a%2Fb/pause')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/teams/t1/cron-tasks/cron-9e518855/pause')).toBe(false);
+  });
+
+  it('lets the portal list the Crewly channels, and nothing else under /channels', () => {
+    expect(isAllowedMobileApiCall('GET', '/channels')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/channels?member=ce-owen-1')).toBe(true);
+    // One channel by ref, the notes, and every change stay on the machine.
+    expect(isAllowedMobileApiCall('GET', '/channels/education')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/channels/')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/channels-admin')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/channels?x=/../teams')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/channels')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/channels/refresh')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/channels/education/archive')).toBe(false);
   });
 
   it('lets the portal post in a team channel and make sure one exists, and no other chat write', () => {

@@ -4483,6 +4483,23 @@ void (async () => {
 				});
 			}
 
+			// A scheduled job (cron task or trigger) delivered to a team lead with
+			// a member free asks the lead to hand it on and review the result. The
+			// job stays targeted at the lead.
+			try {
+				const [{ WorkItemDispatchSubscriber }, { TlDelegationService }] = await Promise.all([
+					import('./services/v3/workitem-dispatch.subscriber.js'),
+					import('./services/tl-delegation/tl-delegation.service.js'),
+				]);
+				WorkItemDispatchSubscriber.getInstance().setScheduledLeadNoteResolver((target, workItemId) =>
+					TlDelegationService.getInstance().scheduledWorkNoteFor(target, workItemId),
+				);
+			} catch (noteErr) {
+				this.logger.warn('Could not wire the scheduled-job note for team leads (non-critical)', {
+					error: noteErr instanceof Error ? noteErr.message : String(noteErr),
+				});
+			}
+
 			// #286/#678: Cron fires ENQUEUE a WorkItem into the task pool instead
 			// of writing straight to the agent's terminal. The pool's wake-mesh
 			// (WorkItemDispatchSubscriber push + AgentAutoClaim pull + reconciler

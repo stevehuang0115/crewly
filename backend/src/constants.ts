@@ -9225,11 +9225,16 @@ export const TL_DELEGATION_CONSTANTS = {
 	/** Claude Code tools that count as hands-on shell work (builds, renders, conversions) */
 	SHELL_TOOLS: ['Bash'] as readonly string[],
 	/**
-	 * Shell commands in the window that trigger a nudge. High on purpose:
-	 * every Crewly skill a lead runs (reply, delegate-task, …) is a shell
-	 * command too.
+	 * Shell commands in the window that trigger a nudge. Every Crewly skill
+	 * a lead runs (reply, delegate-task, poll-tasks, …) is a shell command
+	 * too, so it stays well above what dispatching needs: 20 in the
+	 * 20-minute window is one command a minute, sustained. It was 40, and a
+	 * lead doing a daily chore by hand was first nudged 20+ minutes in
+	 * (CE team, 2026-12). Safe to lower: the shell nudge only goes when a
+	 * member is free, a delegation starts the count over, and at most one
+	 * nudge goes per {@link NUDGE_COOLDOWN_MS}.
 	 */
-	SHELL_THRESHOLD: 40,
+	SHELL_THRESHOLD: 20,
 	/** Tag that opens the roster block added to owner work delivered to a lead */
 	ROSTER_TAG: '[TEAM]',
 	/** At most one roster block per lead per this long (ms) */
@@ -9954,6 +9959,36 @@ export const USAGE_CONSTANTS = {
 	NO_WORK_ITEM_LABEL: '(no work item)',
 	/** Label of usage no team / project / work item can be attributed to */
 	UNATTRIBUTED: '(unattributed)',
+} as const;
+
+/**
+ * Usage breakdown for the portal's Limits page
+ * (`GET /api/usage/breakdown`, services/usage/usage-breakdown.service.ts).
+ *
+ * There is no price table here on purpose: costs are API list prices from
+ * the one table in `services/monitoring/model-pricing.ts`.
+ */
+export const USAGE_BREAKDOWN_CONSTANTS = {
+	/** `period` values: local today, the last 7 local days (today included), the local calendar month so far */
+	PERIODS: ['today', '7d', 'month'] as readonly string[],
+	DEFAULT_PERIOD: 'today',
+	/** `by` values */
+	GROUPINGS: ['agent', 'team', 'login', 'model', 'task'] as readonly string[],
+	DEFAULT_BY: 'agent',
+	/** Most rows returned; the smallest ones past it are summed into the {@link OTHER_KEY} row */
+	MAX_ROWS: 200,
+	/** Longest row label (a task title is cut to its first line and this length) */
+	MAX_LABEL_CHARS: 120,
+	/** Row key of usage that happened while the agent was on no task (by=task) */
+	NO_TASK_KEY: '(no-task)',
+	/** Row key of usage of sessions that are in no team (by=team) */
+	NO_TEAM_KEY: '(no-team)',
+	/** Row key that sums the rows past {@link MAX_ROWS} */
+	OTHER_KEY: '(other)',
+	/** Runtimes Crewly has no token source for: their agents are listed as reporting no counts */
+	NO_COUNT_RUNTIMES: ['opencode-cli'] as readonly string[],
+	/** How long one answer is kept (ms): pages switch groupings back and forth */
+	CACHE_MS: 30_000,
 } as const;
 
 /**
@@ -12438,4 +12473,30 @@ export const LIMITS_CONSTANTS = {
 	MAX_BUDGET_USD: 1_000_000,
 	/** Window ids by their length in minutes, as Codex reports them. */
 	WINDOW_BY_MINUTES: { 300: 'five_hour', 10080: 'seven_day' } as Readonly<Record<number, 'five_hour' | 'seven_day'>>,
+} as const;
+
+/**
+ * Agent avatars: the picture the owner chose for an agent (an emoji, a colour
+ * or a small image), kept on this machine and read by the Cloud portal
+ * (`GET /api/agent-avatars`, owner-only `POST /api/agent-avatars`).
+ */
+export const AGENT_AVATAR_CONSTANTS = {
+	/** Where the avatars are kept, under CREWLY_HOME: one entry per agent session. */
+	STORE_FILE: 'agent-avatars.json',
+	/** The kinds of avatar. */
+	TYPES: ['emoji', 'color', 'image'] as readonly string[],
+	/** Longest emoji accepted (UTF-16 units; one joined emoji such as a family is about 11). */
+	EMOJI_MAX_CHARS: 16,
+	/** Longest image data URL accepted (characters): a 96px square photo is a few KB. */
+	IMAGE_MAX_CHARS: 24 * 1024,
+	/** An image is a PNG, JPEG or WebP data URL, base64 only. */
+	IMAGE_URL_PATTERN: /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/,
+	/** A colour is `#rrggbb`. */
+	COLOR_PATTERN: /^#[0-9a-fA-F]{6}$/,
+	/** The colours the portal offers (any `#rrggbb` is accepted). */
+	PALETTE: ['#2563eb', '#0891b2', '#059669', '#65a30d', '#ca8a04', '#ea580c', '#dc2626', '#db2777', '#9333ea', '#4f46e5', '#475569', '#1f2937'] as readonly string[],
+	/** What an agent session looks like. */
+	SESSION_PATTERN: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
+	/** Most avatars kept on one machine. */
+	MAX_AGENTS: 1000,
 } as const;

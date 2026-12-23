@@ -8,7 +8,7 @@ import { getHookSignal, resetHookState } from '../../services/monitoring/agent-h
 import * as recorder from '../../services/trace/trace-recorder.js';
 import { AgentTurnStateService } from '../../services/monitoring/agent-turn-state.js';
 import { CredentialGuardAlertService } from '../../services/monitoring/credential-guard-alerts.js';
-import { ownerHookNoteFor } from '../../services/messaging/owner-hook-message.js';
+import { buildOwnerHookNote, takeOwnerHookMessage } from '../../services/messaging/owner-hook-message.js';
 import { urgentHookNoteFor } from '../../services/messaging/urgent-message.js';
 import { WindDownService } from '../../services/system/wind-down.service.js';
 import { BoardActivityTracker, getBoardActivity } from '../../services/board/board-activity.tracker.js';
@@ -20,9 +20,13 @@ import { USAGE_LIMIT_STATE_CONSTANTS } from '../../constants.js';
 // joining stays real).
 jest.mock('../../services/messaging/owner-hook-message.js', () => ({
 	...jest.requireActual('../../services/messaging/owner-hook-message.js'),
-	ownerHookNoteFor: jest.fn(() => null),
+	takeOwnerHookMessage: jest.fn(() => null),
 }));
-const ownerNote = ownerHookNoteFor as jest.MockedFunction<typeof ownerHookNoteFor>;
+const ownerTake = takeOwnerHookMessage as jest.MockedFunction<typeof takeOwnerHookMessage>;
+/** A surfaced owner message carrying `data`. */
+const ownerMessage = (data: string, surfaceCount = 1) => ({ data, queuedAt: Date.now(), surfaceCount });
+/** The usual note for `data` (what an agent that is not a team lead gets). */
+const usualNote = (data: string) => buildOwnerHookNote(ownerMessage(data));
 // Same for the urgent lead/delegator note (CREW-844).
 jest.mock('../../services/messaging/urgent-message.js', () => ({
 	...jest.requireActual('../../services/messaging/urgent-message.js'),
@@ -229,15 +233,21 @@ describe('receiveAgentHook — team-lead execution nudge (crewly#1083)', () => {
 	}
 
 	let observe: jest.SpyInstance;
+	let leadNote: jest.SpyInstance;
 
 	beforeEach(async () => {
 		resetHookState();
 		AgentTurnStateService.resetInstance();
 		const { TlDelegationService } = await import('../../services/tl-delegation/tl-delegation.service.js');
 		observe = jest.spyOn(TlDelegationService.prototype, 'observeToolUse');
+		// Not a team lead unless a test says so (the real lookup reads the team store).
+		leadNote = jest.spyOn(TlDelegationService.prototype, 'ownerAnswerNoteFor').mockResolvedValue(null);
 	});
 
-	afterEach(() => observe.mockRestore());
+	afterEach(() => {
+		observe.mockRestore();
+		leadNote.mockRestore();
+	});
 
 	it('returns the nudge as additionalContext on a PostToolUse with a tool name', async () => {
 		observe.mockResolvedValue('[CREWLY-NUDGE] delegate this');
@@ -264,27 +274,25 @@ describe('receiveAgentHook — team-lead execution nudge (crewly#1083)', () => {
 
 	describe('owner message at the tool boundary', () => {
 		afterEach(() => {
-			ownerNote.mockReset().mockReturnValue(null);
+			ownerTake.mockReset().mockReturnValue(null);
 			urgentNote.mockReset().mockReturnValue(null);
 		});
 
 		it('returns the waiting owner message as additionalContext', async () => {
 			observe.mockResolvedValue(null);
-			ownerNote.mockReturnValue('[OWNER MESSAGE] answer now\n\nowner: hi');
+			ownerTake.mockReturnValue(ownerMessage('owner: hi'));
 			const r = await callAsync(SESSION, { event: 'PostToolUse', toolUseId: 'toolu_1', toolName: 'Bash' });
-			expect(r.json).toMatchObject({ success: true, additionalContext: '[OWNER MESSAGE] answer now\n\nowner: hi' });
-			// The owner note is given the room the other notes leave (it is fitted, never sliced).
-			expect(ownerNote).toHaveBeenCalledWith('crewly-dev-1', expect.anything(), undefined, expect.any(Number));
-			const room = (ownerNote.mock.calls[0] as unknown[])[3] as number;
-			expect(room).toBeLessThan(6000);
-			expect(room).toBeGreaterThan(5000);
+			expect(r.json).toMatchObject({ success: true, additionalContext: usualNote('owner: hi') });
+			expect(usualNote('owner: hi')).toMatch(/^\[OWNER MESSAGE\] Crewly delivered this message from the owner/);
+			expect(ownerTake).toHaveBeenCalledWith('crewly-dev-1');
+			expect(leadNote).toHaveBeenCalledWith('crewly-dev-1', expect.objectContaining({ surfaceCount: 1 }));
 		});
 
 		it('puts the owner message ahead of the nudge', async () => {
 			observe.mockResolvedValue('[CREWLY-NUDGE] delegate this');
-			ownerNote.mockReturnValue('[OWNER MESSAGE] owner: hi');
+			ownerTake.mockReturnValue(ownerMessage('owner: hi'));
 			const r = await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Edit' });
-			expect(r.json.additionalContext).toBe('[OWNER MESSAGE] owner: hi\n\n[CREWLY-NUDGE] delegate this');
+			expect(r.json.additionalContext).toBe(`${usualNote('owner: hi')}\n\n[CREWLY-NUDGE] delegate this`);
 		});
 
 		it('hands a busy agent an urgent lead/delegator message at its next tool call (CREW-844)', async () => {
@@ -297,11 +305,11 @@ describe('receiveAgentHook — team-lead execution nudge (crewly#1083)', () => {
 		it('gives no urgent note when none is waiting, and a waiting owner message goes first, one message per call', async () => {
 			observe.mockResolvedValue(null);
 			expect((await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Bash' })).json).not.toHaveProperty('additionalContext');
-			ownerNote.mockReturnValue('[OWNER MESSAGE] owner: hi');
+			ownerTake.mockReturnValue(ownerMessage('owner: hi'));
 			urgentNote.mockReturnValue('[URGENT MESSAGE] HOLD');
 			urgentNote.mockClear();
 			const r = await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Bash' });
-			expect(r.json.additionalContext).toBe('[OWNER MESSAGE] owner: hi');
+			expect(r.json.additionalContext).toBe(usualNote('owner: hi'));
 			expect(urgentNote).not.toHaveBeenCalled();
 		});
 
@@ -316,15 +324,15 @@ describe('receiveAgentHook — team-lead execution nudge (crewly#1083)', () => {
 
 		it("never hands it to a subagent's tool call", async () => {
 			observe.mockResolvedValue(null);
-			ownerNote.mockReturnValue('[OWNER MESSAGE] owner: hi');
+			ownerTake.mockReturnValue(ownerMessage('owner: hi'));
 			const r = await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Bash', agentId: 'aec1310fcf3b9c9e3' });
 			expect(r.json).not.toHaveProperty('additionalContext');
-			expect(ownerNote).not.toHaveBeenCalled();
+			expect(ownerTake).not.toHaveBeenCalled();
 		});
 
 		it('still answers (with the nudge only) when the owner lookup throws', async () => {
 			observe.mockResolvedValue('[CREWLY-NUDGE] delegate this');
-			ownerNote.mockImplementation(() => {
+			ownerTake.mockImplementation(() => {
 				throw new Error('store unreadable');
 			});
 			const r = await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Edit' });
@@ -332,25 +340,56 @@ describe('receiveAgentHook — team-lead execution nudge (crewly#1083)', () => {
 			expect(r.json.additionalContext).toBe('[CREWLY-NUDGE] delegate this');
 		});
 
+		it('tells a team lead with members to stop and answer now, in place of the usual opening', async () => {
+			observe.mockResolvedValue(null);
+			ownerTake.mockReturnValue(ownerMessage('owner: status?'));
+			leadNote.mockResolvedValue('You are the team lead: stop and answer the owner now. Free now: Mia (developer, idle).');
+			const r = await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Bash' });
+			expect(r.json.additionalContext).toBe('[OWNER MESSAGE] You are the team lead: stop and answer the owner now. Free now: Mia (developer, idle).\n\nowner: status?');
+		});
+
+		it('passes the reminder (second showing) to the lead lookup', async () => {
+			observe.mockResolvedValue(null);
+			ownerTake.mockReturnValue(ownerMessage('owner: status?', 2));
+			leadNote.mockResolvedValue('Second notice. Stop your other work now.');
+			const r = await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Bash' });
+			expect(leadNote).toHaveBeenCalledWith('crewly-dev-1', expect.objectContaining({ surfaceCount: 2 }));
+			expect(r.json.additionalContext).toBe('[OWNER MESSAGE] Second notice. Stop your other work now.\n\nowner: status?');
+		});
+
+		it('keeps the usual note when the lead lookup fails', async () => {
+			observe.mockResolvedValue(null);
+			ownerTake.mockReturnValue(ownerMessage('owner: hi'));
+			leadNote.mockRejectedValue(new Error('team store unreadable'));
+			const r = await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Bash' });
+			expect(r.json.additionalContext).toBe(usualNote('owner: hi'));
+		});
+
+		it('does not ask who leads what when no owner message is waiting', async () => {
+			observe.mockResolvedValue(null);
+			await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Bash' });
+			expect(leadNote).not.toHaveBeenCalled();
+		});
+
 		it('is not looked up without a tool name or on other events', () => {
 			call(SESSION, { event: 'PostToolUse' });
 			call(SESSION, { event: 'PreToolUse', toolName: 'Bash' });
-			expect(ownerNote).not.toHaveBeenCalled();
+			expect(ownerTake).not.toHaveBeenCalled();
 		});
 	});
 
 	describe('wind-down note at the tool boundary', () => {
 		afterEach(() => {
 			WindDownService.setInstance(null);
-			ownerNote.mockReset().mockReturnValue(null);
+			ownerTake.mockReset().mockReturnValue(null);
 		});
 
 		it('hands a busy agent the wind-down note, ahead of the owner message', async () => {
 			observe.mockResolvedValue(null);
-			ownerNote.mockReturnValue('[OWNER MESSAGE] owner: hi');
+			ownerTake.mockReturnValue(ownerMessage('owner: hi'));
 			WindDownService.setInstance({ noteForHook: jest.fn(() => '[Crewly wind-down] stop at a safe point') } as unknown as WindDownService);
 			const r = await callAsync(SESSION, { event: 'PostToolUse', toolName: 'Bash' });
-			expect(r.json.additionalContext).toBe('[Crewly wind-down] stop at a safe point\n\n[OWNER MESSAGE] owner: hi');
+			expect(r.json.additionalContext).toBe(`[Crewly wind-down] stop at a safe point\n\n${usualNote('owner: hi')}`);
 		});
 
 		it('adds nothing when no wind-down is running', async () => {

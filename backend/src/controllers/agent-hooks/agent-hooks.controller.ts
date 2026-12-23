@@ -20,7 +20,7 @@ import { CredentialGuardAlertService } from '../../services/monitoring/credentia
 import { recordHookEvent } from '../../services/monitoring/agent-hook-state.js';
 import { AgentTurnStateService, type TurnHookIds } from '../../services/monitoring/agent-turn-state.js';
 import { traceSubagentSendBack } from '../../services/trace/trace-recorder.js';
-import { HOOK_NOTE_JOIN_RESERVE, joinHookNotes, ownerHookNoteFor } from '../../services/messaging/owner-hook-message.js';
+import { HOOK_NOTE_JOIN_RESERVE, buildOwnerHookNote, defaultOverflowWriter, joinHookNotes, takeOwnerHookMessage } from '../../services/messaging/owner-hook-message.js';
 import { urgentHookNoteFor } from '../../services/messaging/urgent-message.js';
 import { WindDownService } from '../../services/system/wind-down.service.js';
 import { ToolTimingService } from '../../services/trace/tool-timing.service.js';
@@ -195,29 +195,47 @@ export function receiveAgentHook(req: Request, res: Response): void {
 	// turn) and the team-lead execution nudge (crewly#1083). Never blocks: no
 	// note on any failure.
 	if (event === 'PostToolUse' && toolName) {
-		let ownerNote: string | null = null;
+		let ownerNote: Promise<string | null> = Promise.resolve(null);
 		if (!ids.agentId) {
 			try {
 				// A wind-down note (Crewly is shutting down / restarting) goes first.
 				// The owner note gets the room the other notes leave, so the
 				// owner's text is fitted (or pointed to) instead of sliced.
 				const windDown = WindDownService.getInstance()?.noteForHook(sessionName) ?? null;
-				const room = OWNER_HOOK_MESSAGE_CONSTANTS.MAX_CONTEXT_CHARS - HOOK_NOTE_JOIN_RESERVE - (windDown ? windDown.length + 2 : 0);
+				const ceiling = OWNER_HOOK_MESSAGE_CONSTANTS.MAX_CONTEXT_CHARS - HOOK_NOTE_JOIN_RESERVE;
+				const room = ceiling - (windDown ? windDown.length + 2 : 0);
 				// One message per call: an owner message first; an urgent lead/delegator
 				// message (CREW-844) at the next call when none is waiting for the owner.
-				const messageNote = ownerHookNoteFor(sessionName, process.env, undefined, room) ?? urgentHookNoteFor(sessionName, process.env, undefined, room);
-				ownerNote = joinHookNotes([windDown, messageNote], OWNER_HOOK_MESSAGE_CONSTANTS.MAX_CONTEXT_CHARS - HOOK_NOTE_JOIN_RESERVE);
+				const owner = takeOwnerHookMessage(sessionName);
+				if (owner) {
+					// A team lead with members is told to stop and answer now, with the
+					// members free to take the request; everyone else gets the usual note.
+					ownerNote = TlDelegationService.getInstance()
+						.ownerAnswerNoteFor(sessionName, owner)
+						.catch(() => null)
+						.then((leadNote) =>
+							joinHookNotes(
+								[windDown, buildOwnerHookNote(owner, room, { overflow: defaultOverflowWriter(sessionName), ...(leadNote ? { leadNote } : {}) })],
+								ceiling,
+							),
+						)
+						.catch(() => null);
+				} else {
+					ownerNote = Promise.resolve(joinHookNotes([windDown, urgentHookNoteFor(sessionName, process.env, undefined, room)], ceiling));
+				}
 			} catch {
-				ownerNote = null;
+				ownerNote = Promise.resolve(null);
 			}
 		}
-		void TlDelegationService.getInstance()
-			.observeToolUse(sessionName, toolName)
-			.catch(() => null)
-			.then((note) => {
-				const additionalContext = joinHookNotes([ownerNote, note]);
-				res.status(202).json({ success: true, recorded, ...(additionalContext ? { additionalContext } : {}) });
-			});
+		void Promise.all([
+			ownerNote,
+			TlDelegationService.getInstance()
+				.observeToolUse(sessionName, toolName)
+				.catch(() => null),
+		]).then(([owner, note]) => {
+			const additionalContext = joinHookNotes([owner, note]);
+			res.status(202).json({ success: true, recorded, ...(additionalContext ? { additionalContext } : {}) });
+		});
 		return;
 	}
 	res.status(202).json({ success: true, recorded });
