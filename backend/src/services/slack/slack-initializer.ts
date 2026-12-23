@@ -1046,6 +1046,9 @@ export async function startSlackTeamChannels(): Promise<void> {
           });
         },
         isAgentAwake: (agentSession) => sessionBackendExists(agentSession),
+        // A message the owner typed in Crewly, once its Slack copy is posted:
+        // through the bridge, exactly as if Slack had delivered it.
+        deliverInbound: (message) => getSlackOrchestratorBridge().deliverRoutedOwnerMessage(message),
         getOwnerUserId: () => getSlackCloudConfigService()?.getConfig()?.workspace.installedBy || null,
         resolveInstanceId: async () => getSlackInstanceRegistryService()?.resolveInstanceId() ?? null,
         onRoomsChanged: () => getSlackInstanceRegistryService()?.requestHeartbeat(),

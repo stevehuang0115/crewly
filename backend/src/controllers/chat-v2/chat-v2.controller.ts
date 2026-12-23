@@ -735,6 +735,28 @@ export interface ChatV2ControllerDeps {
    * ({@link presentSlackMessagesForReader}).
    */
   presentMessages?: (messages: readonly ChatMessageDTO[]) => ChatMessageDTO[] | Promise<ChatMessageDTO[]>;
+  /**
+   * Hands a `user` row to the Slack routing of its room, when the room
+   * matches a Slack channel; true means the room took it and this controller
+   * must not dispatch it. Defaults to {@link routeUserPostThroughRoom}.
+   */
+  routeThroughRoom?: (message: ChatMessageDTO) => Promise<boolean>;
+}
+
+/**
+ * The default {@link ChatV2ControllerDeps.routeThroughRoom}: the Slack team
+ * channel service's `routeOwnerPost`. Never throws.
+ *
+ * @param message - The `user` row just written
+ * @returns True when the room's Slack routing took it
+ */
+export async function routeUserPostThroughRoom(message: ChatMessageDTO): Promise<boolean> {
+  try {
+    const { routeOwnerPostThroughRoom } = await import('../../services/slack/slack-team-channel.service.js');
+    return await routeOwnerPostThroughRoom(message);
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1075,6 +1097,14 @@ export function createChatV2Controller(
       } catch {
         // broadcast must never break the ack
       }
+
+      // A room that matches a Slack channel: what the owner types here is
+      // handled exactly as if he had written it in that Slack channel — the
+      // room's Slack routing picks the responder, files the ticket, shows who
+      // has it and watches for the answer. It was only mirrored to Slack and
+      // dispatched without any of the room's rules, so nobody answered
+      // (2026-12-22, #daily-info). Agent rows and other channels are not taken.
+      if (persisted.senderType === 'user' && (await (deps.routeThroughRoom ?? routeUserPostThroughRoom)(persisted))) return;
 
       // Ticket loop (specs/ticket-loop.md §2): an owner message becomes a
       // ticket (or joins its thread's ticket) BEFORE it is dispatched, so the

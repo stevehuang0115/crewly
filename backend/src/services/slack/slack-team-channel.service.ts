@@ -198,6 +198,13 @@ export interface SlackTeamChannelServiceDeps {
   autoWorking?: Pick<SlackAutoWorkingService, 'watch'> | null;
   /** Whether an agent's runtime session exists right now (false = it must be woken first). */
   isAgentAwake?: (agentSession: string) => boolean;
+  /**
+   * Hand a message to the Slack bridge as if Slack had just delivered it
+   * (thread context, thread file, then {@link SlackTeamChannelService.routeInbound}).
+   * Used for a message the owner typed in Crewly once its Slack copy is
+   * posted. Absent: `routeInbound` is called directly.
+   */
+  deliverInbound?: (message: SlackIncomingMessage) => void;
   /** Whether an agent session runs on this instance (its own Slack copy is not re-recorded). */
   isLocalAgent?: (agentSession: string) => boolean;
   /**
@@ -826,6 +833,20 @@ export class SlackTeamChannelService {
    * guessing.
    */
   private readonly rootPosts = new Map<string, Promise<void>>();
+  /**
+   * Messages the owner typed in Crewly on their way to Slack, by chat message
+   * id → where the Slack copy landed (null: Slack did not take it). One post
+   * per row, whoever asks first (the chat listener or {@link routeOwnerPost}).
+   */
+  private readonly ownerPosts = new Map<string, Promise<OwnerSlackPost | null>>();
+  /**
+   * Owner rows handed to inbound routing, by the id of the inbound message
+   * made for them ({@link ownerPostInboundId}). {@link routeInbound} takes the
+   * row from here instead of recording the message a second time.
+   */
+  private readonly ownerPostsToRoute = new Map<string, ChatMessageDTO>();
+  /** Chat ids of owner rows already handed to inbound routing (never twice). */
+  private readonly ownerPostsRouted = new Set<string>();
   /** Near-identical agent-to-agent repeats (crewly#1340). */
   private readonly coordinationDedupe = new CoordinationDedupe();
   /**
@@ -1956,12 +1977,18 @@ export class SlackTeamChannelService {
     // team must see it once — a second copy is acknowledged, not dispatched.
     const seenKey = `${message.channelId}:${message.ts}`;
     const seen = this.seenInbound.get(seenKey);
-    if (seen && !handoffTo) {
+    // A message the owner typed in Crewly, handed over by routeOwnerPost: its
+    // row exists and its Slack copy is already marked as seen, and this is
+    // the one time it is routed. Slack's own echo of the copy carries no such
+    // id and stays a repeat.
+    const ownerPost = !handoffTo ? this.ownerPostsToRoute.get(message.id) ?? null : null;
+    if (ownerPost) this.ownerPostsToRoute.delete(message.id);
+    if (seen && !handoffTo && !ownerPost) {
       this.logger.debug('Repeated copy of a team channel message — not dispatched again', { key: seenKey });
       return { mapping, message: seen, mentions: [], dispatch: null, duplicate: true };
     }
     if (!handoffTo) {
-      if (this.inboundInFlight.has(seenKey)) {
+      if (this.inboundInFlight.has(seenKey) && !ownerPost) {
         this.logger.debug('Second copy of a team channel message arrived while the first is handled — dropped', { key: seenKey });
         return { mapping, message: {} as ChatMessageDTO, mentions: [], dispatch: null, duplicate: true };
       }
@@ -2092,6 +2119,8 @@ export class SlackTeamChannelService {
       const root = this.deps.chat.findSlackThreadRoot(mapping.chatChannelId, message.threadTs);
       threadId = root?.id;
     }
+    // Typed in Crewly inside a chat thread: that thread, whatever Slack's ts finds.
+    if (ownerPost?.threadId) threadId = ownerPost.threadId;
 
     // A message with no @ of its own may still be one person talking to
     // another: the owner answered a colleague in two messages 35 s apart,
@@ -2167,6 +2196,8 @@ export class SlackTeamChannelService {
     };
     const persisted: ChatMessageDTO = handoffTo && seen
       ? { ...seen, mentions: [...new Set([...(seen.mentions ?? []), handoffTo])] }
+      : ownerPost
+      ? this.adoptOwnerPost(ownerPost, turn.mentions, turn.metadata)
       : localAuthor
       ? ({
           id: `slack-echo-${message.channelId}-${message.ts}`,
@@ -4275,7 +4306,7 @@ export class SlackTeamChannelService {
       if (dto.senderType === 'user' && isOwnerTypedInCrewly(dto) && !isDriveModeRow(dto)) {
         await this.load();
         const room = this.findByChatChannelId(dto.channelId);
-        if (room && isAdhocMapping(room)) return { attempted: await this.mirrorOwnerPost(room, dto), delivery: null };
+        if (room && isAdhocMapping(room)) return { attempted: !!(await this.postOwnerMessageOnce(room, dto)), delivery: null };
       }
       // A colleague agent on another machine: its post was made in Slack by
       // that machine and reached this one from Slack, stored as a user turn on
@@ -4898,19 +4929,19 @@ export class SlackTeamChannelService {
    * (Crewly) bot as `*<owner>* (from Crewly): …`; in a private room the
    * workspace bot is not in, a member's bot posts it instead. Threads follow
    * the chat thread's Slack root. The Slack copy is remembered as already
-   * routed, so its echo is never dispatched a second time (the chat-v2
-   * dispatcher already delivered the original).
+   * seen, so its echo is never dispatched: the original is delivered once, by
+   * {@link routeOwnerPost} (or by the chat-v2 dispatcher when that declines).
    *
    * @param mapping - The room (ad-hoc mapping)
    * @param dto - The owner's chat row
-   * @returns True when Slack took it
+   * @returns Where Slack put it, or null when Slack did not take it
    */
-  private async mirrorOwnerPost(mapping: SlackTeamChannelMapping, dto: ChatMessageDTO): Promise<boolean> {
-    if (!this.deps.slack.isConnected()) return false;
+  private async mirrorOwnerPost(mapping: SlackTeamChannelMapping, dto: ChatMessageDTO): Promise<OwnerSlackPost | null> {
+    if (!this.deps.slack.isConnected()) return null;
     const pendingRoot = dto.threadId ? this.rootPosts.get(dto.threadId) : undefined;
     if (pendingRoot) await pendingRoot;
     const threadTs = this.resolveOutboundThreadTs(mapping, dto);
-    if (threadTs === null) return false;
+    if (threadTs === null) return null;
     let done: () => void = () => undefined;
     if (!threadTs) this.rootPosts.set(dto.id, new Promise<void>((resolve) => (done = resolve)));
     try {
@@ -4940,17 +4971,162 @@ export class SlackTeamChannelService {
       }
       if (!ts) {
         this.logger.warn('Owner message from Crewly not posted to Slack', { slackChannel: mapping.slackChannelName, error: lastError });
-        return false;
+        return null;
       }
       // The echo of this post (through any app in the room) is a repeat.
       this.seenInbound.set(`${mapping.slackChannelId}:${ts}`, dto);
       if (!threadTs) this.recordSlackRoot(dto, mapping, ts);
       this.logger.info('Owner message from Crewly posted to Slack', { slackChannel: mapping.slackChannelName, threaded: Boolean(threadTs) });
-      return true;
+      return { ts, ...(threadTs ? { threadTs } : {}) };
     } finally {
       done();
       this.rootPosts.delete(dto.id);
     }
+  }
+
+  /**
+   * {@link mirrorOwnerPost}, once per chat row: the chat listener and
+   * {@link routeOwnerPost} both ask, and Slack gets one post.
+   *
+   * @param mapping - The room (ad-hoc mapping)
+   * @param dto - The owner's chat row
+   * @returns Where Slack put it, or null when Slack did not take it
+   */
+  private postOwnerMessageOnce(mapping: SlackTeamChannelMapping, dto: ChatMessageDTO): Promise<OwnerSlackPost | null> {
+    let post = this.ownerPosts.get(dto.id);
+    if (!post) {
+      post = this.mirrorOwnerPost(mapping, dto).catch((err: unknown) => {
+        this.logger.warn('Owner message from Crewly not posted to Slack', {
+          slackChannel: mapping.slackChannelName,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return null;
+      });
+      this.ownerPosts.set(dto.id, post);
+      if (this.ownerPosts.size > SLACK_TEAM_CHANNEL_CONSTANTS.SEEN_INBOUND_MAX) {
+        const oldest = this.ownerPosts.keys().next().value;
+        if (oldest !== undefined) this.ownerPosts.delete(oldest);
+      }
+    }
+    return post;
+  }
+
+  /**
+   * Route a message the owner typed in Crewly (dashboard, portal, phone) into
+   * a room that matches a Slack channel exactly as if the owner had written
+   * it in that Slack channel.
+   *
+   * The message is first posted to Slack (`*<owner>* (from Crewly): …`, once),
+   * then handed to the Slack inbound path as the owner's message with the ts
+   * of that post: the same responder is chosen, the same 👀 / "working on it"
+   * / ticket / unanswered watch apply, the chosen agent is recorded on the
+   * row (`roomResponders`), and the agent's `reply-channel` answer lands in
+   * this chat thread and in the Slack thread under the post. The row is not
+   * recorded twice, and Slack's echo of the post stays a repeat.
+   *
+   * Until this existed the row only went to the chat dispatcher with no room
+   * rules: at most the lead of one team got it as optional reading, with no
+   * thread, no sign in Slack that anyone had it, and nobody watching for an
+   * answer (2026-12-22, #daily-info: a link the owner sent from the portal
+   * was mirrored to Slack and never answered).
+   *
+   * @param dto - The chat row just written
+   * @returns True when the room's Slack routing has taken the message — the
+   *   caller must then NOT dispatch it (or file its ticket) itself. False
+   *   when it is not such a message, or Slack could not take it: the caller
+   *   delivers it the way it always did.
+   */
+  async routeOwnerPost(dto: ChatMessageDTO): Promise<boolean> {
+    if (dto.senderType !== 'user') return false;
+    if (this.ownerPostsRouted.has(dto.id)) return true;
+    // The listener may already have posted it and stamped the Slack ids on
+    // the row, which is what isOwnerTypedInCrewly looks at.
+    const known = this.ownerPosts.has(dto.id);
+    if (!known && (!isOwnerTypedInCrewly(dto) || isDriveModeRow(dto))) return false;
+    await this.load();
+    const room = this.findByChatChannelId(dto.channelId);
+    if (!room || !isAdhocMapping(room)) return false;
+    const owner = this.deps.getOwnerUserId?.() ?? null;
+    if (!owner) {
+      // Without the owner's Slack id the inbound path cannot treat it as the
+      // owner's (no ticket, no watch): the chat dispatcher keeps it.
+      this.logger.info('Owner message from Crewly not routed through the room — the owner\'s Slack user is unknown here', {
+        slackChannel: `#${room.slackChannelName}`,
+        messageId: dto.id,
+      });
+      return false;
+    }
+    const posted = await this.postOwnerMessageOnce(room, dto);
+    if (!posted) return false;
+    if (this.ownerPostsRouted.has(dto.id)) return true;
+    this.ownerPostsRouted.add(dto.id);
+    if (this.ownerPostsRouted.size > SLACK_TEAM_CHANNEL_CONSTANTS.SEEN_INBOUND_MAX) {
+      const oldest = this.ownerPostsRouted.values().next().value;
+      if (oldest !== undefined) this.ownerPostsRouted.delete(oldest);
+    }
+    const inbound: SlackIncomingMessage = {
+      id: ownerPostInboundId(dto.id),
+      type: 'message',
+      text: dto.content ?? '',
+      userId: owner,
+      channelId: room.slackChannelId,
+      ts: posted.ts,
+      ...(posted.threadTs ? { threadTs: posted.threadTs } : {}),
+      teamId: '',
+      eventTs: posted.ts,
+    };
+    this.ownerPostsToRoute.set(inbound.id, dto);
+    if (this.ownerPostsToRoute.size > SLACK_TEAM_CHANNEL_CONSTANTS.SEEN_INBOUND_MAX) {
+      const oldest = this.ownerPostsToRoute.keys().next().value;
+      if (oldest !== undefined) this.ownerPostsToRoute.delete(oldest);
+    }
+    this.logger.info('Owner message from Crewly handed to the room\'s Slack routing', {
+      slackChannel: `#${room.slackChannelName}`,
+      messageId: dto.id,
+      ts: posted.ts,
+      threaded: Boolean(posted.threadTs),
+    });
+    if (this.deps.deliverInbound) {
+      this.deps.deliverInbound(inbound);
+    } else {
+      void this.routeInbound(inbound).catch((err: unknown) => {
+        this.logger.warn('Owner message from Crewly could not be routed in its room', {
+          slackChannel: `#${room.slackChannelName}`,
+          messageId: dto.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+    return true;
+  }
+
+  /**
+   * The row of an owner message typed in Crewly, as the inbound path routes
+   * it: the Slack facts of its copy (ts, thread, the owner's Slack id, who it
+   * addresses) are added to the stored row and to the copy that is
+   * dispatched, and the agents it names are added to its mentions. Its
+   * `source` stays what it was: it was not written in Slack.
+   *
+   * @param row - The owner's chat row
+   * @param mentions - Local agents the text addresses
+   * @param slackFacts - Metadata the inbound path would have recorded
+   * @returns The row to dispatch
+   */
+  private adoptOwnerPost(row: ChatMessageDTO, mentions: readonly string[], slackFacts: Record<string, unknown>): ChatMessageDTO {
+    const facts = Object.fromEntries(Object.entries(slackFacts).filter(([key, value]) => key !== 'source' && value !== undefined));
+    try {
+      this.deps.chat.updateMessageMetadata?.(row.id, facts);
+    } catch (err) {
+      this.logger.warn('Could not store the Slack ids on the owner\'s message from Crewly', {
+        messageId: row.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    return {
+      ...row,
+      mentions: [...new Set([...(row.mentions ?? []), ...mentions])],
+      metadata: { ...(row.metadata ?? {}), ...facts },
+    };
   }
 
   /** The owner's Slack name (cached), or "Owner". */
@@ -6139,6 +6315,41 @@ export class SlackTeamChannelService {
     // that same rejection into an unhandled one.
     next.then(cleanup, cleanup);
     return next;
+  }
+}
+
+/** Where the Slack copy of a message the owner typed in Crewly landed. */
+interface OwnerSlackPost {
+  /** Slack ts of the copy */
+  ts: string;
+  /** Thread it was posted in; absent for a top-level post */
+  threadTs?: string;
+}
+
+/**
+ * The id of the inbound message made for an owner row typed in Crewly. Slack
+ * never produces such an id, so only {@link SlackTeamChannelService.routeOwnerPost}'s
+ * hand-over is routed for the row.
+ *
+ * @param chatMessageId - The owner's chat row id
+ * @returns The inbound message id
+ */
+export function ownerPostInboundId(chatMessageId: string): string {
+  return `crewly-owner-post-${chatMessageId}`;
+}
+
+/**
+ * Hand an owner's chat row to its room's Slack routing, when it has one
+ * ({@link SlackTeamChannelService.routeOwnerPost}). Never throws.
+ *
+ * @param dto - The chat row just written
+ * @returns True when the room took it and the caller must not dispatch it
+ */
+export async function routeOwnerPostThroughRoom(dto: ChatMessageDTO): Promise<boolean> {
+  try {
+    return (await getSlackTeamChannelService()?.routeOwnerPost(dto)) ?? false;
+  } catch {
+    return false;
   }
 }
 

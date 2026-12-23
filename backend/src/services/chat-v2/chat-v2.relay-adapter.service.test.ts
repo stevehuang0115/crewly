@@ -457,6 +457,44 @@ describe('ChatV2RelayAdapter', () => {
     dispatchAdapter.stop();
   });
 
+  it('sendMessage: a Portal message its room\'s Slack routing takes is not dispatched here; one it does not take is', async () => {
+    adapter.stop();
+    const dispatcher = new FakeDispatcher();
+    const offered: string[] = [];
+    const roomAdapter = new ChatV2RelayAdapter({
+      service,
+      gateway,
+      cloudSync,
+      dispatcher,
+      directory,
+      presence,
+      now: () => 10_000,
+      portalIdleTtlMs: 60_000,
+      routeThroughRoom: async (message) => {
+        offered.push(message.content);
+        return message.content.startsWith('room:');
+      },
+    });
+    roomAdapter.start();
+    const ensure = service.ensureDmChannel({ agentSession: 'crewly-orc', name: 'Orc', principal: { userId: 'dev-user-001', source: 'oss' } });
+
+    cloudSync.emitInbound(
+      buildRequestMsg('portal-room', { id: 'r-room-1', method: 'sendMessage', params: { channelId: ensure.channel.id, content: 'room: look at this', clientMessageId: 'cmid-room-1' } }),
+    );
+    await flushMicrotasks();
+    expect(offered).toEqual(['room: look at this']);
+    expect(dispatcher.calls).toHaveLength(0);
+
+    cloudSync.emitInbound(
+      buildRequestMsg('portal-room', { id: 'r-room-2', method: 'sendMessage', params: { channelId: ensure.channel.id, content: 'plain message', clientMessageId: 'cmid-room-2' } }),
+    );
+    await flushMicrotasks();
+    expect(dispatcher.calls).toHaveLength(1);
+    expect((dispatcher.calls[0].message as { content: string }).content).toBe('plain message');
+
+    roomAdapter.stop();
+  });
+
   it('sendMessage: a Portal owner message goes through ticket intake as `portal`, and the agent gets the marker', async () => {
     adapter.stop();
     const dispatcher = new FakeDispatcher();
