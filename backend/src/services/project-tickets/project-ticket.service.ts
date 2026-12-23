@@ -317,6 +317,29 @@ export class ProjectTicketService {
    * @throws ProjectTicketError(400) on invalid input
    */
   async create(projectPath: string, projectName: string, input: CreateProjectTicketInput, actor: string): Promise<ProjectTicket> {
+    return (await this.createOrReuse(projectPath, projectName, input, actor)).ticket;
+  }
+
+  /**
+   * Like {@link create}, and tells whether this call wrote the ticket or got a
+   * recent one back. A caller that may undo its ticket must only undo a new one.
+   *
+   * A recent ticket of the same creator and title is reused unless it and the
+   * input name different assignees.
+   *
+   * @param projectPath - Absolute project root
+   * @param projectName - Project name (id prefix on first allocation)
+   * @param input - Ticket content
+   * @param actor - Who creates it (`owner`, a session name, `system`)
+   * @returns The ticket, and `created: false` when it already existed
+   * @throws ProjectTicketError(400) on invalid input
+   */
+  async createOrReuse(
+    projectPath: string,
+    projectName: string,
+    input: CreateProjectTicketInput,
+    actor: string,
+  ): Promise<{ ticket: ProjectTicket; created: boolean }> {
     const title = typeof input.title === 'string' ? input.title.replace(/\s+/g, ' ').trim() : '';
     if (!title) throw new ProjectTicketError(400, 'title is required');
     const priority = input.priority ? requirePriority(input.priority) : PROJECT_TICKET_CONSTANTS.DEFAULT_PRIORITY;
@@ -335,6 +358,8 @@ export class ProjectTicketService {
         const twin = (await this.list(root)).tickets.find(
           (t) =>
             t.source === input.source &&
+            // The same work given to a second person is their own ticket.
+            !(input.assignee && t.assignee && input.assignee !== t.assignee) &&
             t.status !== 'done' &&
             t.status !== 'cancelled' &&
             normalizeForDedupe(t.title) === key &&
@@ -387,7 +412,7 @@ export class ProjectTicketService {
 
     if (created.twin) {
       this.logger.info('Duplicate project ticket not created; existing one returned', { projectPath: root, id: created.twin.id, actor });
-      return created.twin;
+      return { ticket: created.twin, created: false };
     }
     await this.checkTracking(root);
     const parsed = parseTicketFile(created.content);
@@ -401,7 +426,7 @@ export class ProjectTicketService {
       );
     }
     traceProjectTicketCreated({ id: parsed.file.fields.id, title, requestId: input.requestId, assignee: input.assignee }, actor);
-    return this.toTicket(parsed, created.fileName, created.filePath, root, true);
+    return { ticket: this.toTicket(parsed, created.fileName, created.filePath, root, true), created: true };
   }
 
   /**

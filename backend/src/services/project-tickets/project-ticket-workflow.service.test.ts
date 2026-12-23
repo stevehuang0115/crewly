@@ -832,8 +832,28 @@ describe('ProjectTicketWorkflowService', () => {
       expect(t.status).toBe('cancelled');
     });
 
+    it('gives the same title delegated to a second person its own ticket', async () => {
+      const route = (target: string) => wf.routeDelegation({ workItem: delegation({ target }), callerSession: 'app-lead' });
+      const first = await route('app-dev');
+      const second = await route('app-qa');
+      expect(second!.ticket.id).not.toBe(first!.ticket.id);
+      expect(second!.createdTicket).toBe(true);
+      const { tickets: all } = await wf.list('p1');
+      expect(all.map((t) => [t.assignee, t.status]).sort()).toEqual([['app-dev', 'in_progress'], ['app-qa', 'in_progress']]);
+    });
+
+    it('refuses the same delegation repeated to the same person and leaves the first ticket running', async () => {
+      const wi = delegation();
+      const first = await wf.routeDelegation({ workItem: wi, callerSession: 'app-lead' });
+      await expect(wf.routeDelegation({ workItem: delegation(), callerSession: 'app-lead' })).rejects.toMatchObject({ status: 409 });
+      const { tickets: all } = await wf.list('p1');
+      expect(all).toHaveLength(1);
+      expect(all[0]).toMatchObject({ id: first!.ticket.id, status: 'in_progress', workItemId: wi.id });
+      expect(pool.items.size).toBe(1);
+    });
+
     it('falls back to a plain delegation when the ticket cannot be created', async () => {
-      jest.spyOn(tickets, 'create').mockRejectedValueOnce(new Error('read-only fs'));
+      jest.spyOn(tickets, 'createOrReuse').mockRejectedValueOnce(new Error('read-only fs'));
       expect(await wf.routeDelegation({ workItem: delegation(), callerSession: 'app-lead' })).toBeNull();
     });
 

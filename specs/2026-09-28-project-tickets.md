@@ -321,6 +321,10 @@ normal/medium → P2, low → P3), `source: agent:<caller>`, `requestId` from th
 at once (`in_progress`, assignee, workItemId; Log: `created from delegation by <caller>`). If the
 ticket cannot be created at all (store not writable) the delegation proceeds without one (warned);
 if the WorkItem cannot be added (e.g. budget gate) the new ticket is cancelled and the error returned.
+The ticket names its assignee from creation, so the 10-minute duplicate check gives a second person
+their own ticket. A repeat to the same person gets the existing ticket back; if that one cannot be
+started (already in progress) the delegation is refused (409) and the ticket is left as it is: only a
+ticket this call created is ever cancelled.
 
 **The WorkItem** keeps every field the delegator set (type, owner, title, brief, description,
 `requiresVerification`, `directDelivery`, …). Only `metadata.projectTicket` is added, plus
