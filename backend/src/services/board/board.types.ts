@@ -77,6 +77,8 @@ export interface BoardAgent {
 	projectKnown?: boolean;
 	/** Last time the agent was busy or took a step (ISO) */
 	lastActiveAt?: string;
+	/** Session of the member this agent reports to, when that member is in the same team (never itself) */
+	reportsTo?: string;
 }
 
 /** One team card. */
@@ -86,6 +88,10 @@ export interface BoardTeam {
 	paused?: boolean;
 	/** Projects the team is assigned to */
 	projects?: BoardProjectRef[];
+	/** The team this one sits under, only when that team is in the same snapshot */
+	parentTeamId?: string;
+	/** Sessions of the team's leaders (each one is in `agents`), at most `MAX_TEAM_LEADERS` */
+	leaders?: string[];
 	agents: BoardAgent[];
 }
 

@@ -48,6 +48,8 @@ export interface BoardMember {
 	model?: string;
 	agentStatus: string;
 	workingStatus: string;
+	/** Team-member id of the member this one reports to */
+	parentMemberId?: string;
 }
 
 /** One team as the team config knows it. */
@@ -57,6 +59,8 @@ export interface BoardTeamInfo {
 	paused?: boolean;
 	/** ISO */
 	createdAt?: string;
+	/** The team this one sits under */
+	parentTeamId?: string;
 	/** Sessions of the team's leaders */
 	leaders?: string[];
 	/** Projects the team is assigned to */
@@ -292,13 +296,19 @@ export class BoardSnapshotBuilder {
 				stuck: this.stuck(workItems, tickets, roster, now, teamName, agentName),
 				spend: usage?.spend ?? { todayUsd: 0, weekUsd: 0, todayTokens: 0, weekTokens: 0 },
 			},
-			teams: teams.map((t): BoardTeam => ({
-				teamId: t.teamId,
-				name: scrubText(t.name, 60) || t.teamId,
-				...(t.paused ? { paused: true } : {}),
-				...(t.projects && t.projects.length > 0 ? { projects: t.projects.map((p) => this.projectRef(p)) } : {}),
-				agents: t.members.map((m) => this.row(m, now, t)),
-			})),
+			teams: teams.map((t): BoardTeam => {
+				const parent = parentTeamOf(t, teams);
+				const leaders = leadersOf(t);
+				return {
+					teamId: t.teamId,
+					name: scrubText(t.name, 60) || t.teamId,
+					...(t.paused ? { paused: true } : {}),
+					...(t.projects && t.projects.length > 0 ? { projects: t.projects.map((p) => this.projectRef(p)) } : {}),
+					...(parent ? { parentTeamId: parent } : {}),
+					...(leaders.length > 0 ? { leaders } : {}),
+					agents: t.members.map((m) => this.row(m, now, t)),
+				};
+			}),
 			links: this.links(now),
 		};
 	}
@@ -405,6 +415,7 @@ export class BoardSnapshotBuilder {
 			: team?.projects && team.projects.length > 0
 				? team.projects.map((p) => this.projectRef(p))
 				: undefined;
+		const reportsTo = team ? reportsToOf(m, team) : undefined;
 		const row: BoardAgent = {
 			session: m.session,
 			name: scrubText(m.name, 60) || m.session,
@@ -420,6 +431,7 @@ export class BoardSnapshotBuilder {
 			...(projects ? { projects, ...(projectId ? { projectKnown: true } : {}) } : {}),
 			// Minute granularity: a working agent must not make its row differ on every delta
 			...(lastActive > 0 ? { lastActiveAt: iso(Math.floor(lastActive / 60_000) * 60_000) } : {}),
+			...(reportsTo ? { reportsTo } : {}),
 		};
 		return row;
 	}
@@ -572,3 +584,51 @@ export class BoardSnapshotBuilder {
 }
 
 const round4 = (n: number): number => Math.round(n * 10_000) / 10_000;
+
+/**
+ * The parent of a team, when the board can show it: the parent is one of the
+ * teams sent (archived teams are not), is not the team itself, and the chain
+ * of parents above it does not lead back to the team.
+ *
+ * @param team - Team
+ * @param teams - Every team in the snapshot
+ * @returns The parent's team id, or undefined
+ */
+export function parentTeamOf(team: BoardTeamInfo, teams: BoardTeamInfo[]): string | undefined {
+	const parent = team.parentTeamId;
+	if (!parent || parent === team.teamId) return undefined;
+	const byId = new Map(teams.map((t) => [t.teamId, t]));
+	if (!byId.has(parent)) return undefined;
+	const seen = new Set<string>();
+	for (let at: string | undefined = parent; at && byId.has(at) && !seen.has(at); at = byId.get(at)?.parentTeamId) {
+		if (at === team.teamId) return undefined;
+		seen.add(at);
+	}
+	return parent;
+}
+
+/**
+ * The leaders a team card names: leader sessions that are members of the
+ * team, each once, capped.
+ *
+ * @param team - Team
+ * @returns Sessions
+ */
+export function leadersOf(team: BoardTeamInfo): string[] {
+	const inTeam = new Set(team.members.map((m) => m.session));
+	return [...new Set(team.leaders ?? [])].filter((s) => inTeam.has(s)).slice(0, C.MAX_TEAM_LEADERS);
+}
+
+/**
+ * Who a member reports to: the session of its `parentMemberId`, when that
+ * member is in the same team and is not the member itself.
+ *
+ * @param member - Member
+ * @param team - Its team
+ * @returns The session, or undefined
+ */
+export function reportsToOf(member: BoardMember, team: BoardTeamInfo): string | undefined {
+	if (!member.parentMemberId) return undefined;
+	const parent = team.members.find((m) => m.id !== undefined && m.id === member.parentMemberId);
+	return parent && parent.session !== member.session ? parent.session : undefined;
+}

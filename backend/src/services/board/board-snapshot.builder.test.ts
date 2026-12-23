@@ -183,6 +183,84 @@ describe('BoardSnapshotBuilder: teams and agents', () => {
 	});
 });
 
+describe('BoardSnapshotBuilder: team hierarchy and reporting', () => {
+	const member = (session: string, id: string, parentMemberId?: string): BoardTeamInfo['members'][number] => ({
+		session,
+		id,
+		name: session,
+		role: 'developer',
+		runtime: 'claude-code',
+		agentStatus: 'active',
+		workingStatus: 'idle',
+		...(parentMemberId ? { parentMemberId } : {}),
+	});
+	const team = (teamId: string, over: Partial<BoardTeamInfo> = {}): BoardTeamInfo => ({ teamId, name: teamId, members: [], ...over });
+	const build = async (teams: BoardTeamInfo[]) => {
+		const { builder } = make({ teams: async () => teams });
+		const s = await builder.build();
+		return { builder, byId: new Map(s.teams.map((t) => [t.teamId, t])) };
+	};
+
+	it('sends none of the fields when the config has none', async () => {
+		const { builder } = make();
+		const s = await builder.build();
+		for (const t of s.teams) {
+			expect(t).not.toHaveProperty('parentTeamId');
+			expect(t).not.toHaveProperty('leaders');
+			for (const a of t.agents) expect(a).not.toHaveProperty('reportsTo');
+		}
+	});
+
+	it('parentTeamId: only when the parent is one of the teams sent', async () => {
+		const { byId } = await build([
+			team('eng'),
+			team('web', { parentTeamId: 'eng' }),
+			// the parent is archived or deleted: the sources never list it
+			team('orphan', { parentTeamId: 'archived-team' }),
+			team('self', { parentTeamId: 'self' }),
+		]);
+		expect(byId.get('web')?.parentTeamId).toBe('eng');
+		expect(byId.get('eng')).not.toHaveProperty('parentTeamId');
+		expect(byId.get('orphan')).not.toHaveProperty('parentTeamId');
+		expect(byId.get('self')).not.toHaveProperty('parentTeamId');
+	});
+
+	it('parentTeamId: a loop of parents is not sent, a team under the loop keeps its parent', async () => {
+		const { byId } = await build([team('a', { parentTeamId: 'b' }), team('b', { parentTeamId: 'a' }), team('c', { parentTeamId: 'a' })]);
+		expect(byId.get('a')).not.toHaveProperty('parentTeamId');
+		expect(byId.get('b')).not.toHaveProperty('parentTeamId');
+		expect(byId.get('c')?.parentTeamId).toBe('a');
+	});
+
+	it('leaders: sessions of the team, each once, at most MAX_TEAM_LEADERS', async () => {
+		const many = Array.from({ length: 12 }, (_, i) => member(`big-${i}`, `m${i}`));
+		const { byId } = await build([
+			team('eng', { leaders: ['eng-lea', 'eng-lea', 'other-team-bob'], members: [member('eng-lea', 'lea'), member('eng-dan', 'dan')] }),
+			team('ops', { leaders: ['gone-session'], members: [member('ops-ann', 'ann')] }),
+			team('big', { leaders: many.map((m) => m.session), members: many }),
+		]);
+		expect(byId.get('eng')?.leaders).toEqual(['eng-lea']);
+		expect(byId.get('ops')).not.toHaveProperty('leaders');
+		expect(byId.get('big')?.leaders).toEqual(many.slice(0, 8).map((m) => m.session));
+	});
+
+	it('reportsTo: the session of the parent member of the same team, never itself or another team', async () => {
+		const { builder, byId } = await build([
+			team('eng', {
+				members: [member('eng-lea', 'lea'), member('eng-dan', 'dan', 'lea'), member('eng-self', 'self', 'self'), member('eng-far', 'far', 'ann'), member('eng-lost', 'lost', 'nobody')],
+			}),
+			team('ops', { members: [member('ops-ann', 'ann')] }),
+		]);
+		const eng = new Map(byId.get('eng')?.agents.map((a) => [a.session, a]));
+		expect(eng.get('eng-dan')?.reportsTo).toBe('eng-lea');
+		for (const s of ['eng-lea', 'eng-self', 'eng-far', 'eng-lost']) expect(eng.get(s)).not.toHaveProperty('reportsTo');
+		// a delta row carries it too, so Cloud (which replaces the row) keeps it
+		const rows = new Map(builder.rows(['eng-dan', 'eng-lea']).map((r) => [r.session, r]));
+		expect(rows.get('eng-dan')).toMatchObject({ teamId: 'eng', reportsTo: 'eng-lea' });
+		expect(rows.get('eng-lea')).not.toHaveProperty('reportsTo');
+	});
+});
+
 describe('BoardSnapshotBuilder: outcomes', () => {
 	const dayStart = startOfLocalDay(NOW);
 

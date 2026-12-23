@@ -118,6 +118,7 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 					...(m.modelId ? { model: m.modelId } : {}),
 					agentStatus: m.agentStatus,
 					workingStatus: m.workingStatus,
+					...(m.parentMemberId ? { parentMemberId: m.parentMemberId } : {}),
 				}));
 			// Leaders: the team's configured ones, else its team-leader roles
 			const leaderIds = team.leaderIds?.length ? team.leaderIds : team.leaderId ? [team.leaderId] : [];
@@ -128,6 +129,7 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 				name: team.name,
 				...(team.paused ? { paused: true } : {}),
 				...(team.createdAt ? { createdAt: team.createdAt } : {}),
+				...(team.parentTeamId ? { parentTeamId: team.parentTeamId } : {}),
 				...(leaders.length > 0 ? { leaders } : {}),
 				...(projects.length > 0 ? { projects } : {}),
 				members,

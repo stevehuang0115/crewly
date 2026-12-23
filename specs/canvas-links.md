@@ -17,6 +17,7 @@ Follow-up to the canvas machine side (#1247). Wire contract: CANVAS-V2-CONTRACT.
 - Deltas recompute links only after a message was recorded and diff against what Cloud already has. Everything else rides the 60 s snapshot.
 - Cross-machine colleagues use `<session>@<instanceId>` and are accepted wherever the machine knows both parts. No source feeds them yet (see gaps).
 - `projects` on teams (Team.projectIds) and agents (current WorkItem `metadata.projectId`, else the team's projects, `projectKnown` tells which). `lastActiveAt` = now while working, else the newest tool step or WorkItem activity, at minute granularity so a working agent's row does not change on every delta.
+- Team hierarchy (all optional, absent on older machines): `parentTeamId` on a team (Team.parentTeamId, only when the parent is one of the teams sent, so never an archived one, itself or a loop), `leaders` on a team (leader sessions that are in its `agents`, at most `MAX_TEAM_LEADERS`), `reportsTo` on an agent (the session of its `parentMemberId` when that member is in the same team, never itself). `reportsTo` is part of the row, so a delta row carries it too.
 
 ## Gaps
 
