@@ -949,21 +949,24 @@ export class ProjectTicketWorkflowService {
     // A ticket store that cannot be written must not stop delegation itself:
     // the WorkItem is then added as before, without a ticket.
     let created: ProjectTicket;
+    let isNew: boolean;
     try {
-      created = await this.tickets.create(
+      ({ ticket: created, created: isNew } = await this.tickets.createOrReuse(
         project.path,
         project.name,
         {
           title: delegationTicketTitle(workItem.title),
           description: brief,
           team: teamId,
+          // Named at creation so the duplicate check tells two people apart.
+          assignee: target,
           priority: normalizeProjectTicketPriority(workItem.metadata?.priority) ?? undefined,
           status: 'backlog',
           source: callerSession ? `agent:${callerSession}` : 'owner',
           requestId: workItem.requestId ?? null,
         },
         actor,
-      );
+      ));
     } catch (err) {
       this.logger.warn('Could not create a ticket for a delegation; adding the WorkItem without one', {
         projectPath: project.path,
@@ -981,12 +984,15 @@ export class ProjectTicketWorkflowService {
         logFirst: [`created from delegation by ${actor}`],
       });
       this.logger.info('Delegation routed through a new project ticket', { projectPath: project.path, id: created.id, workItemId: started.workItem.id });
-      return { ticket: started.ticket, workItem: started.workItem, project, createdTicket: true };
+      return { ticket: started.ticket, workItem: started.workItem, project, createdTicket: isNew };
     } catch (err) {
       // The delegation did not start: do not leave an orphan backlog ticket behind.
-      await this.tickets
-        .transition(project.path, created.id, 'cancelled', 'crewly', `delegation could not start: ${err instanceof Error ? err.message : String(err)}`)
-        .catch(() => undefined);
+      // A ticket that was already there is somebody's work and stays as it is.
+      if (isNew) {
+        await this.tickets
+          .transition(project.path, created.id, 'cancelled', 'crewly', `delegation could not start: ${err instanceof Error ? err.message : String(err)}`)
+          .catch(() => undefined);
+      }
       throw err;
     }
   }
