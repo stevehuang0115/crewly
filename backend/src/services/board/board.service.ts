@@ -7,7 +7,7 @@
  * @module services/board/board.service
  */
 
-import { BoardActivityTracker } from './board-activity.tracker.js';
+import { BoardActivityTracker, type BoardTimelineRange } from './board-activity.tracker.js';
 import { BoardPushService, type BoardCloudSession } from './board-push.service.js';
 import { BoardSnapshotBuilder, type BoardSources } from './board-snapshot.builder.js';
 import type { BoardSnapshot, BoardTimelineEvent } from './board.types.js';
@@ -71,10 +71,11 @@ export class BoardService {
 	 * An agent's recent timeline.
 	 *
 	 * @param session - Agent session
+	 * @param range - Only the events inside this time range
 	 * @returns Events, oldest first
 	 */
-	timeline(session: string): BoardTimelineEvent[] {
-		return this.tracker.timeline(session);
+	timeline(session: string, range: BoardTimelineRange = {}): BoardTimelineEvent[] {
+		return this.tracker.timeline(session, Date.now(), range);
 	}
 }
 

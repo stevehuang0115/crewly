@@ -87,6 +87,22 @@ describe('BoardActivityTracker', () => {
 		expect(tracker.live('dev', true, T0 + 32 * SECOND).activity?.type).not.toBe('waiting_owner');
 	});
 
+	it('timeline: only the part inside a since / until range, both ends included', () => {
+		const { tracker } = make();
+		for (let i = 0; i < 6; i += 1) {
+			tracker.recordHook('dev', 'PreToolUse', { toolName: 'Read', toolInput: { filePath: `/work/crewly/f${i}.ts` }, toolUseId: `t${i}` }, T0 + i * 60 * SECOND);
+		}
+		const now = T0 + 10 * 60 * SECOND;
+		const texts = (range: { since?: number; until?: number }): string[] => tracker.timeline('dev', now, range).map((e) => e.text);
+		expect(texts({})).toHaveLength(6);
+		expect(texts({ since: T0 + 4 * 60 * SECOND })).toEqual(['Read crewly/f4.ts', 'Read crewly/f5.ts']);
+		expect(texts({ until: T0 + 60 * SECOND })).toEqual(['Read crewly/f0.ts', 'Read crewly/f1.ts']);
+		expect(texts({ since: T0 + 2 * 60 * SECOND, until: T0 + 3 * 60 * SECOND })).toEqual(['Read crewly/f2.ts', 'Read crewly/f3.ts']);
+		expect(texts({ since: now })).toEqual([]);
+		// A range does not drop anything from what is kept.
+		expect(tracker.timeline('dev', now)).toHaveLength(6);
+	});
+
 	it('timeline: capped, ordered, pruned after 24 h', () => {
 		const { tracker } = make();
 		for (let i = 0; i < 260; i += 1) {
