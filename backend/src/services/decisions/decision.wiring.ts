@@ -27,6 +27,7 @@ import { DecisionError, DecisionService, type BlockActionsPayload, type Decision
 import { DecisionStore } from './decision-store.js';
 import { TicketThreadStore, setTicketThreadStore, getTicketThreadStore } from './ticket-thread-store.js';
 import { chatRefOfSlackPlace, pickTicketAsker, teamOfSession, trackedClosedReason, type TrackedState } from './decision-routing.js';
+import { SLACK_AGENT_DM_CONSTANTS } from '../../constants.js';
 import { peekChatV2Service } from '../chat-v2/chat-v2.singleton.js';
 import { handOffRecurringChange, recurringSchedules } from './recurring-change-handoff.js';
 import { TriggerEngine } from '../v3/trigger-engine.service.js';
@@ -190,6 +191,9 @@ export function createDecisionService(input: DecisionWiringInput): DecisionServi
         teamChannelOf: (slackChannelId) => getSlackTeamChannelService()?.findBySlackChannelId(slackChannelId)?.chatChannelId,
         threadRootOf: (chatChannelId, threadTs) => peekChatV2Service()?.findSlackThreadRoot(chatChannelId, threadTs)?.id,
       });
+    },
+    recordOwnerAnswer: async ({ decisionId, chat, asker, text }) => {
+      peekChatV2Service()?.recordOwnerDecisionAnswer({ decisionId, channelId: chat.channelId, ...(chat.threadId ? { threadId: chat.threadId } : {}), asker, ownerId: SLACK_AGENT_DM_CONSTANTS.OWNER_USER_ID, content: text });
     },
     trackedClosed: async (d) => {
       const state: TrackedState = {};

@@ -1130,6 +1130,45 @@ describe('what a client needs to show the card (portal)', () => {
   });
 });
 
+describe('a picked option stands in the conversation', () => {
+  const chat = { channelId: 'chat-team-a', kind: 'channel' as const, threadId: 'msg-root-1' };
+  it('files it once, under its question, before the asker is told', async () => {
+    const filed: Array<{ decisionId: string; chat: unknown; asker: string; text: string }> = [];
+    let toldBefore = -1;
+    const h = await harness({
+      chatPlaceOf: async () => chat,
+      recordOwnerAnswer: async (x) => {
+        toldBefore = h.delivered.length;
+        filed.push(x);
+      },
+    });
+    const d = await h.service.ask('dev-ann', ticketAsk);
+    await h.service.chooseFromDashboard(d.id, d.options[0].key);
+    expect(filed).toEqual([{ decisionId: d.id, chat, asker: 'dev-ann', text: `> ${d.question}\n\n${d.options[0].label}` }]);
+    expect(toldBefore).toBe(0);
+    expect(h.delivered.length).toBeGreaterThan(0);
+  });
+
+  it('files nothing for a skip, for words, or for a card outside a mirrored conversation; and a failure still tells the asker', async () => {
+    const record = jest.fn(async () => undefined);
+    const h = await harness({ chatPlaceOf: async () => chat, recordOwnerAnswer: record });
+    const a = await h.service.ask('dev-ann', ticketAsk);
+    await h.service.skipFromDashboard(a.id);
+    const worded = await harness({ chatPlaceOf: async () => chat, recordOwnerAnswer: record });
+    const b = await worded.service.ask('dev-ann', ticketAsk);
+    await worded.service.answerInWords(b.id, 'neither, wait for the photos from Berlin');
+    expect(record).not.toHaveBeenCalled();
+    const away = await harness({ chatPlaceOf: async () => null, recordOwnerAnswer: record });
+    const c = await away.service.ask('dev-ann', ticketAsk);
+    await away.service.chooseFromDashboard(c.id, c.options[0].key);
+    expect(record).not.toHaveBeenCalled();
+    const broken = await harness({ chatPlaceOf: async () => chat, recordOwnerAnswer: async () => { throw new Error('chat store closed'); } });
+    const e = await broken.service.ask('dev-ann', ticketAsk);
+    await broken.service.chooseFromDashboard(e.id, e.options[0].key);
+    expect(broken.delivered.some((m) => m.text.includes('[DECISION'))).toBe(true);
+  });
+});
+
 describe('dashboard answers taken in the background', () => {
   /** A deliverToAgent that stays pending until released (a stopped agent). */
   function slowAgent() {

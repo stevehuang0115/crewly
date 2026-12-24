@@ -2431,6 +2431,41 @@ export class ChatV2Service extends EventEmitter {
   }
 
   /**
+   * File what the owner picked on a decision card in the conversation the card
+   * belongs to, as the owner's own words: the thread then reads whole in the
+   * portal. A QUIET write, like {@link recordSlackOnlyAgentPost}: the asker
+   * gets the answer as its [DECISION] message and the card in Slack shows it
+   * already, so an emit would deliver and post it a second time.
+   *
+   * @param input.decisionId - The decision (one row per decision, however often this is called)
+   * @param input.channelId - The chat channel the card sits in
+   * @param input.threadId - The thread's first message, when the card is in one
+   * @param input.asker - The agent that asked: the row counts as said to it
+   * @param input.ownerId - The owner's user id
+   * @param input.content - The answer, with the question it answers
+   * @returns The stored message id, or null when it was filed before
+   * @throws {ChatError} `channel_not_found` / `validation_error`
+   */
+  recordOwnerDecisionAnswer(input: { decisionId: string; channelId: string; threadId?: string; asker: string; ownerId: string; content: string }): string | null {
+    if (!input.content || !input.ownerId || !input.decisionId) {
+      throw new ChatError(CHAT_ERROR_CODES.VALIDATION, 400, 'content, ownerId and decisionId are required');
+    }
+    const { row, deduped } = this.messages.insert({
+      channelId: input.channelId,
+      senderType: 'user',
+      senderId: input.ownerId,
+      content: input.content,
+      clientMessageId: `decision-answer:${input.decisionId}`,
+      mentions: [input.asker],
+      ...(input.threadId ? { threadId: this.validateThreadId(input.threadId, input.channelId) } : {}),
+      metadata: { source: 'web', decisionAnswer: input.decisionId },
+      ownerVerified: true,
+      nowMs: this.now(),
+    });
+    return deduped ? null : row.id;
+  }
+
+  /**
    * File one message of a colleague exchange (`message-colleague`) in the
    * history of the local agent it concerns. A QUIET write, like
    * {@link recordSlackOnlyAgentPost}: it inserts the row and emits nothing, so
