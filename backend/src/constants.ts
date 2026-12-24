@@ -5789,6 +5789,13 @@ export const OWNER_HOOK_MESSAGE_CONSTANTS = {
 } as const;
 
 /**
+ * WorkItem metadata key: the lead session that reviews this item itself, set by
+ * `delegate-task --review-by-me`. Without it the worker's own lead reviews, so a
+ * lead of a parent team sees only the work it asked to see (2026-12-24).
+ */
+export const REVIEW_BY_SESSION_KEY = 'reviewBySession';
+
+/**
  * Every message carries its destination (message-routing audit 2026-10-18):
  * the route token, the work-item field a delegation stamps, and the
  * placeholder conversation of agent status reports that name none.

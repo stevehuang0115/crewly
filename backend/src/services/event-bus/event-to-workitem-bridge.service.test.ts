@@ -1072,6 +1072,53 @@ describe('EventToWorkItemBridge — review routing (ticket-loop Phase 3)', () =>
     expect(b.taskPool.addCalls).toHaveLength(0);
   });
 
+  // A parent team (Owen) with a sub-team (lead Wren): who checks what.
+  const parentTeam = buildTeam({ id: 'ce', members: [member('owen', 'ce-owen', { role: 'tech-lead' })] });
+  const subTeam = buildTeam({ id: 'posts', parentTeamId: 'ce', leaderIds: ['wren'], members: [member('wren', 'ce-wren'), member('ann', 'dev-ann')] } as Partial<Team>);
+  const subItem = (metadata: Record<string, unknown> = {}, extra: Partial<WorkItem> = {}) =>
+    buildWorkItem({ target: 'dev-ann', metadata: { triggerSource: 'event', teamId: 'posts', ...metadata }, ...extra });
+
+  it('sub-team work is checked by the sub-team lead, or by the lead above when it asked to', async () => {
+    const a = setup([parentTeam, subTeam], subItem());
+    a.bus.publish(buildEvent());
+    await a.bridge.flushPending();
+    expect(a.taskPool.addCalls[0]).toMatchObject({ target: 'ce-wren' });
+
+    const b = setup([parentTeam, subTeam], subItem({ reviewBySession: 'ce-owen' }));
+    b.bus.publish(buildEvent());
+    await b.bridge.flushPending();
+    expect(b.taskPool.addCalls[0]).toMatchObject({ target: 'ce-owen' });
+  });
+
+  it('ignores a named reviewer who does not lead the worker, or is the worker', async () => {
+    for (const named of ['stranger', 'dev-ann']) {
+      const { bridge, bus, taskPool } = setup([parentTeam, subTeam], subItem({ reviewBySession: named }));
+      bus.publish(buildEvent());
+      await bridge.flushPending();
+      expect(taskPool.addCalls[0]).toMatchObject({ target: 'ce-wren' });
+    }
+  });
+
+  it('a retry keeps the named reviewer; at the cap the lead above decides', async () => {
+    const a = setup([parentTeam, subTeam], subItem({ reviewBySession: 'ce-owen' }));
+    a.bus.publish(buildEvent({ type: 'task:rejected' }));
+    await a.bridge.flushPending();
+    expect(a.taskPool.addCalls[0].metadata?.reviewBySession).toBe('ce-owen');
+
+    const b = setup([parentTeam, subTeam], subItem({}, { retryCount: 3 }));
+    b.bus.publish(buildEvent({ type: 'task:rejected' }));
+    await b.bridge.flushPending();
+    expect(b.taskPool.addCalls[0]).toMatchObject({ id: expect.stringContaining(':review:max_retries'), target: 'ce-owen' });
+  });
+
+  it('two teams naming each other as parent do not loop', async () => {
+    const loop = { ...parentTeam, parentTeamId: 'posts' } as Team;
+    const { bridge, bus, taskPool } = setup([loop, subTeam], subItem({ reviewBySession: 'stranger' }));
+    bus.publish(buildEvent());
+    await bridge.flushPending();
+    expect(taskPool.addCalls[0]).toMatchObject({ target: 'ce-wren' });
+  });
+
   it('reviews a cron/auto item that explicitly requires verification instead of skipping it (#813)', async () => {
     const team = buildTeam({ members: [member('tl', 'tl-sam', { canDelegate: true, hierarchyLevel: 1 }), member('ann', 'dev-ann')] });
     for (const gated of [

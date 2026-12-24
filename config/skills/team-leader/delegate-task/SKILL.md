@@ -55,6 +55,7 @@ Assigns a task to a worker within the Team Leader's subordinate scope. Validates
 | `--work-item` | `workItemId` | No | With `--no-member-fits`: the WorkItem you keep (gets a `[NO-MEMBER-FITS]` note) |
 | `--progress-check` | `monitor.progressCheckMinutes` | No | Opt in to a recurring "TL progress check" every N minutes for this delegation. Off by default; values under 30 are raised to 30. Legacy JSON `monitor.fallbackCheckMinutes` is read the same way |
 | `--after` | `after` | No | WorkItem id of a job this work must start AFTER (see Start after another job). The new item is created `blocked` on it and delivered when it succeeds |
+| `--review-by-me` | `reviewByMe` | No | You check the finished work instead of the worker's own lead — see Who checks the work |
 | — | `monitor.idleEvent` | No | `false` skips the idle event subscription (default `true`) |
 
 ## Monitoring
@@ -76,6 +77,15 @@ The minimum is 30 minutes (lower values are raised, with a note on stderr).
 The backend applies the same floor to any "TL progress check" it schedules.
 A check linked to the WorkItem stops once the item is done, verified,
 cancelled or failed.
+
+## Who checks the work
+
+The worker's own lead checks finished work. When you delegate into a sub-team
+that is its lead, not you, and you do not need to check it again. Add
+`--review-by-me` only when you must see it yourself: a production release,
+something that gets published or sent, or what the owner will see. It works for
+leads of the worker's team or of a team above it. Work sent back too many times
+goes to the lead of the team above by itself.
 
 ## Who to delegate to
 

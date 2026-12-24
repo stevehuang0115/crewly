@@ -60,8 +60,8 @@
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { StorageService } from '../core/storage.service.js';
 import { TaskPoolService } from '../task-pool/task-pool.service.js';
-import { pickTeamLead } from '../../utils/team.utils.js';
-import { MEMBER_MODEL_DEFAULT_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
+import { getTeamLeadIds, pickTeamLead } from '../../utils/team.utils.js';
+import { MEMBER_MODEL_DEFAULT_CONSTANTS, ORCHESTRATOR_SESSION_NAME, REVIEW_BY_SESSION_KEY } from '../../constants.js';
 import { defaultModelForMember } from '../../utils/member-default-model.utils.js';
 import { formatError } from '../../utils/format-error.js';
 import { describeDecisionsForReviewer, describeEvidenceForReviewer } from '../task-pool/completion-evidence.service.js';
@@ -599,7 +599,12 @@ export class EventToWorkItemBridge {
     if (sourceWI.retryCount >= cap) {
       // V2 escalation path
       const escalationId = `${sourceWI.id}:review:max_retries`;
-      const target = await this.resolveTeamLeadSession(sourceWI);
+      // The own lead already sent this back every time; the next opinion comes
+      // from the reviewer the delegator named, else the lead of the team above.
+      const target =
+        (await this.namedReviewer(sourceWI)) ??
+        (await this.leadAbove(sourceWI)) ??
+        (await this.resolveTeamLeadSession(sourceWI));
       const reason: ReviewReason = 'max_retries_exceeded';
       // 1-line cheap guard against silent typo drift (Sam's reminder)
       if (!isReviewReason(reason)) {
@@ -673,6 +678,10 @@ export class EventToWorkItemBridge {
         // own metadata flag, which this factory does not copy, so its retry
         // completed as `done` and no Verify item was ever created.
         requiresVerification: true,
+        // The retry goes back to the reviewer the delegator named.
+        ...(typeof sourceWI.metadata?.[REVIEW_BY_SESSION_KEY] === 'string'
+          ? { [REVIEW_BY_SESSION_KEY]: sourceWI.metadata[REVIEW_BY_SESSION_KEY] }
+          : {}),
         ...(upgradeHint ? { reviewerNote: upgradeHint } : {}),
       },
     });
@@ -1088,16 +1097,81 @@ export class EventToWorkItemBridge {
   }
 
   /**
+   * The lead sessions over a worker, nearest first: the leads of its own team,
+   * then of each team above it (`parentTeamId`). The worker is left out.
+   *
+   * @param worker - Worker session
+   * @returns One list of lead sessions per team, own team first; empty when unknown
+   */
+  private async leadChain(worker: string | undefined): Promise<string[][]> {
+    if (!worker || !this.loadTeams) return [];
+    let teams: Team[];
+    try {
+      teams = await this.loadTeams();
+    } catch {
+      return [];
+    }
+    const chain: string[][] = [];
+    const seen = new Set<string>();
+    let team = teams.find((t) => (t.members ?? []).some((m) => m.sessionName === worker));
+    while (team && !seen.has(team.id)) {
+      seen.add(team.id);
+      const leadIds = new Set(getTeamLeadIds(team));
+      chain.push(
+        (team.members ?? [])
+          .filter((m) => leadIds.has(m.id) && m.sessionName && m.sessionName !== worker)
+          .map((m) => m.sessionName),
+      );
+      const parentId: string | undefined = team.parentTeamId;
+      team = parentId ? teams.find((t) => t.id === parentId) : undefined;
+    }
+    return chain;
+  }
+
+  /**
+   * The reviewer the delegator named for this item, when that session leads
+   * the worker's team or a team above it. Anyone else is ignored.
+   *
+   * @param sourceWI - The item
+   * @returns The named reviewer, or null
+   */
+  private async namedReviewer(sourceWI: WorkItem): Promise<string | null> {
+    const named = sourceWI.metadata?.[REVIEW_BY_SESSION_KEY];
+    if (typeof named !== 'string' || !named) return null;
+    if ((await this.leadChain(sourceWI.target)).some((leads) => leads.includes(named))) return named;
+    this.logger.warn('Named reviewer does not lead the worker — using the usual reviewer', {
+      sourceWorkItemId: sourceWI.id,
+      worker: sourceWI.target,
+      named,
+    });
+    return null;
+  }
+
+  /**
+   * The lead of the nearest team above the worker's own team.
+   *
+   * @param sourceWI - The item
+   * @returns Lead session, or null when the worker's team has no team above it
+   */
+  private async leadAbove(sourceWI: WorkItem): Promise<string | null> {
+    const [, ...above] = await this.leadChain(sourceWI.target);
+    return above.find((leads) => leads.length > 0)?.[0] ?? null;
+  }
+
+  /**
    * Who reviews a worker's finished item (ticket loop Phase 3): the worker's
    * parent member, else its team's lead — as long as that is someone other
    * than the worker. `metadata.teamId` wins when present; otherwise the team
-   * is found from the worker's session.
+   * is found from the worker's session. A reviewer the delegator named
+   * (`delegate-task --review-by-me`) goes before all of them.
    *
    * @param sourceWI - The finished item
    * @returns The reviewer's session, or null when there is no separate reviewer
    */
   private async resolveReviewer(sourceWI: WorkItem): Promise<string | null> {
     const worker = sourceWI.target;
+    const named = await this.namedReviewer(sourceWI);
+    if (named) return named;
     const teamId = (sourceWI.metadata?.['teamId'] as string | undefined) ?? null;
     const team = teamId ? await this.loadTeam(teamId) : await this.teamOfWorker(worker);
     if (!team) {

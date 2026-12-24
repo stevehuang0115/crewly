@@ -25,6 +25,7 @@ NO_MEMBER_FITS=""
 KEPT_WORK_ITEM=""
 PROGRESS_CHECK_ARG=""
 AFTER_WORK_ITEM=""
+REVIEW_BY_ME=""
 
 # Detect legacy JSON argument
 if [[ $# -gt 0 && ${1:0:1} == '{' ]]; then
@@ -52,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --work-item)   KEPT_WORK_ITEM="$2"; shift 2 ;;
     --progress-check) PROGRESS_CHECK_ARG="$2"; shift 2 ;;
     --after)       AFTER_WORK_ITEM="$2"; shift 2 ;;
+    --review-by-me) REVIEW_BY_ME="1";   shift ;;
     --json|-j)     INPUT_JSON="$2";     shift 2 ;;
     --help|-h)
       echo "Usage: execute.sh --to worker-session --task 'implement feature' --priority high --project /path [--team teamId] [--tl-member memberId] [--request-id <ticket id from the [TICKET:TKT-123 <id>] line>] [--ticket <project ticket id, e.g. APP-12>]"
@@ -61,6 +63,7 @@ while [[ $# -gt 0 ]]; do
       echo "Owner request from the Crewly chat: add --conversation <id> (from [CHAT:<id>]). Without --thread/--conversation the result comes back to YOU, never to the owner."
       echo "Optional recurring progress check (off by default; the idle notification already wakes you): --progress-check <minutes, min 30>"
       echo "Work that must start AFTER another job: add --after <workItemId of that job>. The new item waits (blocked, never stall-checked or delivered) and is delivered when that job succeeds."
+      echo "The worker's own lead checks finished work. Add --review-by-me when YOU must check it: a production release, something published or sent, or what the owner will see."
       echo "Keeping work yourself because no member fits: execute.sh --no-member-fits '<what is missing: access / tool / permission / everyone busy>' --task '<the work>' [--work-item <id>] [--ticket <ID>]"
       exit 0
       ;;
@@ -103,6 +106,7 @@ if [ -n "$INPUT_JSON" ]; then
   [ -z "$OWNER_CONVERSATION" ] && OWNER_CONVERSATION=$(printf '%s' "$INPUT" | jq -r '.conversation // .ownerConversation // empty')
   [ -z "$NO_MEMBER_FITS" ] && NO_MEMBER_FITS=$(printf '%s' "$INPUT" | jq -r '.noMemberFits // empty')
   [ -z "$KEPT_WORK_ITEM" ] && KEPT_WORK_ITEM=$(printf '%s' "$INPUT" | jq -r '.workItemId // empty')
+  [ -z "$REVIEW_BY_ME" ] && [ "$(printf '%s' "$INPUT" | jq -r '.reviewByMe // false')" = "true" ] && REVIEW_BY_ME="1"
   [ -z "$AFTER_WORK_ITEM" ] && AFTER_WORK_ITEM=$(printf '%s' "$INPUT" | jq -r '.after // .afterWorkItemId // empty')
 fi
 
@@ -327,7 +331,8 @@ POOL_BODY=$(jq -n \
   --arg ownerConversation "${OWNER_CONVERSATION:-}" \
   --arg forceAfterAnswer "${FORCE_AFTER_ANSWER:-}" \
   --arg after "${AFTER_WORK_ITEM:-}" \
-  '{type: $type, owner: $owner, target: $target, title: $title, description: $description, briefMarkdown: $briefMarkdown, metadata: ({priority: $priority} + (if $after == "" then {directDelivery: true} else {waitsFor: $after} end) + (if $projectPath != "" then {projectPath: $projectPath} else {} end) + (if $delegatedBy != "" then {delegatedBy: $delegatedBy} else {} end) + (if $ownerThread != "" then {ownerThread: $ownerThread} else {} end) + (if $ownerConversation != "" then {ownerConversation: $ownerConversation} else {} end) + (if $forceAfterAnswer != "" then {forceAfterAnswer: true} else {} end))} + (if $requestId != "" then {requestId: $requestId} else {} end) + (if $projectTicketId != "" then {projectTicketId: $projectTicketId} else {} end) + (if $after != "" then {dependsOn: [$after]} else {} end)')
+  --arg reviewByMe "${REVIEW_BY_ME:-}" \
+  '{type: $type, owner: $owner, target: $target, title: $title, description: $description, briefMarkdown: $briefMarkdown, metadata: ({priority: $priority} + (if $after == "" then {directDelivery: true} else {waitsFor: $after} end) + (if $projectPath != "" then {projectPath: $projectPath} else {} end) + (if $delegatedBy != "" then {delegatedBy: $delegatedBy} else {} end) + (if $ownerThread != "" then {ownerThread: $ownerThread} else {} end) + (if $ownerConversation != "" then {ownerConversation: $ownerConversation} else {} end) + (if $forceAfterAnswer != "" then {forceAfterAnswer: true} else {} end) + (if $reviewByMe != "" and $delegatedBy != "" then {reviewBySession: $delegatedBy} else {} end))} + (if $requestId != "" then {requestId: $requestId} else {} end) + (if $projectTicketId != "" then {projectTicketId: $projectTicketId} else {} end) + (if $after != "" then {dependsOn: [$after]} else {} end)')
 # metadata.directDelivery: this script delivers the brief itself (below), so
 # the backend's workitem:queued push holds off and only fires if that
 # delivery never lands — the task reaches the worker once.
