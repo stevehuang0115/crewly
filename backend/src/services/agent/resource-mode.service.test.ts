@@ -769,3 +769,63 @@ describe('settings defaults', () => {
 		expect(g.agentIdleTimeoutMinutes).toBe(30);
 	});
 });
+
+describe('pressure from CPU load alone (2026-12-24: renders and tests held agent starts back)', () => {
+	const roomy = { usedPercent: 32, freeMB: 33000, totalMB: 49152 };
+	async function enterCpu(svc: ResourceModeService) {
+		svc.memoryStats = () => roomy;
+		svc.loadAvg = () => 17;
+		await svc.sample();
+		await svc.sample();
+		expect(svc.getMode()).toBe('pressure');
+	}
+
+	it('idle agents do not count against the cap and none is stopped', async () => {
+		const { svc, stopped } = make([agent('a', 60 * 60_000), agent('b', 60 * 60_000), agent('c', 60 * 60_000)]);
+		await enterCpu(svc);
+		expect(await svc.requestStart('new', false)).toBe(true);
+		expect(stopped).toEqual([]);
+	});
+
+	it('an owner message gets its agent even when the cap is full of agents mid-turn', async () => {
+		const { svc, stopped } = make([agent('a', 0, true), agent('b', 0, true)]);
+		await enterCpu(svc);
+		expect(await svc.requestStart('new', true)).toBe(true);
+		expect(stopped).toEqual([]);
+	});
+
+	it('an ordinary start waits while the cap is full of agents mid-turn', async () => {
+		const { svc, stopped } = make([agent('a', 0, true), agent('b', 0, true), agent('idle', 60 * 60_000)]);
+		await enterCpu(svc);
+		void svc.requestStart('new', false);
+		await new Promise((r) => setImmediate(r));
+		expect(svc.isStartWaiting('new')).toBe(true);
+		expect(stopped).toEqual([]);
+	});
+
+	it('keeps the normal idle timeout', async () => {
+		const { svc } = make([]);
+		await enterCpu(svc);
+		expect(svc.effectiveIdleTimeoutMinutes(30, 10)).toBe(30);
+	});
+
+	it('falls back to the memory rules when memory has no room for one more agent', async () => {
+		const { svc, stopped } = make([agent('a', 60 * 60_000), agent('b', 30 * 60_000)]);
+		await enterCpu(svc);
+		// Not tight by itself, but it would be with one more agent.
+		svc.memoryStats = () => ({ usedPercent: 60, freeMB: 1800, totalMB: 16384 });
+		expect(memoryIsTightFor(svc.memoryStats())).toBe(false);
+		expect(await svc.requestStart('new', true)).toBe(true);
+		expect(stopped).toEqual(['a']);
+	});
+
+	it('uses the memory rules once memory is what is tight', async () => {
+		const { svc, stopped } = make([agent('a', 60 * 60_000), agent('b', 30 * 60_000)]);
+		await enterCpu(svc);
+		svc.memoryStats = () => tight;
+		await svc.sample();
+		expect(await svc.requestStart('new', false)).toBe(true);
+		expect(stopped).toEqual(['a']);
+		expect(svc.effectiveIdleTimeoutMinutes(30, 10)).toBe(10);
+	});
+});
