@@ -121,6 +121,13 @@ describe('filterAgentTurnReply', () => {
 		expect(filterAgentTurnReply(withUrl, [])).toEqual({ text: withUrl, suppressed: null });
 	});
 
+	it('suppresses a note to itself that names internal ids (2026-12-24, #mini-ce-visa)', () => {
+		const note = "Acknowledged Steve's approval in Slack thread `1843ffe4-d09d-49eb-96b6-aac669e2db60` and notified Cole.";
+		expect(filterAgentTurnReply(note, [])).toEqual({ text: '', suppressed: 'work_note' });
+		expect(filterAgentTurnReply('Asked Pia (`messageId: 953f1471`) to run the judges.', []).suppressed).toBe('work_note');
+		expect(filterAgentTurnReply('CE-585 上线了，版本 1.3.261，提交 `dcca6075`。', []).suppressed).toBeNull();
+	});
+
 	it('returns empty text untouched', () => {
 		expect(filterAgentTurnReply('', [])).toEqual({ text: '', suppressed: null });
 	});

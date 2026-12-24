@@ -17,6 +17,10 @@
  *   says a reply / link was sent to the person, but nothing sent one. Text
  *   that carries a URL itself is kept — posting it delivers what it claims.
  *
+ * - {@link isWorkNote}: the text names a message, thread or task by its
+ *   internal id. Nobody writes that to a person (2026-12-24: "replied in Slack
+ *   thread `1843ffe4-…` (`a52b45bb-…`)" stood in the owner's channel).
+ *
  * A genuine answer — even one mentioning "next steps" or "I sent the task
  * to Joe" — passes.
  *
@@ -30,7 +34,7 @@ export interface TurnToolCall {
 }
 
 /** Why a turn's text was not posted. */
-export type SuppressedReplyReason = 'meta_status_report' | 'unsent_reply_claim';
+export type SuppressedReplyReason = 'meta_status_report' | 'unsent_reply_claim' | 'work_note';
 
 /** Result of {@link filterAgentTurnReply}. */
 export interface FilteredTurnReply {
@@ -77,6 +81,9 @@ const SENT_REPLY_CLAIMS: readonly RegExp[] = [
 	/(?:已经?|刚刚?)(?:把[^。\n]{0,30})?(?:发给你|发送给你|私信给你|回复你|回复了你)/,
 	/发给你了/,
 ];
+
+/** An internal id in the text: `messageId`, or a UUID written as code. */
+const INTERNAL_ID = /\bmessageId\b|`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`/i;
 
 /** A URL in the text: posting it delivers the link it talks about. */
 const URL_PATTERN = /https?:\/\/\S+/i;
@@ -132,6 +139,16 @@ export function claimsSentReply(text: string): boolean {
 }
 
 /**
+ * Whether a text is an agent's note to itself about message, thread or task ids.
+ *
+ * @param text - Final turn text
+ * @returns True when it names an internal id
+ */
+export function isWorkNote(text: string): boolean {
+	return typeof text === 'string' && INTERNAL_ID.test(text);
+}
+
+/**
  * Decide whether an in-process agent's final text may be posted.
  *
  * @param text - Final turn text (already stripped of tool-call markup)
@@ -141,6 +158,7 @@ export function claimsSentReply(text: string): boolean {
 export function filterAgentTurnReply(text: string, toolCalls: readonly TurnToolCall[] | undefined): FilteredTurnReply {
 	if (!text) return { text: '', suppressed: null };
 	if (isMetaStatusReport(text)) return { text: '', suppressed: 'meta_status_report' };
+	if (isWorkNote(text)) return { text: '', suppressed: 'work_note' };
 	const replied = (toolCalls ?? []).some(isReplyToolCall);
 	if (!replied && claimsSentReply(text) && !URL_PATTERN.test(text)) {
 		return { text: '', suppressed: 'unsent_reply_claim' };

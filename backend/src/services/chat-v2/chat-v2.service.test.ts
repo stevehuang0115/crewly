@@ -2977,6 +2977,21 @@ describe('ChatV2Service', () => {
       expect(frames.at(-1)).toMatchObject({ channelId: ch.id, unreadCount: 1 });
     });
 
+    it('agentHasAnswered: its own post after the last word of anyone else; the text the runtime recorded for it does not count', () => {
+      const ch = createSam();
+      const say = (senderType: 'user' | 'agent', senderId: string, source: string) => service.recordTurn({ channelId: ch.id, senderType, senderId, content: `${senderId} ${Math.random()}`, metadata: { source } as never });
+      expect(service.agentHasAnswered(ch.id, 'nova')).toBe(false);
+      say('user', 'UOWNER', 'slack');
+      expect(service.agentHasAnswered(ch.id, 'nova')).toBe(false);
+      say('agent', 'nova', 'in-process-runtime');
+      expect(service.agentHasAnswered(ch.id, 'nova')).toBe(false);
+      say('agent', 'nova', 'reply-tool');
+      expect(service.agentHasAnswered(ch.id, 'nova')).toBe(true);
+      expect(service.agentHasAnswered(ch.id, 'cole')).toBe(false);
+      say('user', 'UOWNER', 'slack');
+      expect(service.agentHasAnswered(ch.id, 'nova')).toBe(false);
+    });
+
     it('getUnreadSummary lists only channels with unread and totals them', () => {
       const a = createSam();
       const b = service.createChannel({ agentSession: 'sess-a', name: 'B', principal: owner });
