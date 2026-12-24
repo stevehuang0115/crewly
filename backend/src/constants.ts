@@ -7573,6 +7573,23 @@ export const REVIEW_AUTO_ACCEPT_HOURS = 24;
 export const TICKET_CONSTANTS = {
 	/** Display prefix: `TKT-042` */
 	NUMBER_PREFIX: 'TKT-',
+	/**
+	 * The trimmed list (`GET /api/tickets?fields=list`). The whole board with
+	 * every answer excerpt and description passes 1 MB on a machine with a few
+	 * hundred tickets, which the Cloud relay will not carry.
+	 */
+	LIST: {
+		/** Characters of the answer excerpt kept in a trimmed row */
+		REPLY_EXCERPT_CHARS: 120,
+		/** Characters of the description kept in a trimmed row */
+		DESCRIPTION_CHARS: 240,
+		/** Characters of each acceptance criterion (and its evidence) kept in a trimmed row */
+		ACCEPTANCE_CHARS: 160,
+		/** Most rows one request may ask for with `limit` */
+		MAX_LIMIT: 1000,
+		/** `status=open`: every column but these */
+		CLOSED_COLUMNS: ['done', 'cancelled'] as const,
+	},
 	/** Minimum digits in a displayed ticket number (zero-padded) */
 	NUMBER_PAD: 3,
 	/** Counter file inside the requests dir (no `.json`, so listAll never reads it) */
