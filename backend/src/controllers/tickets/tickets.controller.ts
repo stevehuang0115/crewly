@@ -18,9 +18,11 @@
 import type { Request as ExpressRequest, Response } from 'express';
 import {
   getTicketIntakeService,
+  slimTicketListItem,
   type TicketIntakeService,
 } from '../../services/v3/ticket-intake.service.js';
-import { isTicketBoardColumn, isTicketKind } from '../../types/v2/ticket.types.js';
+import { isTicketBoardColumn, isTicketKind, TICKET_BOARD_COLUMNS, type TicketBoardColumn } from '../../types/v2/ticket.types.js';
+import { TICKET_CONSTANTS } from '../../constants.js';
 import { readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
 import { rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
 import {
@@ -60,12 +62,52 @@ function queryString(value: unknown): string | undefined {
 }
 
 /**
+ * Read the `status` query of the list: board columns, comma separated, or
+ * `open` for every column that is not done or cancelled.
+ *
+ * @param raw - The query value
+ * @returns The columns, undefined when none was asked for, or the word that is not a column
+ */
+function parseStatusQuery(raw: string | undefined): { columns?: TicketBoardColumn[]; unknown?: string } {
+  if (!raw) return {};
+  const columns = new Set<TicketBoardColumn>();
+  for (const word of raw.split(',').map((w) => w.trim()).filter(Boolean)) {
+    if (word === 'open') {
+      const closed = TICKET_CONSTANTS.LIST.CLOSED_COLUMNS as readonly string[];
+      for (const c of TICKET_BOARD_COLUMNS) if (!closed.includes(c)) columns.add(c);
+    } else if (isTicketBoardColumn(word)) {
+      columns.add(word);
+    } else {
+      return { unknown: word };
+    }
+  }
+  return { columns: [...columns] };
+}
+
+/**
  * GET /api/tickets — board-shaped list.
  *
  * Query: `column` (idea|todo|in_progress|blocked|to_review|done|cancelled),
  * `kind` (issue|feature|idea), `q` (search), `includeLegacy` (`true` also
  * lists Requests from before the ticket loop). Cancelled tickets are left out
  * unless `column=cancelled`.
+ *
+ * Trimmed list, for readers behind the Cloud relay (which carries 1 MB at
+ * most, and the full board passes that on a machine with a few hundred
+ * tickets):
+ * - `fields=list` (or `slim=1`): each row's `description`, `reply.excerpt`
+ *   and acceptance text are cut short (ending in `…`) and `workItemIds` is
+ *   left out; every other field is as in the full row. The full text is on
+ *   `GET /api/tickets/:tkt`.
+ * - `status`: board columns, comma separated (`status=todo,in_progress`), or
+ *   `open` for everything not done or cancelled. Ignored when `column` is given.
+ * - `limit`: the newest N rows (1–1000).
+ *
+ * With any of the three, `data` also carries `total` (rows that matched
+ * before `limit`) and `truncated` (true when `limit` cut some off), and the
+ * answer says `fields: 'list' | 'full'`. `columns` always counts the whole
+ * filtered board, whatever `status` and `limit` are. Without them the
+ * answer is exactly what it always was.
  *
  * @param req - Express request
  * @param res - `{ success, data: { tickets, columns }, count }`
@@ -84,13 +126,45 @@ export async function listTickets(req: ExpressRequest, res: Response): Promise<v
       res.status(400).json({ success: false, error: `Unknown kind: ${kind}` });
       return;
     }
+    const fields = queryString(req.query.fields);
+    if (fields && fields !== 'list' && fields !== 'full') {
+      res.status(400).json({ success: false, error: `Unknown fields: ${fields} (use list or full)` });
+      return;
+    }
+    const slimFlag = queryString(req.query.slim);
+    const slim = fields === 'list' || (fields === undefined && (slimFlag === '1' || slimFlag === 'true'));
+    const status = parseStatusQuery(queryString(req.query.status));
+    if (status.unknown) {
+      res.status(400).json({ success: false, error: `Unknown status: ${status.unknown}` });
+      return;
+    }
+    const limitRaw = queryString(req.query.limit);
+    const limit = limitRaw === undefined ? undefined : Number(limitRaw);
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > TICKET_CONSTANTS.LIST.MAX_LIMIT)) {
+      res.status(400).json({ success: false, error: `limit must be a whole number from 1 to ${TICKET_CONSTANTS.LIST.MAX_LIMIT}` });
+      return;
+    }
+
     const data = await svc.list({
       ...(column && isTicketBoardColumn(column) ? { column } : {}),
+      ...(status.columns ? { columns: status.columns } : {}),
       ...(kind && isTicketKind(kind) ? { kind } : {}),
       ...(queryString(req.query.q) ? { q: queryString(req.query.q) } : {}),
       includeLegacy: queryString(req.query.includeLegacy) === 'true',
     });
-    res.json({ success: true, data, count: data.tickets.length });
+    if (!slim && !status.columns && limit === undefined) {
+      res.json({ success: true, data, count: data.tickets.length });
+      return;
+    }
+    const total = data.tickets.length;
+    const page = limit === undefined ? data.tickets : data.tickets.slice(0, limit);
+    const tickets = slim ? page.map(slimTicketListItem) : page;
+    res.json({
+      success: true,
+      data: { tickets, columns: data.columns, total, truncated: page.length < total },
+      count: tickets.length,
+      fields: slim ? 'list' : 'full',
+    });
   } catch (error) {
     res.status(500).json({ success: false, error: (error as Error).message });
   }

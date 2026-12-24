@@ -6,7 +6,8 @@
  * - GET    /api/connectors/remote-mcp/catalog   — what can be connected (GitHub, Supabase, custom MCP) and each one's rules
  * - GET    /api/connectors/remote-mcp/agents    — "restart to apply": which running agents lack the current set
  * - POST   /api/connectors/remote-mcp/check     — test a connection (new, or a change to one) without storing anything
- * - POST   /api/connectors/remote-mcp           — connect `{ provider, token?, readOnly?, projectRef?, label?, url?, headers?, allowedRoles?, force? }`; stored only after a passing check unless `force`
+ * - POST   /api/connectors/remote-mcp           — connect `{ provider, token?, readOnly?, projectRef?, label?, url?, headers?, allowedRoles?, force? }`; stored only after a passing check unless `force`.
+ *                                                 A custom connection may be a command instead of an address: `{ provider: 'custom', label (or name), command, args?, env?, timeoutMs? }` (see remote-mcp-command)
  * - POST   /api/connectors/remote-mcp/:id/update — change in place `{ label?, token?, removeToken?, readOnly?, headers?, allowedRoles?, force? }`
  * - PATCH  /api/connectors/remote-mcp/:id       — rename `{ label }`
  * - DELETE /api/connectors/remote-mcp/:id       — remove (and its allowlist)
@@ -35,7 +36,9 @@ import { rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
 import { RemoteMcpService, RemoteMcpValidationError, remoteMcpConnectorId, toView } from '../../services/connector/remote-mcp.service.js';
 import { ConnectorAccessService } from '../../services/connector/connector-access.service.js';
 import { probeRemoteMcp, type RemoteMcpProbeResult } from '../../services/connector/remote-mcp-probe.service.js';
-import { REMOTE_MCP_CATALOG, buildConnectionDraft, type RemoteMcpAuthMethodId } from '../../services/connector/remote-mcp-catalog.js';
+import { StdioMcpPool, probeStdioMcp } from '../../services/connector/remote-mcp-stdio.service.js';
+import { commandProgramName } from '../../services/connector/remote-mcp-command.js';
+import { REMOTE_MCP_CATALOG, buildConnectionDraft, type ConnectionDraft, type RemoteMcpAuthMethodId } from '../../services/connector/remote-mcp-catalog.js';
 import {
   planUpdate,
   probeOptionsFor,
@@ -169,7 +172,9 @@ async function viewWithAuth(server: RemoteMcpServer, report?: RemoteMcpApplyRepo
  * @param oauthId - Server id whose OAuth sign-in to use, when it has no pasted token
  * @returns Probe result
  */
-async function probeTarget(target: ConnectionTarget, oauthId?: string): Promise<RemoteMcpProbeResult> {
+async function probeTarget(target: ConnectionTarget, oauthId?: string, timeoutMs?: number): Promise<RemoteMcpProbeResult> {
+  // A command: started for the length of the check, then stopped.
+  if (target.command) return probeStdioMcp(target.command, timeoutMs !== undefined ? { timeoutMs } : {});
   const options = probeOptionsFor(target.provider, target.hasToken);
   const plain = { url: target.url, ...(target.headers ? { headers: target.headers } : {}) };
   const auth = RemoteMcpAuthService.getInstance();
@@ -181,6 +186,40 @@ async function probeTarget(target: ConnectionTarget, oauthId?: string): Promise<
   if (first.ok || !first.needsAuth) return first;
   const fresh = await auth.getAccessToken(oauthId, { force: true });
   return fresh ? run(fresh) : first;
+}
+
+/**
+ * What to probe for a validated draft.
+ *
+ * @param draft - The draft
+ * @returns The target (a command, or an address with every header to send)
+ */
+function targetOfDraft(draft: ConnectionDraft): ConnectionTarget {
+  if (draft.command) return { provider: draft.provider, url: '', hasToken: false, command: draft.command };
+  return {
+    provider: draft.provider,
+    url: draft.url,
+    headers: { ...(draft.headers ?? {}), ...(draft.token ? { Authorization: `Bearer ${draft.token}` } : {}) },
+    settings: draft.settings,
+    hasToken: Boolean(draft.token),
+  };
+}
+
+/**
+ * How long a command's check may take, from the request's `timeoutMs`.
+ * Ignored for an address.
+ *
+ * @param raw - Body value
+ * @returns The bounded timeout, or undefined for the default
+ * @throws RemoteMcpValidationError when it is not a number in range
+ */
+function checkTimeoutFromBody(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const S = REMOTE_MCP_CONSTANTS.STDIO;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < S.CHECK_TIMEOUT_MIN_MS || raw > S.CHECK_TIMEOUT_MAX_MS) {
+    throw new RemoteMcpValidationError(`timeoutMs must be a number from ${S.CHECK_TIMEOUT_MIN_MS} to ${S.CHECK_TIMEOUT_MAX_MS}.`);
+  }
+  return Math.round(raw);
 }
 
 /**
@@ -295,6 +334,10 @@ export async function getRemoteMcpAgents(req: Request, res: Response): Promise<v
  * projectRef?, url?, headers? }`), or `{ id, … }` with the same fields as
  * update to test a change to an existing connection before saving it.
  *
+ * A command (`{ provider: 'custom', command, args?, env? }`) is started,
+ * asked for its tools and stopped again, all within `timeoutMs` (default
+ * 8 s, 2–60 s); it is never left running by a check.
+ *
  * @param req - Request
  * @param res - `{ success, data: { ok, host, toolCount?, tools?, identity?, readOnly?, projectRef?, needsAuth?, tokenRejected?, error? } }`
  */
@@ -310,21 +353,14 @@ export async function checkRemoteMcp(req: Request, res: Response): Promise<void>
         res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
         return;
       }
-      const { id: _id, ...changes } = body;
+      const { id: _id, timeoutMs: _timeoutMs, ...changes } = body;
       target = planUpdate(server, changes).target;
       oauthId = server.id;
     } else {
-      const draft = buildConnectionDraft(body);
-      target = {
-        provider: draft.provider,
-        url: draft.url,
-        headers: { ...(draft.headers ?? {}), ...(draft.token ? { Authorization: `Bearer ${draft.token}` } : {}) },
-        settings: draft.settings,
-        hasToken: Boolean(draft.token),
-      };
+      target = targetOfDraft(buildConnectionDraft(body));
     }
-    const outcome = toCheckOutcome(target, await probeTarget(target, oauthId));
-    logger.info('Remote MCP check (nothing stored)', { provider: target.provider, ok: outcome.view.ok, toolCount: outcome.view.toolCount, needsAuth: Boolean(outcome.view.needsAuth) });
+    const outcome = toCheckOutcome(target, await probeTarget(target, oauthId, checkTimeoutFromBody(body.timeoutMs)));
+    logger.info('Remote MCP check (nothing stored)', { provider: target.provider, transport: target.command ? 'stdio' : 'http', ok: outcome.view.ok, toolCount: outcome.view.toolCount, needsAuth: Boolean(outcome.view.needsAuth) });
     res.setHeader('Cache-Control', 'no-store');
     res.json({ success: true, data: outcome.view.needsAuth ? { ...outcome.view, error: SIGN_IN_FIRST } : outcome.view });
   } catch (err) {
@@ -357,14 +393,8 @@ export async function addRemoteMcp(req: Request, res: Response): Promise<void> {
     }
     const draft = buildConnectionDraft(body);
     const roles = rolesFromBody(body.allowedRoles);
-    const target: ConnectionTarget = {
-      provider: draft.provider,
-      url: draft.url,
-      headers: { ...(draft.headers ?? {}), ...(draft.token ? { Authorization: `Bearer ${draft.token}` } : {}) },
-      settings: draft.settings,
-      hasToken: Boolean(draft.token),
-    };
-    const outcome = toCheckOutcome(target, await probeTarget(target));
+    const target = targetOfDraft(draft);
+    const outcome = toCheckOutcome(target, await probeTarget(target, undefined, checkTimeoutFromBody(body.timeoutMs)));
     if (!outcome.view.ok && !outcome.view.needsAuth && body.force !== true) {
       logger.info('Remote MCP: not connected — the check failed', { provider: draft.provider, tokenRejected: Boolean(outcome.view.tokenRejected) });
       res.status(422).json({ success: false, error: 'check_failed', message: outcome.view.error ?? 'The connection could not be checked.', check: outcome.view });
@@ -372,7 +402,7 @@ export async function addRemoteMcp(req: Request, res: Response): Promise<void> {
     }
     const server = await RemoteMcpService.getInstance().add({
       label: draft.label,
-      url: draft.url,
+      ...(draft.command ? { command: draft.command } : { url: draft.url }),
       ...(draft.headers ? { headers: draft.headers } : {}),
       provider: draft.provider,
       settings: draft.settings,
@@ -392,7 +422,10 @@ export async function addRemoteMcp(req: Request, res: Response): Promise<void> {
       action: 'connector.remote_mcp.added',
       target: { type: 'connector', id: remoteMcpConnectorId(server.id), name: server.label },
       after: {
-        url: server.url,
+        // A command: the program's name and the names of its variables, never arguments or values.
+        ...(draft.command
+          ? { transport: 'stdio', command: commandProgramName(draft.command.command), args: draft.command.args.length, env: Object.keys(draft.command.env) }
+          : { url: server.url }),
         ...(server.provider ? { provider: server.provider } : {}),
         oauth: Boolean(outcome.view.needsAuth),
         manualClient: Boolean(clientId),
@@ -419,7 +452,9 @@ export async function addRemoteMcp(req: Request, res: Response): Promise<void> {
  * Body `{ label?, token?, removeToken?, readOnly?, headers?, allowedRoles?,
  * force? }`. A new token, a moved read-only switch or new headers are
  * checked before anything is saved; a failed check answers 422 and changes
- * nothing (unless `force: true`).
+ * nothing (unless `force: true`). A command server takes `{ label?, args?,
+ * env?, allowedRoles?, force?, timeoutMs? }` instead: `env` replaces every
+ * variable, and its running copies are stopped so agents get the new one.
  *
  * @param req - Request
  * @param res - `{ success, data: view, check?, authorize?, note }`; 404 when unknown; 422 `check_failed`
@@ -433,12 +468,12 @@ export async function updateRemoteMcp(req: Request, res: Response): Promise<void
       res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
       return;
     }
-    const { allowedRoles, force, ...changes } = (req.body ?? {}) as Record<string, unknown>;
+    const { allowedRoles, force, timeoutMs, ...changes } = (req.body ?? {}) as Record<string, unknown>;
     const plan = planUpdate(server, changes);
     const roles = rolesFromBody(allowedRoles);
     let outcome: ConnectionCheckOutcome | undefined;
     if (plan.needsCheck) {
-      outcome = toCheckOutcome(plan.target, await probeTarget(plan.target, server.id));
+      outcome = toCheckOutcome(plan.target, await probeTarget(plan.target, server.id, checkTimeoutFromBody(timeoutMs)));
       if (!outcome.view.ok && !outcome.view.needsAuth && force !== true) {
         logger.info('Remote MCP: not updated — the check failed', { id: server.id, changed: plan.changed, tokenRejected: Boolean(outcome.view.tokenRejected) });
         res.status(422).json({ success: false, error: 'check_failed', message: outcome.view.error ?? 'The connection could not be checked.', check: outcome.view });
@@ -448,6 +483,8 @@ export async function updateRemoteMcp(req: Request, res: Response): Promise<void
       if (outcome.identity) plan.patch.identity = outcome.identity;
     }
     const updated = Object.keys(plan.patch).length > 0 ? ((await store.update(server.id, plan.patch)) ?? server) : server;
+    // A command whose arguments or variables changed: stop the running copies; each agent's next call starts the new one.
+    if (plan.patch.args !== undefined || plan.patch.env !== undefined) StdioMcpPool.getInstance().closeServer(server.id);
     const auth = RemoteMcpAuthService.getInstance();
     // A pasted token replaces an OAuth sign-in (the proxy would otherwise keep sending the OAuth one).
     if (typeof plan.patch.token === 'string') await auth.forget(server.id).catch(() => undefined);
@@ -527,6 +564,8 @@ export async function removeRemoteMcp(req: Request, res: Response): Promise<void
     const id = String(req.params.id ?? '');
     const removed = await RemoteMcpService.getInstance().remove(id);
     if (removed) await RemoteMcpAuthService.getInstance().forget(id).catch(() => undefined);
+    // A removed command must not keep running for the agents that had it.
+    if (removed) StdioMcpPool.getInstance().closeServer(id);
     if (!removed) {
       res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
       return;
@@ -559,7 +598,7 @@ export async function testRemoteMcp(req: Request, res: Response): Promise<void> 
       return;
     }
     const target = targetOfServer(server);
-    let result = await probeTarget(target, server.id);
+    let result = await probeTarget(target, server.id, checkTimeoutFromBody((req.body as { timeoutMs?: unknown } | undefined)?.timeoutMs));
     let authorize: Awaited<ReturnType<typeof startSignIn>> | undefined;
     if (!result.ok && result.needsAuth) {
       authorize = await startSignIn(server, result.wwwAuthenticate, true);

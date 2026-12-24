@@ -5039,6 +5039,31 @@ export const BROWSER_OWNER_INPUT_CONSTANTS = {
 	TAP_IDLE_QUIET_MS: 50,
 	/** Longest the extension may wait for that quiet before clicking (ms) */
 	TAP_IDLE_MAX_WAIT_MS: 300,
+	/** Input kinds every extension can carry out */
+	BASE_KINDS: ['tap', 'type', 'key', 'scroll', 'swipe', 'navigate', 'back'] as const,
+	/** Input kinds that need the extension's `mouse` tool (0.4.33 and later) */
+	MOUSE_KINDS: ['move', 'click', 'press', 'release'] as const,
+	/** Mouse buttons the owner can use */
+	MOUSE_BUTTONS: ['left', 'right', 'middle'] as const,
+	/**
+	 * Shortest gap between two pointer moves sent to one session's tab (ms).
+	 * Moves that arrive faster are not queued: only the newest waits its turn
+	 * and the ones it overtook are answered as done, so the pointer never
+	 * trails behind the finger.
+	 */
+	MOVE_MIN_INTERVAL_MS: 33,
+	/** Pause after a move before the fresh frame is captured (ms): long enough for a hover menu to open */
+	MOVE_SETTLE_BEFORE_FRAME_MS: 150,
+	/** How often a run of moves may refresh the session's "last action" line (ms) */
+	MOVE_NOTE_INTERVAL_MS: 5_000,
+	/**
+	 * How long "this extension has no mouse tool" is believed before asking
+	 * again (ms). The extension updates itself; a machine must not stay on the
+	 * old kinds until the backend restarts.
+	 */
+	CAPABILITIES_RECHECK_MS: 60_000,
+	/** Longest the capabilities question may take (ms) */
+	CAPABILITIES_TIMEOUT_MS: 5_000,
 } as const;
 
 export const CLAUDE_TRANSCRIPT_SYNC_CONSTANTS = {
@@ -7548,6 +7573,23 @@ export const REVIEW_AUTO_ACCEPT_HOURS = 24;
 export const TICKET_CONSTANTS = {
 	/** Display prefix: `TKT-042` */
 	NUMBER_PREFIX: 'TKT-',
+	/**
+	 * The trimmed list (`GET /api/tickets?fields=list`). The whole board with
+	 * every answer excerpt and description passes 1 MB on a machine with a few
+	 * hundred tickets, which the Cloud relay will not carry.
+	 */
+	LIST: {
+		/** Characters of the answer excerpt kept in a trimmed row */
+		REPLY_EXCERPT_CHARS: 120,
+		/** Characters of the description kept in a trimmed row */
+		DESCRIPTION_CHARS: 240,
+		/** Characters of each acceptance criterion (and its evidence) kept in a trimmed row */
+		ACCEPTANCE_CHARS: 160,
+		/** Most rows one request may ask for with `limit` */
+		MAX_LIMIT: 1000,
+		/** `status=open`: every column but these */
+		CLOSED_COLUMNS: ['done', 'cancelled'] as const,
+	},
 	/** Minimum digits in a displayed ticket number (zero-padded) */
 	NUMBER_PAD: 3,
 	/** Counter file inside the requests dir (no `.json`, so listAll never reads it) */
@@ -10796,6 +10838,62 @@ export const REMOTE_MCP_CONSTANTS = {
 	PROXY_SUFFIX: '/mcp',
 	/** JSON-RPC error code the proxy answers with when the owner must sign in. */
 	PROXY_NEEDS_AUTH_RPC_CODE: -32001,
+	/**
+	 * Command (stdio) servers: a program this machine starts and talks MCP
+	 * to over its stdin / stdout. Never run through a shell.
+	 */
+	STDIO: {
+		/** Longest program name or path. */
+		MAX_COMMAND_LENGTH: 512,
+		/** A program found on PATH: one word, no separators, no shell characters. */
+		BARE_COMMAND_PATTERN: /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/,
+		/** Most arguments, and the longest one. */
+		MAX_ARGS: 64,
+		MAX_ARG_LENGTH: 4096,
+		/** Most environment variables, and the longest value. */
+		MAX_ENV: 32,
+		MAX_ENV_VALUE_LENGTH: 8192,
+		/** An environment variable name. */
+		ENV_NAME_PATTERN: /^[A-Za-z_][A-Za-z0-9_]{0,127}$/,
+		/**
+		 * Variables of the backend's own environment a command inherits. The
+		 * rest (tokens and keys the backend itself was started with) are not
+		 * handed to it.
+		 */
+		INHERITED_ENV: [
+			'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', 'TEMP', 'TMP',
+			'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
+			'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS',
+			'SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+		] as readonly string[],
+		/**
+		 * A check (start, initialize, tools/list, stop) must end within this,
+		 * unless the request asks for longer. Under the portal's 10 s wait for
+		 * a machine's answer.
+		 */
+		CHECK_TIMEOUT_MS: 8_000,
+		/** Bounds of the `timeoutMs` a check request may ask for. */
+		CHECK_TIMEOUT_MIN_MS: 2_000,
+		CHECK_TIMEOUT_MAX_MS: 60_000,
+		/** An agent's handshake with a freshly started command. */
+		START_TIMEOUT_MS: 60_000,
+		/** One agent request (a tool call can be slow). */
+		CALL_TIMEOUT_MS: 5 * 60_000,
+		/** After SIGTERM, SIGKILL follows this much later. */
+		KILL_GRACE_MS: 2_000,
+		/** A command nobody has called for this long is stopped (it starts again on the next call). */
+		IDLE_MS: 30 * 60_000,
+		/** How often idle commands are looked for. */
+		SWEEP_MS: 60_000,
+		/** Most commands running at once for agents; the least recently used is stopped first. */
+		MAX_RUNNING: 24,
+		/** Longest line a command may write (bytes); a longer one stops it. */
+		MAX_LINE_BYTES: 16 * 1024 * 1024,
+		/** How much of the command's stderr is kept for an error message (chars). */
+		STDERR_TAIL_CHARS: 300,
+		/** Shown as a command connection's host. */
+		HOST_LABEL: 'this computer',
+	},
 } as const;
 
 /**

@@ -20,6 +20,11 @@
  * its settings (read-only, Supabase project), the identity its last passing
  * check connected as, and that check's result and time.
  *
+ * A custom connection can also be a command this machine runs (MCP over
+ * stdio, see remote-mcp-command): `transport: 'stdio'`, no URL. Its
+ * arguments and environment values are encrypted together (`commandEnc`)
+ * and, like a token, exist in the clear only in memory.
+ *
  * Each server is a gated connector `mcp:<id>` in
  * {@link ConnectorAccessService}: open to every agent until the owner picks
  * roles.
@@ -34,6 +39,7 @@ import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
 import { ConnectorAccessService } from './connector-access.service.js';
 import { decrypt, encrypt, ensureMasterKey } from '../../utils/encryption.utils.js';
+import { commandProgramName, validateRemoteMcpCommand } from './remote-mcp-command.js';
 
 const C = REMOTE_MCP_CONSTANTS;
 
@@ -78,8 +84,16 @@ export interface RemoteMcpServer {
   id: string;
   /** Owner-facing name. */
   label: string;
-  /** Streamable-HTTP endpoint (secret). */
+  /** Streamable-HTTP endpoint (secret). Empty for a command server. */
   url: string;
+  /** `stdio` for a command this machine runs; absent = streamable HTTP. */
+  transport?: 'stdio';
+  /** Command server: the program (a name on PATH or an absolute path). */
+  command?: string;
+  /** Command server: its arguments (kept secret: they can carry a key). */
+  args?: string[];
+  /** Command server: extra environment variables (secret values). */
+  env?: Record<string, string>;
   /** Extra request headers (secret values). */
   headers?: Record<string, string>;
   /** Catalog preset. */
@@ -105,9 +119,15 @@ export interface RemoteMcpServer {
 }
 
 /** On disk: the token is encrypted, never in `headers`. */
-type StoredRemoteMcpServer = Omit<RemoteMcpServer, 'hasToken'> & {
+type StoredRemoteMcpServer = Omit<RemoteMcpServer, 'hasToken' | 'args' | 'env'> & {
   /** base64 of the AES-256-GCM token blob. */
   tokenEnc?: string;
+  /** Command server: base64 of the AES-256-GCM blob of `{ args, env }`. */
+  commandEnc?: string;
+  /** Command server: the names of its environment variables (values are in `commandEnc`). */
+  envNames?: string[];
+  /** Command server: how many arguments it has. */
+  argCount?: number;
 };
 
 /** What the API returns: no secrets. */
@@ -115,8 +135,16 @@ export interface RemoteMcpServerView {
   id: string;
   label: string;
   provider: RemoteMcpProvider;
-  /** Scheme + host only, e.g. `https://crm-123.zohomcp.com/…`. */
+  /** Scheme + host only, e.g. `https://crm-123.zohomcp.com/…`. Empty for a command server. */
   urlMasked: string;
+  /** How agents' calls reach it: an address, or a command run on this machine. */
+  transport: 'http' | 'stdio';
+  /** Command server: the program's name (no directory, no arguments). */
+  command?: string;
+  /** Command server: how many arguments it is started with (their text is never returned). */
+  argCount?: number;
+  /** Command server: names of its environment variables (values are never returned). */
+  envNames?: string[];
   /** Header names (values withheld). */
   headerNames: string[];
   createdAt: string;
@@ -140,7 +168,10 @@ export interface RemoteMcpServerView {
 /** Input for {@link RemoteMcpService.add}. */
 export interface AddRemoteMcpInput {
   label: string;
-  url: string;
+  /** The endpoint; leave out for a command server. */
+  url?: string;
+  /** Command server: `{ command, args, env }` instead of a URL. */
+  command?: { command: string; args?: string[]; env?: Record<string, string> };
   headers?: Record<string, string>;
   provider?: string;
   settings?: RemoteMcpSettings;
@@ -164,6 +195,10 @@ export interface UpdateRemoteMcpPatch {
   lastCheck?: RemoteMcpLastCheck;
   /** `null` forgets the identity (the credential changed and was not checked). */
   identity?: RemoteMcpIdentity | null;
+  /** Command server: replaces its arguments. */
+  args?: string[];
+  /** Command server: replaces its environment variables (`{}` clears them). */
+  env?: Record<string, string>;
 }
 
 /** A validation failure the API turns into a 400. */
@@ -336,6 +371,16 @@ export function maskSecrets(message: string, secrets: Array<string | undefined>)
 }
 
 /**
+ * Is this a command (stdio) server?
+ *
+ * @param server - A server
+ * @returns True when this machine runs it as a command
+ */
+export function isCommandServer(server: Pick<RemoteMcpServer, 'transport' | 'command'>): server is Pick<RemoteMcpServer, 'transport'> & { command: string } {
+  return server.transport === 'stdio' && typeof server.command === 'string' && server.command.length > 0;
+}
+
+/**
  * Turn a stored server into its API shape.
  *
  * @param server - Stored server
@@ -344,15 +389,20 @@ export function maskSecrets(message: string, secrets: Array<string | undefined>)
 export function toView(server: RemoteMcpServer): RemoteMcpServerView {
   // The Authorization header a token was hydrated into is reported as `hasToken`, not as a header.
   const headerNames = Object.keys(server.headers ?? {}).filter((n) => !(server.hasToken && n.toLowerCase() === 'authorization'));
+  const stdio = isCommandServer(server);
   return {
     id: server.id,
     label: server.label,
     provider: server.provider ?? 'custom',
-    urlMasked: maskRemoteMcpUrl(server.url),
+    urlMasked: stdio ? '' : maskRemoteMcpUrl(server.url),
+    transport: stdio ? 'stdio' : 'http',
+    ...(stdio
+      ? { command: commandProgramName(server.command ?? ''), argCount: (server.args ?? []).length, envNames: Object.keys(server.env ?? {}) }
+      : {}),
     headerNames,
     createdAt: server.createdAt,
     connectorId: remoteMcpConnectorId(server.id),
-    host: remoteMcpHost(server.url),
+    host: stdio ? C.STDIO.HOST_LABEL : remoteMcpHost(server.url),
     ...(server.settings?.readOnly !== undefined ? { readOnly: server.settings.readOnly } : {}),
     ...(server.settings?.projectRef ? { projectRef: server.settings.projectRef } : {}),
     hasToken: Boolean(server.hasToken),
@@ -419,7 +469,22 @@ export class RemoteMcpService {
    * @returns Server with usable headers and `hasToken`
    */
   private async hydrate(stored: StoredRemoteMcpServer): Promise<RemoteMcpServer> {
-    const { tokenEnc, ...rest } = stored;
+    const { tokenEnc, commandEnc, envNames: _envNames, argCount: _argCount, ...rest } = stored;
+    if (rest.transport === 'stdio') {
+      let secret: { args?: unknown; env?: unknown } = {};
+      if (commandEnc) {
+        try {
+          secret = JSON.parse(await decrypt(Buffer.from(commandEnc, 'base64'), this.masterKeyPath)) as { args?: unknown; env?: unknown };
+        } catch {
+          this.logger.error('Command server arguments could not be decrypted — remove it and connect it again', { id: stored.id });
+        }
+      }
+      const args = Array.isArray(secret.args) ? secret.args.filter((a): a is string => typeof a === 'string') : [];
+      const env = secret.env && typeof secret.env === 'object'
+        ? Object.fromEntries(Object.entries(secret.env as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string'))
+        : {};
+      return { ...rest, args, env };
+    }
     if (!tokenEnc) return rest;
     let token: string | null = null;
     try {
@@ -464,7 +529,9 @@ export class RemoteMcpService {
     const servers = (parsed as { servers?: unknown })?.servers;
     if (!Array.isArray(servers)) return [];
     return servers.filter((s): s is StoredRemoteMcpServer =>
-      !!s && typeof s.id === 'string' && C.ID_PATTERN.test(s.id) && typeof s.url === 'string' && typeof s.label === 'string');
+      !!s && typeof s.id === 'string' && C.ID_PATTERN.test(s.id) && typeof s.url === 'string' && typeof s.label === 'string'
+      // A command server is only usable with its program; a hand-edited entry without one is dropped.
+      && (s.transport === undefined || (s.transport === 'stdio' && typeof s.command === 'string' && s.command.length > 0)));
   }
 
   /**
@@ -485,6 +552,7 @@ export class RemoteMcpService {
    * @throws RemoteMcpValidationError on bad input or a full store
    */
   async add(input: AddRemoteMcpInput): Promise<RemoteMcpServer> {
+    if (input.command) return this.addCommand(input, input.command);
     const label = normalizeRemoteMcpLabel(input.label);
     const url = validateRemoteMcpUrl(input.url);
     const headers = validateRemoteMcpHeaders(input.headers);
@@ -493,7 +561,7 @@ export class RemoteMcpService {
     const settings = cleanSettings(input.settings);
     const stored = await this.mutate(async (servers) => {
       if (servers.length >= C.MAX_SERVERS) throw new RemoteMcpValidationError(`At most ${C.MAX_SERVERS} servers.`);
-      if (servers.some((s) => sameEndpoint(s.url, url))) throw new RemoteMcpValidationError('That server is already connected.');
+      if (servers.some((s) => s.transport !== 'stdio' && sameEndpoint(s.url, url))) throw new RemoteMcpValidationError('That server is already connected.');
       const id = deriveRemoteMcpId(label, new Set(servers.map((s) => s.id)));
       const server: StoredRemoteMcpServer = {
         id,
@@ -515,6 +583,55 @@ export class RemoteMcpService {
   }
 
   /**
+   * Add a command (stdio) server. Validated again here, so nothing reaches
+   * the store that {@link validateRemoteMcpCommand} would refuse.
+   *
+   * @param input - Label and check result
+   * @param raw - The command
+   * @returns The stored server
+   * @throws RemoteMcpValidationError on bad input or a full store
+   */
+  private async addCommand(input: AddRemoteMcpInput, raw: NonNullable<AddRemoteMcpInput['command']>): Promise<RemoteMcpServer> {
+    const label = normalizeRemoteMcpLabel(input.label);
+    const spec = validateRemoteMcpCommand(raw);
+    const commandEnc = await this.sealCommand(spec.args, spec.env);
+    const stored = await this.mutate(async (servers) => {
+      if (servers.length >= C.MAX_SERVERS) throw new RemoteMcpValidationError(`At most ${C.MAX_SERVERS} servers.`);
+      const id = deriveRemoteMcpId(label, new Set(servers.map((s) => s.id)));
+      const server: StoredRemoteMcpServer = {
+        id,
+        label,
+        url: '',
+        transport: 'stdio',
+        command: spec.command,
+        commandEnc,
+        envNames: Object.keys(spec.env),
+        argCount: spec.args.length,
+        provider: 'custom',
+        createdAt: new Date().toISOString(),
+        ...(input.identity ? { identity: input.identity } : {}),
+        ...(input.lastCheck ? { lastCheck: input.lastCheck } : {}),
+        rev: 1,
+      };
+      // The program's name only: arguments and environment are never logged.
+      this.logger.info('Command MCP server added', { id, program: commandProgramName(spec.command), args: spec.args.length, env: Object.keys(spec.env).length });
+      return { servers: [...servers, server], result: server };
+    });
+    return this.hydrate(stored);
+  }
+
+  /**
+   * Encrypt a command's arguments and environment for the store.
+   *
+   * @param args - Arguments
+   * @param env - Environment variables
+   * @returns base64 blob
+   */
+  private async sealCommand(args: string[], env: Record<string, string>): Promise<string> {
+    return this.seal(JSON.stringify({ args, env }));
+  }
+
+  /**
    * Change a server in place: its name, token, static headers, endpoint or
    * settings. The id — and so its MCP name, allowlist and agents' configs —
    * stays. `rev` is bumped when the read-only switch moves, because agents
@@ -531,10 +648,20 @@ export class RemoteMcpService {
     const headers = patch.headers === null ? null : patch.headers !== undefined ? validateRemoteMcpHeaders(patch.headers) ?? null : undefined;
     const tokenEnc = typeof patch.token === 'string' ? await this.seal(patch.token) : undefined;
     const settings = patch.settings !== undefined ? cleanSettings(patch.settings) : undefined;
+    // A command server's arguments and environment are sealed together, so
+    // changing one needs the other as it is now.
+    let commandChange: { commandEnc: string; envNames: string[]; argCount: number } | undefined;
+    if (patch.args !== undefined || patch.env !== undefined) {
+      const current = await this.get(id);
+      if (current && isCommandServer(current)) {
+        const spec = validateRemoteMcpCommand({ command: current.command, args: patch.args ?? current.args, env: patch.env ?? current.env });
+        commandChange = { commandEnc: await this.sealCommand(spec.args, spec.env), envNames: Object.keys(spec.env), argCount: spec.args.length };
+      }
+    }
     const stored = await this.mutate(async (servers) => {
       const idx = servers.findIndex((s) => s.id === id);
       if (idx < 0) return { servers, result: undefined };
-      if (url !== undefined && servers.some((s, i) => i !== idx && sameEndpoint(s.url, url))) {
+      if (url !== undefined && servers.some((s, i) => i !== idx && s.transport !== 'stdio' && sameEndpoint(s.url, url))) {
         throw new RemoteMcpValidationError('Another connection already uses that server.');
       }
       const current = servers[idx];
@@ -552,6 +679,11 @@ export class RemoteMcpService {
       if (patch.lastCheck !== undefined) next.lastCheck = patch.lastCheck;
       if (patch.identity === null) delete next.identity;
       else if (patch.identity !== undefined) next.identity = patch.identity;
+      if (commandChange && next.transport === 'stdio') {
+        Object.assign(next, commandChange);
+        // Agents hold the old program's tool list until they restart.
+        next.rev = (current.rev ?? 1) + 1;
+      }
       if ((current.settings?.readOnly ?? undefined) !== (next.settings?.readOnly ?? undefined)) next.rev = (current.rev ?? 1) + 1;
       next.updatedAt = new Date().toISOString();
       const nextServers = [...servers];

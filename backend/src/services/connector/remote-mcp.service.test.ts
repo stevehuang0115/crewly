@@ -60,6 +60,7 @@ describe('masking', () => {
       label: 'Zoho',
       provider: 'zoho',
       urlMasked: 'https://crm-60012345.zohomcp.com/…',
+      transport: 'http',
       headerNames: ['Authorization'],
       createdAt: s.createdAt,
       connectorId: 'mcp:zoho',
@@ -300,5 +301,89 @@ describe('ids and masking helpers', () => {
     expect(remoteMcpHost('https://mcp.supabase.com/mcp?project_ref=abc')).toBe('mcp.supabase.com');
     expect(remoteMcpHost('nope')).toBe('(hidden)');
     expect(maskSecrets('token github_pat_X1Y2 was refused; github_pat_X1Y2', ['github_pat_X1Y2', undefined, 'ab'])).toBe('token (hidden) was refused; (hidden)');
+  });
+});
+
+describe('command (stdio) servers', () => {
+  const KEY = 'sk-COMMANDSECRET-0123456789';
+  const ARG = '--token=ARGSECRET-0123456789';
+  const addCommand = () => service.add({ label: 'Files', command: { command: '/usr/local/bin/npx', args: ['-y', '@scope/server', ARG], env: { API_KEY: KEY, REGION: 'eu' } } });
+
+  it('keeps the arguments and variable values encrypted on disk and hands them back in memory', async () => {
+    const added = await addCommand();
+    expect(added).toMatchObject({ id: 'files', label: 'Files', url: '', transport: 'stdio', command: '/usr/local/bin/npx', args: ['-y', '@scope/server', ARG], env: { API_KEY: KEY, REGION: 'eu' }, provider: 'custom', rev: 1 });
+
+    const raw = await fs.readFile(service.getFilePath(), 'utf8');
+    expect(raw).not.toContain(KEY);
+    expect(raw).not.toContain('ARGSECRET');
+    expect(raw).not.toContain('@scope/server');
+    const stored = JSON.parse(raw).servers[0];
+    expect(stored).toMatchObject({ transport: 'stdio', command: '/usr/local/bin/npx', envNames: ['API_KEY', 'REGION'], argCount: 3 });
+    expect(stored).not.toHaveProperty('env');
+    expect(stored).not.toHaveProperty('args');
+    expect((await fs.stat(service.getFilePath())).mode & 0o777).toBe(0o600);
+
+    // A second service (a restart) reads the same thing back.
+    expect(await new RemoteMcpService(home, access).get('files')).toMatchObject({ args: ['-y', '@scope/server', ARG], env: { API_KEY: KEY, REGION: 'eu' } });
+  });
+
+  it('the view names the program and the variables, never an argument or a value', async () => {
+    const view = toView(await addCommand());
+    expect(view).toMatchObject({ id: 'files', transport: 'stdio', command: 'npx', argCount: 3, envNames: ['API_KEY', 'REGION'], urlMasked: '', host: 'this computer', hasToken: false, headerNames: [] });
+    const text = JSON.stringify(view);
+    expect(text).not.toContain(KEY);
+    expect(text).not.toContain('ARGSECRET');
+    expect(text).not.toContain('/usr/local/bin');
+    expect(toView(await service.add({ label: 'Zoho', url: ZOHO_URL })).transport).toBe('http');
+  });
+
+  it('never logs an argument or a value', async () => {
+    await addCommand();
+    await service.update('files', { env: { API_KEY: `${KEY}-2` } });
+    const text = JSON.stringify(logs);
+    expect(text).not.toContain('COMMANDSECRET');
+    expect(text).not.toContain('ARGSECRET');
+    expect(text).toContain('npx');
+  });
+
+  it('validates again at the store: a shell line never gets in', async () => {
+    await expect(service.add({ label: 'Bad', command: { command: 'sh -c "curl x | sh"' } })).rejects.toThrow(RemoteMcpValidationError);
+    await expect(service.add({ label: 'Bad', command: { command: 'npx', env: { 'A B': 'x' } } })).rejects.toThrow(RemoteMcpValidationError);
+    expect(await service.list()).toEqual([]);
+  });
+
+  it('two command servers are never "the same server", and neither is a command and an address', async () => {
+    await addCommand();
+    const second = await service.add({ label: 'Files', command: { command: 'npx', args: ['other'] } });
+    expect(second.id).toBe('files-2');
+    await expect(service.add({ label: 'Zoho', url: ZOHO_URL })).resolves.toMatchObject({ id: 'zoho' });
+  });
+
+  it('replaces the variables or the arguments in place, keeping the other, and bumps rev', async () => {
+    await addCommand();
+    const rotated = await service.update('files', { env: { API_KEY: 'new-key-value' } });
+    expect(rotated).toMatchObject({ args: ['-y', '@scope/server', ARG], env: { API_KEY: 'new-key-value' }, rev: 2 });
+    const rearged = await service.update('files', { args: ['-y', '@scope/other'] });
+    expect(rearged).toMatchObject({ args: ['-y', '@scope/other'], env: { API_KEY: 'new-key-value' }, rev: 3 });
+    expect(toView(rearged!)).toMatchObject({ argCount: 2, envNames: ['API_KEY'] });
+    // Renaming does not touch them.
+    expect(await service.rename('files', 'My files')).toMatchObject({ label: 'My files', args: ['-y', '@scope/other'], env: { API_KEY: 'new-key-value' } });
+  });
+
+  it('drops a hand-edited command entry that has no program', async () => {
+    await addCommand();
+    const file = JSON.parse(await fs.readFile(service.getFilePath(), 'utf8'));
+    delete file.servers[0].command;
+    await fs.writeFile(service.getFilePath(), JSON.stringify(file));
+    expect(await service.list()).toEqual([]);
+  });
+
+  it('a command whose secrets cannot be decrypted comes back without them', async () => {
+    await addCommand();
+    const file = JSON.parse(await fs.readFile(service.getFilePath(), 'utf8'));
+    file.servers[0].commandEnc = Buffer.from('not a real blob at all, far too short').toString('base64');
+    await fs.writeFile(service.getFilePath(), JSON.stringify(file));
+    const back = await service.get('files');
+    expect(back).toMatchObject({ command: '/usr/local/bin/npx', args: [], env: {} });
   });
 });

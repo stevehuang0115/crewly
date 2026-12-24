@@ -20,6 +20,7 @@ import {
   type RemoteMcpProvider,
   type RemoteMcpSettings,
 } from './remote-mcp.service.js';
+import { validateRemoteMcpCommand, type RemoteMcpCommandSpec } from './remote-mcp-command.js';
 
 const C = REMOTE_MCP_CONSTANTS;
 
@@ -40,7 +41,7 @@ export interface RemoteMcpCatalogAuthMethod {
 /** One input the connect form asks for. */
 export interface RemoteMcpCatalogField {
   /** Key in the request body. */
-  key: 'label' | 'url' | 'token' | 'projectRef' | 'readOnly' | 'headers' | 'oauthClientId' | 'oauthClientSecret';
+  key: 'label' | 'url' | 'token' | 'projectRef' | 'readOnly' | 'headers' | 'oauthClientId' | 'oauthClientSecret' | 'command' | 'args' | 'env';
   label: string;
   type: 'text' | 'url' | 'secret' | 'boolean' | 'headers';
   required: boolean;
@@ -85,6 +86,14 @@ export interface ConnectionInput {
   token?: unknown;
   readOnly?: unknown;
   projectRef?: unknown;
+  /** Same as `label` (the name the owner gives the connection). */
+  name?: unknown;
+  /** Custom, command way: the program to run. */
+  command?: unknown;
+  /** Custom, command way: its arguments (a list, or one line). */
+  args?: unknown;
+  /** Custom, command way: environment variables `{ NAME: value }`. */
+  env?: unknown;
 }
 
 /** A validated connection, ready to probe or store. */
@@ -100,6 +109,8 @@ export interface ConnectionDraft {
   token?: string;
   /** MCP tool whose answer names the connected account. */
   identityTool?: string;
+  /** A command this machine runs instead of an address (`url` is then empty). */
+  command?: RemoteMcpCommandSpec;
 }
 
 const WHO_FIELD_NOTE = 'Sent as an Authorization header. Stored encrypted on this machine; agents never see it and it is not shown again.';
@@ -164,7 +175,7 @@ export const REMOTE_MCP_CATALOG: readonly RemoteMcpCatalogEntry[] = [
   {
     id: 'custom',
     name: 'Custom connection (MCP)',
-    description: 'Any tool that gives you an MCP address (streamable HTTP). Paste the address; Crewly works out whether it wants a sign-in or a key.',
+    description: 'Any tool that gives you an MCP address (streamable HTTP), or one you start with a command on this computer. Paste the address and Crewly works out whether it wants a sign-in or a key; or give the command and its keys.',
     authMethods: [
       { id: 'oauth', label: 'Sign in', description: 'When the server asks for it, Crewly opens its sign-in page (the link also works on a phone).' },
       { id: 'token', label: 'Key or token', description: 'Paste the key the tool gave you; it is sent as a Bearer token.' },
@@ -178,8 +189,14 @@ export const REMOTE_MCP_CATALOG: readonly RemoteMcpCatalogEntry[] = [
       { key: 'headers', label: 'Headers (optional)', type: 'headers', required: false },
       { key: 'oauthClientId', label: 'OAuth client ID (optional)', type: 'text', required: false, help: 'Only for a server that does not register clients on its own.' },
       { key: 'oauthClientSecret', label: 'OAuth client secret (optional)', type: 'secret', required: false },
+      // The other way to reach a tool: a command run on this computer (send
+      // these instead of `url`). `url` stays marked required for readers
+      // that only know the address way; with a `command` it is not needed.
+      { key: 'command', label: 'Command', type: 'text', required: false, placeholder: 'npx', help: 'The program only (npx, uvx, python3, or a full path). It runs on this computer, never through a shell.' },
+      { key: 'args', label: 'Arguments', type: 'text', required: false, placeholder: '-y @modelcontextprotocol/server-filesystem /Users/me/Documents', help: 'Everything after the program, on one line. Use quotes around a part with spaces. Keys do not go here: add them as environment variables.' },
+      { key: 'env', label: 'Environment variables', type: 'headers', required: false, help: 'The tool\'s keys, as NAME and value. Stored encrypted on this computer; never shown again and never given to agents.' },
     ],
-    fixed: [{ setting: 'transport', value: 'streamable-http', note: 'Only streamable-HTTP servers; the address must start with https://.' }],
+    fixed: [{ setting: 'transport', value: 'streamable-http', note: 'An address must be a streamable-HTTP server starting with https://. A command talks MCP over stdio and runs on this computer.' }],
     readOnly: { supported: false, default: false, forced: false },
     identity: 'The server\'s own name',
   },
@@ -283,6 +300,15 @@ export function buildConnectionDraft(input: ConnectionInput): ConnectionDraft {
   const token = validateRemoteMcpToken(input.token);
   const labelOr = (fallback: string): string => normalizeRemoteMcpLabel(typeof input.label === 'string' && input.label.trim() ? input.label : fallback);
 
+  const hasUrl = typeof input.url === 'string' && input.url.trim().length > 0;
+  const hasCommand = input.command !== undefined && input.command !== null && input.command !== '';
+  if (hasCommand) {
+    if (provider !== 'custom') throw new RemoteMcpValidationError('Only a custom connection can be a command.');
+    if (hasUrl) throw new RemoteMcpValidationError('Give either an address or a command, not both.');
+    if (token || input.headers !== undefined) throw new RemoteMcpValidationError('A command takes its keys as environment variables, not as a token or headers.');
+    return { provider, label: labelOr(typeof input.name === 'string' ? input.name : ''), url: '', settings: {}, command: validateRemoteMcpCommand({ command: input.command, args: input.args, env: input.env }) };
+  }
+  if (input.args !== undefined || input.env !== undefined) throw new RemoteMcpValidationError('Arguments and environment variables belong to a command: give the command too.');
   if (provider === 'github') {
     if (!token) throw new RemoteMcpValidationError('GitHub needs a personal access token.');
     if (input.readOnly !== undefined && typeof input.readOnly !== 'boolean') throw new RemoteMcpValidationError('readOnly must be true or false.');
@@ -305,5 +331,5 @@ export function buildConnectionDraft(input: ConnectionInput): ConnectionDraft {
   if (token && headers && Object.keys(headers).some((h) => h.toLowerCase() === 'authorization')) {
     throw new RemoteMcpValidationError('Give either a key or an Authorization header, not both.');
   }
-  return { provider, label: labelOr(''), url, ...(headers ? { headers } : {}), settings: {}, ...(token ? { token } : {}) };
+  return { provider, label: labelOr(typeof input.name === 'string' ? input.name : ''), url, ...(headers ? { headers } : {}), settings: {}, ...(token ? { token } : {}) };
 }

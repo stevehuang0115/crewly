@@ -20,6 +20,8 @@ import { RemoteMcpService } from '../../services/connector/remote-mcp.service.js
 import { ownerUnlessAgentForTests } from '../../middleware/caller-identity.testing.js';
 import { RemoteMcpAuthService } from '../../services/connector/remote-mcp-auth.service.js';
 import type { OAuthFetch } from '../../services/connector/remote-mcp-oauth.js';
+import { StdioMcpPool } from '../../services/connector/remote-mcp-stdio.service.js';
+import { writeFakeStdioMcpServer } from '../../services/connector/remote-mcp-stdio.testing.js';
 
 jest.mock('../../services/core/logger.service.js', () => ({
   LoggerService: { getInstance: () => ({ createComponentLogger: () => ({ info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() }) }) },
@@ -514,5 +516,164 @@ describe('restart to apply', () => {
     await add();
     await request(app).post('/api/connectors/remote-mcp/zoho/remove');
     expect(mockSync).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+  });
+});
+
+describe('custom connection by command (MCP over stdio)', () => {
+  const KEY = 'sk-COMMANDSECRET-0123456789';
+  let script: string;
+  const body = (over: Record<string, unknown> = {}) => ({ provider: 'custom', name: 'Files', command: process.execPath, args: [script, '/data'], env: { API_KEY: KEY }, ...over });
+
+  beforeEach(async () => {
+    script = await writeFakeStdioMcpServer(home);
+  });
+
+  afterEach(() => {
+    StdioMcpPool.resetInstance();
+  });
+
+  it('the catalog\'s custom entry asks for a command, its arguments and its variables', async () => {
+    const res = await request(app).get('/api/connectors/remote-mcp/catalog');
+    const custom = (res.body.data.providers as Array<{ id: string; fields: Array<{ key: string; type: string; required: boolean }> }>).find((p) => p.id === 'custom')!;
+    expect(custom.fields.find((f) => f.key === 'command')).toMatchObject({ type: 'text', required: false });
+    expect(custom.fields.find((f) => f.key === 'args')).toMatchObject({ type: 'text', required: false });
+    // `headers` type: the form draws name / value rows and sends an object; the value box is a password box.
+    expect(custom.fields.find((f) => f.key === 'env')).toMatchObject({ type: 'headers', required: false });
+    expect(custom.fields.find((f) => f.key === 'url')).toMatchObject({ required: true });
+  });
+
+  it('check starts the command, lists its tools, stops it and stores nothing', async () => {
+    const res = await request(app).post('/api/connectors/remote-mcp/check').send(body());
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual({ ok: true, host: 'this computer', toolCount: 4, tools: ['argv', 'env', 'pid', 'crash'], serverName: 'fake-stdio', identity: { kind: 'server_name', value: 'fake-stdio', checkedAt: expect.any(String) } });
+    expect(mockProbe).not.toHaveBeenCalled();
+    expect(await store.list()).toEqual([]);
+    expect(JSON.stringify(res.body)).not.toContain(KEY);
+  });
+
+  it('check takes the arguments as one typed line too', async () => {
+    const res = await request(app).post('/api/connectors/remote-mcp/check').send(body({ args: `"${script}" --mode=banner` }));
+    expect(res.body.data.ok).toBe(true);
+  });
+
+  it('check reports a command that is not there, exits, or never answers — within the timeout', async () => {
+    const missing = await request(app).post('/api/connectors/remote-mcp/check').send(body({ command: 'crewly-no-such-program-xyz', args: [] }));
+    expect(missing.body.data).toEqual({ ok: false, host: 'this computer', error: '"crewly-no-such-program-xyz" was not found on this computer. Install it, or give its full path.' });
+
+    const died = await request(app).post('/api/connectors/remote-mcp/check').send(body({ args: [script, '--mode=die'], env: { FAKE_KEY: KEY } }));
+    expect(died.body.data.ok).toBe(false);
+    expect(died.body.data.error).toContain('exit code 2');
+    expect(JSON.stringify(died.body)).not.toContain(KEY);
+
+    const started = Date.now();
+    const silent = await request(app).post('/api/connectors/remote-mcp/check').send(body({ args: [script, '--mode=silent'], timeoutMs: 2000 }));
+    expect(silent.body.data.ok).toBe(false);
+    expect(silent.body.data.error).toMatch(/did not answer within 2 s/);
+    expect(Date.now() - started).toBeLessThan(6000);
+  }, 15_000);
+
+  it.each([
+    [{ command: 'sh -c "id"' }, /program only/],
+    [{ command: 'npx; rm -rf /' }, /program only/],
+    [{ command: '$(id)' }, /never run through a shell/],
+    [{ command: './server' }, /never run through a shell/],
+    [{ env: { 'BAD NAME': 'x' } }, /not a valid environment variable name/],
+    [{ env: ['A=1'] }, /object of NAME/],
+    [{ args: { a: 1 } }, /list of text/],
+    [{ url: 'https://example.com/mcp' }, /either an address or a command/],
+    [{ token: 'abcdefgh12345678' }, /environment variables, not as a token/],
+    [{ headers: { 'X-Key': 'v' } }, /environment variables, not as a token/],
+    [{ provider: 'github', token: 'github_pat_abcdefgh12345678' }, /Only a custom connection/],
+    [{ timeoutMs: 999_999 }, /timeoutMs must be/],
+    [{ name: '', label: '' }, /Give the server a name/],
+  ])('refuses %p with a 400 and runs nothing', async (over, message) => {
+    for (const url of ['/api/connectors/remote-mcp/check', '/api/connectors/remote-mcp']) {
+      const res = await request(app).post(url).send(body(over));
+      expect(res.status).toBe(400);
+      expect(res.body.message).toMatch(message);
+    }
+    expect(await store.list()).toEqual([]);
+  });
+
+  it('arguments or variables without a command are refused, not ignored', async () => {
+    const res = await request(app).post('/api/connectors/remote-mcp').send({ provider: 'custom', label: 'X', url: 'https://example.com/mcp', env: { A: 'b' } });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/belong to a command/);
+  });
+
+  it('connects after a passing check; nothing secret comes back, now or in the list', async () => {
+    const res = await request(app).post('/api/connectors/remote-mcp').send(body({ allowedRoles: ['developer'] }));
+    expect(res.status).toBe(201);
+    expect(res.body.data).toMatchObject({
+      id: 'files', label: 'Files', provider: 'custom', transport: 'stdio', command: 'node', argCount: 2, envNames: ['API_KEY'],
+      urlMasked: '', host: 'this computer', hasToken: false, authMethod: 'none',
+      access: { allowedRoles: ['developer'], everyAgent: false },
+      lastCheck: { ok: true, toolCount: 4 },
+      identity: { kind: 'server_name', value: 'fake-stdio' },
+    });
+    expect(res.body.check).toMatchObject({ ok: true, toolCount: 4 });
+    const list = await request(app).get('/api/connectors/remote-mcp');
+    for (const text of [JSON.stringify(res.body), JSON.stringify(list.body)]) {
+      expect(text).not.toContain(KEY);
+      expect(text).not.toContain('/data');
+      expect(text).not.toContain(script);
+    }
+    // What runs is what was given.
+    expect(await store.get('files')).toMatchObject({ command: process.execPath, args: [script, '/data'], env: { API_KEY: KEY } });
+  });
+
+  it('stores nothing when the command fails its check (422), unless forced', async () => {
+    const failed = await request(app).post('/api/connectors/remote-mcp').send(body({ args: [script, '--mode=die'] }));
+    expect(failed.status).toBe(422);
+    expect(failed.body).toMatchObject({ error: 'check_failed', check: { ok: false } });
+    expect(await store.list()).toEqual([]);
+
+    const forced = await request(app).post('/api/connectors/remote-mcp').send(body({ args: [script, '--mode=die'], force: true }));
+    expect(forced.status).toBe(201);
+    expect(forced.body.data.lastCheck.ok).toBe(false);
+  });
+
+  it('test runs the stored command again and keeps the result', async () => {
+    await request(app).post('/api/connectors/remote-mcp').send(body());
+    const res = await request(app).post('/api/connectors/remote-mcp/files/test');
+    expect(res.body.data).toMatchObject({ ok: true, host: 'this computer', toolCount: 4 });
+    expect(res.body.server.lastCheck).toMatchObject({ ok: true, toolCount: 4 });
+  });
+
+  it('update rotates the variables after a passing check; the program, a token or headers are refused', async () => {
+    await request(app).post('/api/connectors/remote-mcp').send(body());
+    const rotated = await request(app).post('/api/connectors/remote-mcp/files/update').send({ env: { API_KEY: 'rotated-key-value', REGION: 'eu' }, label: 'My files' });
+    expect(rotated.status).toBe(200);
+    expect(rotated.body.data).toMatchObject({ label: 'My files', envNames: ['API_KEY', 'REGION'], argCount: 2 });
+    expect(rotated.body.check).toMatchObject({ ok: true });
+    expect(JSON.stringify(rotated.body)).not.toContain('rotated-key-value');
+    expect(await store.get('files')).toMatchObject({ args: [script, '/data'], env: { API_KEY: 'rotated-key-value', REGION: 'eu' } });
+
+    // New arguments that do not start are not saved.
+    const broken = await request(app).post('/api/connectors/remote-mcp/files/update').send({ args: [script, '--mode=die'] });
+    expect(broken.status).toBe(422);
+    expect((await store.get('files'))?.args).toEqual([script, '/data']);
+
+    for (const change of [{ command: 'python3' }, { token: 'abcdefgh12345678' }, { headers: { A: 'b' } }, { readOnly: true }, { url: 'https://example.com/mcp' }]) {
+      expect((await request(app).post('/api/connectors/remote-mcp/files/update').send(change)).status).toBe(400);
+    }
+    // And an address connection has no command to change.
+    await add();
+    expect((await request(app).post('/api/connectors/remote-mcp/zoho/update').send({ env: { A: 'b' } })).status).toBe(400);
+  });
+
+  it('removing it stops the copies running for agents', async () => {
+    await request(app).post('/api/connectors/remote-mcp').send(body());
+    const closeServer = jest.spyOn(StdioMcpPool.getInstance(), 'closeServer');
+    expect((await request(app).post('/api/connectors/remote-mcp/files/remove')).status).toBe(200);
+    expect(closeServer).toHaveBeenCalledWith('files');
+  });
+
+  it('an agent cannot add or check a command', async () => {
+    for (const url of ['/api/connectors/remote-mcp/check', '/api/connectors/remote-mcp']) {
+      const res = await request(app).post(url).set('X-Agent-Session', 'dev-1').send(body());
+      expect(res.status).toBe(403);
+    }
+    expect(await store.list()).toEqual([]);
   });
 });

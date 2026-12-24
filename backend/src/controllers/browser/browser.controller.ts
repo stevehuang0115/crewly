@@ -25,10 +25,15 @@ import {
 	ownerInputLogFields,
 	legacyScrollFor,
 	isUnknownToolError,
+	isOwnerMouseKind,
+	ownerInputKindsFor,
+	unknownKindError,
+	OWNER_MOVE_DESCRIPTION,
 	parseViewportProbe,
 	estimateViewportFromFrame,
 	VIEWPORT_PROBE_SCRIPT,
 	type OwnerInput,
+	type OwnerInputKind,
 	type Viewport,
 } from '../../services/browser/owner-browser-input.js';
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
@@ -928,6 +933,7 @@ export async function reloadExtension(req: Request, res: Response): Promise<void
 	// A reload may bring in a newer build: let each session find out again
 	// whether it has `wheel` and scroll-aware frames.
 	getBrowserSessions().clearLegacyExtensionMarks();
+	forgetOwnerInputKinds();
 	await sendToolCommand(req, res, 'reloadExtension');
 }
 
@@ -1456,6 +1462,8 @@ export function stopBrowserSession(req: Request, res: Response): void {
 		res.status(404).json({ success: false, error: 'No browser session for that agent' });
 		return;
 	}
+	// Not waited for: stopping must not hang on a browser that is gone.
+	void liftHeldOwnerButton(req.params.id);
 	sessions.endSession(req.params.id, 'stopped');
 	res.json({ success: true, data: { session: sessions.getSession(req.params.id) } });
 }
@@ -1499,10 +1507,13 @@ export async function applyOwnerControl(sessionId: string, action: 'take' | 'rel
 	}
 	if (action === 'take') {
 		sessions.takeControl(sessionId);
+		learnOwnerInputKinds(sessionId);
 	} else if (action === 'release') {
+		await liftHeldOwnerButton(sessionId);
 		const session = sessions.releaseControl(sessionId);
 		await notifyAgentControlReturned(sessionId, session?.url);
 	} else {
+		await liftHeldOwnerButton(sessionId);
 		sessions.endSession(sessionId, 'stopped');
 	}
 	return { status: 200, body: { success: true } };
@@ -1525,6 +1536,10 @@ export function takeBrowserControl(req: Request, res: Response): void {
 		res.status(404).json({ success: false, error: 'No browser session for that agent' });
 		return;
 	}
+	// Ask the extension what its mouse can do. Not waited for: the answer
+	// lands on the session (`inputKinds`), which the portal reads on its next
+	// look, and taking the wheel must not wait on a browser that is slow.
+	learnOwnerInputKinds(req.params.id);
 	res.json({ success: true, data: { session } });
 }
 
@@ -1540,14 +1555,18 @@ export function takeBrowserControl(req: Request, res: Response): void {
  *
  * @param tool - Extension tool name
  * @param params - Tool params, including the target `tabId`
+ * @param timeoutMs - How long the extension gets to answer
  * @returns The extension's response
  * @throws When no transport is available or every one failed
  */
-async function sendOwnerCommand(tool: string, params: Record<string, unknown>): Promise<BrowserCommandResponse> {
+async function sendOwnerCommand(
+	tool: string,
+	params: Record<string, unknown>,
+	timeoutMs: number = BROWSER_OWNER_INPUT_CONSTANTS.COMMAND_TIMEOUT_MS,
+): Promise<BrowserCommandResponse> {
 	const bridge = BrowserBridgeService.getInstance();
 	const proxy = BrowserProxyService.getInstance();
 	const tabId = typeof params.tabId === 'number' ? params.tabId : null;
-	const timeoutMs = BROWSER_OWNER_INPUT_CONSTANTS.COMMAND_TIMEOUT_MS;
 	const errors: string[] = [];
 
 	// Only a real direct socket counts here. `bridge.isConnected()` is also
@@ -1618,8 +1637,9 @@ async function viewportFor(sessionId: string, tabId: number, frameWidth: number,
  * @returns The viewport, or undefined when the input does not need one
  */
 async function ownerInputViewport(sessionId: string, tabId: number, input: OwnerInput): Promise<Viewport | undefined> {
-	if (input.kind === 'tap' || input.kind === 'swipe') {
-		return viewportFor(sessionId, tabId, input.frameWidth, input.frameHeight);
+	if (input.kind === 'tap' || input.kind === 'swipe' || isOwnerMouseKind(input.kind)) {
+		const at = input as { frameWidth: number; frameHeight: number };
+		return viewportFor(sessionId, tabId, at.frameWidth, at.frameHeight);
 	}
 	if (input.kind === 'scroll') return measuredViewport(sessionId, tabId);
 	return undefined;
@@ -1659,6 +1679,217 @@ export function clearOwnerViewportCache(): void {
 	viewportCache.clear();
 }
 
+// ── What the extension's mouse can do ────────────────────────────────────────
+
+/** What each session's extension said it can do, and when it was asked. */
+const ownerInputKinds = new Map<string, { kinds: OwnerInputKind[]; mouse: boolean; at: number }>();
+/** Questions in flight, so two inputs do not ask twice. */
+const ownerInputKindsAsking = new Map<string, Promise<OwnerInputKind[] | null>>();
+
+/**
+ * The owner input kinds a session's extension can carry out.
+ *
+ * The extension is asked with its `capabilities` tool. One before 0.4.33
+ * answers "Unknown tool" and gets the base kinds, so it keeps working as it
+ * did. That "no" is believed for
+ * {@link BROWSER_OWNER_INPUT_CONSTANTS.CAPABILITIES_RECHECK_MS} and then
+ * asked again, because the extension updates itself; a "yes" is kept until
+ * the extension is reloaded or refuses the `mouse` tool.
+ *
+ * The answer is also written to the session (`inputKinds`), which is how the
+ * portal learns what to offer.
+ *
+ * @param sessionId - Session being driven
+ * @param tabId - Its tab
+ * @returns The kinds, or null when the extension could not be reached
+ */
+async function ownerInputKindsOf(sessionId: string, tabId: number): Promise<OwnerInputKind[] | null> {
+	const known = ownerInputKinds.get(sessionId);
+	if (known && (known.mouse || Date.now() - known.at <= BROWSER_OWNER_INPUT_CONSTANTS.CAPABILITIES_RECHECK_MS)) {
+		return known.kinds;
+	}
+	const asking = ownerInputKindsAsking.get(sessionId);
+	if (asking) return asking;
+
+	const ask = (async (): Promise<OwnerInputKind[] | null> => {
+		try {
+			const reply = await sendOwnerCommand('capabilities', { tabId }, BROWSER_OWNER_INPUT_CONSTANTS.CAPABILITIES_TIMEOUT_MS);
+			// Anything but a list of kinds — "Unknown tool" from an older
+			// extension above all — means the base kinds.
+			const kinds = ownerInputKindsFor(reply.success ? reply.result : null);
+			rememberOwnerInputKinds(sessionId, kinds);
+			return kinds;
+		} catch {
+			// Not reachable: say nothing rather than advertise a guess.
+			return null;
+		}
+	})().finally(() => ownerInputKindsAsking.delete(sessionId));
+	ownerInputKindsAsking.set(sessionId, ask);
+	return ask;
+}
+
+/**
+ * Keep what a session's extension can do, and put it on the session.
+ *
+ * @param sessionId - Session id
+ * @param kinds - The kinds it accepts
+ */
+function rememberOwnerInputKinds(sessionId: string, kinds: OwnerInputKind[]): void {
+	ownerInputKinds.set(sessionId, { kinds, mouse: kinds.some((k) => isOwnerMouseKind(k)), at: Date.now() });
+	getBrowserSessions().setInputKinds(sessionId, kinds);
+}
+
+/**
+ * Find out, in the background, what a session's extension can do. Called
+ * when the owner takes control so `inputKinds` is on the session by the time
+ * the portal looks. Never throws.
+ *
+ * @param sessionId - Session the owner just took
+ */
+function learnOwnerInputKinds(sessionId: string): void {
+	const tabId = BrowserBridgeService.getInstance().getBinding(sessionId)?.tabId ?? getBrowserSessions().getSession(sessionId)?.tabId;
+	if (typeof tabId !== 'number') return;
+	void ownerInputKindsOf(sessionId, tabId).catch(() => null);
+}
+
+/**
+ * Forget what every extension said it can do (it is being reloaded, possibly
+ * into a newer build; also tests).
+ */
+export function forgetOwnerInputKinds(): void {
+	ownerInputKinds.clear();
+	getBrowserSessions().clearInputKinds();
+}
+
+// ── Pointer moves ────────────────────────────────────────────────────────────
+
+/** One session's pointer moves: at most one on its way to the page, at most one waiting. */
+interface MoveSlot {
+	/** A move is being carried out */
+	busy: boolean;
+	/** When the last one finished (epoch ms) */
+	lastAt: number;
+	/** The newest move waiting its turn: called with false when a newer input overtakes it */
+	waiting?: (go: boolean) => void;
+	/** Wakes the waiting move once the minimum interval has passed */
+	timer?: ReturnType<typeof setTimeout>;
+	/** When the session's "last action" line was last set for a move (epoch ms) */
+	notedAt: number;
+}
+
+const moveSlots = new Map<string, MoveSlot>();
+
+/**
+ * Let the waiting move of a slot go once nothing is in flight and the
+ * minimum interval has passed.
+ *
+ * @param slot - The session's slot
+ */
+function wakeWaitingMove(slot: MoveSlot): void {
+	if (slot.busy || !slot.waiting || slot.timer) return;
+	const wait = Math.max(0, slot.lastAt + BROWSER_OWNER_INPUT_CONSTANTS.MOVE_MIN_INTERVAL_MS - Date.now());
+	slot.timer = setTimeout(() => {
+		slot.timer = undefined;
+		if (slot.busy) return;
+		const next = slot.waiting;
+		slot.waiting = undefined;
+		if (next) {
+			slot.busy = true;
+			next(true);
+		}
+	}, wait);
+}
+
+/**
+ * Carry out a pointer move no faster than the page can take them.
+ *
+ * A finger on a trackpad produces moves faster than a round trip to the
+ * browser. Queueing them would leave the pointer trailing seconds behind, so
+ * only the newest waits: a move that arrives while one is in flight (or
+ * within {@link BROWSER_OWNER_INPUT_CONSTANTS.MOVE_MIN_INTERVAL_MS} of the
+ * last) replaces whichever was waiting, and the replaced one is answered as
+ * done without touching the page.
+ *
+ * @param sessionId - Session being driven
+ * @param run - Carries out the move
+ * @returns What `run` returned, or a success marked `superseded` for a move that was overtaken
+ */
+async function throttleOwnerMove(sessionId: string, run: () => Promise<OwnerInputOutcome>): Promise<OwnerInputOutcome> {
+	let slot = moveSlots.get(sessionId);
+	if (!slot) {
+		slot = { busy: false, lastAt: 0, notedAt: 0 };
+		moveSlots.set(sessionId, slot);
+	}
+	const mine = slot;
+	const tooSoon = Date.now() - mine.lastAt < BROWSER_OWNER_INPUT_CONSTANTS.MOVE_MIN_INTERVAL_MS;
+	if (mine.busy || mine.waiting || tooSoon) {
+		mine.waiting?.(false);
+		const go = await new Promise<boolean>((resolve) => {
+			mine.waiting = resolve;
+			wakeWaitingMove(mine);
+		});
+		if (!go) return { status: 200, body: { success: true }, superseded: true };
+	} else {
+		mine.busy = true;
+	}
+	try {
+		return await run();
+	} finally {
+		mine.busy = false;
+		mine.lastAt = Date.now();
+		wakeWaitingMove(mine);
+	}
+}
+
+/**
+ * Drop a session's waiting move: something newer (a click, a key) is about
+ * to happen, and it says where the pointer is itself.
+ *
+ * @param sessionId - Session being driven
+ */
+function supersedeWaitingMove(sessionId: string): void {
+	const slot = moveSlots.get(sessionId);
+	if (!slot?.waiting) return;
+	const waiting = slot.waiting;
+	slot.waiting = undefined;
+	waiting(false);
+}
+
+/** Forget every session's move state and held buttons (tests). */
+export function resetOwnerMouseState(): void {
+	for (const slot of moveSlots.values()) {
+		if (slot.timer) clearTimeout(slot.timer);
+		slot.waiting?.(false);
+	}
+	moveSlots.clear();
+	heldOwnerButtons.clear();
+	ownerInputKinds.clear();
+	ownerInputKindsAsking.clear();
+}
+
+// ── A button held down ───────────────────────────────────────────────────────
+
+/** The button each session's owner is holding down (mid-drag), where it went down or last moved, and on which tab. */
+const heldOwnerButtons = new Map<string, { button: string; x: number; y: number; tabId: number }>();
+
+/**
+ * Let go of a button the owner left held, so the agent never gets back a
+ * page with a mouse button stuck down. Called when control is handed back
+ * or the session is stopped. Never throws.
+ *
+ * @param sessionId - Session being handed back
+ */
+async function liftHeldOwnerButton(sessionId: string): Promise<void> {
+	const held = heldOwnerButtons.get(sessionId);
+	if (!held) return;
+	heldOwnerButtons.delete(sessionId);
+	try {
+		await sendOwnerCommand('mouse', { action: 'up', x: held.x, y: held.y, button: held.button, tabId: held.tabId });
+	} catch {
+		// The extension lets go on its own after a while (see its mouse tool).
+	}
+}
+
 /**
  * POST /api/browser/sessions/:id/input
  * Drive the browser as the owner, while the owner holds the wheel.
@@ -1676,6 +1907,16 @@ export function clearOwnerViewportCache(): void {
  *
  * Typed text is never logged, stored or echoed back: the session records
  * "You typed N characters" and the log records the length.
+ *
+ * With an extension that has a mouse (0.4.33 and later) the body may also be
+ * `{ kind: 'move', x, y, frameWidth, frameHeight }` (a hover, or a drag while
+ * a button is held), `{ kind: 'click', …, button: 'left' | 'right' | 'middle',
+ * count: 1 | 2 }`, or `{ kind: 'press' | 'release', …, button }`, all in the
+ * same frame coordinates as `tap`. The session's `inputKinds` lists what the
+ * connected extension takes; a kind it does not is a 400 whose error reads
+ * `kind must be one of …` with the kinds it does. Moves are not queued: of
+ * the moves that arrive while one is on its way only the newest is sent, and
+ * the others are answered 200 without a frame.
  *
  * Replies with the updated session and, when one could be taken, a fresh
  * frame, so the phone sees the result without waiting for its next poll.
@@ -1701,7 +1942,8 @@ export async function sendOwnerBrowserInput(req: Request, res: Response): Promis
 	}
 
 	const sessions = getBrowserSessions();
-	const frame = sessions.getFrame(sessionId);
+	// A move that a newer one overtook did nothing: no picture to send.
+	const frame = outcome.superseded ? undefined : sessions.getFrame(sessionId);
 	res.setHeader('Cache-Control', 'no-store, private');
 	res.json({
 		success: true,
@@ -1725,6 +1967,8 @@ export async function sendOwnerBrowserInput(req: Request, res: Response): Promis
 export interface OwnerInputOutcome {
 	status: number;
 	body: { success: boolean; code?: string; error?: string };
+	/** A pointer move that a newer one overtook before it reached the page (it counts as done) */
+	superseded?: boolean;
 }
 
 /**
@@ -1766,6 +2010,38 @@ export async function driveOwnerInput(
 		};
 	}
 
+	if (isOwnerMouseKind(input.kind)) {
+		// Only an extension with a mouse takes these. One without is refused
+		// with the sentence the portal reads the supported kinds out of.
+		const kinds = await ownerInputKindsOf(sessionId, tabId);
+		if (kinds && !kinds.includes(input.kind)) {
+			return { status: 400, body: { success: false, code: 'invalid_input', error: unknownKindError(kinds) } };
+		}
+	}
+
+	if (input.kind === 'move') {
+		return throttleOwnerMove(sessionId, () => carryOutOwnerInput(sessionId, tabId, input, options));
+	}
+	supersedeWaitingMove(sessionId);
+	return carryOutOwnerInput(sessionId, tabId, input, options);
+}
+
+/**
+ * Send one validated owner input to the page and record it.
+ *
+ * @param sessionId - Session being driven
+ * @param tabId - Its tab
+ * @param input - What the owner did
+ * @param options - `waitForFrame`, as for {@link driveOwnerInput}
+ * @returns Status 200 on success, else the status and error body
+ */
+async function carryOutOwnerInput(
+	sessionId: string,
+	tabId: number,
+	input: OwnerInput,
+	options: { waitForFrame: boolean },
+): Promise<OwnerInputOutcome> {
+	const sessions = getBrowserSessions();
 	try {
 		const viewport = await ownerInputViewport(sessionId, tabId, input);
 		const planned = planOwnerInput(input, viewport);
@@ -1780,6 +2056,14 @@ export async function driveOwnerInput(
 			sessions.markLegacyExtension(sessionId);
 			logger.info('Extension has no wheel; using document scroll and unscaled frames for this session', { sessionId });
 			result = await sendOwnerCommand(legacy.tool, { ...legacy.params, tabId });
+		}
+		if (command.tool === 'mouse' && result.success === false && isUnknownToolError(result.error, 'mouse')) {
+			// The extension was thought to have a mouse and does not (it could
+			// not be asked, or it was swapped for an older build). Say what it
+			// does take, and stop advertising the rest.
+			const kinds = ownerInputKindsFor(null);
+			rememberOwnerInputKinds(sessionId, kinds);
+			return { status: 400, body: { success: false, code: 'invalid_input', error: unknownKindError(kinds) } };
 		}
 
 		const failure = classifyExtensionFailure(result);
@@ -1799,10 +2083,36 @@ export async function driveOwnerInput(
 			};
 		}
 
-		logger.info('Owner drove a browser session', { sessionId, tabId, ...ownerInputLogFields(input) });
-		sessions.noteOwnerAction(sessionId, describeOwnerInput(input), input.kind === 'navigate' ? input.url : undefined);
+		if (command.tool === 'mouse') {
+			const at = { x: Number(command.params.x), y: Number(command.params.y) };
+			const held = heldOwnerButtons.get(sessionId);
+			if (input.kind === 'press') heldOwnerButtons.set(sessionId, { button: input.button, ...at, tabId });
+			else if (input.kind === 'move' && held) heldOwnerButtons.set(sessionId, { ...held, ...at });
+			else if (input.kind !== 'move') heldOwnerButtons.delete(sessionId);
+		}
 
-		const settleMs = input.kind === 'navigate' || input.kind === 'type' ? 0 : BROWSER_OWNER_INPUT_CONSTANTS.SETTLE_BEFORE_FRAME_MS;
+		if (input.kind === 'move') {
+			// A hover is many of these a second: one quiet log line each, and
+			// the "last action" line set once for the run rather than per move.
+			logger.debug('Owner moved the pointer', { sessionId, tabId });
+			const slot = moveSlots.get(sessionId);
+			const current = sessions.getSession(sessionId);
+			const stale = !slot || Date.now() - slot.notedAt >= BROWSER_OWNER_INPUT_CONSTANTS.MOVE_NOTE_INTERVAL_MS;
+			if (current?.lastAction !== OWNER_MOVE_DESCRIPTION || stale) {
+				sessions.noteOwnerAction(sessionId, OWNER_MOVE_DESCRIPTION);
+				if (slot) slot.notedAt = Date.now();
+			}
+		} else {
+			logger.info('Owner drove a browser session', { sessionId, tabId, ...ownerInputLogFields(input) });
+			sessions.noteOwnerAction(sessionId, describeOwnerInput(input), input.kind === 'navigate' ? input.url : undefined);
+		}
+
+		const settleMs =
+			input.kind === 'navigate' || input.kind === 'type'
+				? 0
+				: input.kind === 'move'
+					? BROWSER_OWNER_INPUT_CONSTANTS.MOVE_SETTLE_BEFORE_FRAME_MS
+					: BROWSER_OWNER_INPUT_CONSTANTS.SETTLE_BEFORE_FRAME_MS;
 		const pictured = sessions.frameAfter(sessionId, sentAt, settleMs);
 		if (options.waitForFrame) await pictured;
 		else void pictured.catch(() => undefined);
@@ -1835,6 +2145,7 @@ export async function releaseBrowserControl(req: Request, res: Response): Promis
 		return;
 	}
 
+	await liftHeldOwnerButton(req.params.id);
 	const session = sessions.releaseControl(req.params.id);
 	await notifyAgentControlReturned(req.params.id, session?.url);
 	res.json({ success: true, data: { session } });

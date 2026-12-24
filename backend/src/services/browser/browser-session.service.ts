@@ -382,6 +382,13 @@ export interface BrowserSession {
 	frameAt?: number;
 	/** Why the last capture attempt failed, if it did */
 	frameError?: string;
+	/**
+	 * The owner input kinds this machine accepts for this session's browser
+	 * (`tap`, `type`, … and, with an extension that has a mouse, `move`,
+	 * `click`, `press`, `release`). Absent until the extension has been asked,
+	 * which happens when the owner takes control.
+	 */
+	inputKinds?: string[];
 }
 
 /**
@@ -1144,6 +1151,31 @@ export class BrowserSessionService {
 		if (url) session.url = url;
 		this.dirty.add(agentSession);
 		return { ...session };
+	}
+
+	/**
+	 * Record which owner input kinds a session's browser accepts, so the
+	 * portal can offer what exists.
+	 *
+	 * @param agentSession - Session id
+	 * @param kinds - The kinds, or undefined to forget them (the extension is being asked again)
+	 */
+	setInputKinds(agentSession: string, kinds: readonly string[] | undefined): void {
+		const session = this.sessions.get(agentSession);
+		if (!session) return;
+		const before = session.inputKinds?.join(',');
+		if (before === kinds?.join(',')) return;
+		if (kinds) session.inputKinds = [...kinds];
+		else delete session.inputKinds;
+		this.dirty.add(agentSession);
+	}
+
+	/**
+	 * Forget which input kinds every session's browser accepts — the extension
+	 * was just reloaded, possibly into a newer build.
+	 */
+	clearInputKinds(): void {
+		for (const id of this.sessions.keys()) this.setInputKinds(id, undefined);
 	}
 
 	/**
