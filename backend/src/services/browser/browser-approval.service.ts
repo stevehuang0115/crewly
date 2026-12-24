@@ -40,8 +40,12 @@ import { HeldActionStore, type HeldBrowserAction, type HeldActionStatus } from '
 import { recordActivity } from '../activity/activity-log.service.js';
 import { getDesktopApprovals, isDesktopHoldId } from '../desktop/desktop-approval.service.js';
 
+/** How long a task pass lasts, for the card and the agent (minutes) */
+const TASK_PASS_MINUTES = Math.round(BROWSER_APPROVAL_CONSTANTS.TASK_PASS_TTL_MS / 60_000);
 const APPROVE_KEY = 'a';
 const REJECT_KEY = 'b';
+/** "Let it for this task": this action, and the same kind of step on that site for a while */
+const APPROVE_TASK_KEY = 'c';
 
 /** The slice of the decision service used here. */
 export interface BrowserApprovalDecisions {
@@ -262,6 +266,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 			raisedAt: pending.raisedAt,
 			...(pending.draftText ? { draftText: pending.draftText } : {}),
 			...(pending.fingerprint ? { fingerprint: pending.fingerprint } : {}),
+			...(pending.taskSite ? { taskSite: pending.taskSite } : {}),
 			status: 'pending',
 		};
 		const asking = this.deps.canAskInSlack();
@@ -288,6 +293,10 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 		const agentName = (await this.deps.agentNameOf?.(action.agentSession).catch(() => undefined)) || action.agentName || action.agentSession;
 		const options: DecisionOption[] = [
 			{ key: APPROVE_KEY, label: BROWSER_APPROVAL_CONSTANTS.APPROVE_LABEL, detail: 'do exactly this, once' },
+			// Only for a step that posts nothing in the owner's name (a search, a form on an ordinary site).
+			...(action.taskSite
+				? [{ key: APPROVE_TASK_KEY, label: BROWSER_APPROVAL_CONSTANTS.APPROVE_TASK_LABEL, detail: `this, and the same kind of step on ${action.taskSite}, for ${TASK_PASS_MINUTES} minutes` }]
+				: []),
 			{ key: REJECT_KEY, label: BROWSER_APPROVAL_CONSTANTS.REJECT_LABEL, detail: "don't do it" },
 		];
 		const subject: BrowserActionSubject = {
@@ -355,12 +364,13 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 		const action = await this.deps.store.get(pendingId);
 		if (!action || action.status !== 'pending') return null;
 		let outcome: Outcome;
-		if (decision.status === 'resolved') outcome = decision.chosenKey === APPROVE_KEY ? 'approve' : 'reject';
+		const forTask = decision.status === 'resolved' && decision.chosenKey === APPROVE_TASK_KEY;
+		if (decision.status === 'resolved') outcome = decision.chosenKey === APPROVE_KEY || forTask ? 'approve' : 'reject';
 		else if (decision.status === 'defaulted') outcome = 'timeout';
 		else if (decision.status === 'expired') outcome = 'expire';
 		else if (decision.status === 'cancelled') outcome = 'drop';
 		else return null;
-		return this.apply(action, outcome);
+		return this.apply(action, outcome, forTask);
 	}
 
 	/**
@@ -373,14 +383,16 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 	 * @param answer - What the owner chose
 	 * @returns The updated session, or undefined when no such hold is waiting
 	 */
-	async answerFromBrowserPage(agentSession: string, pendingId: string, answer: 'approve' | 'reject'): Promise<BrowserSession | undefined> {
+	async answerFromBrowserPage(agentSession: string, pendingId: string, answer: 'approve' | 'approve_task' | 'reject'): Promise<BrowserSession | undefined> {
 		const held = this.deps.sessions.getSession(agentSession)?.pending;
 		if (!held || held.id !== pendingId) return undefined;
 		const action = await this.deps.store.get(pendingId);
 		const decisions = this.deps.decisions();
 		if (action?.status === 'pending' && action.decisionId && decisions) {
 			try {
-				await decisions.chooseFromDashboard(action.decisionId, answer === 'approve' ? APPROVE_KEY : REJECT_KEY);
+				// A card made without the task option (an action that may not have one) takes a plain Let it.
+				const wantsTask = answer === 'approve_task' && !!action.taskSite;
+				await decisions.chooseFromDashboard(action.decisionId, wantsTask ? APPROVE_TASK_KEY : answer === 'reject' ? REJECT_KEY : APPROVE_KEY);
 				const after = await this.deps.store.get(pendingId);
 				if (after?.status !== 'pending') return this.deps.sessions.getSession(agentSession);
 			} catch (err) {
@@ -398,7 +410,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 			status: 'pending',
 		};
 		if (!action) await this.deps.store.put(fallback);
-		const note = await this.apply(fallback, answer);
+		const note = await this.apply(fallback, answer === 'reject' ? 'reject' : 'approve', answer === 'approve_task');
 		if (note) await this.deps.tellAgent(agentSession, note).catch(() => undefined);
 		if (fallback.decisionId && decisions) await decisions.cancelWhere((d) => d.id === fallback.decisionId, 'answered on the Browser page');
 		return this.deps.sessions.getSession(agentSession);
@@ -407,7 +419,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 	/**
 	 * Apply an outcome to a held action (once) and say what the agent is told.
 	 */
-	private async apply(action: HeldBrowserAction, outcome: Outcome): Promise<string | null> {
+	private async apply(action: HeldBrowserAction, outcome: Outcome, forTask = false): Promise<string | null> {
 		const status: Record<Outcome, Exclude<HeldActionStatus, 'pending'>> = {
 			approve: 'approved',
 			reject: 'rejected',
@@ -426,7 +438,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 			actor: outcome === 'approve' || outcome === 'reject' ? { type: 'owner' } : { type: 'system', via: outcome },
 			action: `browser.action.${status[outcome]}`,
 			target: { type: 'browser_action', id: action.pendingId, name: what },
-			after: { status: status[outcome], agentSession: action.agentSession, live },
+			after: { status: status[outcome], agentSession: action.agentSession, live, ...(outcome === 'approve' && forTask && action.taskSite ? { taskPassSite: action.taskSite } : {}) },
 		});
 
 		if (outcome === 'approve') {
@@ -434,7 +446,11 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 				return `[BROWSER] The owner said Let it to: ${what} — but Crewly restarted and that held action is no longer attached to your tab. Redo the step: look at the page again, then retry it; it will be asked again.`;
 			}
 			// Exactly the dashboard's approve: one pass for the agent's next attempt.
-			this.deps.sessions.resolvePending(action.agentSession, action.pendingId, 'approve');
+			const site = forTask ? action.taskSite : undefined;
+			this.deps.sessions.resolvePending(action.agentSession, action.pendingId, 'approve', site ? 'task' : 'once');
+			if (site) {
+				return `[BROWSER] The owner said Let it for this task: ${what}. Retry the same call now. For the next ${TASK_PASS_MINUTES} minutes, submitting a search or a form on ${site} goes through without a new card. Anything that posts, sends a message, pays or deletes is still asked, and so is any other site. Stay on the task the owner approved.`;
+			}
 			return `[BROWSER] The owner said Let it: ${what}. Go ahead with exactly that, once — retry the same call now.`;
 		}
 		if (live) this.deps.sessions.resolvePending(action.agentSession, action.pendingId, 'reject');
