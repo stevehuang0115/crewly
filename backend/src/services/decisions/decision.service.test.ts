@@ -1151,9 +1151,6 @@ describe('a picked option stands in the conversation', () => {
 
   it('files nothing for a skip, for words, or for a card outside a mirrored conversation; and a failure still tells the asker', async () => {
     const record = jest.fn(async () => undefined);
-    const h = await harness({ chatPlaceOf: async () => chat, recordOwnerAnswer: record });
-    const a = await h.service.ask('dev-ann', ticketAsk);
-    await h.service.skipFromDashboard(a.id);
     const worded = await harness({ chatPlaceOf: async () => chat, recordOwnerAnswer: record });
     const b = await worded.service.ask('dev-ann', ticketAsk);
     await worded.service.answerInWords(b.id, 'neither, wait for the photos from Berlin');
@@ -1166,6 +1163,11 @@ describe('a picked option stands in the conversation', () => {
     const e = await broken.service.ask('dev-ann', ticketAsk);
     await broken.service.chooseFromDashboard(e.id, e.options[0].key);
     expect(broken.delivered.some((m) => m.text.includes('[DECISION'))).toBe(true);
+    // Last: a skipped question may not be asked again, and the harnesses share one store.
+    const h = await harness({ chatPlaceOf: async () => chat, recordOwnerAnswer: record });
+    const a = await h.service.ask('dev-ann', ticketAsk);
+    await h.service.skipFromDashboard(a.id);
+    expect(record).not.toHaveBeenCalled();
   });
 });
 
