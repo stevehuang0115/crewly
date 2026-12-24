@@ -39,7 +39,7 @@ import type {
   OwnerDecision,
 } from '../../types/decision.types.js';
 import { DecisionContractError, eitherOrMessage, fitAskToOwnerLanguage, isYesNoOptions, readsAsEitherOr, matchOption, parseOptions, resolveDefault, validateAskOwner, withTicketContext } from './decision-contract.js';
-import { stripInternalRefs } from './decision-wording.js';
+import { localizeOptionLabel, stripInternalRefs } from './decision-wording.js';
 import {
   answerFilesOf,
   canRemind,
@@ -70,6 +70,11 @@ import {
 import { DecisionStore, PENDING_DECISION_STATUSES } from './decision-store.js';
 import type { TicketThreadStore } from './ticket-thread-store.js';
 import type { ActivityActor, ActivityEntryInput } from '../activity/activity-log.service.js';
+
+/** An option picked with a press, which leaves no words of the owner's anywhere (a deadline picks one too, but not for them). */
+const PICKED_BY_HAND: ReadonlySet<DecisionAnswerVia> = new Set<DecisionAnswerVia>(['button', 'reaction', 'dashboard']);
+/** How the portal names a bare answer in Chinese. */
+const BARE_ZH: Readonly<Record<string, string>> = { yes: '是', no: '否' };
 
 /** Thrown for requests the caller must fix (HTTP 4xx). */
 export class DecisionError extends Error {
@@ -188,6 +193,12 @@ export interface DecisionServiceDeps {
    * in; null when it is not mirrored. Stored on the decision as `chat`.
    */
   chatPlaceOf?: (place: { slackChannelId: string; threadTs?: string }) => Promise<DecisionChatRef | null>;
+  /**
+   * File the option the owner picked in the card's own conversation, as their
+   * words (seen, not delivered: the asker is told by its [DECISION] message).
+   * Called again for the same decision after a restart: it must file it once.
+   */
+  recordOwnerAnswer?: (input: { decisionId: string; chat: DecisionChatRef; asker: string; text: string }) => Promise<void>;
   /**
    * The owner Slack thread the asker owes right now (it promised a follow-up
    * there, or the owner's message there is unanswered). A card whose work
@@ -1935,6 +1946,7 @@ export class DecisionService {
         return;
       }
     }
+    await this.showOwnerAnswer(d);
     // A kind handler ACTS on the answer (sends the email, clicks the button):
     // it is never run a second time for an answer whose first run may have reached it.
     if (resumed === 'notifying' && d.kind && KIND_HANDLERS.has(d.kind)) {
@@ -2089,6 +2101,27 @@ export class DecisionService {
   /** The note the asker receives when the owner skipped its question. */
   private skipNote(d: OwnerDecision): string {
     return `[DECISION ${d.id}] The owner skipped this — drop it, don't ask again: "${d.question}"${d.ticket ? ` (ticket ${d.ticket.id})` : ''}.`;
+  }
+
+  /**
+   * Show a picked option in the card's conversation, under the question it
+   * answers. An answer typed or spoken there is already in it. Never stops the
+   * answer from reaching the agent.
+   *
+   * @param d - The settled decision
+   */
+  private async showOwnerAnswer(d: OwnerDecision): Promise<void> {
+    if (!this.deps.recordOwnerAnswer || !d.chat || !d.chosenKey || d.status !== 'resolved' || d.ownerWords) return;
+    if (!d.answeredVia || !PICKED_BY_HAND.has(d.answeredVia)) return;
+    const label = optionLabel(d, d.chosenKey);
+    const suffix = OPEN_ITEMS_CONSTANTS.RECOMMENDED_SUFFIX;
+    const picked = label.endsWith(suffix) ? label.slice(0, -suffix.length) : label;
+    // The words on the portal's own buttons; anything longer reads as the card has it.
+    const bare = d.ownerLanguage === 'zh' && !d.merge ? BARE_ZH[picked.trim().toLowerCase()] : undefined;
+    const question = d.question.replace(/\s*\n\s*/g, ' ').trim();
+    await this.deps
+      .recordOwnerAnswer({ decisionId: d.id, chat: d.chat, asker: d.asker, text: `> ${question}\n\n${bare ?? localizeOptionLabel(picked, d.ownerLanguage, d.merge)}` })
+      .catch((err: unknown) => this.logger.warn('The picked option could not be shown in the conversation', { decisionId: d.id, error: errText(err) }));
   }
 
   /** The note the asker receives when the owner answered. */

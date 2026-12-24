@@ -2668,6 +2668,22 @@ describe('ChatV2Service', () => {
       });
     });
 
+    describe('recordOwnerDecisionAnswer', () => {
+      it('files the pick as the owner\'s words in the thread, once, and wakes nobody', () => {
+        const room = service.createHuddle({ name: 'crewly-product', memberSessions: ['sam', 'leo'], principal: owner });
+        const root = service.recordTurn({ channelId: room.id, senderType: 'agent', senderId: 'leo', content: 'Two places changed.', metadata: { source: 'reply-tool' } }).message;
+        const emitted = jest.fn();
+        service.on('chat_message', emitted);
+        const file = () => service.recordOwnerDecisionAnswer({ decisionId: 'D-7', channelId: room.id, threadId: root.id, asker: 'leo', ownerId: owner.userId, content: '> Ship both?\n\nYes' });
+        const id = file();
+        expect(id).toBeTruthy();
+        expect(file()).toBeNull();
+        expect(emitted).not.toHaveBeenCalled();
+        const rows = service.listThreadForBridge(room.id, root.id).filter((m) => m.senderType === 'user');
+        expect(rows.map((m) => [m.id, m.content, m.senderId])).toEqual([[id, '> Ship both?\n\nYes', owner.userId]]);
+      });
+    });
+
     describe('recordSlackOnlyAgentPost (work-item posts made searchable, CREW-877)', () => {
       beforeEach(() => {
         service.close();
