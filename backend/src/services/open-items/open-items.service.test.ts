@@ -359,6 +359,22 @@ describe('OpenItemsService — commitments', () => {
     expect((await h.requests.getById(t.id))!.openItems![0].status).toBe('open');
   });
 
+  it('a sweep that fails the same way every minute is logged once, and again when the reason changes', async () => {
+    const logger = quiet();
+    const h = harness({ logger });
+    const t = await ticket(h);
+    await h.requests.update(t.id, { status: 'awaiting_followup', openItems: [] });
+    const failed = () => (logger.warn as jest.Mock).mock.calls.filter(([m]) => m === 'Open-items sweep step failed').length;
+    const update = jest.spyOn(h.requests, 'update').mockRejectedValue(new Error('1 child WorkItem still open'));
+    await h.service.sweep();
+    await h.service.sweep();
+    expect(failed()).toBe(1);
+    update.mockRejectedValue(new Error('disk full'));
+    await h.service.sweep();
+    expect(failed()).toBe(2);
+    update.mockRestore();
+  });
+
   it('overdue: nudges the agent once, then tells the owner in the thread what is late and why', async () => {
     const h = harness();
     const t = await ticket(h);

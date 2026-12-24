@@ -689,6 +689,8 @@ export function isConcreteInterimPromise(item: Pick<RequestOpenItem, 'text' | 'd
 export class OpenItemsService {
   private static instance: OpenItemsService | null = null;
   private readonly logger: ComponentLogger;
+  /** Why the last sweep of a request failed, by request id: the same reason is logged once. */
+  private readonly sweepFailures = new Map<string, string>();
   private readonly now: () => Date;
   private chain: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -1873,8 +1875,13 @@ export class OpenItemsService {
           const changed = JSON.stringify(items) !== before;
           const allClosed = !items.some((i) => ACTIVE_OPEN_ITEM_STATUSES.has(i.status));
           if (changed || (request.status === 'awaiting_followup' && allClosed)) await this.save(request, items, false);
+          this.sweepFailures.delete(request.id);
         } catch (err) {
-          this.logger.warn('Open-items sweep step failed', { id: request.id, error: errText(err) });
+          // The sweep runs every minute: a request that waits on unfinished work fails the same way each time
+          // (one of them wrote 1,440 warnings a day, 2026-12-23). Said once per reason.
+          const error = errText(err);
+          if (this.sweepFailures.get(request.id) !== error) this.logger.warn('Open-items sweep step failed', { id: request.id, error });
+          this.sweepFailures.set(request.id, error);
         }
       }
       if (counts.ready + counts.nudged + counts.ownerNotes + counts.expired + counts.closed > 0) {
