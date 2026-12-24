@@ -227,6 +227,23 @@ describe('delegate-task owner thread + no member fits (crewly#1083)', () => {
     expect((add?.body as { metadata?: Record<string, unknown> }).metadata).not.toHaveProperty('ownerThread');
   });
 
+  it('names the delegator as reviewer only with --review-by-me', async () => {
+    const saved = process.env.CREWLY_SESSION_NAME;
+    process.env.CREWLY_SESSION_NAME = 'ce-owen';
+    try {
+      await runSkill(['--to', 'worker-1', '--task', 'Goal: x Outcome: y Eval: z', '--review-by-me']);
+      await runSkill(['--to', 'worker-1', '--task', 'Goal: x Outcome: y Eval: z']);
+      await runSkill(['{"to":"worker-1","task":"Goal: x Outcome: y Eval: z","reviewByMe":true}']);
+    } finally {
+      if (saved === undefined) delete process.env.CREWLY_SESSION_NAME;
+      else process.env.CREWLY_SESSION_NAME = saved;
+    }
+    const by = captured
+      .filter((c) => c.path.includes('/task-pool/add'))
+      .map((c) => (c.body as { metadata: Record<string, unknown> }).metadata.reviewBySession);
+    expect(by).toEqual(['ce-owen', undefined, 'ce-owen']);
+  });
+
   it('--force-after-answer sets forceAfterAnswer on the WorkItem metadata, and is absent without it (CREW-878)', async () => {
     await runSkill([...base, '--thread', 'C0THINK:1790000000.000100', '--force-after-answer']);
     await runSkill([...base, '--thread', 'C0THINK:1790000000.000100']);
