@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import type { ApiContext } from '../types.js';
+import { getTeamProfile, setTeamProfile } from './team-profile.controller.js';
 import { listTeamCronTasks } from '../system/cron-task.controller.js';
 import { cacheResponse, invalidateCache } from '../../middleware/cache.middleware.js';
 import { REDIS_CONSTANTS } from '../../../../config/constants.js';
@@ -67,6 +68,9 @@ export function createTeamRouter(context: ApiContext): Router {
   router.post('/:id/resume', invalidateCache(teamsCacheKeys), resumeTeamHandler.bind(context));
   // Who leads the team (owner / orchestrator) — specs/2026-09-30-team-lead-rule.md
   router.post('/:id/lead', invalidateCache(teamsCacheKeys), setTeamLeadHandler.bind(context));
+  // Name, description and the team above it, for the owner (the portal's team panel)
+  router.get('/:id/profile', getTeamProfile.bind(context));
+  router.post('/:id/profile', invalidateCache(teamsCacheKeys), setTeamProfile.bind(context));
   // What the team is responsible for, written by its lead (specs/2026-10-10-team-roster.md)
   router.put('/:id/charter', invalidateCache(teamsCacheKeys), setTeamCharter);
   router.get('/:id/workload', getTeamWorkload.bind(context));
