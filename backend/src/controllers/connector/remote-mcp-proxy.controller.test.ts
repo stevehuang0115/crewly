@@ -407,3 +407,84 @@ describe('client disconnect mid-request (incident 2026-11-13: the abort shut the
     expect(rejections).toEqual([]);
   });
 });
+
+describe('command (stdio) servers', () => {
+  let forward: jest.Mock;
+  let closeSession: jest.Mock;
+  const files: RemoteMcpServer = { id: 'files', label: 'Files', url: '', transport: 'stdio', command: '/usr/bin/files-mcp', args: ['--root', '/data'], env: { API_KEY: 'sk-COMMANDSECRET' }, createdAt: '' };
+  const post = (payload: unknown, session = 'dev-1') =>
+    request(app).post('/api/connectors/remote-mcp/files/mcp').set('X-Agent-Session', session).set('Content-Type', 'application/json').send(JSON.stringify(payload));
+
+  beforeEach(() => {
+    forward = jest.fn(async (_server, _session, messages: Array<{ id?: number }>, batch: boolean) => {
+      const answers = messages.filter((m) => m.id !== undefined).map((m) => ({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'read_file' }] } }));
+      return answers.length === 0 ? { status: 202 } : { status: 200, body: batch ? answers : answers[0] };
+    });
+    closeSession = jest.fn();
+    setRemoteMcpProxyDeps({
+      servers: () => ({ get: async (id: string) => (id === 'files' ? files : undefined) }),
+      stdio: () => ({ forward, closeSession }),
+    });
+  });
+
+  it('carries a request to that agent\'s copy of the command and answers with plain JSON', async () => {
+    const res = await post({ jsonrpc: '2.0', id: 4, method: 'tools/list' });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/application\/json/);
+    expect(res.body).toEqual({ jsonrpc: '2.0', id: 4, result: { tools: [{ name: 'read_file' }] } });
+    expect(forward).toHaveBeenCalledWith(
+      { id: 'files', label: 'Files', command: '/usr/bin/files-mcp', args: ['--root', '/data'], env: { API_KEY: 'sk-COMMANDSECRET' } },
+      'dev-1',
+      [{ jsonrpc: '2.0', id: 4, method: 'tools/list' }],
+      false,
+    );
+    // Nothing went to an address, no OAuth was looked up, and no secret was logged.
+    expect(seen).toHaveLength(0);
+    expect(auth.usesOAuth).not.toHaveBeenCalled();
+    expect(JSON.stringify(logs)).not.toContain('COMMANDSECRET');
+  });
+
+  it('answers 202 to notifications and keeps a batch a batch', async () => {
+    expect((await post({ jsonrpc: '2.0', method: 'notifications/initialized' })).status).toBe(202);
+    const batch = await post([{ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { jsonrpc: '2.0', id: 2, method: 'tools/list' }]);
+    expect(batch.body.map((m: { id: number }) => m.id)).toEqual([1, 2]);
+    expect(forward).toHaveBeenLastCalledWith(expect.anything(), 'dev-1', expect.any(Array), true);
+  });
+
+  it('each agent has its own copy', async () => {
+    await post({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, 'sales-1');
+    expect(forward.mock.calls[0][1]).toBe('sales-1');
+  });
+
+  it('still checks the caller and the role before anything runs', async () => {
+    const owner = await request(app).post('/api/connectors/remote-mcp/files/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(owner.status).toBe(403);
+    allowed = false;
+    const refused = await post({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(refused.body.error.message).toMatch(/may not use Files/);
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('has no stream to open (GET is 405), and DELETE stops the agent\'s copy', async () => {
+    const get = await request(app).get('/api/connectors/remote-mcp/files/mcp').set('X-Agent-Session', 'dev-1').set('Accept', 'text/event-stream');
+    expect(get.status).toBe(405);
+    expect(get.headers.allow).toBe('POST, DELETE');
+    const del = await request(app).delete('/api/connectors/remote-mcp/files/mcp').set('X-Agent-Session', 'dev-1');
+    expect(del.status).toBe(200);
+    expect(closeSession).toHaveBeenCalledWith('files', 'dev-1');
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('refuses a body that is not JSON-RPC', async () => {
+    const res = await request(app).post('/api/connectors/remote-mcp/files/mcp').set('X-Agent-Session', 'dev-1').set('Content-Type', 'application/json').send('[]');
+    expect(res.status).toBe(400);
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it('answers the agent with a 502 when carrying the request throws', async () => {
+    forward.mockRejectedValueOnce(new Error('boom /usr/bin/files-mcp sk-COMMANDSECRET'));
+    const res = await post({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'read_file' } });
+    expect(res.body).toEqual({ jsonrpc: '2.0', id: 9, error: { code: -32000, message: 'The remote MCP proxy could not complete this request. Try again.' } });
+    expect(JSON.stringify(logs)).not.toContain('COMMANDSECRET');
+  });
+});

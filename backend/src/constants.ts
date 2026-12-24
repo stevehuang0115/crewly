@@ -10838,6 +10838,62 @@ export const REMOTE_MCP_CONSTANTS = {
 	PROXY_SUFFIX: '/mcp',
 	/** JSON-RPC error code the proxy answers with when the owner must sign in. */
 	PROXY_NEEDS_AUTH_RPC_CODE: -32001,
+	/**
+	 * Command (stdio) servers: a program this machine starts and talks MCP
+	 * to over its stdin / stdout. Never run through a shell.
+	 */
+	STDIO: {
+		/** Longest program name or path. */
+		MAX_COMMAND_LENGTH: 512,
+		/** A program found on PATH: one word, no separators, no shell characters. */
+		BARE_COMMAND_PATTERN: /^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$/,
+		/** Most arguments, and the longest one. */
+		MAX_ARGS: 64,
+		MAX_ARG_LENGTH: 4096,
+		/** Most environment variables, and the longest value. */
+		MAX_ENV: 32,
+		MAX_ENV_VALUE_LENGTH: 8192,
+		/** An environment variable name. */
+		ENV_NAME_PATTERN: /^[A-Za-z_][A-Za-z0-9_]{0,127}$/,
+		/**
+		 * Variables of the backend's own environment a command inherits. The
+		 * rest (tokens and keys the backend itself was started with) are not
+		 * handed to it.
+		 */
+		INHERITED_ENV: [
+			'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'TMPDIR', 'TEMP', 'TMP',
+			'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
+			'http_proxy', 'https_proxy', 'no_proxy', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS',
+			'SystemRoot', 'ComSpec', 'PATHEXT', 'APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
+		] as readonly string[],
+		/**
+		 * A check (start, initialize, tools/list, stop) must end within this,
+		 * unless the request asks for longer. Under the portal's 10 s wait for
+		 * a machine's answer.
+		 */
+		CHECK_TIMEOUT_MS: 8_000,
+		/** Bounds of the `timeoutMs` a check request may ask for. */
+		CHECK_TIMEOUT_MIN_MS: 2_000,
+		CHECK_TIMEOUT_MAX_MS: 60_000,
+		/** An agent's handshake with a freshly started command. */
+		START_TIMEOUT_MS: 60_000,
+		/** One agent request (a tool call can be slow). */
+		CALL_TIMEOUT_MS: 5 * 60_000,
+		/** After SIGTERM, SIGKILL follows this much later. */
+		KILL_GRACE_MS: 2_000,
+		/** A command nobody has called for this long is stopped (it starts again on the next call). */
+		IDLE_MS: 30 * 60_000,
+		/** How often idle commands are looked for. */
+		SWEEP_MS: 60_000,
+		/** Most commands running at once for agents; the least recently used is stopped first. */
+		MAX_RUNNING: 24,
+		/** Longest line a command may write (bytes); a longer one stops it. */
+		MAX_LINE_BYTES: 16 * 1024 * 1024,
+		/** How much of the command's stderr is kept for an error message (chars). */
+		STDERR_TAIL_CHARS: 300,
+		/** Shown as a command connection's host. */
+		HOST_LABEL: 'this computer',
+	},
 } as const;
 
 /**

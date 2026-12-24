@@ -17,8 +17,10 @@
 import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
 import { githubTarget, validateRemoteMcpToken } from './remote-mcp-catalog.js';
 import type { RemoteMcpProbeOptions, RemoteMcpProbeResult } from './remote-mcp-probe.service.js';
+import { validateCommandArgs, validateCommandEnv, type RemoteMcpCommandSpec } from './remote-mcp-command.js';
 import {
   RemoteMcpValidationError,
+  isCommandServer,
   normalizeRemoteMcpLabel,
   remoteMcpHost,
   validateRemoteMcpHeaders,
@@ -69,6 +71,8 @@ export interface ConnectionTarget {
   settings?: RemoteMcpSettings;
   /** A pasted token is among the headers. */
   hasToken: boolean;
+  /** A command this machine runs instead of an address (`url` is then empty). */
+  command?: RemoteMcpCommandSpec;
 }
 
 /** An update request body. */
@@ -81,6 +85,12 @@ export interface UpdateConnectionInput {
   projectRef?: unknown;
   url?: unknown;
   provider?: unknown;
+  /** Command server: refused (a different program is a different connection). */
+  command?: unknown;
+  /** Command server: new arguments (a list, or one line). */
+  args?: unknown;
+  /** Command server: new environment variables; replaces them all. */
+  env?: unknown;
 }
 
 /** What {@link planUpdate} decided. */
@@ -138,6 +148,9 @@ export function storedTokenOf(server: Pick<RemoteMcpServer, 'headers' | 'hasToke
  * @returns Target
  */
 export function targetOfServer(server: RemoteMcpServer): ConnectionTarget {
+  if (isCommandServer(server)) {
+    return { provider: 'custom', url: '', hasToken: false, command: { command: server.command, args: server.args ?? [], env: server.env ?? {} } };
+  }
   return {
     provider: server.provider ?? 'custom',
     url: server.url,
@@ -161,7 +174,7 @@ export function targetOfServer(server: RemoteMcpServer): ConnectionTarget {
 export function toCheckOutcome(target: ConnectionTarget, result: RemoteMcpProbeResult, now: () => Date = () => new Date()): ConnectionCheckOutcome {
   const at = now().toISOString();
   const base = {
-    host: remoteMcpHost(target.url),
+    host: target.command ? C.STDIO.HOST_LABEL : remoteMcpHost(target.url),
     ...(target.settings?.readOnly !== undefined ? { readOnly: target.settings.readOnly } : {}),
     ...(target.settings?.projectRef ? { projectRef: target.settings.projectRef } : {}),
   };
@@ -202,6 +215,10 @@ export function planUpdate(server: RemoteMcpServer, input: UpdateConnectionInput
   const provider = server.provider ?? 'custom';
   if (input.projectRef !== undefined || input.url !== undefined || input.provider !== undefined) {
     throw new RemoteMcpValidationError('A connection\'s server, provider and project cannot be changed — connect a new one instead.');
+  }
+  if (isCommandServer(server)) return planCommandUpdate(server, input);
+  if (input.command !== undefined || input.args !== undefined || input.env !== undefined) {
+    throw new RemoteMcpValidationError('This connection is an address, not a command.');
   }
   const patch: UpdateRemoteMcpPatch = {};
   const changed: string[] = [];
@@ -291,4 +308,46 @@ export function planUpdate(server: RemoteMcpServer, input: UpdateConnectionInput
     needsCheck,
     changed,
   };
+}
+
+/**
+ * Plan an in-place change to a command server: its name, its arguments
+ * (`args`) and its environment variables (`env`, which replaces them all, so
+ * a key can be rotated). New arguments or variables are checked before they
+ * are saved. The program itself cannot be changed, and a command has no
+ * token, headers or read-only switch.
+ *
+ * @param server - The stored command server
+ * @param input - Request body
+ * @returns Patch, the target to check, and whether a check is required
+ * @throws RemoteMcpValidationError on anything not allowed (never echoes a secret)
+ */
+function planCommandUpdate(server: RemoteMcpServer & { command: string }, input: UpdateConnectionInput): UpdatePlan {
+  if (input.command !== undefined) throw new RemoteMcpValidationError('A connection\'s command cannot be changed — connect a new one instead.');
+  if (input.token !== undefined || input.removeToken !== undefined || input.headers !== undefined) {
+    throw new RemoteMcpValidationError('A command takes its keys as environment variables, not as a token or headers.');
+  }
+  if (input.readOnly !== undefined) throw new RemoteMcpValidationError('This connection has no read-only switch.');
+  const patch: UpdateRemoteMcpPatch = {};
+  const changed: string[] = [];
+  if (input.label !== undefined) {
+    patch.label = normalizeRemoteMcpLabel(input.label);
+    if (patch.label !== server.label) changed.push('label');
+  }
+  let args = server.args ?? [];
+  let env = server.env ?? {};
+  if (input.args !== undefined) {
+    args = validateCommandArgs(input.args);
+    patch.args = args;
+    changed.push('args');
+  }
+  if (input.env !== undefined) {
+    env = validateCommandEnv(input.env);
+    patch.env = env;
+    changed.push('env');
+  }
+  const needsCheck = changed.includes('args') || changed.includes('env');
+  // What was checked is no longer what runs.
+  if (needsCheck) patch.identity = null;
+  return { patch, target: { provider: 'custom', url: '', hasToken: false, command: { command: server.command, args, env } }, needsCheck, changed };
 }
