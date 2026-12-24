@@ -20,6 +20,7 @@ import { CredentialGuardAlertService } from '../../services/monitoring/credentia
 import { recordHookEvent } from '../../services/monitoring/agent-hook-state.js';
 import { AgentTurnStateService, type TurnHookIds } from '../../services/monitoring/agent-turn-state.js';
 import { traceSubagentSendBack } from '../../services/trace/trace-recorder.js';
+import { noteLongCommand, takeLongCommandNote } from '../../services/messaging/long-command-note.js';
 import { HOOK_NOTE_JOIN_RESERVE, buildOwnerHookNote, defaultOverflowWriter, joinHookNotes, takeOwnerHookMessage } from '../../services/messaging/owner-hook-message.js';
 import { urgentHookNoteFor } from '../../services/messaging/urgent-message.js';
 import { WindDownService } from '../../services/system/wind-down.service.js';
@@ -141,6 +142,8 @@ export function receiveAgentHook(req: Request, res: Response): void {
 			const raw = (req.body as { toolInput?: { command?: unknown } }).toolInput?.command;
 			timing.onStart({ session: sessionName, toolUseId: ids.toolUseId, toolName, ...(typeof raw === 'string' ? { command: raw } : {}), at: Date.now() });
 		} else if ((event === 'PostToolUse' || event === 'PostToolUseFailure') && ids.toolUseId) {
+			// A subagent's command does not hold the main agent's turn the same way.
+			if (!ids.agentId) noteLongCommand(sessionName, toolName, timing.runningFor(sessionName, ids.toolUseId, Date.now()));
 			timing.onEnd(sessionName, ids.toolUseId, event === 'PostToolUseFailure', Date.now());
 		}
 	} catch {
@@ -233,7 +236,9 @@ export function receiveAgentHook(req: Request, res: Response): void {
 				.observeToolUse(sessionName, toolName)
 				.catch(() => null),
 		]).then(([owner, note]) => {
-			const additionalContext = joinHookNotes([owner, note]);
+			// A subagent's boundary would hand the note to the subagent.
+			const longCommand = ids.agentId ? null : takeLongCommandNote(sessionName);
+			const additionalContext = joinHookNotes([owner, note, longCommand]);
 			res.status(202).json({ success: true, recorded, ...(additionalContext ? { additionalContext } : {}) });
 		});
 		return;

@@ -94,6 +94,19 @@ export class ToolTimingService {
 	}
 
 	/**
+	 * How long an open call has been running.
+	 *
+	 * @param session - Agent session
+	 * @param toolUseId - The call's id
+	 * @param now - Clock (ms)
+	 * @returns Milliseconds, or undefined when its start was not seen
+	 */
+	runningFor(session: string, toolUseId: string, now: number): number | undefined {
+		const call = this.open.get(`${session}|${toolUseId}`);
+		return call ? Math.max(0, now - call.at) : undefined;
+	}
+
+	/**
 	 * A tool call ended.
 	 *
 	 * @param session - Agent session
