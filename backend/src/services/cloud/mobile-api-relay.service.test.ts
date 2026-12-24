@@ -53,6 +53,15 @@ describe('isAllowedMobileApiCall', () => {
     expect(isAllowedMobileApiCall('GET', '/board/agents/ce-cole-member-1/timeline?x=/../../decisions')).toBe(false);
   });
 
+  it('allows a team\'s profile and its lead, and no other team route', () => {
+    expect(isAllowedMobileApiCall('GET', '/teams/5ad0642a-66dd/profile')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/teams/5ad0642a-66dd/profile')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/teams/5ad0642a-66dd/lead')).toBe(true);
+    for (const path of ['/teams', '/teams/a', '/teams/a/stop', '/teams/a/start', '/teams/a/archive', '/teams/a/members', '/teams/a/members/b/profile', '/teams/a/profile/x', '/teams/a/profile?x=1']) {
+      expect(isAllowedMobileApiCall('POST', path)).toBe(false);
+    }
+  });
+
   it('allows reading and setting agent avatars, and nothing else under that name', () => {
     expect(isAllowedMobileApiCall('GET', '/agent-avatars')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/agent-avatars')).toBe(true);

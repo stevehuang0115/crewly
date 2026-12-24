@@ -5795,6 +5795,9 @@ export const OWNER_HOOK_MESSAGE_CONSTANTS = {
  */
 export const REVIEW_BY_SESSION_KEY = 'reviewBySession';
 
+/** What a team's name and description may hold when the owner edits them (`/teams/:id/profile`). */
+export const TEAM_PROFILE_CONSTANTS = { MAX_NAME: 60, MAX_DESCRIPTION: 2000 } as const;
+
 /**
  * Every message carries its destination (message-routing audit 2026-10-18):
  * the route token, the work-item field a delegation stamps, and the

@@ -148,6 +148,10 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // Exact, so nothing else opens under the name.
   { method: 'GET', prefix: '/agent-avatars', exact: true },
   { method: 'POST', prefix: '/agent-avatars', exact: true },
+  // The owner edits a team from the portal: its name, description, the team above it, and who leads it.
+  // (Reading it is under GET /teams above.) Each entry pins the whole path: `PUT /teams/:id` (members, prompts, permission levels), start, stop and delete stay off the relay.
+  { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/profile$/ },
+  { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/lead$/ },
   { method: 'POST', prefix: '/slack/cloud/agents/sync' },
   // Crewly channels (rooms of agents from any team, matched to Slack
   // channels): the portal's menu lists them beside the teams. The list only —
