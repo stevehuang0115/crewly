@@ -57,6 +57,7 @@ import {
   parseTicketNumber,
   ticketNeedsReview,
 } from '../../types/v2/ticket.types.js';
+import { parseSlackThreadRef } from '../drive/drive-meeting-pack.js';
 import { answerNeedsOwner, isStaleTicket, ownerAnswerSendsBack, ownerMovedOn, staleCloseUpdate } from './ticket-hygiene.js';
 import { ACTIVE_OPEN_ITEM_STATUSES } from '../../types/v2/open-item.types.js';
 
@@ -95,6 +96,12 @@ export interface TicketReviewServiceDeps {
   requests: ReviewRequestStore;
   /** Number of the ticket's WorkItems that are not terminal */
   openWorkItemCount?: (requestId: string) => Promise<number>;
+  /**
+   * Say the owner's words in the Slack thread the ticket came from, as the
+   * owner: the thread reads whole and the agents in it get them as a message
+   * there. True when said; false, or a throw, and the rework is queued instead.
+   */
+  sayInThread?: (input: ReworkInput, thread: { slackChannelId: string; threadTs: string }) => Promise<boolean>;
   /** Queue a rework WorkItem; returns its id */
   createRework?: (input: ReworkInput) => Promise<string | null>;
   /** Swap the receipt to "done" (🎫 → ✅) */
@@ -606,8 +613,10 @@ export class TicketReviewService {
 
   /**
    * 打回 — the owner sends it back. The reason becomes an acceptance
-   * criterion; from the board (not the thread, where the agent already sees
-   * the owner's words) a rework WorkItem is queued for whoever answered.
+   * criterion. From the board or the portal (not the thread, where the agent
+   * already sees the owner's words) the words go into the ticket's own Slack
+   * thread; without one, or when Slack does not take them, a rework WorkItem
+   * is queued for whoever answered. Never both: the agent hears it once.
    *
    * @param ref - `TKT-123`, `123` or id
    * @param reason - Why (required; the thread path fills a placeholder)
@@ -634,11 +643,23 @@ export class TicketReviewService {
         discussion,
       });
       this.logger.info('Ticket sent back', { tkt: tkt(updated), via, rejectCount: updated.rejectCount });
-      if (via === 'board' && this.deps.createRework) {
+      if (via === 'board') {
         const target = ticket.reply?.by ?? ticket.assignee ?? ticket.ownerAgent ?? this.deps.fallbackAgent;
-        await this.deps.createRework({ ticket: updated, reason: why, target }).catch((err: unknown) => {
-          this.logger.warn('Rework could not be queued', { id: ticket.id, error: errText(err) });
-        });
+        const rework: ReworkInput = { ticket: updated, reason: why, target };
+        // A thread the portal shows without the owner's reply reads as if the reply was lost.
+        const thread = parseSlackThreadRef(ticket.origin?.threadRef ?? '');
+        const said =
+          thread && this.deps.sayInThread
+            ? await this.deps.sayInThread(rework, thread).catch((err: unknown) => {
+                this.logger.warn('The owner\'s words could not be said in the ticket\'s thread; queueing them as rework', { id: ticket.id, error: errText(err) });
+                return false;
+              })
+            : false;
+        if (!said && this.deps.createRework) {
+          await this.deps.createRework(rework).catch((err: unknown) => {
+            this.logger.warn('Rework could not be queued', { id: ticket.id, error: errText(err) });
+          });
+        }
       }
       return { ok: true, ticket: updated };
     });

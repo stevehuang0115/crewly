@@ -32,7 +32,7 @@ let openAsks: Map<string, number>;
  */
 async function ticket(
   n: number,
-  opts: { channel?: TicketOriginChannel; assignee?: string; chatChannelId?: string; messageId?: string; description?: string } = {},
+  opts: { channel?: TicketOriginChannel; assignee?: string; chatChannelId?: string; messageId?: string; description?: string; threadRef?: string } = {},
 ): Promise<Request> {
   const channel = opts.channel ?? 'slack-channel';
   const t = await requests.create({
@@ -42,7 +42,7 @@ async function ticket(
     // owner; plain questions close on the answer (see 'plain answers close').
     description: opts.description ?? `帮我写一份报告 ${n}`,
     ticketNumber: n,
-    origin: { channel, ref: `src-${n}`, threadRef: `slack:C1:${n}.0`, author: 'U1' },
+    origin: { channel, ref: `src-${n}`, threadRef: opts.threadRef ?? `slack:C1:${n}.0`, author: 'U1' },
     requiresConfirmation: !TICKET_CONSTANTS.REVIEW.NO_REVIEW_ORIGINS.includes(channel),
     ...(opts.assignee ? { assignee: opts.assignee } : {}),
   });
@@ -300,6 +300,47 @@ describe('owner actions', () => {
     const t = await inReview();
     await review.reject(t.id, 'wrong file', 'board');
     expect(reworks).toEqual([expect.objectContaining({ reason: 'wrong file', target: 'atlas' })]);
+  });
+
+  describe('sent back from the board or the portal, for a ticket from a Slack thread', () => {
+    let said: Array<{ input: ReworkInput; thread: unknown }>;
+    let slackTakesIt: boolean;
+
+    /** The review with a way into Slack, and a ticket waiting for the owner. */
+    async function fromSlack(): Promise<Request> {
+      said = [];
+      review = new TicketReviewService({
+        requests,
+        fallbackAgent: 'crewly-orc',
+        createRework: async (input) => {
+          reworks.push(input);
+          return 'wi-rework';
+        },
+        sayInThread: async (input, thread) => {
+          if (!slackTakesIt) throw new Error('not_connected');
+          said.push({ input, thread });
+          return true;
+        },
+      });
+      const t = await ticket(9, { threadRef: 'slack:C0C2MH22FL7:1798098784.148459' });
+      await requests.update(t.id, { status: 'running', reply: { at: new Date().toISOString(), by: 'eve', messageId: 'm', excerpt: 'Checked.' } });
+      return requests.update(t.id, { status: 'waiting_confirmation' });
+    }
+
+    it('says the words in that thread, and does not hand them over a second time', async () => {
+      slackTakesIt = true;
+      const t = await fromSlack();
+      expect(await review.reject(t.id, 'is the motion done?', 'board')).toMatchObject({ ok: true });
+      expect(said).toEqual([{ input: expect.objectContaining({ reason: 'is the motion done?', target: 'eve' }), thread: { slackChannelId: 'C0C2MH22FL7', threadTs: '1798098784.148459' } }]);
+      expect(reworks).toHaveLength(0);
+    });
+
+    it('queues the rework when Slack does not take them', async () => {
+      slackTakesIt = false;
+      const t = await fromSlack();
+      expect(await review.reject(t.id, 'is the motion done?', 'board')).toMatchObject({ ok: true });
+      expect(reworks).toEqual([expect.objectContaining({ reason: 'is the motion done?', target: 'eve' })]);
+    });
   });
 
   it('reject needs a reason and a ticket in review', async () => {

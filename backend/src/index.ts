@@ -894,6 +894,18 @@ export class CrewlyServer {
 							!TERMINAL_WORK_ITEM_STATUSES.has(wi.status) &&
 							!TICKET_CONSTANTS.DEAD_WORK_ITEM_STATUSES.includes(wi.status),
 					).length,
+				// Said where the ticket came from, the same way as a reply typed in the portal's thread.
+				sayInThread: async ({ ticket, reason, target }, { slackChannelId, threadTs }) => {
+					const { getSlackThreadReplyService } = await import('./controllers/slack/slack.controller.js');
+					await getSlackThreadReplyService().reply({
+						agentSession: target,
+						channelId: slackChannelId,
+						threadTs,
+						text: reason,
+						clientMessageId: `sent-back-${ticket.id}-${ticket.rejectCount ?? 0}`,
+					});
+					return true;
+				},
 				createRework: async ({ ticket, reason, target }) => {
 					const tkt = formatTicketNumber(ticket.ticketNumber ?? 0);
 					const criteria = activeAcceptance(ticket.acceptance).map((a) => `- ${a.text}`).join('\n');
