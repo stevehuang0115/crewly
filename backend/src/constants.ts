@@ -5039,6 +5039,31 @@ export const BROWSER_OWNER_INPUT_CONSTANTS = {
 	TAP_IDLE_QUIET_MS: 50,
 	/** Longest the extension may wait for that quiet before clicking (ms) */
 	TAP_IDLE_MAX_WAIT_MS: 300,
+	/** Input kinds every extension can carry out */
+	BASE_KINDS: ['tap', 'type', 'key', 'scroll', 'swipe', 'navigate', 'back'] as const,
+	/** Input kinds that need the extension's `mouse` tool (0.4.33 and later) */
+	MOUSE_KINDS: ['move', 'click', 'press', 'release'] as const,
+	/** Mouse buttons the owner can use */
+	MOUSE_BUTTONS: ['left', 'right', 'middle'] as const,
+	/**
+	 * Shortest gap between two pointer moves sent to one session's tab (ms).
+	 * Moves that arrive faster are not queued: only the newest waits its turn
+	 * and the ones it overtook are answered as done, so the pointer never
+	 * trails behind the finger.
+	 */
+	MOVE_MIN_INTERVAL_MS: 33,
+	/** Pause after a move before the fresh frame is captured (ms): long enough for a hover menu to open */
+	MOVE_SETTLE_BEFORE_FRAME_MS: 150,
+	/** How often a run of moves may refresh the session's "last action" line (ms) */
+	MOVE_NOTE_INTERVAL_MS: 5_000,
+	/**
+	 * How long "this extension has no mouse tool" is believed before asking
+	 * again (ms). The extension updates itself; a machine must not stay on the
+	 * old kinds until the backend restarts.
+	 */
+	CAPABILITIES_RECHECK_MS: 60_000,
+	/** Longest the capabilities question may take (ms) */
+	CAPABILITIES_TIMEOUT_MS: 5_000,
 } as const;
 
 export const CLAUDE_TRANSCRIPT_SYNC_CONSTANTS = {
