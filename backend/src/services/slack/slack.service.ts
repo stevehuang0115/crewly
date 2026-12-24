@@ -193,6 +193,8 @@ interface FileUploadOptions {
    * posted under this name/icon in the same thread.
    */
   persona?: { username: string; iconEmoji?: string; iconUrl?: string };
+  /** The file is not anyone's answer in the thread (the owner's own file, sent from Crewly). */
+  notAnAnswer?: boolean;
 }
 
 /** Image files that can be shown in a Slack image block. */
@@ -2744,7 +2746,7 @@ export class SlackService extends EventEmitter {
           })
         : null;
     const result = asPersona ?? (await this.uploadWithRetry(options, SLACK_FILE_UPLOAD_CONSTANTS));
-    this.emitOutbound({ channelId: options.channelId, threadTs: options.threadTs, notAnAnswer: false, kind: 'file' });
+    this.emitOutbound({ channelId: options.channelId, threadTs: options.threadTs, notAnAnswer: options.notAnAnswer === true, kind: 'file' });
     return result;
   }
 

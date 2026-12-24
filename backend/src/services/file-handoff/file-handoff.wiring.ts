@@ -13,7 +13,7 @@ import { getAppsParts } from '../apps/apps.wiring.js';
 import { StorageService } from '../core/storage.service.js';
 import { getCrewlyHomePath, resolveProjectDataDir } from '../core/crewly-home.utils.js';
 import { LoggerService } from '../core/logger.service.js';
-import { FILE_HANDOFF_CONSTANTS } from '../../constants.js';
+import { FILE_HANDOFF_CONSTANTS, SLACK_FILE_DOWNLOAD_CONSTANTS } from '../../constants.js';
 import { FileHandoffService } from './file-handoff.service.js';
 
 let instance: FileHandoffService | null = null;
@@ -30,6 +30,16 @@ export function getFileHandoffService(): FileHandoffService {
     log: (level, message, meta) => LoggerService.getInstance().createComponentLogger('FileHandoff')[level](message, meta),
   });
   return instance;
+}
+
+/**
+ * Where files the owner attached in the portal are kept: the folder of files
+ * posted in Slack, so the same opener and the same 30-day cleanup apply.
+ *
+ * @returns `~/.crewly/tmp/slack-files`
+ */
+export function ownerFilesDir(): string {
+  return path.join(os.homedir(), '.crewly', SLACK_FILE_DOWNLOAD_CONSTANTS.TEMP_DIR);
 }
 
 /** Replace the service (tests). */

@@ -66,6 +66,14 @@ describe('FileRequestWatchService.pollOnce', () => {
     expect(request).toHaveBeenLastCalledWith('POST', '/upload-requests/ur_AbCdEfGhIjKlMnOpQrStUv/notified', expect.objectContaining({ body: { handoffIds: ['hf_AbCdEfGhIjKlMnOpQrStUv'] } }));
   });
 
+  it('a file that travels with an owner message wakes nobody and leaves the inbox', async () => {
+    const { svc, request, sendToAgent, sendToOrchestrator } = make([item({ agentSession: 'owner-message-files', ownerStarted: true })], { isLocalAgent: async () => false });
+    expect(await svc.pollOnce()).toBe(0);
+    expect(sendToAgent).not.toHaveBeenCalled();
+    expect(sendToOrchestrator).not.toHaveBeenCalled();
+    expect(request).toHaveBeenLastCalledWith('POST', '/upload-requests/ur_AbCdEfGhIjKlMnOpQrStUv/notified', expect.anything());
+  });
+
   it('two files of one request arrive in one message', async () => {
     const { svc, sendToAgent } = make([item(), item({ handoffId: 'hf_ZZZZZZZZZZZZZZZZZZZZZZ', fileName: 'two.mp4' })]);
     expect(await svc.pollOnce()).toBe(2);
