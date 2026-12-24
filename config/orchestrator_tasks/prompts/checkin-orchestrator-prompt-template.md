@@ -8,7 +8,7 @@
 The project's work lives in two places:
 
 -   **Project tickets** — the project's own backlog, one markdown file per ticket in
-    `{projectPath}/.crewly/tickets/` (tracked with the project). Read and change them only through
+    `{projectPath}/.crewly/tickets/`. Read and change them only through
     the `project-tickets` skill.
 -   **WorkItems** — what agents are working on right now. Every ticket in progress has exactly one
     linked WorkItem; when that WorkItem is verified the ticket moves to done by itself.

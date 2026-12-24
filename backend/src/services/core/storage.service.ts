@@ -1326,7 +1326,7 @@ This directory contains Crewly-specific files for **${projectName}** project orc
 ## Structure
 
 - **specs/**: Project specifications and requirements
-- **tickets/**: The project backlog, one markdown file per ticket (commit it with the project)
+- **tickets/**: The project backlog, one markdown file per ticket (kept out of git unless the remote is confirmed private or there is no remote; never force-add an ignored ticket)
 - **memory/**: Agent memory and context files
 - **prompts/**: Custom system prompts for team members
 
