@@ -584,6 +584,23 @@ describe('SlackAgentDmService', () => {
     await fs.rm(deps.storePath as string, { force: true });
   });
 
+  it('a message queued behind a busy agent says it will be picked up, not that it is being worked on', async () => {
+    const { deps } = makeDeps({ isAgentAwake: () => true, getDispatcher: () => ({ dispatchMessage: async () => ({ strategy: 'dm', dispatched: true, dmResult: { dispatched: true, queued: true } }) }) as never });
+    const calls: string[] = [];
+    deps.typing = {
+      begin: async (key, _id, phase) => { calls.push(`begin:${phase}`); return null; },
+      setPhase: async (_key, phase) => { calls.push(`phase:${phase}`); },
+      fail: async () => { calls.push('fail'); },
+      resolve: async () => 'posted' as const,
+    };
+    const svc = new SlackAgentDmService(deps);
+    await svc.start();
+    await svc.routeInbound(dm());
+    expect(calls).toEqual(['begin:typing', 'phase:queued']);
+    svc.stop();
+    await fs.rm(deps.storePath as string, { force: true });
+  });
+
   it('survives a restart: links are persisted and reloaded', async () => {
     const { deps } = makeDeps();
     const svc = new SlackAgentDmService(deps);

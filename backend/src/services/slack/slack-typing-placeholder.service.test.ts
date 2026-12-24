@@ -99,6 +99,22 @@ describe('SlackTypingPlaceholderService', () => {
     expect(svc.pendingCount).toBe(0);
   });
 
+  it('a message that waited for a busy agent becomes "is working on it…" once the agent has seen it', async () => {
+    const { slack, updated } = makeSlack();
+    const svc = new SlackTypingPlaceholderService({ slack, setTimer: () => 0 as unknown as ReturnType<typeof setTimeout>, clearTimer: () => undefined });
+    await svc.begin(key, ella, 'typing');
+    await svc.setPhase(key, 'queued');
+    await svc.pickedUp(key);
+    expect(updated.at(-1)?.text).toBe('⚙️ Ella is working on it…');
+    // Seen before the dispatch reported it queued: the line does not go back.
+    await svc.setPhase(key, 'queued');
+    expect(updated).toHaveLength(2);
+    // A new message under the same line waits again.
+    await svc.begin(key, ella, 'typing');
+    await svc.setPhase(key, 'queued');
+    expect(updated.at(-1)?.text).toContain('will pick this up shortly');
+  });
+
   it('waking → typing edits the same message; a slow cold start gets an honest note; fail() replaces it with the failure text', async () => {
     const { slack, sent, updated } = makeSlack();
     const timers: Array<() => void> = [];

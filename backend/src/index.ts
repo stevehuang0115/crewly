@@ -4898,6 +4898,14 @@ void (async () => {
 					const handedOver = directBriefWorkItemId(data);
 					if (handedOver) dispatchSubscriber.noteDeliveredFromQueue(handedOver, sessionName);
 				});
+				// An owner message that waited for a busy agent: its Slack line says
+				// "is working on it" only once the agent has seen the message.
+				agentMessageQueue.setOwnerMessageSeenListener((agentSession, where) => {
+					if (!where.slackChannelId) return;
+					void getSlackTypingPlaceholderService()
+						?.pickedUp({ agentSession, slackChannelId: where.slackChannelId, ...(where.threadTs ? { threadTs: where.threadTs } : {}) })
+						.catch(() => undefined);
+				});
 				void agentMessageQueue.pruneStale().catch((pruneErr: unknown) => {
 					this.logger.warn('Could not prune stale queued dispatch notices (non-critical)', {
 						error: pruneErr instanceof Error ? pruneErr.message : String(pruneErr),

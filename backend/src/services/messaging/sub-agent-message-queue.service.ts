@@ -18,7 +18,7 @@ import { OWNER_HOOK_MESSAGE_CONSTANTS, SUB_AGENT_QUEUE_CONSTANTS } from '../../c
 import { mkdirSync, existsSync } from 'fs';
 import { atomicWriteFileSync, quarantineCorruptFileSync, readJsonStoreSync, CorruptJsonFileError } from '../../utils/file-io.utils.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
-import { AgentPostLog, currentQueueMeta, type QueueMessageMeta } from './queue-priority.js';
+import { AgentPostLog, currentQueueMeta, type QueueConversation, type QueueMessageMeta } from './queue-priority.js';
 import { canonicalAgentSession } from '../../utils/orchestrator-alias.utils.js';
 
 /**
@@ -237,6 +237,7 @@ export class SubAgentMessageQueue {
 	private handOverPreparer: QueuedHandOverPreparer | null = null;
 	/** Told about each message the flush delivered */
 	private deliveredListener: ((sessionName: string, data: string) => void) | null = null;
+	private ownerSeenListener: ((sessionName: string, where: QueueConversation) => void) | null = null;
 	/** Drops that happened before a listener was set (aged out at load) */
 	private unreportedDrops: Array<{ sessionName: string; dropped: QueuedAgentMessage[]; reason: QueueDropReason }> = [];
 
@@ -548,6 +549,26 @@ export class SubAgentMessageQueue {
 	 */
 	setDeliveredListener(listener: ((sessionName: string, data: string) => void) | null): void {
 		this.deliveredListener = listener;
+	}
+
+	/**
+	 * Install the listener told when an agent first sees an owner message that
+	 * waited on its queue: shown at a tool boundary, or delivered when it was
+	 * free. Used to turn "will pick this up shortly" into "is working on it".
+	 *
+	 * @param listener - The listener, or null
+	 */
+	setOwnerMessageSeenListener(listener: ((sessionName: string, where: QueueConversation) => void) | null): void {
+		this.ownerSeenListener = listener;
+	}
+
+	private notifyOwnerMessageSeen(sessionName: string, m: QueuedAgentMessage): void {
+		if (!isOwnerItem(m) || m.meta?.reminder === true || !m.meta?.where) return;
+		try {
+			this.ownerSeenListener?.(sessionName, m.meta.where);
+		} catch (err) {
+			this.logger.warn('Owner message listener failed', { sessionName, error: err instanceof Error ? err.message : String(err) });
+		}
 	}
 
 	private notifyDelivered(sessionName: string, data: string): void {
@@ -917,6 +938,7 @@ export class SubAgentMessageQueue {
 				} else {
 					out.delivered += 1;
 					this.notifyDelivered(sessionName, sentText);
+					if (queued.surfacedAt === undefined) this.notifyOwnerMessageSeen(sessionName, queued);
 					this.logger.info('Queued message delivered', {
 						sessionName,
 						queuedAt: new Date(queued.queuedAt).toISOString(),
@@ -1060,6 +1082,7 @@ export class SubAgentMessageQueue {
 		next.surfacedAt = now;
 		next.surfaceCount = (next.surfaceCount ?? 0) + 1;
 		this.save();
+		if (next.surfaceCount === 1) this.notifyOwnerMessageSeen(sessionName, next);
 		this.logger.info('Owner message handed to the busy agent at a tool boundary', {
 			sessionName,
 			surfaceCount: next.surfaceCount,

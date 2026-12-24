@@ -526,7 +526,7 @@ export class SlackAgentDmService {
     }
     autoWatch?.delivered(deliveredSessions(dispatch, agentSession));
     if (typing) {
-      if (dispatch?.dispatched) await typing.setPhase(typingKey, dispatch.deferred ? 'queued' : 'typing');
+      if (dispatch?.dispatched) await typing.setPhase(typingKey, dispatch.deferred || dispatch.dmResult?.queued ? 'queued' : 'typing');
       else await typing.fail(typingKey, approvalCardNote(agentSession));
     }
 
