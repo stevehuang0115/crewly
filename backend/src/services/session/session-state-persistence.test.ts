@@ -894,14 +894,24 @@ describe('SessionStatePersistence.setTeamId', () => {
 		const file = path.join(tmpdir(), `session-team-saved-${process.pid}-${Date.now()}.json`);
 		const persistence = new SessionStatePersistence(file);
 		persistence.registerSession('s-nova', { cwd: '/tmp', command: 'bash', args: [] }, 'claude-code', 'developer', 'from');
+		// Each save is asynchronous: wait for what it writes, not for a fixed time
+		// (50 ms was too short on a loaded CI runner, release 1.48.70).
+		const savedWith = async (teamId: string): Promise<string> => {
+			const until = Date.now() + 4_000;
+			let last = '';
+			while (Date.now() < until) {
+				try { last = JSON.stringify(JSON.parse(await fs.readFile(file, 'utf-8'))); } catch { last = ''; }
+				if (last.includes(`"teamId":"${teamId}"`)) break;
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			return last;
+		};
 		// Let the registration's own save finish, then look only at the team change.
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect(JSON.stringify(JSON.parse(await fs.readFile(file, 'utf-8')))).toContain('"teamId":"from"');
+		expect(await savedWith('from')).toContain('"teamId":"from"');
 
 		persistence.setTeamId('s-nova', 'to');
-		await new Promise((resolve) => setTimeout(resolve, 50));
 
-		const saved = JSON.stringify(JSON.parse(await fs.readFile(file, 'utf-8')));
+		const saved = await savedWith('to');
 		expect(saved).toContain('"teamId":"to"');
 		expect(saved).not.toContain('"teamId":"from"');
 		await fs.rm(file, { force: true });
