@@ -17,7 +17,7 @@
  * @module services/apps/file-request-watch.service
  */
 
-import { CREWLY_APPS_CONSTANTS } from '../../constants.js';
+import { CREWLY_APPS_CONSTANTS, FILE_HANDOFF_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { AppsCloudError, type AppsCloudClient } from './apps-cloud.client.js';
 
@@ -143,6 +143,12 @@ export class FileRequestWatchService {
     }
     let count = 0;
     for (const group of groups.values()) {
+      if (group[0].agentSession === FILE_HANDOFF_CONSTANTS.OWNER_MESSAGE_SESSION) {
+        // These files come with a message of their own (owner-message-files.ts): nobody is woken for them.
+        for (const i of group) this.delivered.add(i.handoffId);
+        await this.markTold(group);
+        continue;
+      }
       const fresh = group.filter((i) => !this.delivered.has(i.handoffId));
       if (fresh.length > 0 && (await this.deliver(fresh))) {
         for (const i of fresh) this.delivered.add(i.handoffId);

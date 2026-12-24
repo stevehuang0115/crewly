@@ -5725,6 +5725,19 @@ describe('Crewly channels: ad-hoc rooms managed from Crewly and kept in step wit
     expect(dispatcher!.dispatchMessage).not.toHaveBeenCalled();
   });
 
+  it('files the owner attached are posted to the Slack thread as files, and no path of this machine is written there', async () => {
+    const svc = roomService();
+    const mapping = await roomWithElla(svc);
+    const upload = jest.spyOn(slack, 'uploadFile').mockResolvedValue({ fileId: 'F1' });
+    slack.sent = [];
+    const at = path.join(os.homedir(), '.crewly/tmp/slack-files/hf_1/plan b.png');
+    await svc.mirrorOutbound(ownerRow(mapping.chatChannelId, { content: `look at this\n[Slack Image: ${at}, image/png]` }));
+    expect(slack.sent[0].text).toMatch(/look at this\n📎 plan b\.png$/);
+    expect(slack.sent[0].text).not.toContain('.crewly');
+    expect(upload).toHaveBeenCalledWith(expect.objectContaining({ channelId: 'C-brief', filePath: at, filename: 'plan b.png', threadTs: '1.000', notAnAnswer: true }));
+    upload.mockRestore();
+  });
+
   it('in a private room the Crewly bot is not in, a member bot posts the owner message', async () => {
     const svc = roomService();
     const mapping = await roomWithElla(svc);

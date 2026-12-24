@@ -207,6 +207,32 @@ async function attachAgentFiles(req: Request): Promise<AttachResult | null> {
 }
 
 /**
+ * Files the owner attached to this message in the portal (`ownerFiles`):
+ * fetched now, and named in `req.body.content` in place. Only the owner's own
+ * call can bring files; the field of any other caller is ignored.
+ *
+ * @param req - The send request
+ * @param res - Answered when the files did not come (the message is then not stored)
+ * @returns True when the request was answered here
+ */
+async function refuseMissingOwnerFiles(req: Request, res: Response): Promise<boolean> {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  if (body.ownerFiles === undefined || !isOwnerCaller(req) || principalFromRequestSafe(req).agentSession) return false;
+  const [{ OwnerFilesError, parseOwnerFiles, withOwnerFiles }, { getFileHandoffService, ownerFilesDir }] = await Promise.all([
+    import('../../services/file-handoff/owner-message-files.js'),
+    import('../../services/file-handoff/file-handoff.wiring.js'),
+  ]);
+  try {
+    body.content = await withOwnerFiles(typeof body.content === 'string' ? body.content : '', parseOwnerFiles(body.ownerFiles), ownerFilesDir(), getFileHandoffService());
+    return false;
+  } catch (err) {
+    if (!(err instanceof OwnerFilesError)) throw err;
+    res.status(err.status).json({ success: false, code: err.code, error: err.message });
+    return true;
+  }
+}
+
+/**
  * An agent's post in a Slack team room thread that has agents on ANOTHER
  * machine (CREW-860): Cloud drops a cross-machine post that @-names nobody,
  * so add the @names of the other-machine agents already in the thread, or say
@@ -1005,6 +1031,8 @@ export function createChatV2Controller(
       // Other-machine agents in this thread: add their @names, or say nobody there got it (CREW-860).
       const crossMachine = await applyCrossMachineMention(req, service);
       const fileHandoff = await attachAgentFiles(req);
+      // Files the owner attached in the portal are fetched before the message is stored.
+      if (await refuseMissingOwnerFiles(req, res)) return;
       // Why an agent is posting: the provenance record and, when the post is
       // not its answer to the owner here, a muted "Triggered by" line.
       const provenance = await agentPostProvenance(req);

@@ -61,9 +61,11 @@ const mockHandoff = {
   attachToMessage: jest.fn(),
   projectDirFor: jest.fn(),
   crossMachine: jest.fn(),
+  downloadToInbox: jest.fn(),
 };
 jest.mock('../../services/file-handoff/file-handoff.wiring.js', () => ({
-  getFileHandoffService: () => ({ attachToMessage: (i: unknown) => mockHandoff.attachToMessage(i) }),
+  getFileHandoffService: () => ({ attachToMessage: (i: unknown) => mockHandoff.attachToMessage(i), downloadToInbox: (...a: unknown[]) => mockHandoff.downloadToInbox(...a) }),
+  ownerFilesDir: () => '/x',
   projectDirForAgent: (...a: unknown[]) => mockHandoff.projectDirFor(...a),
   roomHasRemoteColleague: (...a: unknown[]) => mockHandoff.crossMachine(...a),
 }));
@@ -1618,6 +1620,29 @@ describe('chat-v2 writes: sender comes from credentials, not a header (#1012)', 
     // Sam writing into the orc's DM is allowed as before, but tagged as Sam's.
     expect(res.status).toBe(201);
     expect(ownerEvidence(service)).toEqual([]);
+  });
+
+  it('files the owner attached are fetched before the message is stored; a missing one stores nothing; an agent cannot bring any', async () => {
+    const { app, service, orcDm } = buildIdentityApp();
+    const { internalCredentialHeaders, mintAgentBadge } = await import('../../services/core/owner-auth.service.js');
+    const id = `hf_${'a'.repeat(22)}`;
+    const downloadToInbox = mockHandoff.downloadToInbox.mockReset().mockImplementation(async () => ({ path: `/x/${id}/a.png`, fileName: 'a.png', sizeBytes: 3 }));
+    const post = (headers: Record<string, string>, body: object) => request(app).post(`/api/chat/channels/${orcDm.id}/messages`).set(headers).send(body);
+    const owner = internalCredentialHeaders('relay');
+    const ok = await post(owner, { content: '', ownerFiles: [id] });
+    expect(ok.status).toBe(201);
+    expect(ok.body.data.content).toBe(`[Slack Image: /x/${id}/a.png, image/png]`);
+
+    const badge = await post({ 'X-Agent-Badge': mintAgentBadge(SAM) }, { content: 'mine', ownerFiles: [id] });
+    expect(badge.body.data?.content ?? '').not.toContain('Slack Image');
+    expect(downloadToInbox).toHaveBeenCalledTimes(1);
+
+    downloadToInbox.mockRejectedValueOnce(new Error('timed out'));
+    const before = ownerEvidence(service).length;
+    const failed = await post(owner, { content: 'see this', ownerFiles: [id] });
+    expect([failed.status, failed.body.code]).toEqual([502, 'owner_files_not_received']);
+    expect(ownerEvidence(service)).toHaveLength(before);
+    expect((await post(owner, { content: 'x', ownerFiles: 'nope' })).status).toBe(400);
   });
 
   it('stores an agent in its own channel as an agent row', async () => {

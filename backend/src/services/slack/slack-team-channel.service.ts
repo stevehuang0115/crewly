@@ -91,6 +91,8 @@ import { SLACK_TEAM_CHANNEL_CONSTANTS, OWNER_EVIDENCE_METADATA, SLACK_THREAD_KEY
 import { parseSlackThreadKey } from './slack-thread-key.js';
 import { withTopicLine } from '../orc/work-item-destination.js';
 import { resolveSlackMentions, extractNativeMentionIds, leadingNameMention, type MentionCandidate, type ResolvedSlackMentions } from './slack-mention-resolver.js';
+import { ownerFilesDir } from '../file-handoff/file-handoff.wiring.js';
+import { splitOwnerFiles, type OwnerMessageFile } from '../file-handoff/owner-message-files.js';
 import { toSlackMrkdwn } from './slack-mrkdwn.js';
 import { renderSlackThreadContext } from './slack-thread-context.service.js';
 import type { SlackAgentIdentityService } from './slack-agent-identity.service.js';
@@ -135,6 +137,7 @@ export interface TeamChannelSlackApi {
     threadTs?: string;
     botToken?: string;
     persona?: { username: string; iconEmoji?: string; iconUrl?: string };
+    notAnAnswer?: boolean;
   }): Promise<{ fileId?: string }>;
 }
 
@@ -5196,7 +5199,10 @@ export class SlackTeamChannelService {
     if (!threadTs) this.rootPosts.set(dto.id, new Promise<void>((resolve) => (done = resolve)));
     try {
       const owner = await this.ownerDisplayName();
-      const body = await this.linkAgentMentions(toSlackMrkdwn(dto.content), mapping.slackChannelId);
+      // Attached files are posted as files; a path on this machine means nothing in Slack.
+      const said = splitOwnerFiles(dto.content ?? '', ownerFilesDir());
+      const words = [said.text, ...said.files.map((f) => `📎 ${f.name}`)].filter(Boolean).join('\n');
+      const body = await this.linkAgentMentions(toSlackMrkdwn(words), mapping.slackChannelId);
       const text = `*${owner}* (from Crewly): ${body}`;
       const send = (botToken?: string) =>
         this.deps.slack.sendMessage({
@@ -5209,10 +5215,12 @@ export class SlackTeamChannelService {
         });
       let ts = '';
       let lastError = '';
+      let postedWith: string | undefined;
       if (this.deps.identities) await this.deps.identities.load();
       for (const token of [undefined, ...this.memberTokens(mapping)]) {
         try {
           ts = await send(token);
+          postedWith = token;
           break;
         } catch (err) {
           lastError = describeSlackError(err).code;
@@ -5227,10 +5235,32 @@ export class SlackTeamChannelService {
       this.seenInbound.set(`${mapping.slackChannelId}:${ts}`, dto);
       if (!threadTs) this.recordSlackRoot(dto, mapping, ts);
       this.logger.info('Owner message from Crewly posted to Slack', { slackChannel: mapping.slackChannelName, threaded: Boolean(threadTs) });
+      // Not waited for: agents here already have the files, and a big one takes a while.
+      if (said.files.length > 0) void this.postOwnerFiles(mapping, said.files, threadTs ?? ts, postedWith);
       return { ts, ...(threadTs ? { threadTs } : {}) };
     } finally {
       done();
       this.rootPosts.delete(dto.id);
+    }
+  }
+
+  /**
+   * Put the files of an owner's portal message into its Slack thread, one
+   * after the other. Never throws: the message itself is already there and
+   * names each file.
+   *
+   * @param mapping - The room
+   * @param files - The files, on this machine
+   * @param threadTs - The Slack thread of the message (its own ts for a top-level post)
+   * @param botToken - The bot that posted the message; undefined = the workspace bot
+   */
+  private async postOwnerFiles(mapping: SlackTeamChannelMapping, files: readonly OwnerMessageFile[], threadTs: string, botToken?: string): Promise<void> {
+    for (const f of files) {
+      try {
+        await this.deps.slack.uploadFile({ channelId: mapping.slackChannelId, filePath: f.path, filename: f.name, title: f.name, threadTs, notAnAnswer: true, ...(botToken ? { botToken } : {}) });
+      } catch (err) {
+        this.logger.warn('A file of an owner message from Crewly was not posted to Slack', { slackChannel: mapping.slackChannelName, error: err instanceof Error ? err.message : String(err) });
+      }
     }
   }
 

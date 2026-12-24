@@ -11916,6 +11916,14 @@ export const FILE_HANDOFF_CONSTANTS = {
 	MAX_FILE_BYTES: 2 * 1024 * 1024 * 1024,
 	/** Files attached to one message, explicit and automatic together */
 	MAX_FILES_PER_MESSAGE: 5,
+	/** Files the owner can attach to one message in the portal (Cloud's limit for one upload request) */
+	OWNER_MAX_FILES: 10,
+	/**
+	 * The "agent" the portal names when it uploads files that travel WITH a
+	 * message (`ownerFiles`). Never a real session: the upload watcher hands
+	 * such a file to nobody, because the message brings it.
+	 */
+	OWNER_MESSAGE_SESSION: 'owner-message-files',
 	/** Marker token a message carries; the id follows the colon */
 	MARKER_PREFIX: 'crewly-file:',
 	/** Glyph that starts a marker line in front of a human reader */
