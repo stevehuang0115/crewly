@@ -498,7 +498,7 @@ let threadReplies: SlackThreadReplyService | null = null;
  *
  * @returns The service
  */
-function getSlackThreadReplyService(): SlackThreadReplyService {
+export function getSlackThreadReplyService(): SlackThreadReplyService {
   if (!threadReplies) {
     const slack = getSlackService();
     threadReplies = new SlackThreadReplyService({
