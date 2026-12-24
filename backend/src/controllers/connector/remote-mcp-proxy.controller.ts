@@ -22,6 +22,12 @@
  *    without reaching the server, and denied tools are removed from
  *    `tools/list`.
  *
+ * 6. a command (stdio) server has no address to forward to: the request is
+ *    carried to that agent's own running copy of the command (started on
+ *    the first call, see remote-mcp-stdio.service) and its answer comes
+ *    back as plain JSON. POST only; a GET (no server-to-agent stream) is
+ *    405 and a DELETE stops the agent's copy.
+ *
  * Nothing about the URL, token or body is logged.
  *
  * @module controllers/connector/remote-mcp-proxy.controller
@@ -35,7 +41,8 @@ import { resolveAgentCaller } from '../../utils/agent-caller.utils.js';
 import { ConnectorAccessService } from '../../services/connector/connector-access.service.js';
 import { getConnectorUseAudit } from '../../services/connector/connector-use-audit.service.js';
 import { actorFromRequest } from '../../services/activity/activity-log.service.js';
-import { RemoteMcpService, remoteMcpConnectorId, type RemoteMcpServer } from '../../services/connector/remote-mcp.service.js';
+import { RemoteMcpService, isCommandServer, remoteMcpConnectorId, type RemoteMcpServer } from '../../services/connector/remote-mcp.service.js';
+import { StdioMcpPool, type StdioRpcMessage } from '../../services/connector/remote-mcp-stdio.service.js';
 import { RemoteMcpAuthService } from '../../services/connector/remote-mcp-auth.service.js';
 import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
 import { isAbortError } from '../../utils/unhandled-rejection.utils.js';
@@ -63,6 +70,8 @@ export interface ProxyDeps {
   auth: () => Pick<RemoteMcpAuthService, 'usesOAuth' | 'getAccessToken' | 'onUnauthorized' | 'view'>;
   access: () => Pick<ConnectorAccessService, 'isAllowed' | 'allowedRoles'>;
   fetchImpl: (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal }) => Promise<UpstreamResponse>;
+  /** The running command (stdio) servers. */
+  stdio: () => Pick<StdioMcpPool, 'forward' | 'closeSession'>;
 }
 
 let deps: ProxyDeps = {
@@ -70,6 +79,7 @@ let deps: ProxyDeps = {
   auth: () => RemoteMcpAuthService.getInstance(),
   access: () => ConnectorAccessService.getInstance(),
   fetchImpl: (url, init) => fetch(url, init) as unknown as Promise<UpstreamResponse>,
+  stdio: () => StdioMcpPool.getInstance(),
 };
 
 /**
@@ -216,6 +226,10 @@ async function forwardRemoteMcp(req: Request, res: Response): Promise<void> {
     body = JSON.stringify(rpc.parsed);
   }
 
+  if (isCommandServer(server)) {
+    await forwardToCommand(req, res, server, caller.session || 'unknown', body, filterList ? denied : null);
+    return;
+  }
   const auth = deps.auth();
   const oauth = await auth.usesOAuth(server.id);
   const needsSignIn = async (): Promise<void> => {
@@ -323,4 +337,46 @@ async function forwardRemoteMcp(req: Request, res: Response): Promise<void> {
     if (!res.writableEnded) res.end();
   });
   stream.pipe(res);
+}
+
+/**
+ * Carry one agent request to a command (stdio) server.
+ *
+ * @param req - Agent request
+ * @param res - Response
+ * @param server - The command server
+ * @param session - The agent's session (each agent has its own running copy)
+ * @param body - Raw request body
+ * @param denied - Tools to take out of a `tools/list` answer, or null
+ */
+async function forwardToCommand(req: Request, res: Response, server: RemoteMcpServer & { command: string }, session: string, body: string | undefined, denied: Set<string> | null): Promise<void> {
+  if (req.method === 'DELETE') {
+    deps.stdio().closeSession(server.id, session);
+    res.status(200).json({ success: true });
+    return;
+  }
+  if (req.method !== 'POST') {
+    // No stream from the server to the agent: the spec's answer is 405.
+    res.setHeader('Allow', 'POST, DELETE');
+    res.status(405).json({ success: false, error: 'This server answers POST requests only.' });
+    return;
+  }
+  const rpc = parseRpc(body);
+  if (!rpc || rpc.messages.length === 0) {
+    refuse(res, undefined, 'Only JSON-RPC requests are accepted for this server.', 400);
+    return;
+  }
+  const out = await deps.stdio().forward(
+    { id: server.id, label: server.label, command: server.command, args: server.args ?? [], env: server.env ?? {} },
+    session,
+    rpc.messages as StdioRpcMessage[],
+    rpc.batch,
+  );
+  if (res.destroyed || res.writableEnded) return; // the agent went away while the command worked
+  if (out.status === 202 || out.body === undefined) {
+    res.status(202).end();
+    return;
+  }
+  const text = JSON.stringify(out.body);
+  res.status(200).type('application/json').send(denied ? filterToolsBody(text, 'application/json', denied) : text);
 }

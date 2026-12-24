@@ -6,6 +6,7 @@
 
 import {
   ChatV2DispatcherService,
+  sessionsHandedTo,
   agentAuthorOf,
   CHANNEL_HANDOFF_RULE,
   defaultFormatPrompt,
@@ -2054,6 +2055,89 @@ describe('owner-message guarantee hooks (specs/2026-09-30-owner-message-guarante
       },
     });
     await expect(dispatcher.dispatchMessage(makeChannel(), makeMessage())).resolves.toEqual(expect.objectContaining({ dispatched: true }));
+  });
+});
+
+describe('who a message was handed to (metadata.roomResponders)', () => {
+  const huddle = makeChannel({ id: 'room-1', type: 'huddle', agentSession: '' as unknown as string, name: 'room' });
+
+  it('reads the sessions out of each kind of dispatch', () => {
+    expect(sessionsHandedTo(makeChannel(), { strategy: 'dm', dispatched: true })).toEqual(['crewly-product-sam-dd2b46f7']);
+    expect(sessionsHandedTo(makeChannel(), { strategy: 'dm', dispatched: true, deferred: true })).toEqual(['crewly-product-sam-dd2b46f7']);
+    expect(sessionsHandedTo(makeChannel(), { strategy: 'dm', dispatched: false })).toEqual([]);
+    expect(
+      sessionsHandedTo(huddle, {
+        strategy: 'huddle-broadcast',
+        dispatched: true,
+        huddleOutcomes: [
+          { sessionName: 'sess-a', responseMode: 'required', dispatched: true },
+          { sessionName: 'sess-b', responseMode: 'optional', dispatched: false, error: 'down' },
+          { sessionName: 'sess-c', responseMode: 'optional', dispatched: true, queued: true },
+          { sessionName: 'sess-a', responseMode: 'required', dispatched: true },
+        ],
+      }),
+    ).toEqual(['sess-a', 'sess-c']);
+    const target = (sessionName: string) => ({ kind: 'agent' as const, mentionId: sessionName, memberId: sessionName, sessionName });
+    expect(
+      sessionsHandedTo(makeChannel({ type: 'channel' }), {
+        strategy: 'channel-mentions',
+        dispatched: true,
+        mentionOutcomes: [
+          { target: target('sess-a'), dispatched: true },
+          { target: target('sess-b'), dispatched: false },
+        ],
+      }),
+    ).toEqual(['sess-a']);
+    expect(sessionsHandedTo(huddle, { strategy: 'skip', dispatched: false, reason: 'x' })).toEqual([]);
+  });
+
+  it('records the agent of a DM the message reached', async () => {
+    const { sink } = makeSink({ success: true });
+    const recordHandedTo = jest.fn();
+    const dispatcher = new ChatV2DispatcherService({ agentSink: sink, recordHandedTo });
+
+    await dispatcher.dispatchMessage(makeChannel(), makeMessage());
+
+    expect(recordHandedTo).toHaveBeenCalledTimes(1);
+    expect(recordHandedTo).toHaveBeenCalledWith('msg-1', ['crewly-product-sam-dd2b46f7']);
+  });
+
+  it('records the members of a room it was delivered to, and only those', async () => {
+    const sink = {
+      sendMessageToAgent: jest.fn(async (session: string) => (session === 'sess-b' ? { success: false, error: 'down' } : { success: true })),
+    };
+    const recordHandedTo = jest.fn();
+    const dispatcher = new ChatV2DispatcherService({ agentSink: sink, huddleMembersFor: () => ['sess-a', 'sess-b'], recordHandedTo });
+
+    const result = await dispatcher.dispatchMessage(huddle, makeMessage({ channelId: 'room-1', mentions: ['sess-a', 'sess-b'] }));
+
+    expect(result.strategy).toBe('huddle-broadcast');
+    expect(recordHandedTo).toHaveBeenCalledWith('msg-1', ['sess-a']);
+  });
+
+  it('records nothing when nobody got it, or an agent wrote the row', async () => {
+    const recordHandedTo = jest.fn();
+    const failing = new ChatV2DispatcherService({ agentSink: makeSink({ success: false, error: 'down' }).sink, recordHandedTo });
+    await failing.dispatchMessage(makeChannel(), makeMessage());
+    const working = new ChatV2DispatcherService({ agentSink: makeSink({ success: true }).sink, recordHandedTo });
+    await working.dispatchMessage(makeChannel(), makeMessage({ senderType: 'agent' }));
+
+    expect(recordHandedTo).not.toHaveBeenCalled();
+  });
+
+  it('a recorder that throws never breaks delivery', async () => {
+    const { sink } = makeSink({ success: true });
+    const onDispatched = jest.fn();
+    const dispatcher = new ChatV2DispatcherService({
+      agentSink: sink,
+      onDispatched,
+      recordHandedTo: () => {
+        throw new Error('disk full');
+      },
+    });
+
+    await expect(dispatcher.dispatchMessage(makeChannel(), makeMessage())).resolves.toEqual(expect.objectContaining({ dispatched: true }));
+    expect(onDispatched).toHaveBeenCalledTimes(1);
   });
 });
 

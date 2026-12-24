@@ -18,7 +18,7 @@ import {
 } from '../../services/browser/browser-bridge.service.js';
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
 import { ownerUnlessAgentForTests } from '../../middleware/caller-identity.testing.js';
-import { BROWSER_BRIDGE_CONSTANTS } from '../../constants.js';
+import { BROWSER_BRIDGE_CONSTANTS, BROWSER_OWNER_INPUT_CONSTANTS } from '../../constants.js';
 
 // Mock the task pool so agentGoal auto-derive is deterministic: by default no
 // active claim → no derived goal (keeps tests that don't care unaffected).
@@ -1635,6 +1635,242 @@ describe('POST /api/browser/sessions/:id/input (owner drives)', () => {
 		expect(res.status).toBe(503);
 		expect(viaProxy).toHaveBeenCalledTimes(1);
 		expect(sendCommand).not.toHaveBeenCalled();
+	});
+
+	describe('mouse: move, click with a button and a count, press and release', () => {
+		const at = { x: 320, y: 100, frameWidth: 640, frameHeight: 400 };
+		const BASE = ['tap', 'type', 'key', 'scroll', 'swipe', 'navigate', 'back'];
+		const MOUSE = ['move', 'click', 'press', 'release'];
+		let controller: typeof import('./browser.controller.js');
+
+		/** Calls of the extension's `mouse` tool, params only. */
+		const mouseCalls = (): Array<Record<string, unknown>> =>
+			sendCommand.mock.calls.filter((c) => c[0] === 'mouse').map((c) => c[1] as Record<string, unknown>);
+
+		/** An extension with the mouse tool (0.4.33+), or one without. */
+		const extension = (hasMouse: boolean): void => {
+			sendCommand.mockImplementation(async (tool: string) => {
+				if (tool === 'executeJs') return { id: 'r', success: true, result: { value: { width: 1280, height: 800 } } };
+				if (tool === 'capabilities') {
+					return hasMouse
+						? { id: 'r', success: true, result: { version: '0.4.33', ownerInput: MOUSE } }
+						: { id: 'r', success: false, error: 'Unknown tool: capabilities' };
+				}
+				if (tool === 'mouse' && !hasMouse) return { id: 'r', success: false, error: 'Unknown tool: mouse' };
+				return { id: 'r', success: true, result: {} };
+			});
+		};
+
+		beforeEach(async () => {
+			controller = await import('./browser.controller.js');
+			controller.resetOwnerMouseState();
+			extension(true);
+		});
+
+		afterEach(() => {
+			controller.resetOwnerMouseState();
+		});
+
+		it('moves the pointer to the page point a tap there would hit', async () => {
+			sessions.takeControl('pia');
+			const res = await post({ kind: 'move', ...at });
+
+			expect(res.status).toBe(200);
+			expect(mouseCalls()).toEqual([{ action: 'move', x: 640, y: 200, tabId: TAB }]);
+			expect(res.body.data.session.lastAction).toBe('You moved the pointer');
+		});
+
+		it('right-clicks and double-clicks as the portal asks', async () => {
+			sessions.takeControl('pia');
+			const right = await post({ kind: 'click', ...at, button: 'right', count: 1 });
+			const double = await post({ kind: 'click', ...at, button: 'left', count: 2 });
+
+			expect(right.status).toBe(200);
+			expect(right.body.data.session.lastAction).toBe('You right-clicked the page');
+			expect(double.body.data.session.lastAction).toBe('You double-clicked the page');
+			expect(mouseCalls()).toEqual([
+				{ action: 'click', x: 640, y: 200, button: 'right', clickCount: 1, tabId: TAB },
+				{ action: 'click', x: 640, y: 200, button: 'left', clickCount: 2, tabId: TAB },
+			]);
+		});
+
+		it('presses, drags and releases', async () => {
+			sessions.takeControl('pia');
+			await post({ kind: 'press', ...at, button: 'left' });
+			await post({ kind: 'move', ...at, x: 400 });
+			const up = await post({ kind: 'release', ...at, x: 400, button: 'left' });
+
+			expect(up.status).toBe(200);
+			expect(mouseCalls().map((c) => [c.action, c.x])).toEqual([
+				['down', 640],
+				['move', 800],
+				['up', 800],
+			]);
+		});
+
+		it('lists the input kinds on the session once the owner takes control', async () => {
+			const taken = await request(app).post('/api/browser/sessions/pia/take-control');
+			expect(taken.status).toBe(200);
+			// Asked in the background; the next look at the session has it.
+			await new Promise((resolve) => setImmediate(resolve));
+
+			const res = await request(app).get('/api/browser/sessions/pia');
+			expect(res.body.data.session.inputKinds).toEqual([...BASE, ...MOUSE]);
+			const list = await request(app).get('/api/browser/sessions');
+			expect(list.body.data.sessions[0].inputKinds).toEqual([...BASE, ...MOUSE]);
+			expect(sendCommand.mock.calls.filter((c) => c[0] === 'capabilities')).toHaveLength(1);
+		});
+
+		it('advertises only the old kinds for an extension without a mouse, and refuses the rest in the portal\'s words', async () => {
+			extension(false);
+			await request(app).post('/api/browser/sessions/pia/take-control');
+			await new Promise((resolve) => setImmediate(resolve));
+			expect((await request(app).get('/api/browser/sessions/pia')).body.data.session.inputKinds).toEqual(BASE);
+
+			const res = await post({ kind: 'move', ...at });
+
+			expect(res.status).toBe(400);
+			expect(res.body).toEqual({
+				success: false,
+				code: 'invalid_input',
+				error: 'kind must be one of tap, type, key, scroll, swipe, navigate, back',
+			});
+			expect(mouseCalls()).toEqual([]);
+			// The old kinds still work.
+			expect((await post({ kind: 'tap', ...at })).status).toBe(200);
+		});
+
+		it('asks an extension that had no mouse again later, since it updates itself', async () => {
+			extension(false);
+			sessions.takeControl('pia');
+			expect((await post({ kind: 'move', ...at })).status).toBe(400);
+
+			extension(true);
+			// Still believed for a while: no second question per move.
+			expect((await post({ kind: 'move', ...at })).status).toBe(400);
+			expect(sendCommand.mock.calls.filter((c) => c[0] === 'capabilities')).toHaveLength(1);
+
+			const realNow = Date.now;
+			// The clock keeps running, a little over the recheck time ahead.
+			const ahead = BROWSER_OWNER_INPUT_CONSTANTS.CAPABILITIES_RECHECK_MS + 1000;
+			jest.spyOn(Date, 'now').mockImplementation(() => realNow() + ahead);
+			const res = await post({ kind: 'move', ...at });
+			expect(res.status).toBe(200);
+			expect(res.body.data.session.inputKinds).toEqual([...BASE, ...MOUSE]);
+		});
+
+		it('stops advertising a mouse when the extension turns out not to know the tool', async () => {
+			sessions.takeControl('pia');
+			expect((await post({ kind: 'move', ...at })).status).toBe(200);
+
+			// Swapped for an older build without anyone saying so.
+			extension(false);
+			controller.clearOwnerViewportCache();
+			const res = await post({ kind: 'click', ...at, button: 'right', count: 1 });
+
+			expect(res.status).toBe(400);
+			expect(res.body.error).toBe('kind must be one of tap, type, key, scroll, swipe, navigate, back');
+			expect(sessions.getSession('pia')!.inputKinds).toEqual(BASE);
+		});
+
+		it('asks again after the extension is reloaded', async () => {
+			sessions.takeControl('pia');
+			await post({ kind: 'move', ...at });
+			expect(sessions.getSession('pia')!.inputKinds).toEqual([...BASE, ...MOUSE]);
+
+			controller.forgetOwnerInputKinds();
+
+			expect(sessions.getSession('pia')!.inputKinds).toBeUndefined();
+		});
+
+		it('sets the last-action line once for a run of moves, not once per move', async () => {
+			sessions.takeControl('pia');
+			const noted = jest.spyOn(sessions, 'noteOwnerAction');
+			await post({ kind: 'move', ...at });
+			await post({ kind: 'move', ...at, x: 330 });
+			await post({ kind: 'move', ...at, x: 340 });
+
+			expect(mouseCalls()).toHaveLength(3);
+			expect(noted).toHaveBeenCalledTimes(1);
+
+			// Something else in between: the next move says so again.
+			await post({ kind: 'key', key: 'Tab' });
+			await post({ kind: 'move', ...at, x: 350 });
+			expect(noted.mock.calls.map((c) => c[1])).toEqual(['You moved the pointer', 'You pressed Tab', 'You moved the pointer']);
+		});
+
+		it('does not log a line per move at info', async () => {
+			sessions.takeControl('pia');
+			await post({ kind: 'move', ...at });
+			const lines = mockLogInfo.mock.calls.map((c) => c[0]);
+			expect(lines).not.toContain('Owner drove a browser session');
+		});
+
+		it('sends only the newest of the moves that arrive while one is on its way', async () => {
+			sessions.takeControl('pia');
+			await controller.driveOwnerInput('pia', { kind: 'move', ...at }, { waitForFrame: false });
+			jest.spyOn(sessions, 'frameAfter').mockResolvedValue(true);
+
+			// The page is slow to take the next move.
+			let land: (() => void) | undefined;
+			sendCommand.mockImplementation(async (tool: string) => {
+				if (tool === 'mouse') await new Promise<void>((resolve) => (land = resolve));
+				return { id: 'r', success: true, result: {} };
+			});
+			await new Promise((resolve) => setTimeout(resolve, BROWSER_OWNER_INPUT_CONSTANTS.MOVE_MIN_INTERVAL_MS + 5));
+			const before = mouseCalls().length;
+
+			const first = controller.driveOwnerInput('pia', { kind: 'move', ...at, x: 100 }, { waitForFrame: false });
+			await new Promise((resolve) => setImmediate(resolve));
+			const second = controller.driveOwnerInput('pia', { kind: 'move', ...at, x: 200 }, { waitForFrame: false });
+			const third = controller.driveOwnerInput('pia', { kind: 'move', ...at, x: 300 }, { waitForFrame: false });
+
+			// The one in the middle was overtaken: done, without reaching the page.
+			await expect(second).resolves.toEqual({ status: 200, body: { success: true }, superseded: true });
+			expect(mouseCalls().length).toBe(before + 1);
+
+			land?.();
+			await expect(first).resolves.toEqual({ status: 200, body: { success: true } });
+			for (let i = 0; i < 400 && mouseCalls().length < before + 2; i += 1) {
+				await new Promise((resolve) => setTimeout(resolve, 5));
+			}
+			land?.();
+			await expect(third).resolves.toEqual({ status: 200, body: { success: true } });
+
+			expect(mouseCalls().slice(before).map((c) => c.x)).toEqual([200, 600]);
+		});
+
+		it('drops a waiting move when a click arrives, since the click says where the pointer is', async () => {
+			sessions.takeControl('pia');
+			await controller.driveOwnerInput('pia', { kind: 'move', ...at }, { waitForFrame: false });
+			jest.spyOn(sessions, 'frameAfter').mockResolvedValue(true);
+
+			// Straight after a move: this one has to wait its turn.
+			const waiting = controller.driveOwnerInput('pia', { kind: 'move', ...at, x: 100 }, { waitForFrame: false });
+			await new Promise((resolve) => setImmediate(resolve));
+			const click = await controller.driveOwnerInput('pia', { kind: 'click', ...at, button: 'right', count: 1 }, { waitForFrame: false });
+
+			expect(click.status).toBe(200);
+			await expect(waiting).resolves.toMatchObject({ status: 200, superseded: true });
+			expect(mouseCalls().map((c) => c.action)).toEqual(['move', 'click']);
+		});
+
+		it('lets go of a button the owner left held when they hand the browser back', async () => {
+			sessions.takeControl('pia');
+			await post({ kind: 'press', ...at, button: 'left' });
+			await post({ kind: 'move', ...at, x: 400 });
+
+			const res = await request(app).post('/api/browser/sessions/pia/release-control');
+
+			expect(res.status).toBe(200);
+			expect(mouseCalls().at(-1)).toEqual({ action: 'up', x: 800, y: 200, button: 'left', tabId: TAB });
+
+			// Nothing held: nothing sent.
+			sessions.takeControl('pia');
+			const before = mouseCalls().length;
+			await request(app).post('/api/browser/sessions/pia/release-control');
+			expect(mouseCalls().length).toBe(before);
+		});
 	});
 
 	it('for the live channel, answers as soon as the input is delivered and pictures it afterwards', async () => {

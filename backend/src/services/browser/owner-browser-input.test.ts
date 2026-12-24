@@ -20,6 +20,11 @@ import {
 	mapSwipeToWheel,
 	legacyScrollFor,
 	isUnknownToolError,
+	isOwnerMouseKind,
+	ownerInputKindsFor,
+	unknownKindError,
+	OWNER_INPUT_KINDS,
+	OWNER_MOVE_DESCRIPTION,
 	type OwnerInput,
 } from './owner-browser-input.js';
 import { BROWSER_OWNER_INPUT_CONSTANTS, BROWSER_SESSION_CONSTANTS } from '../../constants.js';
@@ -432,5 +437,127 @@ describe('keyEffectScript (run against a minimal page)', () => {
 		expect(page.defaultView.scrollBy).toHaveBeenCalledWith(0, BROWSER_OWNER_INPUT_CONSTANTS.ARROW_SCROLL_PX);
 		expect(run(page, 'Escape')).toEqual({ key: 'Escape', effect: 'none', target: 'BODY' });
 		expect(seen).toEqual(['ArrowDown', 'Escape']);
+	});
+});
+
+describe('mouse inputs (move, click, press, release)', () => {
+	const at = { x: 320, y: 100, frameWidth: 640, frameHeight: 400 };
+	const BASE = ['tap', 'type', 'key', 'scroll', 'swipe', 'navigate', 'back'];
+	const viewport = { width: 1280, height: 800 };
+
+	it('accepts a move exactly as the portal sends it', () => {
+		expect(parseOwnerInput({ kind: 'move', ...at })).toEqual({ ok: true, input: { kind: 'move', ...at } });
+	});
+
+	it('keeps a move that ran past the edge at the edge, rather than refusing it', () => {
+		expect(parseOwnerInput({ kind: 'move', ...at, x: 700, y: -3 })).toEqual({
+			ok: true,
+			input: { kind: 'move', x: 640, y: 0, frameWidth: 640, frameHeight: 400 },
+		});
+		expect(parseOwnerInput({ kind: 'move', x: 1, y: 1 }).ok).toBe(false);
+		expect(parseOwnerInput({ kind: 'move', ...at, frameWidth: 0 }).ok).toBe(false);
+	});
+
+	it('accepts a click with the portal\'s button and count', () => {
+		expect(parseOwnerInput({ kind: 'click', ...at, button: 'right', count: 1 })).toEqual({
+			ok: true,
+			input: { kind: 'click', ...at, button: 'right', count: 1 },
+		});
+		expect(parseOwnerInput({ kind: 'click', ...at, button: 'left', count: 2 })).toEqual({
+			ok: true,
+			input: { kind: 'click', ...at, button: 'left', count: 2 },
+		});
+		expect(parseOwnerInput({ kind: 'click', ...at, button: 'middle', count: 1 }).ok).toBe(true);
+	});
+
+	it('defaults a click to one left click, and takes clickCount as another name for count', () => {
+		expect(parseOwnerInput({ kind: 'click', ...at })).toEqual({ ok: true, input: { kind: 'click', ...at, button: 'left', count: 1 } });
+		expect(parseOwnerInput({ kind: 'click', ...at, clickCount: 2 })).toEqual({
+			ok: true,
+			input: { kind: 'click', ...at, button: 'left', count: 2 },
+		});
+	});
+
+	it('refuses a click it cannot make', () => {
+		expect(parseOwnerInput({ kind: 'click', ...at, button: 'back' })).toEqual({ ok: false, error: 'button must be one of left, right, middle' });
+		expect(parseOwnerInput({ kind: 'click', ...at, count: 3 })).toEqual({ ok: false, error: 'count must be 1 or 2' });
+		expect(parseOwnerInput({ kind: 'click', ...at, count: '2' }).ok).toBe(false);
+		expect(parseOwnerInput({ kind: 'click', ...at, x: 700 })).toEqual({ ok: false, error: 'click is outside the frame' });
+	});
+
+	it('accepts press and release; a release past the edge still lets go', () => {
+		expect(parseOwnerInput({ kind: 'press', ...at, button: 'left' })).toEqual({ ok: true, input: { kind: 'press', ...at, button: 'left' } });
+		expect(parseOwnerInput({ kind: 'press', ...at })).toEqual({ ok: true, input: { kind: 'press', ...at, button: 'left' } });
+		expect(parseOwnerInput({ kind: 'press', ...at, y: 900 }).ok).toBe(false);
+		expect(parseOwnerInput({ kind: 'release', ...at, y: 900, button: 'right' })).toEqual({
+			ok: true,
+			input: { kind: 'release', ...at, y: 400, button: 'right' },
+		});
+		expect(parseOwnerInput({ kind: 'release', ...at, button: 7 }).ok).toBe(false);
+	});
+
+	it('refuses a mouse kind on a machine whose extension has none, naming what it does take', () => {
+		// The portal reads the kinds out of this sentence.
+		const refusal = { ok: false, error: 'kind must be one of tap, type, key, scroll, swipe, navigate, back' };
+		expect(parseOwnerInput({ kind: 'move', ...at }, BASE)).toEqual(refusal);
+		expect(parseOwnerInput({ kind: 'click', ...at, button: 'right', count: 1 }, BASE)).toEqual(refusal);
+		// What it does take still works.
+		expect(parseOwnerInput({ kind: 'back' }, BASE).ok).toBe(true);
+	});
+
+	it('names every kind when it knows them all', () => {
+		expect(OWNER_INPUT_KINDS).toEqual([...BASE, 'move', 'click', 'press', 'release']);
+		expect(parseOwnerInput({ kind: 'nope' })).toEqual({
+			ok: false,
+			error: 'kind must be one of tap, type, key, scroll, swipe, navigate, back, move, click, press, release',
+		});
+		expect(unknownKindError(['tap', 'type'])).toBe('kind must be one of tap, type');
+	});
+
+	it('advertises only what the extension says it can do', () => {
+		expect(ownerInputKindsFor(null)).toEqual(BASE);
+		expect(ownerInputKindsFor({})).toEqual(BASE);
+		expect(ownerInputKindsFor({ ownerInput: 'move' })).toEqual(BASE);
+		expect(ownerInputKindsFor({ ownerInput: ['move', 'click', 'press', 'release'] })).toEqual([...BASE, 'move', 'click', 'press', 'release']);
+		// A partial list, and a kind this backend has never heard of.
+		expect(ownerInputKindsFor({ ownerInput: ['click', 'teleport', 'move'] })).toEqual([...BASE, 'move', 'click']);
+		expect(isOwnerMouseKind('move')).toBe(true);
+		expect(isOwnerMouseKind('tap')).toBe(false);
+	});
+
+	it('plans each as one mouse action at the page point a tap would land on', () => {
+		expect(planOwnerInput({ kind: 'move', ...at }, viewport)).toEqual({ tool: 'mouse', params: { action: 'move', x: 640, y: 200 } });
+		expect(planOwnerInput({ kind: 'click', ...at, button: 'right', count: 1 }, viewport)).toEqual({
+			tool: 'mouse',
+			params: { action: 'click', x: 640, y: 200, button: 'right', clickCount: 1 },
+		});
+		expect(planOwnerInput({ kind: 'click', ...at, button: 'left', count: 2 }, viewport).params).toMatchObject({ button: 'left', clickCount: 2 });
+		expect(planOwnerInput({ kind: 'press', ...at, button: 'left' }, viewport)).toEqual({
+			tool: 'mouse',
+			params: { action: 'down', x: 640, y: 200, button: 'left' },
+		});
+		expect(planOwnerInput({ kind: 'release', ...at, button: 'left' }, viewport)).toEqual({
+			tool: 'mouse',
+			params: { action: 'up', x: 640, y: 200, button: 'left' },
+		});
+		// Same point as a tap.
+		const tap = planOwnerInput({ kind: 'tap', ...at }, viewport);
+		expect(tap.params).toMatchObject({ x: 640, y: 200 });
+		expect(() => planOwnerInput({ kind: 'move', ...at })).toThrow('viewport');
+	});
+
+	it('describes them in words', () => {
+		expect(describeOwnerInput({ kind: 'move', ...at })).toBe('You moved the pointer');
+		expect(OWNER_MOVE_DESCRIPTION).toBe('You moved the pointer');
+		expect(describeOwnerInput({ kind: 'click', ...at, button: 'left', count: 1 })).toBe('You clicked the page');
+		expect(describeOwnerInput({ kind: 'click', ...at, button: 'right', count: 1 })).toBe('You right-clicked the page');
+		expect(describeOwnerInput({ kind: 'click', ...at, button: 'middle', count: 1 })).toBe('You middle-clicked the page');
+		expect(describeOwnerInput({ kind: 'click', ...at, button: 'left', count: 2 })).toBe('You double-clicked the page');
+		expect(describeOwnerInput({ kind: 'click', ...at, button: 'right', count: 2 })).toBe('You double-right-clicked the page');
+		expect(describeOwnerInput({ kind: 'press', ...at, button: 'left' })).toBe('You pressed the mouse button');
+		expect(describeOwnerInput({ kind: 'release', ...at, button: 'right' })).toBe('You released the right mouse button');
+		expect(ownerInputLogFields({ kind: 'click', ...at, button: 'right', count: 2 })).toEqual({ kind: 'click', button: 'right', count: 2 });
+		expect(ownerInputLogFields({ kind: 'move', ...at })).toEqual({ kind: 'move' });
+		expect(ownerInputLogFields({ kind: 'press', ...at, button: 'left' })).toEqual({ kind: 'press', button: 'left' });
 	});
 });

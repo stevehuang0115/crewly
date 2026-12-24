@@ -51,6 +51,52 @@ export interface OwnerSwipe {
 	frameHeight: number;
 }
 
+/** A mouse button the owner can use. */
+export type OwnerMouseButton = (typeof BROWSER_OWNER_INPUT_CONSTANTS.MOUSE_BUTTONS)[number];
+
+/** A point on the displayed frame, in the frame's own pixels, with the frame's natural size. */
+export interface OwnerFramePoint {
+	x: number;
+	y: number;
+	frameWidth: number;
+	frameHeight: number;
+}
+
+/** The pointer moved (a hover), or dragged while a button is held. Same space as `tap`. */
+export interface OwnerMove extends OwnerFramePoint {
+	kind: 'move';
+}
+
+/** A real click with a button and a count: right click, double click. Same space as `tap`. */
+export interface OwnerClick extends OwnerFramePoint {
+	kind: 'click';
+	button: OwnerMouseButton;
+	/** 1 for a click, 2 for a double click */
+	count: 1 | 2;
+}
+
+/** A button going down (`press`) or coming up (`release`): the two ends of a drag. */
+export interface OwnerButtonChange extends OwnerFramePoint {
+	kind: 'press' | 'release';
+	button: OwnerMouseButton;
+}
+
+/** Any of the mouse inputs. */
+export type OwnerMouseInput = OwnerMove | OwnerClick | OwnerButtonChange;
+
+/** The name of one kind of owner input. */
+export type OwnerInputKind = OwnerInput['kind'];
+
+/**
+ * Every kind of owner input this backend understands, in the order the
+ * refusal sentence lists them. The first seven work with any extension; the
+ * rest need one that has the `mouse` tool (0.4.33 and later).
+ */
+export const OWNER_INPUT_KINDS: readonly OwnerInputKind[] = [
+	...BROWSER_OWNER_INPUT_CONSTANTS.BASE_KINDS,
+	...BROWSER_OWNER_INPUT_CONSTANTS.MOUSE_KINDS,
+];
+
 /** One thing the owner did. */
 export type OwnerInput =
 	| {
@@ -69,7 +115,8 @@ export type OwnerInput =
 	| OwnerScroll
 	| OwnerSwipe
 	| { kind: 'navigate'; url: string }
-	| { kind: 'back' };
+	| { kind: 'back' }
+	| OwnerMouseInput;
 
 /** A page's visible area in CSS pixels. */
 export interface Viewport {
@@ -130,11 +177,111 @@ export function normalizeOwnerUrl(raw: string): string | null {
 }
 
 /**
+ * Whether a kind is one of the mouse inputs, which need an extension with
+ * the `mouse` tool.
+ *
+ * @param kind - Candidate kind
+ * @returns True for `move`, `click`, `press` and `release`
+ */
+export function isOwnerMouseKind(kind: unknown): kind is OwnerMouseInput['kind'] {
+	return typeof kind === 'string' && (BROWSER_OWNER_INPUT_CONSTANTS.MOUSE_KINDS as readonly string[]).includes(kind);
+}
+
+/**
+ * The sentence that refuses a kind of input, naming the kinds that are
+ * accepted. The portal reads the list out of this sentence to learn what a
+ * machine's mouse can do, so its wording is a contract: `kind must be one of`
+ * followed by the kinds, comma separated.
+ *
+ * @param kinds - The kinds accepted
+ * @returns The refusal
+ *
+ * @example
+ * ```typescript
+ * unknownKindError(['tap', 'type']); // 'kind must be one of tap, type'
+ * ```
+ */
+export function unknownKindError(kinds: readonly string[] = OWNER_INPUT_KINDS): string {
+	return `kind must be one of ${kinds.join(', ')}`;
+}
+
+/**
+ * The input kinds to advertise for an extension, from its answer to the
+ * `capabilities` tool.
+ *
+ * An extension that does not know the tool (before 0.4.33) gets the base
+ * kinds. One that does lists the owner inputs it can carry out under
+ * `ownerInput`; only kinds this backend also understands are kept, so a
+ * newer extension never makes the backend advertise something it would
+ * refuse.
+ *
+ * @param capabilities - The `result` of the extension's `capabilities` reply, or null/undefined when it has none
+ * @returns The kinds this machine accepts, base kinds first
+ *
+ * @example
+ * ```typescript
+ * ownerInputKindsFor(null);                                   // the seven base kinds
+ * ownerInputKindsFor({ ownerInput: ['move', 'click', 'x'] }); // base kinds + 'move', 'click'
+ * ```
+ */
+export function ownerInputKindsFor(capabilities: unknown): OwnerInputKind[] {
+	const base: OwnerInputKind[] = [...BROWSER_OWNER_INPUT_CONSTANTS.BASE_KINDS];
+	const reported = (capabilities as { ownerInput?: unknown } | null | undefined)?.ownerInput;
+	if (!Array.isArray(reported)) return base;
+	const extra = BROWSER_OWNER_INPUT_CONSTANTS.MOUSE_KINDS.filter((k) => reported.includes(k));
+	return [...base, ...extra];
+}
+
+/**
+ * Read a point on the frame out of a request body.
+ *
+ * @param b - The body
+ * @param kind - The kind being parsed, for the error sentence
+ * @param clamp - Pull a point outside the frame back to its edge instead of
+ *                refusing it (a pointer or a drag can run past the edge)
+ * @returns The point, or the reason it was refused
+ */
+function parseFramePoint(
+	b: Record<string, unknown>,
+	kind: string,
+	clamp: boolean,
+): { ok: true; point: OwnerFramePoint } | { ok: false; error: string } {
+	const { x, y, frameWidth, frameHeight } = b;
+	if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(frameWidth) || !isFiniteNumber(frameHeight)) {
+		return { ok: false, error: `${kind} needs numeric x, y, frameWidth and frameHeight` };
+	}
+	if (frameWidth <= 0 || frameHeight <= 0) {
+		return { ok: false, error: 'frameWidth and frameHeight must be positive' };
+	}
+	if (x < 0 || y < 0 || x > frameWidth || y > frameHeight) {
+		if (!clamp) return { ok: false, error: `${kind} is outside the frame` };
+		return {
+			ok: true,
+			point: { x: Math.max(0, Math.min(frameWidth, x)), y: Math.max(0, Math.min(frameHeight, y)), frameWidth, frameHeight },
+		};
+	}
+	return { ok: true, point: { x, y, frameWidth, frameHeight } };
+}
+
+/**
+ * Read a mouse button out of a request body. Left when none is given.
+ *
+ * @param value - The body's `button`
+ * @returns The button, or null when it is not one
+ */
+function parseMouseButton(value: unknown): OwnerMouseButton | null {
+	if (value === undefined || value === null) return 'left';
+	return (BROWSER_OWNER_INPUT_CONSTANTS.MOUSE_BUTTONS as readonly unknown[]).includes(value) ? (value as OwnerMouseButton) : null;
+}
+
+/**
  * Validate a request body into an {@link OwnerInput}.
  *
  * Error messages never quote the body: for `type` it is a password.
  *
  * @param body - Parsed JSON body
+ * @param kinds - The kinds this machine accepts (all of them by default); any
+ *                other kind is refused with {@link unknownKindError}
  * @returns The input, or a reason it was refused
  *
  * @example
@@ -143,8 +290,11 @@ export function normalizeOwnerUrl(raw: string): string | null {
  * parseOwnerInput({ kind: 'key', key: 'F5' });    // { ok: false, error: '...' }
  * ```
  */
-export function parseOwnerInput(body: unknown): ParsedOwnerInput {
+export function parseOwnerInput(body: unknown, kinds: readonly string[] = OWNER_INPUT_KINDS): ParsedOwnerInput {
 	const b = (body ?? {}) as Record<string, unknown>;
+	// A kind this machine's extension cannot carry out is refused exactly as an
+	// unknown one, so the caller learns the list either way.
+	if (typeof b.kind === 'string' && !kinds.includes(b.kind)) return { ok: false, error: unknownKindError(kinds) };
 	switch (b.kind) {
 		case 'tap': {
 			const { x, y, frameWidth, frameHeight } = b;
@@ -212,8 +362,34 @@ export function parseOwnerInput(body: unknown): ParsedOwnerInput {
 		}
 		case 'back':
 			return { ok: true, input: { kind: 'back' } };
+		case 'move': {
+			// A pointer steered past the edge stays at the edge.
+			const at = parseFramePoint(b, 'move', true);
+			if (!at.ok) return at;
+			return { ok: true, input: { kind: 'move', ...at.point } };
+		}
+		case 'click': {
+			const at = parseFramePoint(b, 'click', false);
+			if (!at.ok) return at;
+			const button = parseMouseButton(b.button);
+			if (!button) return { ok: false, error: `button must be one of ${BROWSER_OWNER_INPUT_CONSTANTS.MOUSE_BUTTONS.join(', ')}` };
+			// `count` is what the portal sends; `clickCount` is CDP's name for it.
+			const count = b.count ?? b.clickCount ?? 1;
+			if (count !== 1 && count !== 2) return { ok: false, error: 'count must be 1 or 2' };
+			return { ok: true, input: { kind: 'click', ...at.point, button, count } };
+		}
+		case 'press':
+		case 'release': {
+			// A drag may end past the edge; the button must still come up.
+			const kind = b.kind === 'press' ? 'press' : 'release';
+			const at = parseFramePoint(b, kind, kind === 'release');
+			if (!at.ok) return at;
+			const button = parseMouseButton(b.button);
+			if (!button) return { ok: false, error: `button must be one of ${BROWSER_OWNER_INPUT_CONSTANTS.MOUSE_BUTTONS.join(', ')}` };
+			return { ok: true, input: { kind, ...at.point, button } };
+		}
 		default:
-			return { ok: false, error: 'kind must be one of tap, type, key, scroll, swipe, navigate, back' };
+			return { ok: false, error: unknownKindError(kinds) };
 	}
 }
 
@@ -461,10 +637,15 @@ export const HISTORY_BACK_SCRIPT = '(() => { history.back(); return { back: true
  * the middle of the page for the scroll buttons — so it moves whatever
  * scrolls there. Without a viewport the buttons fall back to `scroll`.
  *
+ * The mouse kinds go through the extension's `mouse` tool (0.4.33 and
+ * later), which sends real CDP mouse events: `move` is a hover, `click`
+ * carries a button and a click count, and `press` / `release` are the two
+ * halves of a drag.
+ *
  * @param input - What the owner did
- * @param viewport - The page's viewport in CSS pixels; required for `tap` and `swipe`
+ * @param viewport - The page's viewport in CSS pixels; required for `tap`, `swipe` and the mouse kinds
  * @returns The operation to dispatch
- * @throws When a tap or swipe is planned without a viewport
+ * @throws When a tap, swipe or mouse input is planned without a viewport
  */
 export function planOwnerInput(input: OwnerInput, viewport?: Viewport): OwnerCommand {
 	switch (input.kind) {
@@ -508,8 +689,23 @@ export function planOwnerInput(input: OwnerInput, viewport?: Viewport): OwnerCom
 			return { tool: 'navigate', params: { url: input.url } };
 		case 'back':
 			return { tool: 'executeJs', params: { code: HISTORY_BACK_SCRIPT } };
+		case 'move':
+		case 'click':
+		case 'press':
+		case 'release': {
+			if (!viewport) throw new Error(`A ${input.kind} needs the page viewport`);
+			const point = mapTapToViewport(input, viewport);
+			if (input.kind === 'move') return { tool: 'mouse', params: { action: 'move', ...point } };
+			if (input.kind === 'click') {
+				return { tool: 'mouse', params: { action: 'click', ...point, button: input.button, clickCount: input.count } };
+			}
+			return { tool: 'mouse', params: { action: input.kind === 'press' ? 'down' : 'up', ...point, button: input.button } };
+		}
 	}
 }
+
+/** The "last action" line for a pointer move. One sentence for every move, so a stream of them reads as one action. */
+export const OWNER_MOVE_DESCRIPTION = 'You moved the pointer';
 
 /**
  * Describe an owner input for the session's "last action" line.
@@ -545,6 +741,16 @@ export function describeOwnerInput(input: OwnerInput): string {
 		}
 		case 'back':
 			return 'You went back';
+		case 'move':
+			return OWNER_MOVE_DESCRIPTION;
+		case 'click': {
+			const how = input.button === 'left' ? '' : `${input.button}-`;
+			return input.count === 2 ? `You double-${how}clicked the page` : `You ${how}clicked the page`;
+		}
+		case 'press':
+			return input.button === 'left' ? 'You pressed the mouse button' : `You pressed the ${input.button} mouse button`;
+		case 'release':
+			return input.button === 'left' ? 'You released the mouse button' : `You released the ${input.button} mouse button`;
 	}
 }
 
@@ -570,6 +776,11 @@ export function ownerInputLogFields(input: OwnerInput): Record<string, unknown> 
 			}
 			return { kind: 'navigate', host };
 		}
+		case 'click':
+			return { kind: 'click', button: input.button, count: input.count };
+		case 'press':
+		case 'release':
+			return { kind: input.kind, button: input.button };
 		default:
 			return { kind: input.kind };
 	}

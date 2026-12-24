@@ -94,6 +94,119 @@ describe('GET /api/tickets', () => {
   });
 });
 
+describe('GET /api/tickets — trimmed list (fields=list)', () => {
+  const LONG = '很长的回答。'.repeat(100); // 600 characters, 1800 bytes
+  const WORDS = 'word '.repeat(400).trim();
+
+  /** Three tickets: one answered at length and done, one open with a long body, one cancelled. */
+  async function seed(): Promise<{ done: string; open: string; cancelled: string }> {
+    const a = await svc.intake(msg('1.0', 'implement csv export'));
+    const b = await svc.intake(msg('2.0', `🐛 the login button does nothing ${WORDS}`));
+    const c = await svc.intake(msg('3.0', 'never mind this one'));
+    const [done, open, cancelled] = [a, b, c].map((o) => o!.id);
+    // Written straight to the files: the review gate would hold a `done`.
+    const edit = async (id: string, change: Record<string, unknown>): Promise<void> => {
+      const file = path.join(requests.getRequestsDir(), `${id}.json`);
+      await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, 'utf8')), ...change }));
+    };
+    await edit(done, {
+      status: 'done',
+      workItemIds: ['wi-1', 'wi-2'],
+      reply: { at: '2026-12-01T00:00:00.000Z', by: 'ella', messageId: 'm-1', excerpt: LONG },
+      acceptance: [{ text: WORDS, source: 'owner', evidence: WORDS }],
+    });
+    await edit(cancelled, { status: 'cancelled' });
+    return { done, open, cancelled };
+  }
+
+  it('leaves the default answer exactly as it was', async () => {
+    const ids = await seed();
+    const res = await request(app).get('/api/tickets');
+
+    expect(Object.keys(res.body).sort()).toEqual(['count', 'data', 'success']);
+    expect(Object.keys(res.body.data).sort()).toEqual(['columns', 'tickets']);
+    const done = res.body.data.tickets.find((t: { id: string }) => t.id === ids.done);
+    expect(done.reply.excerpt).toBe(LONG);
+    expect(done.workItemIds).toEqual(['wi-1', 'wi-2']);
+    expect(res.body.count).toBe(2);
+  });
+
+  it('cuts the long text of each row and keeps every other field', async () => {
+    const ids = await seed();
+    const full = (await request(app).get('/api/tickets')).body.data.tickets;
+    const res = await request(app).get('/api/tickets?fields=list');
+
+    expect(res.status).toBe(200);
+    expect(res.body.fields).toBe('list');
+    expect(res.body.count).toBe(2);
+    expect(res.body.data).toMatchObject({ total: 2, truncated: false, columns: { todo: 1, done: 1, cancelled: 1 } });
+    const done = res.body.data.tickets.find((t: { id: string }) => t.id === ids.done);
+    const open = res.body.data.tickets.find((t: { id: string }) => t.id === ids.open);
+
+    // The answer: who and when stay, the text is its first 120 characters.
+    expect(done.reply).toEqual({ at: '2026-12-01T00:00:00.000Z', by: 'ella', messageId: 'm-1', excerpt: `${LONG.slice(0, 120)}…` });
+    expect(done.acceptance[0].text.length).toBeLessThanOrEqual(161);
+    expect(done.acceptance[0].evidence.length).toBeLessThanOrEqual(161);
+    expect(done.acceptance[0].source).toBe('owner');
+    expect(done).not.toHaveProperty('workItemIds');
+    // Counted in characters, not UTF-16 units (the 🐛 is two).
+    expect(Array.from(open.description as string).length).toBe(241);
+    expect(open.description.endsWith('…')).toBe(true);
+    expect(open.reply).toBeNull();
+
+    // Everything else is the full row's.
+    const fullDone = full.find((t: { id: string }) => t.id === ids.done);
+    const { description: _d, acceptance: _a, reply: _r, workItemIds: _w, ...same } = fullDone;
+    expect(done).toMatchObject(same);
+    expect(Object.keys(done).sort()).toEqual(Object.keys(fullDone).filter((k) => k !== 'workItemIds').sort());
+
+    expect(JSON.stringify(res.body).length).toBeLessThan(JSON.stringify(full).length / 2);
+  });
+
+  it('slim=1 is another way to ask; short text is left alone', async () => {
+    await svc.intake(msg('1.0', 'implement csv export'));
+    const res = await request(app).get('/api/tickets?slim=1');
+    expect(res.body.fields).toBe('list');
+    expect(res.body.data.tickets[0].description).toBe('implement csv export');
+    expect((await request(app).get('/api/tickets?slim=0')).body.fields).toBeUndefined();
+    // An explicit `fields` wins over `slim`.
+    expect((await request(app).get('/api/tickets?fields=full&slim=1&limit=5')).body.fields).toBe('full');
+  });
+
+  it('status picks columns; open means not done and not cancelled', async () => {
+    const ids = await seed();
+    const open = await request(app).get('/api/tickets?fields=list&status=open');
+    expect(open.body.data.tickets.map((t: { id: string }) => t.id)).toEqual([ids.open]);
+    // The counts are still the whole board's.
+    expect(open.body.data.columns).toMatchObject({ todo: 1, done: 1, cancelled: 1 });
+
+    const closed = await request(app).get('/api/tickets?status=done,cancelled');
+    expect(closed.body.fields).toBe('full');
+    expect(closed.body.data.tickets.map((t: { id: string }) => t.id).sort()).toEqual([ids.done, ids.cancelled].sort());
+    expect(closed.body.data.tickets.find((t: { id: string }) => t.id === ids.done).reply.excerpt).toBe(LONG);
+
+    // `column` wins when both are given.
+    expect((await request(app).get('/api/tickets?column=done&status=open&fields=list')).body.data.tickets.map((t: { id: string }) => t.id)).toEqual([ids.done]);
+  });
+
+  it('limit keeps the newest rows and says what it left out', async () => {
+    const ids = await seed();
+    const res = await request(app).get('/api/tickets?fields=list&limit=1');
+
+    expect(res.body.count).toBe(1);
+    expect(res.body.data).toMatchObject({ total: 2, truncated: true });
+    expect(res.body.data.tickets[0].id).toBe(ids.open);
+    expect((await request(app).get('/api/tickets?fields=list&limit=50')).body.data.truncated).toBe(false);
+  });
+
+  it('refuses values it does not know', async () => {
+    for (const q of ['fields=tiny', 'status=nope', 'status=todo,nope', 'limit=0', 'limit=abc', 'limit=1.5', 'limit=1001']) {
+      const res = await request(app).get(`/api/tickets?${q}`);
+      expect([q, res.status]).toEqual([q, 400]);
+    }
+  });
+});
+
 describe('GET /api/tickets/:tkt', () => {
   it('finds a ticket by TKT-123, 123 or id', async () => {
     const t = await svc.intake(msg('1.0', 'implement csv export'));

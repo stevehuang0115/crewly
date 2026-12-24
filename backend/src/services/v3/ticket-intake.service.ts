@@ -396,9 +396,63 @@ export interface TicketListItem {
   acceptedBy: TicketAcceptedBy | null;
 }
 
+/**
+ * A board row with its long text cut short, for lists that travel over the
+ * Cloud relay. Same fields as {@link TicketListItem} except `workItemIds`,
+ * which no list draws.
+ */
+export type TicketListItemSlim = Omit<TicketListItem, 'workItemIds'>;
+
+/**
+ * Cut text to a number of characters, ending in `…` when something was cut.
+ * Counts code points, so an emoji or a rare CJK character is never split.
+ *
+ * @param text - The text
+ * @param max - Characters to keep
+ * @returns The text, at most `max` characters plus the ellipsis
+ */
+function cutText(text: string, max: number): string {
+  const chars = Array.from(text ?? '');
+  return chars.length <= max ? text ?? '' : `${chars.slice(0, max).join('').trimEnd()}…`;
+}
+
+/**
+ * Trim a board row for a list: the description, the answer excerpt and each
+ * acceptance criterion are cut short and `workItemIds` is left out. Nothing
+ * else changes, so a reader of the full row reads this one too. The full
+ * text is one `GET /api/tickets/:tkt` away.
+ *
+ * @param item - The full row
+ * @returns The trimmed row
+ *
+ * @example
+ * ```typescript
+ * slimTicketListItem(row).reply; // { at, by, messageId, excerpt: 'first 120 characters…' }
+ * ```
+ */
+export function slimTicketListItem(item: TicketListItem): TicketListItemSlim {
+  const L = TICKET_CONSTANTS.LIST;
+  const { workItemIds: _workItemIds, ...rest } = item;
+  return {
+    ...rest,
+    description: cutText(item.description, L.DESCRIPTION_CHARS),
+    acceptance: item.acceptance.map((a) => ({
+      ...a,
+      text: cutText(a.text, L.ACCEPTANCE_CHARS),
+      ...(typeof a.evidence === 'string' ? { evidence: cutText(a.evidence, L.ACCEPTANCE_CHARS) } : {}),
+    })),
+    reply: item.reply ? { ...item.reply, excerpt: cutText(item.reply.excerpt, L.REPLY_EXCERPT_CHARS) } : null,
+  };
+}
+
 /** Filters for {@link TicketIntakeService.list}. */
 export interface TicketListQuery {
   column?: TicketBoardColumn;
+  /**
+   * Several columns at once (`status=` on the API). Used when `column` is
+   * not given; may include `cancelled`.
+   */
+  columns?: readonly TicketBoardColumn[];
   kind?: TicketKind;
   /** Case-insensitive search over TKT, title and description */
   q?: string;
@@ -1337,10 +1391,13 @@ export class TicketIntakeService {
       cancelled: 0,
     };
     for (const row of rows) columns[row.column] += 1;
+    const wanted = query.columns && query.columns.length > 0 ? new Set<TicketBoardColumn>(query.columns) : null;
     const tickets = query.column
       ? rows.filter((row) => row.column === query.column)
-      // Cancelled tickets are hidden unless asked for (searchable via column=cancelled).
-      : rows.filter((row) => row.column !== 'cancelled');
+      : wanted
+        ? rows.filter((row) => wanted.has(row.column))
+        // Cancelled tickets are hidden unless asked for (searchable via column=cancelled).
+        : rows.filter((row) => row.column !== 'cancelled');
     return { tickets, columns };
   }
 
