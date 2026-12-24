@@ -3,6 +3,7 @@
  */
 
 import type { Request, Response } from 'express';
+import { resetLongCommandNotes } from '../../services/messaging/long-command-note.js';
 import { receiveAgentHook } from './agent-hooks.controller.js';
 import { getHookSignal, resetHookState } from '../../services/monitoring/agent-hook-state.js';
 import * as recorder from '../../services/trace/trace-recorder.js';
@@ -270,6 +271,43 @@ describe('receiveAgentHook — team-lead execution nudge (crewly#1083)', () => {
 		expect(call(SESSION, { event: 'PostToolUse' }).status).toBe(202);
 		expect(call(SESSION, { event: 'PreToolUse', toolName: 'Edit' }).status).toBe(202);
 		expect(observe).not.toHaveBeenCalled();
+	});
+
+	describe('a command that held the turn', () => {
+		let clock: jest.SpyInstance;
+		let now: number;
+		beforeEach(() => {
+			resetLongCommandNotes();
+			observe.mockResolvedValue(null);
+			now = Date.now();
+			clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+		});
+		afterEach(() => clock.mockRestore());
+		const run = (id: string, ms: number, end: Record<string, unknown> = {}) => {
+			call(SESSION, { event: 'PreToolUse', toolUseId: id, toolName: 'Bash', ...end });
+			now += ms;
+			return { event: 'PostToolUse', toolUseId: id, toolName: 'Bash', ...end };
+		};
+
+		it('tells the agent to run it in the background next time', async () => {
+			const r = await callAsync(SESSION, run('long1', 240_000));
+			expect(r.json.additionalContext).toContain('240 seconds');
+		});
+
+		it('says nothing after a short one', async () => {
+			expect((await callAsync(SESSION, run('short1', 5_000))).json).not.toHaveProperty('additionalContext');
+		});
+
+		it('a timed-out command is a failure: the note comes with the next tool call', async () => {
+			call(SESSION, { ...run('long2', 600_000), event: 'PostToolUseFailure' });
+			const r = await callAsync(SESSION, run('next', 1_000));
+			expect(r.json.additionalContext).toContain('600 seconds');
+		});
+
+		it('a subagent neither causes nor receives it', async () => {
+			expect((await callAsync(SESSION, run('sub1', 240_000, { agentId: 'aec1310fcf3b9c9e3' }))).json).not.toHaveProperty('additionalContext');
+			expect((await callAsync(SESSION, run('main1', 1_000))).json).not.toHaveProperty('additionalContext');
+		});
 	});
 
 	describe('owner message at the tool boundary', () => {

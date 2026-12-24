@@ -12494,6 +12494,25 @@ export const TOOL_TIMING_CONSTANTS = {
 } as const;
 
 /**
+ * The note an agent gets after a shell command held its turn for long
+ * (services/messaging/long-command-note.ts).
+ */
+export const LONG_COMMAND_NOTE_CONSTANTS = {
+	/** Tag that opens the note */
+	TAG: '[CREWLY-NOTE]',
+	/** Only shell commands: the agent can choose to run them in the background */
+	TOOL: 'Bash',
+	/** A command that ran at least this long in the foreground gets the note (ms) */
+	MIN_MS: 90 * 1000,
+	/** The note is not repeated to the same agent sooner than this (ms) */
+	REPEAT_AFTER_MS: 30 * 60 * 1000,
+	/** What to do next time */
+	ADVICE:
+		'Next time start a command that may take more than a minute (deploy, build, render, test suite, waiting for checks) with run_in_background: true ' +
+		'and go on or end your turn; you are told when it finishes. Do not rerun this one for that reason.',
+} as const;
+
+/**
  * The check for commands a project's config runs on its own, made before an
  * agent starts. specs/2026-12-16-autorun-precheck.md
  */
