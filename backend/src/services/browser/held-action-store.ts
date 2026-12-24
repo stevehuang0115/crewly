@@ -57,6 +57,8 @@ export interface HeldBrowserAction {
 	draftText?: string;
 	/** `PendingConfirmation.fingerprint`: an approval admits only this action */
 	fingerprint?: string;
+	/** `PendingConfirmation.taskSite`: the site a "Let it for this task" answer would cover */
+	taskSite?: string;
 	/** Decision card asking the owner */
 	decisionId?: string;
 	/** Last attempt to create the card (epoch ms) */

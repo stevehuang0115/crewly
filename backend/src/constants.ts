@@ -4771,6 +4771,10 @@ export const BROWSER_APPROVAL_CONSTANTS = {
 	/** Option labels of the card */
 	APPROVE_LABEL: 'Let it',
 	REJECT_LABEL: 'No',
+	/** Option that also lets the same kind of step through on that site for a while */
+	APPROVE_TASK_LABEL: 'Let it for this task',
+	/** How long "Let it for this task" lasts (ms) */
+	TASK_PASS_TTL_MS: 30 * 60 * 1000,
 	/** What a held agent is told to say — the one place the owner answers is the card */
 	AGENT_SAYS: "I've asked the owner with a card in this thread; wait for their answer.",
 } as const;

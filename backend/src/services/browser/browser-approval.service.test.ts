@@ -201,7 +201,7 @@ describe('a held action asks the owner with a card', () => {
 		expect(card).toMatchObject({ channelId: 'C-PRO-CE', threadTs: '111.0001', botToken: 'xoxb-vera' });
 		expect(card.text).toContain('Vera wants to click "Submit" on visa.careerengine.us/subscribe');
 		const actions = (card.blocks as unknown as Array<{ type: string; elements?: Array<{ text: { text: string }; style?: string }> }>).find((b) => b.type === 'actions')!;
-		expect(actions.elements!.map((e) => e.text.text)).toEqual(['Let it', 'No']);
+		expect(actions.elements!.map((e) => e.text.text)).toEqual(['Let it', 'Let it for this task', 'No']);
 		expect(actions.elements!.some((e) => e.style === 'primary')).toBe(false);
 
 		expect(decision).toMatchObject({
@@ -458,5 +458,92 @@ describe('English', () => {
 		const texts = allText(w);
 		expect(texts.length).toBeGreaterThan(4);
 		for (const t of texts) expect(t).not.toMatch(CJK);
+	});
+});
+
+describe('Let it for this task', () => {
+	const SEARCH = 'https://tmsearch.uspto.gov/search/search-information';
+	const NEXT = { selector: 'button:has-text("Submit")' };
+
+	it('offers the option on an ordinary site and lets the same kind of step through there for a while', async () => {
+		const w = boot();
+		const { decision, pendingId } = await holdSubmit(w);
+		expect(decision.options.map((o) => o.label)).toEqual(['Let it', 'Let it for this task', 'No']);
+		expect(decision.options[1].detail).toContain('visa.careerengine.us');
+
+		await w.decisions.handleInteraction(click(decision, 'c'));
+		await w.approvals.idle();
+		expect(agentNotes(w)[0]).toContain('The owner said Let it for this task');
+		expect(agentNotes(w)[0]).toContain('visa.careerengine.us');
+		expect(w.sessions.getSession(AGENT)?.taskPass?.site).toBe('visa.careerengine.us');
+		expect(pendingId).toBeTruthy();
+
+		// The held click, then more submits on the same site: no new card.
+		expect(w.sessions.authorize(AGENT, 'click', SUBMIT)).toEqual({ allow: true });
+		expect(w.sessions.authorize(AGENT, 'click', SUBMIT)).toEqual({ allow: true });
+		expect(w.sessions.authorize(AGENT, 'pressKey', { key: 'Enter' })).toEqual({ allow: true });
+		await w.approvals.idle();
+		expect(await w.decisions.list('all')).toHaveLength(1);
+	});
+
+	it('still asks on another site, for a step that sends or posts, and after the pass ran out', async () => {
+		const w = boot();
+		const { decision } = await holdSubmit(w);
+		await w.decisions.handleInteraction(click(decision, 'c'));
+		await w.approvals.idle();
+
+		// The held click itself goes through (that spends the one-time pass).
+		expect(w.sessions.authorize(AGENT, 'click', SUBMIT)).toEqual({ allow: true });
+		// A control named by an outbound word is never covered.
+		expect(w.sessions.authorize(AGENT, 'click', { selector: 'button[aria-label="Send"]' }).allow).toBe(false);
+		w.sessions.resolvePending(AGENT, w.sessions.getSession(AGENT)!.pending!.id, 'reject');
+		// Another site.
+		expect(w.sessions.authorize(AGENT, 'click', NEXT, { url: SEARCH }).allow).toBe(false);
+		w.sessions.resolvePending(AGENT, w.sessions.getSession(AGENT)!.pending!.id, 'reject');
+		// Back on the site, after the pass ran out.
+		const real = Date.now;
+		Date.now = () => real() + 31 * 60_000;
+		try {
+			expect(w.sessions.authorize(AGENT, 'click', SUBMIT, { url: 'https://visa.careerengine.us/subscribe' }).allow).toBe(false);
+			expect(w.sessions.getSession(AGENT)?.taskPass).toBeUndefined();
+		} finally {
+			Date.now = real;
+		}
+	});
+
+	it('does not offer the option on a social site, and a plain Let it gives no pass', async () => {
+		const w = boot();
+		w.sessions.noteAction({ agentSession: AGENT, tool: 'navigate', params: { url: 'https://www.linkedin.com/feed/' } });
+		expect(w.sessions.authorize(AGENT, 'pressKey', { key: 'Enter' }).allow).toBe(false);
+		await w.approvals.idle();
+		const [social] = await w.decisions.list('all');
+		expect(social.options.map((o) => o.label)).toEqual(['Let it', 'No']);
+
+		const w2 = boot();
+		const { decision } = await holdSubmit(w2);
+		await w2.decisions.handleInteraction(click(decision, 'a'));
+		await w2.approvals.idle();
+		expect(w2.sessions.getSession(AGENT)?.taskPass).toBeUndefined();
+		expect(w2.sessions.authorize(AGENT, 'click', SUBMIT)).toEqual({ allow: true });
+		expect(w2.sessions.authorize(AGENT, 'click', SUBMIT).allow).toBe(false);
+	});
+
+	it('takes the answer from the Browser page too', async () => {
+		const w = boot();
+		const { pendingId } = await holdSubmit(w);
+		await w.approvals.answerFromBrowserPage(AGENT, pendingId, 'approve_task');
+		await w.approvals.idle();
+		expect(w.sessions.getSession(AGENT)?.taskPass?.site).toBe('visa.careerengine.us');
+		expect(lastUpdate(w).text).toContain('Let it for this task');
+	});
+
+	it('ends with the browser session', async () => {
+		const w = boot();
+		const { decision } = await holdSubmit(w);
+		await w.decisions.handleInteraction(click(decision, 'c'));
+		await w.approvals.idle();
+		w.sessions.endSession(AGENT);
+		w.sessions.noteAction({ agentSession: AGENT, tool: 'navigate', params: { url: 'https://visa.careerengine.us/subscribe' } });
+		expect(w.sessions.authorize(AGENT, 'click', { selector: 'button:has-text("Submit application")' }).allow).toBe(false);
 	});
 });

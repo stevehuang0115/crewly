@@ -2165,8 +2165,8 @@ export async function releaseBrowserControl(req: Request, res: Response): Promis
  */
 export async function resolveBrowserPending(req: Request, res: Response): Promise<void> {
 	const decision = (req.body as { decision?: string } | undefined)?.decision;
-	if (decision !== 'approve' && decision !== 'reject') {
-		res.status(400).json({ success: false, error: "decision must be 'approve' or 'reject'" });
+	if (decision !== 'approve' && decision !== 'approve_task' && decision !== 'reject') {
+		res.status(400).json({ success: false, error: "decision must be 'approve', 'approve_task' or 'reject'" });
 		return;
 	}
 
@@ -2185,7 +2185,7 @@ export async function resolveBrowserPending(req: Request, res: Response): Promis
 
 	const sessions = getBrowserSessions();
 	const held = sessions.getSession(req.params.id)?.pending;
-	const session = sessions.resolvePending(req.params.id, req.params.pendingId, decision);
+	const session = sessions.resolvePending(req.params.id, req.params.pendingId, decision === 'reject' ? 'reject' : 'approve', decision === 'approve_task' ? 'task' : 'once');
 	if (!session) {
 		res.status(404).json({ success: false, error: 'No such pending action' });
 		return;
@@ -2193,7 +2193,7 @@ export async function resolveBrowserPending(req: Request, res: Response): Promis
 
 	await tellAgent(
 		req.params.id,
-		decision === 'approve'
+		decision !== 'reject'
 			? `[BROWSER] The owner approved: ${held?.description ?? 'the action you were waiting on'}. Go ahead with exactly that, once.`
 			: `[BROWSER] The owner declined: ${held?.description ?? 'the action you were waiting on'}. Do not do it, do not work around it. Say what you will do instead, or ask.`,
 	);

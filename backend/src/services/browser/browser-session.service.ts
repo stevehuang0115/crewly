@@ -33,13 +33,14 @@
  */
 
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
-import { BROWSER_SESSION_CONSTANTS, BROWSER_OUTBOUND_GUARD } from '../../constants.js';
+import { BROWSER_APPROVAL_CONSTANTS, BROWSER_SESSION_CONSTANTS, BROWSER_OUTBOUND_GUARD } from '../../constants.js';
 import {
 	actionFingerprint,
 	draftTextOf,
 	isActivateKey,
 	isPasteKey,
 	isSearchField,
+	taskPassSite,
 	isSocialOrMessagingSite,
 	matchOutbound,
 	pageOf,
@@ -105,6 +106,11 @@ export interface PendingConfirmation {
 	 * only a retry with this same fingerprint.
 	 */
 	fingerprint?: string;
+	/**
+	 * The site a "Let it for this task" answer would cover; absent when this
+	 * action may only be approved by itself.
+	 */
+	taskSite?: string;
 }
 
 /**
@@ -376,6 +382,8 @@ export interface BrowserSession {
 	controlTakenAt?: number;
 	/** An irreversible action the agent is blocked on, awaiting the owner */
 	pending?: PendingConfirmation;
+	/** A "Let it for this task" pass the owner gave: the site and when it ends (epoch ms) */
+	taskPass?: { site: string; until: number };
 	/** The agent asked the owner to take the wheel (a login, a code, a captcha): why, and when (epoch ms) */
 	ownerAsk?: { reason: string; at: number };
 	/** Capture time of the frame currently held, if any (epoch ms) */
@@ -687,6 +695,10 @@ export class BrowserSessionService {
 	private readonly approvedOnce: Map<string, string> = new Map();
 	/** Last text each session typed into a page — what a later "Post" click would publish */
 	private readonly lastDraft: Map<string, { text: string; page: string; tabId?: number }> = new Map();
+	/** Where each session last typed into a search field: Enter there runs a search, which is not held */
+	private readonly lastSearch: Map<string, { page: string; tabId?: number }> = new Map();
+	/** "Let it for this task" passes: session → site and end (epoch ms) */
+	private readonly taskPasses: Map<string, { site: string; until: number }> = new Map();
 	/**
 	 * Whether irreversible actions are held for the owner.
 	 *
@@ -1011,6 +1023,16 @@ export class BrowserSessionService {
 			record('(pasted from the clipboard — the text is not visible to Crewly)');
 		}
 
+		// Typing into a search field, then Enter (or a query ending in a newline),
+		// runs a search: nothing goes out in the owner's name and Back undoes it.
+		const typing = tool === 'type' || tool === 'fill' || tool === 'insertText';
+		if (typing) {
+			if (isSearchField(params)) this.lastSearch.set(agentSession, { page, ...(tabId !== undefined ? { tabId } : {}) });
+			else this.lastSearch.delete(agentSession);
+		}
+		const search = this.lastSearch.get(agentSession);
+		const searchHere = !!search && search.page === page && (search.tabId === undefined || tabId === undefined || search.tabId === tabId);
+
 		let matched = matchIrreversible(tool, params, { url });
 		// Once the agent has written a draft on a social or mail site, any
 		// action on that page may be the one that sends it — a Post button
@@ -1024,7 +1046,21 @@ export class BrowserSessionService {
 				matched = 'acting on the page after typing a draft on a social or mail site';
 			}
 		}
+		const draftWaits = !!draft && draftHere;
+		if (!draftWaits && ((matched === 'submitting with a keystroke' && searchHere) || (matched === 'submitting typed text' && isSearchField(params)))) {
+			matched = null;
+		}
 		if (!matched) return { allow: true };
+
+		// "Let it for this task": the owner already said yes to this kind of
+		// step on this site, for a while.
+		const taskSite = taskPassSite(matched, url, draftWaits);
+		const pass = this.taskPasses.get(agentSession);
+		if (pass && pass.until <= Date.now()) this.dropTaskPass(agentSession);
+		else if (pass && taskSite && pass.site === taskSite) {
+			this.logger.info('Let a browser action through on a task pass', { agentSession, tool, matched, site: taskSite });
+			return { allow: true };
+		}
 
 		// Spend an approval the owner already gave — only on the very action
 		// they approved. Approvals used to be keyed on the session alone, so
@@ -1048,6 +1084,7 @@ export class BrowserSessionService {
 			raisedAt: Date.now(),
 			...(draftText ? { draftText: draftText.length > max ? `${draftText.slice(0, max - 1)}…` : draftText } : {}),
 			fingerprint,
+			...(taskSite ? { taskSite } : {}),
 		};
 
 		// Raising a hold creates the session if the agent had not acted yet,
@@ -1219,12 +1256,14 @@ export class BrowserSessionService {
 	 * @param agentSession - Session holding the action
 	 * @param pendingId - The hold being answered
 	 * @param decision - What the owner chose
+	 * @param scope - `task` also lets the same kind of step through on that site for a while
 	 * @returns The updated session, or undefined when the id does not match
 	 */
 	resolvePending(
 		agentSession: string,
 		pendingId: string,
 		decision: 'approve' | 'reject',
+		scope: 'once' | 'task' = 'once',
 	): BrowserSession | undefined {
 		const session = this.sessions.get(agentSession);
 		if (!session?.pending || session.pending.id !== pendingId) return undefined;
@@ -1234,7 +1273,16 @@ export class BrowserSessionService {
 			// action itself: only a retry of exactly the approved action gets
 			// through. A held action never approves itself.
 			const fingerprint = session.pending.fingerprint;
-			if (fingerprint) this.approvedOnce.set(agentSession, fingerprint);
+			// A task pass only for an action that may have one (see taskPassSite).
+			// It covers the retry too, so no one-time pass is left over to be
+			// spent later on another site.
+			const site = scope === 'task' ? session.pending.taskSite : undefined;
+			if (fingerprint && !site) this.approvedOnce.set(agentSession, fingerprint);
+			if (site) {
+				const granted = { site, until: Date.now() + BROWSER_APPROVAL_CONSTANTS.TASK_PASS_TTL_MS };
+				this.taskPasses.set(agentSession, granted);
+				session.taskPass = granted;
+			}
 		}
 		this.lastDraft.delete(agentSession);
 		delete session.pending;
@@ -1245,6 +1293,23 @@ export class BrowserSessionService {
 	}
 
 	/**
+	 * End a "Let it for this task" pass (it ran out, the session ended, or the
+	 * owner took it back).
+	 *
+	 * @param agentSession - The agent whose pass ends
+	 * @returns Whether there was one
+	 */
+	dropTaskPass(agentSession: string): boolean {
+		const had = this.taskPasses.delete(agentSession);
+		const session = this.sessions.get(agentSession);
+		if (session?.taskPass) {
+			delete session.taskPass;
+			this.dirty.add(agentSession);
+		}
+		return had;
+	}
+
+	/**
 	 * Mark a session as finished.
 	 *
 	 * @param agentSession - The agent whose session ended
@@ -1252,6 +1317,8 @@ export class BrowserSessionService {
 	 *                 ended it
 	 */
 	endSession(agentSession: string, reason: 'done' | 'stopped' = 'done'): void {
+		this.dropTaskPass(agentSession);
+		this.lastSearch.delete(agentSession);
 		const session = this.sessions.get(agentSession);
 		if (!session) return;
 		session.status = reason;

@@ -943,3 +943,42 @@ describe('BrowserSessionService — the agent pointer', () => {
 		expect(service.getSession('pia')?.viewport).toBeUndefined();
 	});
 });
+
+describe('a search is not held', () => {
+	const A = 'search-agent';
+	const URL_ = 'https://tmsearch.uspto.gov/search/search-information';
+
+	beforeEach(() => {
+		BrowserSessionService.resetInstance();
+	});
+
+	it('lets Enter through right after typing into a search field on the same page', () => {
+		const s = BrowserSessionService.getInstance();
+		s.noteAction({ agentSession: A, tool: 'navigate', params: { url: URL_ } });
+		expect(s.authorize(A, 'fill', { selector: 'input[type="search"]', value: 'ForOne' }, { url: URL_ })).toEqual({ allow: true });
+		expect(s.authorize(A, 'pressKey', { key: 'Enter' }, { url: URL_ })).toEqual({ allow: true });
+	});
+
+	it('lets a query that ends in a newline through in a search field', () => {
+		const s = BrowserSessionService.getInstance();
+		s.noteAction({ agentSession: A, tool: 'navigate', params: { url: URL_ } });
+		expect(s.authorize(A, 'type', { selector: 'input[name="q"]', text: 'ForOne\n' }, { url: URL_ })).toEqual({ allow: true });
+	});
+
+	it('still holds Enter with no search before it, after typing elsewhere, and on another page', () => {
+		const s = BrowserSessionService.getInstance();
+		s.noteAction({ agentSession: A, tool: 'navigate', params: { url: URL_ } });
+		const first = s.authorize(A, 'pressKey', { key: 'Enter' }, { url: URL_ });
+		expect(first.allow).toBe(false);
+		s.resolvePending(A, s.getSession(A)!.pending!.id, 'reject');
+
+		s.authorize(A, 'fill', { selector: 'input[type="search"]', value: 'x' }, { url: URL_ });
+		s.authorize(A, 'fill', { selector: 'input[name="email"]', value: 'a@b.c' }, { url: URL_ });
+		const second = s.authorize(A, 'pressKey', { key: 'Enter' }, { url: URL_ });
+		expect(second.allow).toBe(false);
+		s.resolvePending(A, s.getSession(A)!.pending!.id, 'reject');
+
+		s.authorize(A, 'fill', { selector: 'input[type="search"]', value: 'x' }, { url: URL_ });
+		expect(s.authorize(A, 'pressKey', { key: 'Enter' }, { url: 'https://example.com/checkout' }).allow).toBe(false);
+	});
+});

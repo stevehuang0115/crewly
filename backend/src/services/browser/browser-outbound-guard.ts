@@ -130,7 +130,7 @@ export function isActivateKey(params: Record<string, unknown> | undefined): bool
  * @param url - URL
  * @returns Host
  */
-function hostOf(url: string | undefined): string {
+export function hostOf(url: string | undefined): string {
 	if (!url) return '';
 	try {
 		return new URL(url.includes('://') ? url : `https://${url}`).hostname.toLowerCase();
@@ -462,4 +462,33 @@ export function actionFingerprint(tool: string, params: Record<string, unknown> 
 	for (const k of keys) if (params?.[k] !== undefined) picked[k] = params[k];
 	// Hashed: held actions are persisted, and their params (typed text) must not be.
 	return `${tool}:${createHash('sha256').update(JSON.stringify(picked)).digest('hex').slice(0, 32)}`;
+}
+
+/**
+ * The kinds of hold a "Let it for this task" pass covers: submitting a search
+ * or a form, or a request a script sends. Posting, replying, sharing and
+ * anything named by an outbound word (send, pay, delete, …) is never covered.
+ */
+const TASK_PASS_KINDS: ReadonlySet<string> = new Set(['submitting with a keystroke', 'submitting typed text', 'submitting', 'sending a request']);
+
+/**
+ * The site a "Let it for this task" pass would cover for a held action, or
+ * '' when the action may only be approved one at a time: on a social or
+ * messaging site (there a submit posts as the owner), with a draft waiting
+ * on the page, or for a kind outside {@link TASK_PASS_KINDS}.
+ *
+ * @param matched - Why the action is held
+ * @param url - The page it happens on
+ * @param hasDraft - Whether the agent typed a draft on that page
+ * @returns The host, or ''
+ *
+ * @example
+ * ```typescript
+ * taskPassSite('submitting with a keystroke', 'https://tmsearch.uspto.gov/search', false); // 'tmsearch.uspto.gov'
+ * taskPassSite('publishing', 'https://example.com/new', false);                            // ''
+ * ```
+ */
+export function taskPassSite(matched: string, url: string | undefined, hasDraft: boolean): string {
+	if (hasDraft || !TASK_PASS_KINDS.has(matched) || isSocialOrMessagingSite(url)) return '';
+	return hostOf(url);
 }
