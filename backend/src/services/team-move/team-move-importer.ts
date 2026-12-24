@@ -28,6 +28,7 @@ import type { Project, ScheduledMessage, Team } from '../../types/index.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { atomicWriteFile } from '../../utils/file-io.utils.js';
 import { getCrewlyHomePath, resolveProjectDataDir } from '../core/crewly-home.utils.js';
+import { keepTicketsOutIfPublic } from '../project-tickets/ticket-tracking.js';
 import { applyTeamChat, remapChatChannels, type ApplyChatResult, type ChatRecords } from './team-move-chat.js';
 import { importAgentTranscript } from './team-move-transcripts.js';
 import { createDecryptStream } from './team-move-crypto.js';
@@ -173,6 +174,17 @@ export function projectsRoot(env: NodeJS.ProcessEnv = process.env, homeDir: stri
  */
 export function isTargetOwnedProjectFile(rel: string): boolean {
   return C.TARGET_OWNED_PROJECT_PATHS.some((p) => (p.endsWith('/') ? rel.startsWith(p) : rel === p));
+}
+
+/**
+ * Whether a tickets folder holds any ticket.
+ *
+ * @param dir - `<data>/tickets`
+ * @returns True when a `.md` file is in it
+ */
+async function hasTicketFiles(dir: string): Promise<boolean> {
+  const names = await fs.readdir(dir).catch(() => [] as string[]);
+  return names.some((n) => n.endsWith('.md'));
 }
 
 /** Record `origin` on a repository built from a bundle (best effort: it may exist already). */
@@ -629,10 +641,13 @@ export class TeamMoveImporter {
       const dest = this.projectDataDir(p, mapping.to);
       // A project this machine already holds keeps its own ticket backlog and
       // counters: the source's copy would undo holds and status changes made here.
+      // With no tickets here there is no backlog to protect, and git does not
+      // carry them for a public repository: the source's are copied.
       let kept = 0;
+      const ownsBacklog = mapping.existing && (await hasTicketFiles(path.join(dest, 'tickets')));
       const skip = mapping.existing
         ? (rel: string): boolean => {
-            const owned = isTargetOwnedProjectFile(rel);
+            const owned = isTargetOwnedProjectFile(rel) && (ownsBacklog || !rel.startsWith('tickets/'));
             if (owned && rel.endsWith('.md')) kept += 1;
             return owned;
           }
@@ -640,6 +655,8 @@ export class TeamMoveImporter {
       const masked = new Set((p.redacted ?? []).map((r) => r.path));
       add(await this.copyTree(src, dest, rewrites, tag, skip, (rel) => masked.has(rel)));
       ticketsKept += kept;
+      // The files just written must not reach a public repository either.
+      await keepTicketsOutIfPublic(mapping.to).catch(() => undefined);
       // Working files of a project that is not a git repository: copied as they are (no path rewriting in user files).
       if (p.work) add(await this.copyTree(path.join(staging, 'projects', p.id, 'files'), mapping.to, [], tag));
     }

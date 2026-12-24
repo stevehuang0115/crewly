@@ -302,6 +302,20 @@ describe('StorageService', () => {
       expect(project.status).toBe('stopped');
       expect(mockFs.mkdirSync).toHaveBeenCalled();
     });
+
+    test('should not tell anyone to commit tickets in the generated .crewly README', async () => {
+      mockFsPromises.readFile.mockResolvedValue(JSON.stringify([]));
+      mockFsPromises.writeFile.mockResolvedValue(undefined);
+      mockFs.existsSync.mockReturnValue(false);
+
+      await storageService.addProject('/test/project');
+
+      const readme = mockFsPromises.writeFile.mock.calls.find(
+        ([file]: [string]) => file === path.join('/test/project', CREWLY_CONSTANTS.PATHS.CREWLY_HOME, 'README.md'),
+      )?.[1] as string;
+      expect(readme).toContain('kept out of git unless the remote is confirmed private or there is no remote');
+      expect(readme).not.toMatch(/commit it with the project/i);
+    });
   });
 
   describe('Atomic File Operations', () => {

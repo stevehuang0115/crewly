@@ -6,7 +6,7 @@
 **Status:** ACTIVE
 
 The project's backlog is its **project tickets**: one markdown file per ticket in
-`{projectPath}/.crewly/tickets/`, tracked with the project so the owner can see and edit them too.
+`{projectPath}/.crewly/tickets/`, which the owner can see and edit too.
 Read and change them only through the `project-tickets` skill.
 
 ## How work flows

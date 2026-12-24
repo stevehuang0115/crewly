@@ -7,6 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ensureTicketsTracked, buildTicketsBlock } from './ticket-tracking.js';
 import { runGit } from '../worktree/worktree-git.js';
+import type { RepoVisibility } from './repo-visibility.js';
 
 describe('ensureTicketsTracked', () => {
   let dir: string;
@@ -120,6 +121,50 @@ describe('ensureTicketsTracked', () => {
         ? { ok: true, code: 0, stdout: 'true\n', stderr: '' }
         : { ok: false, code: 128, stdout: '', stderr: 'fatal' },
     );
-    expect(await ensureTicketsTracked(dir, git)).toBe('still-ignored');
+    expect(await ensureTicketsTracked(dir, git, async () => 'private')).toBe('still-ignored');
+  });
+
+  describe('remote visibility', () => {
+    const is = (v: RepoVisibility) => async (): Promise<RepoVisibility> => v;
+    const tickets = () => path.join(dir, '.crewly', 'tickets');
+
+    it.each(['public', 'unknown'] as const)('keeps new tickets out of git for a %s remote', async (v) => {
+      await initRepo('.crewly/\n');
+      expect(await ensureTicketsTracked(dir, runGit, is(v))).toBe('kept-out');
+      expect(await untracked()).toEqual(['.gitignore']);
+      expect(await fs.readFile(path.join(dir, '.gitignore'), 'utf8')).toBe('.crewly/\n');
+    });
+
+    it('beats a re-include block already in .gitignore, and is written once', async () => {
+      await initRepo('.crewly/\n');
+      await ensureTicketsTracked(dir, runGit, is('private'));
+      await ensureTicketsTracked(dir, runGit, is('public'));
+      await ensureTicketsTracked(dir, runGit, is('public'));
+      expect(await untracked()).toEqual(['.gitignore']);
+      const own = await fs.readFile(path.join(tickets(), '.gitignore'), 'utf8');
+      expect(own.split('\n').filter((l) => l === '*')).toHaveLength(1);
+    });
+
+    it('leaves files git already tracks tracked', async () => {
+      await initRepo();
+      await runGit(dir, ['add', '.crewly/tickets/A-1-x.md']);
+      await ensureTicketsTracked(dir, runGit, is('public'));
+      expect((await runGit(dir, ['ls-files'])).stdout).toContain('.crewly/tickets/A-1-x.md');
+    });
+
+    it('undoes its own block once the remote is confirmed private, keeping other lines', async () => {
+      await initRepo('.crewly/\n');
+      await fs.writeFile(path.join(tickets(), '.gitignore'), '.lock\n');
+      await ensureTicketsTracked(dir, runGit, is('unknown'));
+      expect(await ensureTicketsTracked(dir, runGit, is('private'))).toBe('unignored');
+      expect(await fs.readFile(path.join(tickets(), '.gitignore'), 'utf8')).toBe('.lock\n');
+    });
+
+    it('removes a tickets .gitignore that held only its block', async () => {
+      await initRepo();
+      await ensureTicketsTracked(dir, runGit, is('public'));
+      expect(await ensureTicketsTracked(dir, runGit, is('private'))).toBe('tracked');
+      await expect(fs.access(path.join(tickets(), '.gitignore'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
   });
 });

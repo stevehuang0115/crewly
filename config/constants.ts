@@ -1818,6 +1818,13 @@ export const PROJECT_TICKET_CONSTANTS = {
 	MIGRATION_STATUS_FOLDERS: ['open', 'in_progress'] as const,
 	/** v1 task root inside the project's `.crewly` data dir */
 	MIGRATION_V1_DIR: 'tasks',
+  /** How long to wait for GitHub to say who can read a remote */
+  VISIBILITY_TIMEOUT_MS: 20_000,
+  /** Written to the tickets folder's own .gitignore when the remote is public or unknown */
+  KEEP_OUT_BLOCK: [
+    '# Crewly: public or unknown git remote, so tickets stay out of git (they hold private details)',
+    '*',
+  ] as readonly string[],
 	/** Lines appended to the project's .gitignore when the tickets folder is ignored */
 	GITIGNORE_BLOCK: [
 		'# Crewly project tickets are tracked (specs/2026-09-28-project-tickets.md)',

@@ -3,7 +3,7 @@
  * markdown tickets of one project (specs/2026-09-28-project-tickets.md).
  *
  * Storage is the project folder itself (`<project>/.crewly/tickets/`), which
- * is tracked in git and edited by humans too. So:
+ * is edited by humans too (tracked in git for private repositories). So:
  * - every read goes through a cheap mtime/size-keyed cache (one `readdir` +
  *   `stat` per list), which is how edits made by hand or by a `git pull` are
  *   picked up — no long-lived watcher to leak or miss events;
@@ -704,6 +704,8 @@ export class ProjectTicketService {
       const outcome = await this.ensureTracked(projectPath);
       if (outcome === 'unignored') {
         this.logger.info('Project .gitignore updated so .crewly/tickets/ is tracked', { projectPath });
+      } else if (outcome === 'kept-out') {
+        this.logger.info('Public or unknown git remote: new files in .crewly/tickets/ are kept out of git', { projectPath });
       } else if (outcome === 'still-ignored') {
         this.logger.warn('.crewly/tickets/ is ignored by git and could not be re-included', { projectPath });
       }

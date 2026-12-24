@@ -1,4 +1,4 @@
-# Project Tickets — a project's own durable backlog, tracked in git
+# Project Tickets — a project's own durable backlog
 
 **Filed:** 2026-09-28 · **Owner design:** Steve · **Status:** implemented on `feat/project-tickets`
 **Supersedes the leftovers of:** `specs/2026-05-06-projecttask-md-deprecation.md`,
@@ -11,7 +11,7 @@
 | Layer | What | Where | Changes here |
 |---|---|---|---|
 | **Harness tickets** | `Request` (TKT-xxx, `specs/ticket-loop.md`) + `WorkItem` (task pool) — Crewly's internal machinery that makes agents work | `{projectDataDir}/requests/`, `~/.crewly/task-pool/pool.json` | none (one new consumer hook) |
-| **Project tickets** | The project's own backlog: one markdown file per ticket, in the project folder, tracked in git | `<project>/.crewly/tickets/` | new |
+| **Project tickets** | The project's own backlog: one markdown file per ticket, in the project folder, tracked in git for private repositories | `<project>/.crewly/tickets/` | new |
 
 A project ticket is worked through a harness WorkItem: claiming a ticket creates exactly one linked
 WorkItem (`metadata.projectTicket = { projectPath, id }`); the WorkItem's lifecycle drives the
@@ -77,8 +77,22 @@ Rules:
 
 ### Git tracking
 
-The folder must be tracked. On the first write into a project that is a git repo, the service asks
-`git check-ignore` whether `.crewly/tickets/` is ignored. Only if it is, it appends this block to the
+Tickets hold private owner and customer details, so whether they go into git depends on who can read
+the remote. On the first ticket a process creates in a git repo (and after a team move writes into
+one), Crewly checks every remote with `gh repo view`:
+
+- **Public, or unknown** (not github.com, `gh` missing, signed out or offline, repo not visible):
+  `.crewly/tickets/.gitignore` gets a block with `*`, so new ticket files are not added. It beats a
+  re-include block already in the root `.gitignore`. Files git already tracks stay tracked; removing
+  them (and their history) is a decision for the owner.
+- **Private or internal, or no remote**: tickets are tracked, as below. A keep-out block added
+  earlier is removed.
+
+A visibility change is noticed after a Crewly restart. A team move carries `.crewly/tickets/` as
+files in its package: a target that already has the project keeps its own tickets, and one with no
+ticket files receives the source's.
+
+For a tracked folder the service asks `git check-ignore` whether `.crewly/tickets/` is ignored. Only if it is, it appends this block to the
 project's root `.gitignore` (never rewrites existing lines):
 
 ```
