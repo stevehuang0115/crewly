@@ -20,8 +20,6 @@ export type RepoVisibility = 'private' | 'public' | 'unknown' | 'no-remote';
 /** Asks GitHub for the visibility of `owner/repo` (injectable for tests). */
 export type VisibilityLookup = (slug: string) => Promise<string>;
 
-const execFileAsync = promisify(execFile);
-
 /**
  * Ask the GitHub CLI, signed in as this machine's user, for a repo's visibility.
  *
@@ -30,7 +28,8 @@ const execFileAsync = promisify(execFile);
  * @throws When `gh` is missing, signed out, offline or cannot see the repo
  */
 export async function ghVisibility(slug: string): Promise<string> {
-  const { stdout } = await execFileAsync('gh', ['repo', 'view', slug, '--json', 'visibility', '--jq', '.visibility'], {
+  // Wrapped here, not at import: this module is pulled in by suites that mock child_process partially.
+  const { stdout } = await promisify(execFile)('gh', ['repo', 'view', slug, '--json', 'visibility', '--jq', '.visibility'], {
     timeout: PROJECT_TICKET_CONSTANTS.VISIBILITY_TIMEOUT_MS,
   });
   return stdout.trim();
