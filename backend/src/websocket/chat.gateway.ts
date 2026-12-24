@@ -282,6 +282,19 @@ export class ChatGateway {
         conversationId,
         agentSession: 'crewly-orc',
       });
+      // This text is only a fallback for an agent that said nothing. One that
+      // answered with a reply skill closes its turn with a note to itself
+      // ("Listened to Steve's voice clip (/Users/…) … notified Cole"); posted,
+      // it stood in the owner's Slack channel right under the real answer
+      // (2026-12-24, #mini-ce-visa).
+      if (this.chatV2.agentHasAnswered(channel.id, sessionId)) {
+        this.logger.info('Closing text of an agent turn not posted: the agent already answered there itself', {
+          sessionId,
+          conversationId,
+          textLength: content.length,
+        });
+        return null;
+      }
       const { message } = this.chatV2.recordTurn({
         channelId: channel.id,
         senderType: 'agent',

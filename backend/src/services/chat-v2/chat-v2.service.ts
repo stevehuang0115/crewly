@@ -1389,6 +1389,28 @@ export class ChatV2Service extends EventEmitter {
   }
 
   /**
+   * Whether an agent already answered in a conversation itself: it posted
+   * there (with a reply skill or tool) after the last message anyone else
+   * wrote. The closing text of its turn is then a note to itself, not an
+   * answer that still has to be delivered.
+   *
+   * @param channelId - The conversation
+   * @param agentSession - The agent
+   * @returns True when its own post is the newest thing said by a person or an agent
+   */
+  agentHasAnswered(channelId: string, agentSession: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT
+           MAX(CASE WHEN sender_id = @agent AND COALESCE(metadata, '') NOT LIKE '%"source":"in-process-runtime"%' THEN seq END) AS own,
+           MAX(CASE WHEN sender_id <> @agent AND sender_type IN ('user', 'agent') THEN seq END) AS other
+         FROM chat_messages WHERE channel_id = @channel`,
+      )
+      .get({ agent: agentSession, channel: channelId }) as { own: number | null; other: number | null } | undefined;
+    return row?.own != null && row.own > (row.other ?? -1);
+  }
+
+  /**
    * What a message says about its files, for opening one from the portal:
    * the text (with `[Slack File: …]` markers), the metadata (an agent's
    * shared files) and the uploaded attachments with their local paths.

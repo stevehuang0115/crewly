@@ -362,6 +362,20 @@ describe('ChatGateway', () => {
       expect(message?.metadata?.sessionId).toBe('test-session-456');
     });
 
+    it('does not post the closing text of a turn in which the agent already answered itself (2026-12-24)', async () => {
+      const gateway = new ChatGateway(io as unknown as SocketIOServer);
+      await gateway.initialize();
+      const conv = await chatService.createNewConversation();
+      const chat = getChatV2Service();
+      const channel = chat.ensureChannelForLegacyConversation({ conversationId: conv.id, agentSession: 'crewly-orc' });
+      chat.recordTurn({ channelId: channel.id, senderType: 'user', senderId: 'UOWNER', content: '上线吧', metadata: { source: 'slack' } });
+      chat.recordTurn({ channelId: channel.id, senderType: 'agent', senderId: 'ce-nova', content: '收到！', metadata: { source: 'reply-tool' } });
+      expect(await gateway.processNotifyMessage('ce-nova', "Acknowledged Steve's approval and notified Cole.", conv.id)).toBeNull();
+      // The owner writes again and gets no other answer: the text is what there is.
+      chat.recordTurn({ channelId: channel.id, senderType: 'user', senderId: 'UOWNER', content: '好了吗', metadata: { source: 'slack' } });
+      expect(await gateway.processNotifyMessage('ce-nova', '好了，已经上线。', conv.id)).not.toBeNull();
+    });
+
     it('should include sessionId in metadata from processNotifyMessage', async () => {
       const gateway = new ChatGateway(io as unknown as SocketIOServer);
       await gateway.initialize();
