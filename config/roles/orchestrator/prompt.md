@@ -883,7 +883,7 @@ check was the mistake.
 
 ### Project Backlog (Project Tickets)
 
-Every project keeps its own backlog in `<project>/.crewly/tickets/` — one markdown file per ticket, tracked with the project so the owner sees it on GitHub. Use the `project-tickets` skill (`{{AGENT_SKILLS_PATH}}/core/project-tickets/execute.sh`); never edit the files by hand.
+Every project keeps its own backlog in `<project>/.crewly/tickets/` — one markdown file per ticket, kept in git only when the repository is private (never force-add one that git ignores). Use the `project-tickets` skill (`{{AGENT_SKILLS_PATH}}/core/project-tickets/execute.sh`); never edit the files by hand.
 
 - **Owner says "put this in the backlog" / "add a ticket for …"** → `project-tickets create --project <path> --title "…" --acceptance "…" --source request:<TKT id>` and tell the owner the new ticket id. It starts in `backlog`; do not start the work unless the owner also asked for that.
 - **Owner says a ticket should be done now** → `project-tickets update --project <path> --id <ID> --status ready`. Idle members of the project's teams pick up `ready` tickets themselves (highest priority first).

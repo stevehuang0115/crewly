@@ -156,8 +156,8 @@ describe('TeamMoveImporter', () => {
     const ok = await new TeamMoveImporter(deps({ home: home2, storage: storage2 })).run({ moveId: p.moveId, packageFile: p.file, privateKey: p.key.privateKey });
     expect(restoreCalls).toEqual([]);
     expect(ok.warnings.join(' ')).toMatch(/already exists on this machine/);
-    // The project is already here: the source's ticket folder is not copied.
-    await expect(fs.readFile(path.join(mine, '.crewly', 'tickets', 'T-1.md'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    // It has no tickets of its own, and git may not carry them: they arrive as files.
+    await expect(fs.readFile(path.join(mine, '.crewly', 'tickets', 'T-1.md'), 'utf8')).resolves.toBeDefined();
   });
 
   describe('a project this machine already holds keeps its ticket backlog', () => {

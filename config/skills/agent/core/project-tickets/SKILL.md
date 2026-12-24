@@ -1,6 +1,6 @@
 ---
 name: Project Tickets
-description: A project's own backlog — list, read, create, update, claim, release, assign, link, log and ask-owner (structured decision cards) on project tickets (markdown files in <project>/.crewly/tickets/, tracked in git), plus the per-project ticket autopilot switch, its speed mode, its stats, the daily retro and the self-review.
+description: A project's own backlog — list, read, create, update, claim, release, assign, link, log and ask-owner (structured decision cards) on project tickets (markdown files in <project>/.crewly/tickets/, kept in git only for private repos), plus the per-project ticket autopilot switch, its speed mode, its stats, the daily retro and the self-review.
 version: 1.3.0
 category: task-management
 skillType: claude-skill
@@ -42,8 +42,10 @@ execution:
 # Project Tickets
 
 Every project keeps its own backlog as one markdown file per ticket in
-`<project>/.crewly/tickets/<ID>-<slug>.md`. The files are tracked in git, so
-the owner sees and edits them on GitHub too. Always go through this skill
+`<project>/.crewly/tickets/<ID>-<slug>.md`. In a private repository the files
+are tracked in git, so the owner sees and edits them on GitHub too. When the
+remote is public or cannot be checked, they stay local: never `git add -f` or
+commit them, they hold private details. Always go through this skill
 (not by editing the file yourself) so the ticket and its WorkItem stay in step.
 
 Statuses: `backlog` → `ready` → `in_progress` → `done` (or `review` when the
