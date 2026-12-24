@@ -4,6 +4,10 @@
  * pressure or sustained high CPU load): cap running agents, stop idle ones
  * sooner, and queue starts that would exceed the cap.
  *
+ * Pressure from CPU load alone is handled differently: an idle agent uses
+ * almost no CPU, so stopping it frees nothing. The cap then counts only agents
+ * mid-turn, no agent is stopped, and an owner message always gets its agent.
+ *
  * @module services/agent/resource-mode.service
  */
 
@@ -70,6 +74,11 @@ export const RESOURCE_MODE_CONSTANTS = {
 	ADMIT_TTL_MS: 3 * 60_000,
 	/** errorCode of a start that waited for a slot and got none (deferred, not failed) */
 	START_DEFERRED_ERROR_CODE: 'RESOURCE_PRESSURE_CAP',
+	/**
+	 * Memory set aside for each agent admitted but not running yet, when
+	 * deciding whether memory has room for one more under CPU pressure.
+	 */
+	START_RESERVE_MB: 1024,
 } as const;
 
 export type ResourceMode = 'normal' | 'pressure';
@@ -186,6 +195,8 @@ export class ResourceModeService {
 	private tightStreak = 0;
 	private calmStreak = 0;
 	private lastReason = '';
+	/** What the last tight sample was about: only CPU load, or memory */
+	private tightKind: 'memory' | 'cpu' = 'memory';
 	private timer: NodeJS.Timeout | null = null;
 	private deps: ResourceModeDeps | null = null;
 	private waiters: Waiter[] = [];
@@ -292,12 +303,36 @@ export class ResourceModeService {
 	private tightReason(): string {
 		const mem = this.memoryStats();
 		if (memoryIsTightFor(mem)) {
+			this.tightKind = 'memory';
 			return `memory used=${mem.usedPercent}% free=${mem.freeMB}MB swap=${mem.swapUsedPercent ?? 0}% osPressure=${mem.pressureElevated === true}`;
 		}
 		const load = this.loadAvg();
 		const cores = this.cpuCount();
-		if (load > RESOURCE_MODE_CONSTANTS.LOAD_PER_CORE * cores) return `cpu load ${load.toFixed(1)} > ${RESOURCE_MODE_CONSTANTS.LOAD_PER_CORE}x${cores} cores`;
+		if (load > RESOURCE_MODE_CONSTANTS.LOAD_PER_CORE * cores) {
+			this.tightKind = 'cpu';
+			return `cpu load ${load.toFixed(1)} > ${RESOURCE_MODE_CONSTANTS.LOAD_PER_CORE}x${cores} cores`;
+		}
 		return '';
+	}
+
+	/**
+	 * Whether the pressure is CPU load alone and memory has room for one more
+	 * agent on top of those admitted but not running yet. (2026-12-21 to 24, a
+	 * 48 GB Mac: all 23 pressure periods were CPU load from renders and test
+	 * runs, and 344 agent starts gave up waiting for a slot.)
+	 *
+	 * @returns True when idle agents should neither count against the cap nor be stopped
+	 */
+	private cpuPressureOnly(): boolean {
+		if (this.mode !== 'pressure' || this.tightKind !== 'cpu') return false;
+		const mem = this.memoryStats();
+		if (!mem.totalMB) return false;
+		const reserve = (this.admitted.size + 1) * RESOURCE_MODE_CONSTANTS.START_RESERVE_MB;
+		return !memoryIsTightFor({
+			...mem,
+			freeMB: mem.freeMB - reserve,
+			usedPercent: mem.usedPercent + (reserve / mem.totalMB) * 100,
+		});
 	}
 
 	/**
@@ -330,7 +365,8 @@ export class ResourceModeService {
 	 * @returns Effective timeout (0 = disabled)
 	 */
 	effectiveIdleTimeoutMinutes(normalMinutes: number, pressureMinutes: number): number {
-		if (this.mode !== 'pressure') return normalMinutes;
+		// Stopping idle agents sooner frees memory, not CPU.
+		if (this.mode !== 'pressure' || this.cpuPressureOnly()) return normalMinutes;
 		return pressureMinutes > 0 ? pressureMinutes : normalMinutes;
 	}
 
@@ -440,7 +476,14 @@ export class ResourceModeService {
 					this.release(w);
 					continue;
 				}
-				if (count >= maxRunning) {
+				if (this.cpuPressureOnly()) {
+					// Owner waiters are first in line and never wait for CPU.
+					const midTurn = pool.filter((r) => r.busy).length + this.admitted.size;
+					if (!this.waiters[0].owner && midTurn >= maxRunning) {
+						this.logNoSlot(this.waiters[0].name, midTurn, maxRunning, idleTimeoutMinutes, ['CPU load: the cap counts agents mid-turn, and stopping an idle one would free no CPU']);
+						break;
+					}
+				} else if (count >= maxRunning) {
 					const head = this.waiters[0];
 					const rec = this.waitingSince.get(head.name);
 					if (rec) rec.touched = now;
