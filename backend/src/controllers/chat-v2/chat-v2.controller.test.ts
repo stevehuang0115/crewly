@@ -85,6 +85,46 @@ function buildApp() {
 }
 
 describe('chat-v2 controller (REST)', () => {
+  it('GET /channels/:id/messages carries who picked a message up (metadata.roomResponders), on roots and on thread replies', async () => {
+    const { app, service } = buildApp();
+    try {
+      const principal = { userId: 'dev-user-001', source: 'oss' as const };
+      const room = service.createHuddle({ name: 'daily-info', memberSessions: ['ella', 'rex'], principal });
+      const { ChatV2DispatcherService } = await import('../../services/chat-v2/chat-v2.dispatcher.service.js');
+      // Wired as the backend wires it: the dispatcher writes on the row who it handed the message to.
+      const dispatcher = new ChatV2DispatcherService({
+        agentSink: { sendMessageToAgent: async (session: string) => (session === 'rex' ? { success: false, error: 'down' } : { success: true }) },
+        huddleMembersFor: (channelId) => service.queryHuddleMembersForDispatch(channelId),
+        recordHandedTo: (messageId, sessions) => {
+          service.updateMessageMetadata(messageId, { roomResponders: sessions });
+        },
+      });
+      const channel = service.getChannel(room.id, principal);
+
+      const root = await request(app).post(`/api/chat/channels/${room.id}/messages`).set(ownerAuthHeaders()).send({ content: 'look at this link', clientMessageId: 'c-1' });
+      expect(root.status).toBe(201);
+      await dispatcher.dispatchMessage(channel, { ...(root.body.data as ChatMessageDTO), mentions: ['ella', 'rex'] });
+      const reply = await request(app)
+        .post(`/api/chat/channels/${room.id}/messages`)
+        .set(ownerAuthHeaders())
+        .send({ content: 'and this one', clientMessageId: 'c-2', threadId: root.body.data.id });
+      expect(reply.status).toBe(201);
+      await dispatcher.dispatchMessage(channel, { ...(reply.body.data as ChatMessageDTO), mentions: ['ella', 'rex'] });
+      // A row nobody was handed says nothing.
+      const quiet = await request(app).post(`/api/chat/channels/${room.id}/messages`).set(ownerAuthHeaders()).send({ content: 'never dispatched', clientMessageId: 'c-3' });
+
+      const res = await request(app).get(`/api/chat/channels/${room.id}/messages?limit=50`).set(relayAuthHeaders());
+
+      expect(res.status).toBe(200);
+      const byId = new Map((res.body.data.messages as ChatMessageDTO[]).map((m) => [m.id, m]));
+      expect(byId.get(root.body.data.id)?.metadata).toMatchObject({ clientMessageId: 'c-1', roomResponders: ['ella'] });
+      expect(byId.get(reply.body.data.id)).toMatchObject({ threadId: root.body.data.id, metadata: { clientMessageId: 'c-2', roomResponders: ['ella'] } });
+      expect(byId.get(quiet.body.data.id)?.metadata).not.toHaveProperty('roomResponders');
+    } finally {
+      service.close();
+    }
+  });
+
   it.each([
     ['the dashboard owner', ownerAuthHeaders, true],
     ['the phone / portal relay', relayAuthHeaders, true],

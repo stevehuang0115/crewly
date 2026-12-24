@@ -127,7 +127,7 @@ import { getOwnerMessageWatchdog } from './services/messaging/owner-message-watc
 import { getOwnerThreadSentinel, reportOwnerThreadBlocking } from './services/messaging/owner-thread-sentinel.service.js';
 import { parseInboundOrigin } from './services/orc/orc-reply-route.service.js';
 import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
-import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
+import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, ROOM_RESPONDER_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
 import { canvasCapabilities } from './services/board/canvas/canvas-inbound.service.js';
@@ -3468,6 +3468,12 @@ void (async () => {
 					},
 					releaseHeld: (agentSession, prompt) =>
 						SubAgentMessageQueue.getInstance().remove(agentSession, prompt, 'released after the agent started'),
+					// Who was handed a message goes on its row, so the portal can
+					// say "X has it" under what the owner just sent — in any room,
+					// not only the ones a Slack channel routes.
+					recordHandedTo: (messageId, sessions) => {
+						chatService.updateMessageMetadata(messageId, { [ROOM_RESPONDER_CONSTANTS.CHOSEN_RESPONDERS_METADATA_KEY]: sessions });
+					},
 					// Every owner message that reached an agent is watched until
 					// it is answered (specs/2026-09-30-owner-message-guarantee.md).
 					onDispatched: async (channel, message, result) => {

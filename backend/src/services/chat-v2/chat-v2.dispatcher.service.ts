@@ -203,8 +203,42 @@ export interface OneResponderOptions {
 }
 
 /** Constructor options for {@link ChatV2DispatcherService}. */
+/**
+ * The agents a user message was handed to, read from a dispatch's outcome:
+ * the DM's agent, the mentioned agents of a team channel, the members of a
+ * huddle it was delivered to (waiting on a busy or starting agent's queue
+ * counts: that agent holds it).
+ *
+ * @param channel - The channel the message was sent in
+ * @param result - What the dispatch did
+ * @returns Session names, each once, in delivery order; empty when nobody got it
+ *
+ * @example
+ * ```typescript
+ * sessionsHandedTo(dm, { strategy: 'dm', dispatched: true }); // [dm.agentSession]
+ * sessionsHandedTo(room, { strategy: 'skip', dispatched: false }); // []
+ * ```
+ */
+export function sessionsHandedTo(channel: Pick<ChatChannelDTO, 'agentSession'>, result: DispatchMessageResult): string[] {
+  let sessions: Array<string | null | undefined> = [];
+  if (result.strategy === 'dm') sessions = result.dispatched ? [channel.agentSession] : [];
+  else if (result.strategy === 'channel-mentions') sessions = (result.mentionOutcomes ?? []).filter((o) => o.dispatched).map((o) => o.target.sessionName);
+  else if (result.strategy === 'huddle-broadcast') sessions = (result.huddleOutcomes ?? []).filter((o) => o.dispatched).map((o) => o.sessionName);
+  return [...new Set(sessions.filter((s): s is string => typeof s === 'string' && s.trim().length > 0))];
+}
+
 export interface ChatV2DispatcherOptions {
   agentSink: AgentMessageSink;
+  /**
+   * Records on a user message's row which agents it was handed to
+   * (`metadata.roomResponders`), so the owner's surfaces can show who has a
+   * message. Called after every dispatch of a user message that reached
+   * someone. Until this existed only messages routed through a Slack room
+   * were marked; one sent in a room without Slack, in a team channel or in a
+   * DM said nothing, and the portal showed no receipt. Must not throw; errors
+   * are logged and ignored.
+   */
+  recordHandedTo?: (messageId: string, sessions: string[]) => void;
   /**
    * Told after every dispatch of a user message, with its outcome — the
    * unanswered-owner-message watchdog tracks what reached an agent
@@ -911,6 +945,7 @@ export class ChatV2DispatcherService {
   private readonly recentTurnsFor?: (channelId: string, threadId?: string) => readonly ChatContextTurn[];
   private readonly prepareInbound?: ChatV2DispatcherOptions['prepareInbound'];
   private readonly onDispatched?: ChatV2DispatcherOptions['onDispatched'];
+  private readonly recordHandedTo?: ChatV2DispatcherOptions['recordHandedTo'];
   private readonly refuseDelivery?: ChatV2DispatcherOptions['refuseDelivery'];
   private readonly isOwnerMessage?: ChatV2DispatcherOptions['isOwnerMessage'];
   private readonly recordsFor?: ChatV2DispatcherOptions['recordsFor'];
@@ -936,6 +971,7 @@ export class ChatV2DispatcherService {
     this.recentTurnsFor = options.recentTurnsFor;
     this.prepareInbound = options.prepareInbound;
     this.onDispatched = options.onDispatched;
+    this.recordHandedTo = options.recordHandedTo;
     this.refuseDelivery = options.refuseDelivery;
     this.isOwnerMessage = options.isOwnerMessage;
     this.recordsFor = options.recordsFor;
@@ -1221,6 +1257,18 @@ export class ChatV2DispatcherService {
       }
     }
     const result = await this.route(channel, deliverable, options);
+    if (this.recordHandedTo && message.senderType === 'user') {
+      try {
+        const sessions = sessionsHandedTo(channel, result);
+        if (sessions.length > 0) this.recordHandedTo(message.id, sessions);
+      } catch (err) {
+        this.logger.warn('recordHandedTo hook threw (ignored)', {
+          channelId: channel.id,
+          messageId: message.id,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     if (this.onDispatched && message.senderType === 'user') {
       try {
         await this.onDispatched(channel, message, result);
