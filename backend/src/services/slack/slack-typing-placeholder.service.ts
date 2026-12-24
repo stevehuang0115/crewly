@@ -212,7 +212,7 @@ export function isHoldingPlaceholderText(text: string): boolean {
 
 export class SlackTypingPlaceholderService {
   private readonly logger: ComponentLogger;
-  private readonly pending = new Map<string, { placeholder: TypingPlaceholder; timer: ReturnType<typeof setTimeout>; slowTimer?: ReturnType<typeof setTimeout>; startedAt: number }>();
+  private readonly pending = new Map<string, { placeholder: TypingPlaceholder; timer: ReturnType<typeof setTimeout>; slowTimer?: ReturnType<typeof setTimeout>; startedAt: number; pickedUp?: boolean }>();
   /**
    * Placeholders that timed out into "still working on this". The reply that
    * finally arrives must still remove them: forgetting them at timeout left
@@ -284,6 +284,8 @@ export class SlackTypingPlaceholderService {
     const k = keyOf(key);
     const existing = this.pending.get(k);
     if (existing) {
+      // Seen was about the earlier message, not this one.
+      existing.pickedUp = false;
       // A second message under the same placeholder: the latest one is what
       // gets the ✅ if the agent settles without replying.
       if (sourceTs) existing.placeholder.sourceTs = sourceTs;
@@ -409,12 +411,30 @@ export class SlackTypingPlaceholderService {
     await this.inFlight.get(k);
     const entry = this.pending.get(k);
     if (!entry || entry.placeholder.phase === phase) return;
+    // The agent was shown the message before its dispatch finished reporting
+    // it as queued: "will pick this up shortly" would be out of date.
+    if (phase === 'queued' && entry.pickedUp) return;
     entry.placeholder.phase = phase;
     if (entry.slowTimer) {
       (this.deps.clearTimer ?? clearTimeout)(entry.slowTimer);
       entry.slowTimer = undefined;
     }
     await this.edit(entry.placeholder, this.textFor(phase, entry.placeholder.displayName));
+  }
+
+  /**
+   * The agent has now seen the message that waited on its queue: "will pick
+   * this up shortly" becomes "is working on it…". Any other phase stays.
+   *
+   * @param key - Agent + conversation (+ thread)
+   */
+  async pickedUp(key: TypingKeyParts): Promise<void> {
+    const k = keyOf(key);
+    await this.inFlight.get(k);
+    const entry = this.pending.get(k);
+    if (!entry) return;
+    entry.pickedUp = true;
+    if (entry.placeholder.phase === 'queued') await this.setPhase(key, 'typing');
   }
 
   /**
@@ -458,6 +478,8 @@ export class SlackTypingPlaceholderService {
       if (k.startsWith(prefix)) this.heldForRestart.add(k);
     }
     for (const h of held) {
+      const entry = this.pending.get(keyOf(h.key));
+      if (entry) entry.pickedUp = false;
       try {
         await this.setPhase(h.key, 'queued');
       } catch (err) {

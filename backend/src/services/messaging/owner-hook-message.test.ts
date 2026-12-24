@@ -46,6 +46,19 @@ describe('owner message at the next tool boundary', () => {
 		fs.rmSync(storePath, { force: true });
 	});
 
+	describe('the listener told that the agent saw the message', () => {
+		it('hears of it once when it is shown at a tool boundary, not again when shown twice', () => {
+			const seen = jest.fn();
+			queue.setOwnerMessageSeenListener(seen);
+			queue.enqueue(AGENT, 'owner: hi', { queueMeta: THREAD });
+			expect(seen).not.toHaveBeenCalled();
+			queue.takeOwnerMessageForHook(AGENT, now);
+			queue.takeOwnerMessageForHook(AGENT, now + C.RESURFACE_AFTER_MS);
+			expect(seen).toHaveBeenCalledTimes(1);
+			expect(seen).toHaveBeenCalledWith(AGENT, THREAD.where);
+		});
+	});
+
 	describe('takeOwnerMessageForHook', () => {
 		describe('a decision answer is handed over once (CREW-883)', () => {
 			const DECISION: QueueMessageMeta = {

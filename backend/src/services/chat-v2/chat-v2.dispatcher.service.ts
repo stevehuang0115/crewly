@@ -65,6 +65,8 @@ export interface DispatchResult {
    * message waits on its queue for the start. Delivered, not failed.
    */
   deferred?: boolean;
+  /** The agent is mid-turn: the message waits on its queue. Delivered, not failed. */
+  queued?: boolean;
   /** Filled when `dispatched === false`. */
   error?: string;
 }
@@ -2218,7 +2220,7 @@ export class ChatV2DispatcherService {
       queued: result.queued ?? false,
     });
     this.noteOriginThread(channel.agentSession, channel.id, undefined);
-    return { dispatched: true };
+    return { dispatched: true, ...(result.queued ? { queued: true } : {}) };
   }
 }
 
