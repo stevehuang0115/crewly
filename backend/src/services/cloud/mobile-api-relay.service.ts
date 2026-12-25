@@ -315,9 +315,10 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/connectors/remote-mcp' },
   { method: 'GET', prefix: '/connectors/access', exact: true },
   { method: 'POST', prefix: '/connectors/remote-mcp', exact: true },
-  // `/check` tests a connection without storing it; `/update` changes one in place.
+  // `/check` tests a connection without storing it; `/update` changes one in place;
+  // `/share` lets all of the owner's computers use one made here.
   { method: 'POST', prefix: '/connectors/remote-mcp/check', exact: true },
-  ...['/test', '/rename', '/remove', '/access', '/authorize', '/update'].map((suffix) => ({ method: 'POST' as const, prefix: '/connectors/remote-mcp/', suffix })),
+  ...['/test', '/rename', '/remove', '/access', '/authorize', '/update', '/share'].map((suffix) => ({ method: 'POST' as const, prefix: '/connectors/remote-mcp/', suffix })),
 ];
 
 /**

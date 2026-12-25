@@ -58,6 +58,9 @@ import { actorFromRequest, recordActivity, summarizeChange } from '../../service
 
 const logger = LoggerService.getInstance().createComponentLogger('RemoteMcpController');
 
+import { resolveSharedServer, saveSharedServer, shareConnection } from '../../services/connector/remote-mcp-sharing.js';
+import { SharedConnectionError, SharedConnectionsService } from '../../services/connector/shared-connections.service.js';
+import type { SharedMachines } from '../../services/connector/shared-connections.contract.js';
 /** Told to the owner after every change. */
 export const NEXT_LAUNCH_NOTE = 'Agents pick this up the next time they start (restart an agent to apply it now).';
 
@@ -74,6 +77,12 @@ const AGENT_REFUSAL = { success: false, error: 'owner_only', message: 'Only the 
 function fail(res: Response, err: unknown, what: string): void {
   if (err instanceof RemoteMcpValidationError) {
     res.status(400).json({ success: false, error: 'validation', message: err.message });
+    return;
+  }
+  if (err instanceof SharedConnectionError) {
+    logger.warn(`Remote MCP: ${what} refused by Cloud`, { code: err.code });
+    const status = err.code === 'needs_auth' || err.code === 'duplicate' || err.code === 'full' || err.code === 'exists' ? 409 : 502;
+    res.status(status).json({ success: false, error: err.code, message: err.message, ...(typeof err.data?.id === 'string' ? { id: err.data.id } : {}) });
     return;
   }
   // Store errors are fs errors (paths, codes) — never the URL.
@@ -152,7 +161,21 @@ async function applyReport(): Promise<RemoteMcpApplyReport | undefined> {
  */
 async function viewWithAuth(server: RemoteMcpServer, report?: RemoteMcpApplyReport): Promise<RemoteMcpConnectionView> {
   const view = toView(server);
-  const auth = await RemoteMcpAuthService.getInstance().view(server.id).catch(() => undefined);
+  const own = await RemoteMcpAuthService.getInstance().view(server.id).catch(() => undefined);
+  const signIn = server.shared?.signIn;
+  // A shared one's sign-in is Cloud's to report; a new sign-in under way here adds its link.
+  const auth: RemoteMcpAuthView | undefined =
+    signIn?.mode === 'oauth'
+      ? {
+          mode: 'oauth',
+          status: signIn.status === 'ok' ? 'connected' : 'needs_auth',
+          ...(signIn.authorizationServer ? { authorizationServer: signIn.authorizationServer } : {}),
+          ...(signIn.error ? { error: signIn.error } : {}),
+          ...(own?.authorizeUrl ? { authorizeUrl: own.authorizeUrl, authorizeExpiresAt: own.authorizeExpiresAt } : {}),
+        }
+      : server.shared
+        ? undefined
+        : own;
   const allowedRoles = await ConnectorAccessService.getInstance().allowedRoles(view.connectorId).catch(() => [] as string[]);
   const authMethod: RemoteMcpAuthMethodId = view.hasToken ? 'token' : auth ? 'oauth' : view.headerNames.length > 0 ? 'headers' : 'none';
   const restart = restartOf(report, server.id);
@@ -187,6 +210,28 @@ async function probeTarget(target: ConnectionTarget, oauthId?: string, timeoutMs
   const fresh = await auth.getAccessToken(oauthId, { force: true });
   return fresh ? run(fresh) : first;
 }
+
+/**
+ * A connection ready to be checked or changed: a shared one with the address
+ * and sign-in Cloud has for it.
+ *
+ * @param id - Its id
+ * @param signedOut - An address is enough (to sign in again)
+ * @returns The server, or undefined when there is none
+ */
+async function loadUsable(id: string, signedOut = false): Promise<RemoteMcpServer | undefined> {
+  const server = await RemoteMcpService.getInstance().get(id);
+  return server?.shared?.kind === 'remote' ? resolveSharedServer(server, { signedOut }) : server;
+}
+
+/** A shared connection is changed for every computer, in Crewly Cloud. */
+const MANAGED_IN_CLOUD = { success: false, error: 'managed_in_cloud', message: 'This connection is used by all your computers. Change it on crewlyai.com, in Settings → Connections.' };
+
+/** A tool installed on another computer is checked and changed there. */
+const ON_ANOTHER_COMPUTER = { success: false, error: 'on_another_computer', message: 'This tool is installed on another computer. Check or change it there.' };
+
+/** Whether a shared entry is a tool that is not installed here. */
+const isElsewhere = (server: RemoteMcpServer): boolean => server.shared?.kind === 'local' && !server.shared.here;
 
 /**
  * What to probe for a validated draft.
@@ -348,14 +393,18 @@ export async function checkRemoteMcp(req: Request, res: Response): Promise<void>
     let target: ConnectionTarget;
     let oauthId: string | undefined;
     if (body.id !== undefined) {
-      const server = await RemoteMcpService.getInstance().get(String(body.id));
+      const server = await loadUsable(String(body.id));
       if (!server) {
         res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
         return;
       }
+      if (isElsewhere(server)) {
+        res.status(409).json(ON_ANOTHER_COMPUTER);
+        return;
+      }
       const { id: _id, timeoutMs: _timeoutMs, ...changes } = body;
       target = planUpdate(server, changes).target;
-      oauthId = server.id;
+      if (!server.shared) oauthId = server.id;
     } else {
       target = targetOfDraft(buildConnectionDraft(body));
     }
@@ -366,6 +415,70 @@ export async function checkRemoteMcp(req: Request, res: Response): Promise<void>
   } catch (err) {
     fail(res, err, 'check');
   }
+}
+
+/**
+ * Give a connection just made to all of the owner's computers. When that is
+ * not possible (no Cloud sign-in, Cloud away, an address only this computer
+ * reaches) it stays here and works here.
+ *
+ * @param server - The new connection
+ * @returns The connection as it is now, or the shared one it duplicates
+ */
+async function shareNew(server: RemoteMcpServer): Promise<{ server: RemoteMcpServer; duplicateOf?: string }> {
+  try {
+    const id = await shareConnection(server.id);
+    return { server: (await RemoteMcpService.getInstance().get(id)) ?? server };
+  } catch (err) {
+    if (err instanceof SharedConnectionError && err.code === 'duplicate') return { server, duplicateOf: typeof err.data?.id === 'string' ? err.data.id : server.id };
+    logger.info('Remote MCP: kept on this computer only', { id: server.id, reason: err instanceof SharedConnectionError ? err.code : err instanceof Error ? err.message : 'unknown' });
+    return { server };
+  }
+}
+
+/**
+ * POST /api/connectors/remote-mcp/:id/share — let all of the owner's
+ * computers use a connection made here. Body `{ machines?, relay? }`.
+ *
+ * @param req - Request
+ * @param res - `{ success, data: { shared: true, id } }`; 400 when it cannot be shared, 409 / 502 with Cloud's reason
+ */
+export async function shareRemoteMcp(req: Request, res: Response): Promise<void> {
+  if (rejectNonOwner(req, res, AGENT_REFUSAL)) return;
+  try {
+    const id = String(req.params.id ?? '');
+    const server = await RemoteMcpService.getInstance().get(id);
+    if (!server) {
+      res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
+      return;
+    }
+    if (server.shared) {
+      res.json({ success: true, data: { shared: true, id } });
+      return;
+    }
+    const body = (req.body ?? {}) as { machines?: unknown; relay?: unknown };
+    const machines = machinesFromBody(body.machines);
+    const shared = await shareConnection(id, { ...(machines ? { machines } : {}), ...(typeof body.relay === 'boolean' ? { relay: body.relay } : {}) });
+    recordActivity({ actor: actorFromRequest(req), action: 'connector.remote_mcp.shared', target: { type: 'connector', id: remoteMcpConnectorId(shared), name: server.label } });
+    res.json({ success: true, data: { shared: true, id: shared } });
+  } catch (err) {
+    fail(res, err, 'share');
+  }
+}
+
+/**
+ * Read `machines` out of a body.
+ *
+ * @param raw - Body value
+ * @returns The computers, or undefined when the body does not say
+ * @throws RemoteMcpValidationError when it is not a choice of computers
+ */
+function machinesFromBody(raw: unknown): SharedMachines | undefined {
+  if (raw === undefined) return undefined;
+  const m = raw as { mode?: unknown; instanceIds?: unknown } | null;
+  if (m?.mode === 'all') return { mode: 'all' };
+  if (m?.mode === 'some' && Array.isArray(m.instanceIds) && m.instanceIds.every((i) => typeof i === 'string')) return { mode: 'some', instanceIds: m.instanceIds as string[] };
+  throw new RemoteMcpValidationError('machines must be { mode: "all" } or { mode: "some", instanceIds: [...] }');
 }
 
 /**
@@ -400,7 +513,7 @@ export async function addRemoteMcp(req: Request, res: Response): Promise<void> {
       res.status(422).json({ success: false, error: 'check_failed', message: outcome.view.error ?? 'The connection could not be checked.', check: outcome.view });
       return;
     }
-    const server = await RemoteMcpService.getInstance().add({
+    let server = await RemoteMcpService.getInstance().add({
       label: draft.label,
       ...(draft.command ? { command: draft.command } : { url: draft.url }),
       ...(draft.headers ? { headers: draft.headers } : {}),
@@ -409,6 +522,7 @@ export async function addRemoteMcp(req: Request, res: Response): Promise<void> {
       ...(draft.token ? { token: draft.token } : {}),
       lastCheck: outcome.lastCheck,
       ...(outcome.identity ? { identity: outcome.identity } : {}),
+      autoShare: true,
     });
     if (roles) await ConnectorAccessService.getInstance().setAllowedRoles(remoteMcpConnectorId(server.id), roles);
     // Does it want OAuth? (Zoho MCP, Supabase without a token: 401 +
@@ -417,6 +531,16 @@ export async function addRemoteMcp(req: Request, res: Response): Promise<void> {
     const auth = RemoteMcpAuthService.getInstance();
     if (clientId) await auth.setManualClient(server.id, { clientId, ...(clientSecret ? { clientSecret } : {}) });
     const authorize = outcome.view.needsAuth ? await beginOAuth(server, outcome) : undefined;
+    // Connect once, use it on every computer. One that still needs a sign-in is shared when that is done.
+    if (outcome.view.ok) {
+      const shared = await shareNew(server);
+      if (shared.duplicateOf) {
+        await RemoteMcpService.getInstance().remove(server.id);
+        res.status(409).json({ success: false, error: 'duplicate', message: 'This is already connected for all your computers.', id: shared.duplicateOf });
+        return;
+      }
+      server = shared.server;
+    }
     recordActivity({
       actor: actorFromRequest(req),
       action: 'connector.remote_mcp.added',
@@ -425,7 +549,7 @@ export async function addRemoteMcp(req: Request, res: Response): Promise<void> {
         // A command: the program's name and the names of its variables, never arguments or values.
         ...(draft.command
           ? { transport: 'stdio', command: commandProgramName(draft.command.command), args: draft.command.args.length, env: Object.keys(draft.command.env) }
-          : { url: server.url }),
+          : { url: draft.url }),
         ...(server.provider ? { provider: server.provider } : {}),
         oauth: Boolean(outcome.view.needsAuth),
         manualClient: Boolean(clientId),
@@ -463,9 +587,13 @@ export async function updateRemoteMcp(req: Request, res: Response): Promise<void
   if (rejectNonOwner(req, res, AGENT_REFUSAL)) return;
   try {
     const store = RemoteMcpService.getInstance();
-    const server = await store.get(String(req.params.id ?? ''));
+    const server = await loadUsable(String(req.params.id ?? ''));
     if (!server) {
       res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
+      return;
+    }
+    if (isElsewhere(server)) {
+      res.status(409).json(ON_ANOTHER_COMPUTER);
       return;
     }
     const { allowedRoles, force, timeoutMs, ...changes } = (req.body ?? {}) as Record<string, unknown>;
@@ -473,7 +601,7 @@ export async function updateRemoteMcp(req: Request, res: Response): Promise<void
     const roles = rolesFromBody(allowedRoles);
     let outcome: ConnectionCheckOutcome | undefined;
     if (plan.needsCheck) {
-      outcome = toCheckOutcome(plan.target, await probeTarget(plan.target, server.id, checkTimeoutFromBody(timeoutMs)));
+      outcome = toCheckOutcome(plan.target, await probeTarget(plan.target, server.shared ? undefined : server.id, checkTimeoutFromBody(timeoutMs)));
       if (!outcome.view.ok && !outcome.view.needsAuth && force !== true) {
         logger.info('Remote MCP: not updated — the check failed', { id: server.id, changed: plan.changed, tokenRejected: Boolean(outcome.view.tokenRejected) });
         res.status(422).json({ success: false, error: 'check_failed', message: outcome.view.error ?? 'The connection could not be checked.', check: outcome.view });
@@ -481,6 +609,17 @@ export async function updateRemoteMcp(req: Request, res: Response): Promise<void
       }
       plan.patch.lastCheck = outcome.lastCheck;
       if (outcome.identity) plan.patch.identity = outcome.identity;
+    }
+    if (server.shared?.kind === 'remote') {
+      // Its name and who may use it are changed in Cloud; here only what had to be checked is.
+      if (roles || !plan.needsCheck || !outcome?.view.ok || (server.shared.signIn?.mode === 'oauth' && !plan.changed.includes('token'))) {
+        res.status(409).json(MANAGED_IN_CLOUD);
+        return;
+      }
+      await saveSharedServer({ ...server, url: plan.target.url, headers: plan.target.headers, hasToken: plan.target.hasToken, ...(plan.target.settings ? { settings: plan.target.settings } : {}), lastCheck: outcome.lastCheck, ...(outcome.identity ? { identity: outcome.identity } : {}) });
+      recordActivity({ actor: actorFromRequest(req), action: 'connector.remote_mcp.updated', target: { type: 'connector', id: remoteMcpConnectorId(server.id), name: server.label }, after: { changed: plan.changed, checked: true } });
+      res.json({ success: true, data: await viewWithAuth((await store.get(server.id)) ?? server, await applyReport()), check: outcome.view, note: NEXT_LAUNCH_NOTE });
+      return;
     }
     const updated = Object.keys(plan.patch).length > 0 ? ((await store.update(server.id, plan.patch)) ?? server) : server;
     // A command whose arguments or variables changed: stop the running copies; each agent's next call starts the new one.
@@ -535,6 +674,10 @@ export async function renameRemoteMcp(req: Request, res: Response): Promise<void
   if (rejectNonOwner(req, res, AGENT_REFUSAL)) return;
   try {
     const label = (req.body as { label?: unknown } | undefined)?.label;
+    if ((await RemoteMcpService.getInstance().get(String(req.params.id ?? '')))?.shared) {
+      res.status(409).json(MANAGED_IN_CLOUD);
+      return;
+    }
     const server = await RemoteMcpService.getInstance().rename(String(req.params.id ?? ''), typeof label === 'string' ? label : '');
     if (!server) {
       res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
@@ -562,6 +705,13 @@ export async function removeRemoteMcp(req: Request, res: Response): Promise<void
   if (rejectNonOwner(req, res, AGENT_REFUSAL)) return;
   try {
     const id = String(req.params.id ?? '');
+    const shared = (await RemoteMcpService.getInstance().get(id))?.shared;
+    if (shared && !shared.here) {
+      res.status(409).json(MANAGED_IN_CLOUD);
+      return;
+    }
+    // A tool installed here: the other computers lose it too.
+    if (shared) await SharedConnectionsService.getInstance().remove(id);
     const removed = await RemoteMcpService.getInstance().remove(id);
     if (removed) await RemoteMcpAuthService.getInstance().forget(id).catch(() => undefined);
     // A removed command must not keep running for the agents that had it.
@@ -592,13 +742,17 @@ export async function removeRemoteMcp(req: Request, res: Response): Promise<void
 export async function testRemoteMcp(req: Request, res: Response): Promise<void> {
   if (rejectNonOwner(req, res, AGENT_REFUSAL)) return;
   try {
-    const server = await RemoteMcpService.getInstance().get(String(req.params.id ?? ''));
+    const server = await loadUsable(String(req.params.id ?? ''), true);
     if (!server) {
       res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
       return;
     }
+    if (isElsewhere(server)) {
+      res.status(409).json(ON_ANOTHER_COMPUTER);
+      return;
+    }
     const target = targetOfServer(server);
-    let result = await probeTarget(target, server.id, checkTimeoutFromBody((req.body as { timeoutMs?: unknown } | undefined)?.timeoutMs));
+    let result = await probeTarget(target, server.shared?.kind === 'remote' ? undefined : server.id, checkTimeoutFromBody((req.body as { timeoutMs?: unknown } | undefined)?.timeoutMs));
     let authorize: Awaited<ReturnType<typeof startSignIn>> | undefined;
     if (!result.ok && result.needsAuth) {
       authorize = await startSignIn(server, result.wwwAuthenticate, true);
@@ -607,7 +761,9 @@ export async function testRemoteMcp(req: Request, res: Response): Promise<void> 
     logger.info('Remote MCP test', { id: server.id, ok: result.ok, toolCount: result.ok ? result.toolCount : undefined, needsAuth: !result.ok && !!result.needsAuth });
     // Kept on the server: the result, its time, and who it connected as. Never the raw challenge.
     const outcome = toCheckOutcome(target, result);
-    const checked = (await RemoteMcpService.getInstance().recordCheck(server.id, outcome.lastCheck, outcome.identity)) ?? server;
+    if (server.shared) await SharedConnectionsService.getInstance().recordCheck(server.id, { lastCheck: outcome.lastCheck, ...(outcome.identity ? { identity: outcome.identity } : {}) }).catch(() => undefined);
+    if (!server.shared || server.shared.here) await RemoteMcpService.getInstance().recordCheck(server.id, outcome.lastCheck, outcome.identity);
+    const checked = (await RemoteMcpService.getInstance().get(server.id)) ?? server;
     res.json({ success: true, data: outcome.view, ...(authorize ? { authorize } : {}), server: await viewWithAuth(checked, await applyReport()) });
   } catch (err) {
     fail(res, err, 'test');
@@ -625,7 +781,7 @@ export async function testRemoteMcp(req: Request, res: Response): Promise<void> 
 export async function authorizeRemoteMcp(req: Request, res: Response): Promise<void> {
   if (rejectNonOwner(req, res, AGENT_REFUSAL)) return;
   try {
-    const server = await RemoteMcpService.getInstance().get(String(req.params.id ?? ''));
+    const server = await loadUsable(String(req.params.id ?? ''), true);
     if (!server) {
       res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
       return;
@@ -663,6 +819,10 @@ export async function setRemoteMcpAccess(req: Request, res: Response): Promise<v
     const server = await RemoteMcpService.getInstance().get(String(req.params.id ?? ''));
     if (!server) {
       res.status(404).json({ success: false, error: 'not_found', message: 'No such remote MCP server' });
+      return;
+    }
+    if (server.shared) {
+      res.status(409).json(MANAGED_IN_CLOUD);
       return;
     }
     const connectorId = remoteMcpConnectorId(server.id);

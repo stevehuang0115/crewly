@@ -15,6 +15,8 @@ import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../core/logger.service.js';
 import { RemoteMcpService, type RemoteMcpServer } from './remote-mcp.service.js';
 import { RemoteMcpAuthService } from './remote-mcp-auth.service.js';
+import { resolveSharedServer } from './remote-mcp-sharing.js';
+import { SharedConnectionError } from './shared-connections.service.js';
 import { parseRpcBody, scrubUrl, type FetchLike } from './remote-mcp-probe.service.js';
 
 const C = REMOTE_MCP_CONSTANTS;
@@ -47,12 +49,15 @@ export interface ZohoDraftDeps {
   servers: () => Pick<RemoteMcpService, 'list'>;
   auth: () => Pick<RemoteMcpAuthService, 'usesOAuth' | 'getAccessToken'>;
   fetchImpl: FetchLike;
+  /** Address and sign-in of a connection shared by all computers. */
+  resolveShared: (server: RemoteMcpServer, options: { force?: boolean }) => Promise<RemoteMcpServer>;
 }
 
 const defaultDeps: ZohoDraftDeps = {
   servers: () => RemoteMcpService.getInstance(),
   auth: () => RemoteMcpAuthService.getInstance(),
   fetchImpl: fetch as unknown as FetchLike,
+  resolveShared: (server, options) => resolveSharedServer(server, options),
 };
 
 const TEXT_FIELDS = ['fromAddress', 'toAddress', 'ccAddress', 'bccAddress', 'subject', 'content', 'inReplyTo', 'refHeader'] as const;
@@ -105,10 +110,21 @@ export function findAccountId(data: unknown, address: string): string | undefine
 export async function saveZohoDraft(input: ZohoDraftInput, deps: ZohoDraftDeps = defaultDeps): Promise<{ accountId: string; result: unknown }> {
   const body = buildDraftBody(input);
   const servers = await deps.servers().list();
-  const server: RemoteMcpServer | undefined = servers.find((s) => s.provider === 'zoho') ?? servers.find((s) => s.id === 'zoho');
+  let server: RemoteMcpServer | undefined = servers.find((s) => s.provider === 'zoho') ?? servers.find((s) => s.id === 'zoho');
   if (!server) throw new ZohoDraftError('No Zoho connector is set up on this machine.', 404);
+  // Shared by all computers: Cloud has its address and sign-in.
+  const isShared = Boolean(server.shared);
+  const resolve = async (force: boolean): Promise<RemoteMcpServer> => {
+    try {
+      return await deps.resolveShared(server!, { force });
+    } catch (err) {
+      if (err instanceof SharedConnectionError && err.code === 'needs_auth') throw new ZohoDraftError('Zoho needs the owner to sign in once (see Connections).', 503);
+      throw new ZohoDraftError('Crewly Cloud did not give access to Zoho. Try again in a minute.', 502);
+    }
+  };
+  if (isShared) server = await resolve(false);
 
-  const oauth = await deps.auth().usesOAuth(server.id);
+  const oauth = !isShared && await deps.auth().usesOAuth(server.id);
   let token = oauth ? await deps.auth().getAccessToken(server.id) : null;
   if (oauth && !token) throw new ZohoDraftError('Zoho needs the owner to sign in once (see Connections).', 503);
 
@@ -118,17 +134,23 @@ export async function saveZohoDraft(input: ZohoDraftInput, deps: ZohoDraftDeps =
 
   const rpc = async (method: string, params: Record<string, unknown> | undefined, notification = false): Promise<unknown> => {
     const id = notification ? undefined : nextId++;
-    const headers: Record<string, string> = { ...(server.headers ?? {}), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+    const headers: Record<string, string> = { ...(server!.headers ?? {}), 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
     if (token) headers.Authorization = `Bearer ${token}`;
     if (sessionId) headers['Mcp-Session-Id'] = sessionId;
     const payload = { jsonrpc: '2.0', ...(id !== undefined ? { id } : {}), method, ...(params ? { params } : {}) };
-    let res = await deps.fetchImpl(server.url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(C.ZOHO_DRAFT_TIMEOUT_MS) });
+    let res = await deps.fetchImpl(server!.url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(C.ZOHO_DRAFT_TIMEOUT_MS) });
     if (res.status === 401 && oauth && !retried) {
       retried = true;
-      token = await deps.auth().getAccessToken(server.id, { force: true });
+      token = await deps.auth().getAccessToken(server!.id, { force: true });
       if (!token) throw new ZohoDraftError('Zoho needs the owner to sign in once (see Connections).', 503);
       headers.Authorization = `Bearer ${token}`;
-      res = await deps.fetchImpl(server.url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(C.ZOHO_DRAFT_TIMEOUT_MS) });
+      res = await deps.fetchImpl(server!.url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(C.ZOHO_DRAFT_TIMEOUT_MS) });
+    }
+    if (res.status === 401 && isShared && !retried) {
+      retried = true;
+      server = await resolve(true);
+      Object.assign(headers, server.headers ?? {});
+      res = await deps.fetchImpl(server!.url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(C.ZOHO_DRAFT_TIMEOUT_MS) });
     }
     const sid = res.headers.get('mcp-session-id');
     if (sid) sessionId = sid;
@@ -166,6 +188,6 @@ export async function saveZohoDraft(input: ZohoDraftInput, deps: ZohoDraftDeps =
   } catch (err) {
     if (err instanceof ZohoDraftError) throw err;
     const raw = err instanceof Error ? (err.name === 'TimeoutError' ? 'Zoho did not answer in time.' : err.message) : String(err);
-    throw new ZohoDraftError(scrubUrl(raw, server.url), 502);
+    throw new ZohoDraftError(scrubUrl(raw, server!.url), 502);
   }
 }

@@ -10731,6 +10731,34 @@ export const SCHEDULED_COMMANDS = {
 } as const;
 
 /**
+ * Connections shared by all of the owner's computers
+ * (services/connector/shared-connections.service).
+ */
+export const SHARED_CONNECTIONS_CONSTANTS = {
+	/** The last list from Cloud (no secrets) under CREWLY_HOME (mode 0600). */
+	STORE_FILE: 'shared-connections.json',
+	/** Cloud API prefix. */
+	CLOUD_PATH: '/api/cloud/connections',
+	/** Cloud says when the list changed; it is also read this often, in case that got lost. */
+	RESYNC_MS: 10 * 60_000,
+	REQUEST_TIMEOUT_MS: 20_000,
+	/** A credential is asked for again after this long, so taking a computer off a connection takes effect. */
+	CREDENTIAL_KEEP_MS: 10 * 60_000,
+	/** ...and this long before it runs out. */
+	CREDENTIAL_MARGIN_MS: 60_000,
+	/** Longest a tool on another computer may take (a little over that computer's own limit). */
+	CALL_TIMEOUT_MS: 5 * 60_000 + 15_000,
+	/** An answer over this size travels packed. */
+	PACK_OVER_BYTES: 64 * 1024,
+	/** Largest packed answer: the relay takes messages up to 1 MB. */
+	MAX_RELAY_BYTES: 900_000,
+	/** Largest unpacked answer accepted. */
+	MAX_RESULT_BYTES: 20 * 1024 * 1024,
+	/** Ids tried when another connection already has the name (`crm`, `crm-2`, …). */
+	MAX_ID_TRIES: 9,
+} as const;
+
+/**
  * Remote MCP servers (Zoho MCP and any other streamable-HTTP MCP server) the
  * owner connects in Connections. The URL usually carries the server's key,
  * so it is stored only under CREWLY_HOME and never logged or echoed.

@@ -4143,6 +4143,22 @@ void (async () => {
 							});
 						}
 
+						// Connections shared by all of the owner's computers: Cloud says when
+						// the list changed, and carries calls to tools installed here.
+						try {
+							const [{ SharedConnectionsService }, { SharedConnectionsInbound }, { RemoteMcpService }, { StdioMcpPool }] = await Promise.all([
+								import('./services/connector/shared-connections.service.js'),
+								import('./services/connector/shared-connections-inbound.service.js'),
+								import('./services/connector/remote-mcp.service.js'),
+								import('./services/connector/remote-mcp-stdio.service.js'),
+							]);
+							const sharedConnections = SharedConnectionsService.getInstance();
+							new SharedConnectionsInbound({ relay: sync, shared: sharedConnections, servers: RemoteMcpService.getInstance(), stdio: StdioMcpPool.getInstance() }).start();
+							sharedConnections.start();
+						} catch (sharedErr) {
+							this.logger.warn('Shared connections wiring skipped', { error: sharedErr instanceof Error ? sharedErr.message : String(sharedErr) });
+						}
+
 						// Crewly Canvas (crewly#1247 v2): the owner's actions from the portal
 						// canvas (message an agent, stop it, open its masked terminal) arrive as
 						// `canvas_action` pushes; the handler fetches each with this machine's

@@ -85,11 +85,13 @@ export class RelaySignatureGate {
 	check(type: string, signed: unknown): RelayVerdict {
 		const isEvent = type === 'slack_event';
 		const isRequest = type === 'api_request' || type === 'chat_request';
-		if (!isEvent && !isRequest) return { action: 'pass' };
+		// A tool call from another computer: it runs a program here, so it counts only with Cloud's signature.
+		const isCall = type === 'connection_call';
+		if (!isEvent && !isRequest && !isCall) return { action: 'pass' };
 		if (isRequest && signed === undefined) return { action: 'pass' };
 
 		const result = this.verify(type, signed);
-		if (!this.enforce) {
+		if (!this.enforce && !isCall) {
 			if (signed !== undefined) this.deps.logger?.info('Relay signature checked (not enforced)', { type, result: typeof result === 'string' ? result : 'ok' });
 			return { action: 'pass' };
 		}
@@ -121,6 +123,7 @@ export class RelaySignatureGate {
 		const maxAge = type === 'slack_event' ? C.EVENT_MAX_AGE_MS : C.REQUEST_MAX_AGE_MS;
 		const age = this.now() - claims.issuedAt;
 		if (!(age <= maxAge && age >= -C.CLOCK_SKEW_MS)) return 'stale';
+		if (type === 'connection_call') return claims.origin === 'instance' && claims.replyTo ? this.once(claims, maxAge) : 'wrong_origin';
 		if (type !== 'slack_event') return claims.origin === 'owner' && claims.replyTo ? this.once(claims, maxAge) : 'wrong_origin';
 		if (claims.origin === 'instance') {
 			// Content a machine supplied: only the shapes that never speak for the owner.

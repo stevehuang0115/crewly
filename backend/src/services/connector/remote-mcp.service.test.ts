@@ -66,6 +66,8 @@ describe('masking', () => {
       connectorId: 'mcp:zoho',
       host: 'crm-60012345.zohomcp.com',
       hasToken: false,
+      shared: false,
+      kind: 'remote',
     });
     expect(JSON.stringify(view)).not.toContain('SECRETKEY');
     expect(JSON.stringify(view)).not.toContain('TOPSECRET');

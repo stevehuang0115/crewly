@@ -43,6 +43,15 @@ describe('RelaySignatureGate', () => {
 		expect(gate().check('api_request', signed({ type: 'api_request', origin: 'owner', replyTo: 'portal', eventId: 'r1', data: { id: '1' } }))).toEqual({ action: 'use', data: { id: '1' }, replyTo: 'portal' });
 	});
 
+	it('a tool call from another computer counts only with Cloud\'s signature, even where others are not enforced yet', () => {
+		const call = signed({ type: 'connection_call', origin: 'instance', replyTo: 'book', eventId: 'c1', data: { callId: 'x' } });
+		expect(gate({ enforce: false }).check('connection_call', call)).toEqual({ action: 'use', data: { callId: 'x' }, replyTo: 'book' });
+		expect(gate({ enforce: false }).check('connection_call', undefined)).toEqual({ action: 'drop', reason: 'unsigned' });
+		expect(gate().check('connection_call', signed({ type: 'connection_call', origin: 'owner', replyTo: 'book', eventId: 'c2' }))).toEqual({ action: 'drop', reason: 'wrong_origin' });
+		expect(gate().check('connection_call', call)).toEqual({ action: 'drop', reason: 'repeated' });
+		expect(gate().check('connections_changed', undefined)).toEqual({ action: 'pass' });
+	});
+
 	it.each([
 		['unsigned', undefined],
 		['unknown_key', { ...signed(), kid: 'r2' }],
