@@ -264,6 +264,8 @@ async function applyCrossMachineMention(
     const { OWNER_EVIDENCE_METADATA, CROSS_MACHINE_MENTION_CONSTANTS } = await import('../../constants.js');
     const turns = service
       .listThreadForBridge(conversationId, body.threadId)
+      // A system note is nobody's turn: it must not read as a person's message (CREW-1967).
+      .filter((m) => m.senderType !== 'system')
       .slice(-CROSS_MACHINE_MENTION_CONSTANTS.THREAD_READ_LIMIT)
       .map((m): import('../../services/slack/cross-machine-mention.js').ThreadTurn => {
         const remote = m.metadata?.[OWNER_EVIDENCE_METADATA.REMOTE_AGENT_SESSION];
@@ -273,10 +275,17 @@ async function applyCrossMachineMention(
     const { planCrossMachineMention } = await import('../../services/slack/cross-machine-mention.js');
     // This machine's bots weigh in on whether a short name is unique (the linker counts them).
     const { getSlackAgentIdentityService } = await import('../../services/slack/slack-agent-identity.service.js');
-    const localNames = ((await getSlackAgentIdentityService()?.load())?.identities ?? [])
+    const identities = (await getSlackAgentIdentityService()?.load())?.identities ?? [];
+    const localNames = identities
       .filter((r) => r.status === 'installed' && !!r.botUserId && !!r.displayName)
       .map((r) => r.displayName as string);
-    const plan = planCrossMachineMention(body.content, room, turns, process.env, localNames);
+    const people = {
+      humanNames: entries.filter((e) => e.kind === 'human').map((e) => e.name),
+      botUserIds: [...entries.filter((e) => e.kind !== 'human'), ...identities]
+        .map((e) => e.botUserId)
+        .filter((id): id is string => !!id),
+    };
+    const plan = planCrossMachineMention(body.content, room, turns, process.env, localNames, people);
     if (!plan.note) return null;
     if (plan.added.length > 0) body.content = plan.content;
     return { note: plan.note, added: plan.added.map((a) => a.name), unreached: plan.unreached.map((a) => a.name) };

@@ -6,6 +6,7 @@ import { describe, it, expect } from '@jest/globals';
 import { CROSS_MACHINE_MENTION_CONSTANTS as C } from '../../constants.js';
 import {
 	addresses,
+	namesHuman,
 	planCrossMachineMention,
 	remoteAgentsInThread,
 	trailingAgentTurns,
@@ -134,5 +135,49 @@ describe('loop guard: no auto-forwarding storm', () => {
 		expect(planCrossMachineMention('reply', ROOM, below).added).toEqual([owen]);
 		const reset: ThreadTurn[] = [...Array.from({ length: 9 }, () => fromOwen), human, fromOwen];
 		expect(planCrossMachineMention('reply', ROOM, reset).added).toEqual([owen]);
+	});
+});
+
+describe('a post meant for a person tags no agent (CREW-1967)', () => {
+	const people = { humanNames: ['Steve Huang'], botUserIds: ['UELLA'] };
+	const plan = (text: string, turns: readonly ThreadTurn[]) => planCrossMachineMention(text, ROOM, turns, {}, [], people);
+
+	it.each(['<@USTEVE> here is the draft', '<@USTEVE|steve> done', '@Steve done', '@Steve Huang done', 'Steve, done'])(
+		'adds nothing to a post naming a person: %s',
+		(text) => {
+			const result = plan(text, [human, fromOwen]);
+			expect(result.content).toBe(text);
+			expect(result.added).toEqual([]);
+			expect(result.unreached).toEqual([owen]);
+			expect(result.note).toContain('it names a person');
+			expect(result.note).toContain('Owen (CE) did not get it');
+			expect(result.note).toContain('@name');
+			expect(result.note).not.toContain('\n');
+		},
+	);
+
+	it('adds nothing when the newest message is a person\'s', () => {
+		const result = plan('Here it is.', [fromOwen, human]);
+		expect(result.content).toBe('Here it is.');
+		expect(result.added).toEqual([]);
+		expect(result.note).toContain("it answers a person's message");
+	});
+
+	it('still tags a reply after a remote agent that names no person', () => {
+		for (const text of ['Here it is.', 'Steve approved it.', '<@UELLA> fyi']) {
+			expect(plan(text, [human, fromOwen]).added).toEqual([owen]);
+		}
+	});
+
+	it('leaves a post that already names a remote agent unchanged', () => {
+		const result = plan('<@USTEVE> <@UOWEN> look', [fromOwen, human]);
+		expect(result.content).toBe('<@USTEVE> <@UOWEN> look');
+		expect(result.note).toBeNull();
+	});
+
+	it('does not take an agent or a look-alike name for a person', () => {
+		expect(namesHuman('<@UOWEN> <@UELLA>', ROOM, people)).toBe(false);
+		expect(namesHuman('@Stevens look', ROOM, people)).toBe(false);
+		expect(namesHuman('@Lead look', ROOM, { humanNames: ['Lead Person'] })).toBe(false);
 	});
 });
