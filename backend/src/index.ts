@@ -3447,6 +3447,18 @@ void (async () => {
 						// A team's Slack channel is led by that team, whoever else sits in it as a guest.
 						return resolveHuddleLeader(await this.storageService.getTeams(), members, getSlackTeamChannelService()?.findByChatChannelId(channelId)?.teamId);
 					},
+					// The owner's words in a team's own channel that name nobody go to its lead.
+					teamLeaderFor: async (teamId) => {
+						const [{ resolveHuddleLeader }, { resolveMemberSessionName }, teams] = await Promise.all([
+							import('./services/chat-v2/huddle-leader.js'),
+							import('./utils/member-session-name.utils.js'),
+							this.storageService.getTeams(),
+						]);
+						const team = teams.find((t) => t.id === teamId);
+						if (!team) return null;
+						const sessions = (team.members ?? []).map((m) => resolveMemberSessionName(team.name, m)).filter((s): s is string => Boolean(s));
+						return resolveHuddleLeader([team], new Set(sessions), teamId);
+					},
 					// Activate-on-send: messaging an offline agent wakes it, then
 					// the dispatcher retries delivery. User-initiated, so it uses
 					// the wake-gate-free activation path.

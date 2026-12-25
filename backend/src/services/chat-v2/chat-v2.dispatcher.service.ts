@@ -323,6 +323,11 @@ export interface ChatV2DispatcherOptions {
    */
   huddleLeaderFor?: (channelId: string) => Promise<string | null>;
   /**
+   * The lead of a team: who answers the owner's words in the team's own
+   * channel when they name nobody. When omitted such messages reach nobody.
+   */
+  teamLeaderFor?: (teamId: string) => Promise<string | null>;
+  /**
    * Activate-on-send hook. When a DM dispatch fails because the agent's
    * session doesn't exist (inactive), the dispatcher calls this to start the
    * agent, then retries delivery once. Returns true when the agent is now
@@ -939,6 +944,7 @@ export class ChatV2DispatcherService {
   private readonly threadParticipantsFor?: (channelId: string, threadId: string) => readonly string[];
   private readonly lastThreadSpeakerFor?: (channelId: string, threadId: string) => string | null;
   private readonly huddleLeaderFor?: (channelId: string) => Promise<string | null>;
+  private readonly teamLeaderFor?: (teamId: string) => Promise<string | null>;
   private readonly activateAgent?: (agentSession: string) => Promise<boolean | 'deferred'>;
   private readonly holdForStart?: (agentSession: string, prompt: string) => void;
   private readonly holdDuringActivation?: (agentSession: string, prompt: string) => void;
@@ -965,6 +971,7 @@ export class ChatV2DispatcherService {
     this.threadParticipantsFor = options.threadParticipantsFor;
     this.lastThreadSpeakerFor = options.lastThreadSpeakerFor;
     this.huddleLeaderFor = options.huddleLeaderFor;
+    this.teamLeaderFor = options.teamLeaderFor;
     this.activateAgent = options.activateAgent;
     this.holdForStart = options.holdForStart;
     this.holdDuringActivation = options.holdDuringActivation;
@@ -1599,7 +1606,9 @@ export class ChatV2DispatcherService {
         }
       } else if ((!room || room.wakeWhenAllAsleep === undefined) && this.huddleLeaderFor) {
         const leader = await this.huddleLeaderFor(channel.id).catch(() => null);
-        if (leader && memberSet.has(leader)) targets.set(leader, 'optional');
+        // Typed in Crewly by the owner there is nobody else it could be meant
+        // for (in Slack it may be people talking to each other): it is answered.
+        if (leader && memberSet.has(leader)) targets.set(leader, this.isOwnerAskInCrewly(message) ? 'required' : 'optional');
       }
     }
     return { targets, mentioned, wakeRoles, contextOnly: [] };
@@ -1970,11 +1979,46 @@ export class ChatV2DispatcherService {
   }
 
   /**
+   * Whether the owner typed a message in Crewly itself (portal, dashboard,
+   * phone), not in Slack.
+   *
+   * @param message - The message
+   * @returns True when it is the owner's and did not come from Slack
+   */
+  private isOwnerAskInCrewly(message: ChatMessageDTO): boolean {
+    if (message.senderType !== 'user' || message.metadata?.source === 'slack' || agentAuthorOf(message)) return false;
+    try {
+      return this.isOwnerMessage?.(message) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Who answers what the owner says in a team's own channel without naming
+   * anyone: in a thread the agent that spoke last there, else the team's
+   * lead. Such a message used to be delivered to nobody at all, while the
+   * same words in the team's Slack channel were answered (2026-12-24, a new
+   * team's first two messages from the portal).
+   *
+   * @param channel - The team's channel
+   * @param message - The message, with no mentions
+   * @returns The agent's session, or null when it is not such a message or nobody can take it
+   */
+  private async teamAnswererFor(channel: ChatChannelDTO, message: ChatMessageDTO): Promise<string | null> {
+    if (!channel.teamId || !this.teamLeaderFor || !this.isOwnerAskInCrewly(message)) return null;
+    const lastSpeaker = message.threadId ? this.lastThreadSpeakerFor?.(channel.id, message.threadId) ?? null : null;
+    const session = lastSpeaker || (await this.teamLeaderFor(channel.teamId).catch(() => null));
+    return session && !isSessionPaused(session) ? session : null;
+  }
+
+  /**
    * Dispatch a `type='channel'` message to its resolved mentions.
    *
    * Skips entirely when:
    *   - No mention resolver is wired (return strategy=skip).
-   *   - `mentions` is empty (return strategy=skip).
+   *   - `mentions` is empty and it is not the owner speaking to the team
+   *     ({@link teamAnswererFor}; return strategy=skip).
    *   - The resolver returns no targets (return strategy=channel-mentions
    *     with empty `mentionOutcomes`; `dispatched=false`).
    *
@@ -1999,7 +2043,8 @@ export class ChatV2DispatcherService {
     }
 
     const mentions = Array.isArray(message.mentions) ? message.mentions : [];
-    if (mentions.length === 0) {
+    const unaddressed = mentions.length === 0 ? await this.teamAnswererFor(channel, message) : null;
+    if (mentions.length === 0 && !unaddressed) {
       return {
         strategy: 'skip',
         dispatched: false,
@@ -2008,7 +2053,9 @@ export class ChatV2DispatcherService {
     }
 
     const ctx: MentionResolverContext = { teamId: channel.teamId };
-    const targets = await this.mentionResolver.resolve(mentions, ctx);
+    const targets: MentionTarget[] = unaddressed
+      ? [{ kind: 'team', mentionId: channel.teamId ?? '', memberId: unaddressed, sessionName: unaddressed, ...(channel.teamId ? { teamId: channel.teamId } : {}) }]
+      : await this.mentionResolver.resolve(mentions, ctx);
 
     const outcomes: MentionDispatchOutcome[] = [];
     let anyDispatched = false;

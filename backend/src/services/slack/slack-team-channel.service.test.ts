@@ -5751,14 +5751,12 @@ describe('Crewly channels: ad-hoc rooms managed from Crewly and kept in step wit
     expect(slack.sent[0].botToken).toBe(`xoxb-${ELLA}`);
   });
 
-  it('does not mirror Slack-recorded rows, agent-written user turns, or owner rows in team channels', async () => {
+  it('does not mirror Slack-recorded rows, or agent-written user turns', async () => {
     const svc = roomService();
     const mapping = await roomWithElla(svc);
-    const teamMapping = await svc.ensureTeamChannel(crossTeams()[0]);
     slack.sent = [];
     await svc.mirrorOutbound(ownerRow(mapping.chatChannelId, { metadata: { source: 'slack' } }));
     await svc.mirrorOutbound(ownerRow(mapping.chatChannelId, { metadata: { authorAgentSession: ATLAS } }));
-    await svc.mirrorOutbound(ownerRow(teamMapping.chatChannelId));
     expect(slack.sent).toEqual([]);
   });
 
@@ -5917,19 +5915,31 @@ describe('Crewly channels: ad-hoc rooms managed from Crewly and kept in step wit
       expect(options.threadId).toBe(root.id);
     });
 
-    it('does not take an agent\'s post, an agent-written user turn, a Slack-recorded row or a row of a team channel', async () => {
+    it('does not take an agent\'s post, an agent-written user turn, or a Slack-recorded row', async () => {
       const { svc, mapping } = await routedRoom();
-      const teamMapping = await svc.ensureTeamChannel(crossTeams()[0]);
-      slack.sent = [];
       expect(await svc.routeOwnerPost(ownerRow(mapping.chatChannelId, { id: 'a1', senderType: 'agent', senderId: ATLAS }))).toBe(false);
       expect(await svc.routeOwnerPost(ownerRow(mapping.chatChannelId, { id: 'a2', metadata: { authorAgentSession: ATLAS } }))).toBe(false);
       expect(await svc.routeOwnerPost(ownerRow(mapping.chatChannelId, { id: 'a3', metadata: { remoteAgentSession: 'other-machine-mia' } }))).toBe(false);
       expect(await svc.routeOwnerPost(ownerRow(mapping.chatChannelId, { id: 'a4', metadata: { source: 'slack', slackTs: '1.2', slackChannelId: 'C-brief' } }))).toBe(false);
-      expect(await svc.routeOwnerPost(ownerRow(teamMapping.chatChannelId, { id: 'a5' }))).toBe(false);
       expect(await svc.routeOwnerPost(ownerRow('not-a-room', { id: 'a6' }))).toBe(false);
       expect(slack.sent).toEqual([]);
       expect(handed).toEqual([]);
       expect(dispatcher!.dispatchMessage).not.toHaveBeenCalled();
+    });
+
+    it('a team\'s own Slack channel is routed the same way: one Slack post, one hand-over (2026-12-24, #pro-media-team)', async () => {
+      const { svc } = await routedRoom();
+      const teamMapping = await svc.ensureTeamChannel(crossTeams()[0]);
+      slack.sent = [];
+      const row = storedOwnerRow(teamMapping.chatChannelId, { id: 't1', content: 'can you look at the footage?', mentions: [] });
+      const [mirrored, taken] = await Promise.all([svc.mirrorOutbound(row), svc.routeOwnerPost(row)]);
+      await Promise.all(routed);
+      expect([mirrored, taken]).toEqual([true, true]);
+      expect(slack.sent).toHaveLength(1);
+      expect(slack.sent[0]).toMatchObject({ channelId: teamMapping.slackChannelId });
+      expect(handed).toHaveLength(1);
+      expect(dispatcher!.dispatchMessage).toHaveBeenCalledTimes(1);
+      expect(dispatcher!.dispatchMessage.mock.calls[0][1].id).toBe('t1');
     });
 
     it('leaves the message to the caller when Slack cannot take it or the owner\'s Slack user is unknown', async () => {
