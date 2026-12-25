@@ -179,7 +179,8 @@ export class SlackImageService {
   }
 
   /**
-   * Delete temp files older than the configured TTL.
+   * Delete temp files older than the configured TTL, then the oldest ones
+   * until the rest fit under MAX_TEMP_DIR_SIZE (files under a day old stay).
    *
    * @returns Number of files deleted
    */
@@ -193,6 +194,7 @@ export class SlackImageService {
     const entries = await fs.readdir(this.tempDir);
     const now = Date.now();
     let deleted = 0;
+    const kept: Array<{ filePath: string; mtimeMs: number; size: number }> = [];
 
     for (const entry of entries) {
       const filePath = path.join(this.tempDir, entry);
@@ -203,7 +205,21 @@ export class SlackImageService {
         if (now - stat.mtimeMs > SLACK_IMAGE_CONSTANTS.FILE_TTL) {
           await fs.unlink(filePath);
           deleted++;
+        } else {
+          kept.push({ filePath, mtimeMs: stat.mtimeMs, size: stat.size });
         }
+      } catch {
+        // File may have been deleted concurrently — ignore
+      }
+    }
+
+    let total = kept.reduce((sum, f) => sum + f.size, 0);
+    for (const f of kept.sort((a, b) => a.mtimeMs - b.mtimeMs)) {
+      if (total <= SLACK_IMAGE_CONSTANTS.MAX_TEMP_DIR_SIZE || now - f.mtimeMs < SLACK_IMAGE_CONSTANTS.SIZE_CAP_MIN_AGE) break;
+      try {
+        await fs.unlink(f.filePath);
+        deleted++;
+        total -= f.size;
       } catch {
         // File may have been deleted concurrently — ignore
       }

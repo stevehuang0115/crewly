@@ -23,6 +23,9 @@
  *  - `[Slack Image: PATH (WxH), MIME]` markers: a picture someone posted in
  *    Slack, downloaded to `~/.crewly/tmp/slack-images` as `<slack id>-<name>`.
  *    The portal shows it by its name without the id.
+ *    A file of either marker that has since been cleaned up is fetched from
+ *    Slack again when the card is opened, from the very Slack message the row
+ *    records; it goes back where it was, so the next open finds it.
  *  - `metadata.files[]`: a file an agent shared to Slack (`Shared report.pdf`).
  *    Written by the backend only; the file may be in a project or a temp dir.
  *  - `chat_attachments` rows: a file uploaded into chat, under the
@@ -146,11 +149,17 @@ export interface SlackRemoteFileRequest {
   threadTs?: string;
   /** The file's name, as the card shows it */
   name: string;
+  /**
+   * Slack's id for the file as read from the message's text. Text can be
+   * typed by anyone, so it only picks among the files of that Slack message;
+   * it is never fetched on its own.
+   */
+  textFileId?: string;
 }
 
 /** A Slack file fetched to disk (the part of `SlackFileFetchService.get` used here). */
 export interface FetchedSlackFile {
-  meta: { name: string; mimetype: string; otherFileIds?: string[] };
+  meta: { id?: string; name: string; mimetype: string; otherFileIds?: string[] };
   localPath: string;
 }
 
@@ -185,8 +194,16 @@ export async function fetchSlackFileOfMessage(
   }
   const threaded = req.threadTs && req.threadTs !== req.ts ? `?thread_ts=${req.threadTs}` : '';
   const first = await fetchOne(`https://slack.com/archives/${req.channelId}/p${req.ts.replace('.', '')}${threaded}`);
+  const others = (first.meta.otherFileIds ?? []).slice(0, SLACK_MESSAGE_DISPLAY_CONSTANTS.MAX_FILES_PER_MESSAGE);
+  if (req.textFileId) {
+    if (first.meta.id === req.textFileId) return { path: first.localPath, mimeType: first.meta.mimetype };
+    if (others.includes(req.textFileId)) {
+      const named = await fetchOne(req.textFileId);
+      return { path: named.localPath, mimeType: named.meta.mimetype };
+    }
+  }
   if (first.meta.name === req.name) return { path: first.localPath, mimeType: first.meta.mimetype };
-  for (const id of (first.meta.otherFileIds ?? []).slice(0, SLACK_MESSAGE_DISPLAY_CONSTANTS.MAX_FILES_PER_MESSAGE)) {
+  for (const id of others) {
     const other = await fetchOne(id);
     if (other.meta.name === req.name) return { path: other.localPath, mimeType: other.meta.mimetype };
   }
@@ -337,6 +354,20 @@ export function listMessageFiles(src: MessageFileSources): MessageFileRef[] {
   return out;
 }
 
+/**
+ * Which Slack message a row came from, read from metadata the backend wrote.
+ *
+ * @param src - The message's metadata
+ * @returns The channel and ts, or null when the row is not from Slack
+ */
+function slackMessageOf(src: MessageFileSources): { channelId: string; ts: string; threadTs?: string } | null {
+  const channelId = src.metadata?.['slackChannelId'];
+  const ts = src.metadata?.['slackTs'];
+  const threadTs = src.metadata?.['slackThreadTs'];
+  if (typeof channelId !== 'string' || !SLACK_CHANNEL_ID.test(channelId) || typeof ts !== 'string' || !SLACK_TS.test(ts)) return null;
+  return { channelId, ts, ...(typeof threadTs === 'string' && SLACK_TS.test(threadTs) ? { threadTs } : {}) };
+}
+
 function within(child: string, parent: string): boolean {
   return child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 }
@@ -479,7 +510,8 @@ export class MessageFileOpener {
   private async prepare(messageId: string, name: string, maxBytes: number): Promise<PreparedFile> {
     const src = this.deps.getSources(messageId);
     if (!src) throw new OpenFileError('message_not_found', 'That message is not on this machine.');
-    const ref = listMessageFiles(src).find((f) => f.name === name) ?? (await this.fetchFromSlack(src, name));
+    const listed = listMessageFiles(src).find((f) => f.name === name);
+    const ref = listed ? await this.backFromSlack(src, listed) : await this.fetchFromSlack(src, name);
     if (!ref) throw new OpenFileError('file_not_found', 'That message has no such file.');
     const checked = await this.check(ref, maxBytes);
     return { ref, real: checked.real, size: checked.size, contentType: contentTypeFor(ref.mimeType, ref.name) };
@@ -514,6 +546,38 @@ export class MessageFileOpener {
   }
 
   /**
+   * A file that was downloaded from Slack and has since been cleaned up:
+   * fetch it again from the Slack message the row records, and put it back
+   * where it was. Anything else is returned as it is ({@link check} judges it).
+   *
+   * @param src - The message's text and metadata
+   * @param ref - The file as the message names it
+   * @returns The file, on disk again when Slack gave it
+   * @throws OpenFileError when Slack does not give it
+   */
+  private async backFromSlack(src: MessageFileSources, ref: MessageFileRef): Promise<MessageFileRef> {
+    if (ref.origin !== 'slack' || !this.deps.fetchSlackFile || !path.isAbsolute(ref.path) || real(ref.path)) return ref;
+    // Only a file that belonged in a folder of Slack downloads can have been cleaned up from it.
+    const folder = path.dirname(ref.path);
+    const downloads = [this.deps.slackFilesDir(), this.deps.slackImagesDir?.() ?? ''].filter(Boolean).map((d) => path.resolve(d));
+    const at = slackMessageOf(src);
+    if (!at || path.resolve(ref.path) !== ref.path || !downloads.includes(folder)) return ref;
+    const base = path.basename(ref.path);
+    const id = SLACK_ID_PREFIX.test(base) ? base.slice(0, base.indexOf('-')) : '';
+    const fetched = await this.deps.fetchSlackFile({ ...at, ...(SLACK_FILE_ID.test(id) ? { textFileId: id } : {}), name: ref.name });
+    const mimeType = ref.mimeType || fetched.mimeType;
+    if (path.resolve(fetched.path) === ref.path) return { ...ref, mimeType };
+    try {
+      await fs.promises.mkdir(folder, { recursive: true });
+      await fs.promises.copyFile(fetched.path, ref.path, fs.constants.COPYFILE_EXCL);
+      return { ...ref, mimeType };
+    } catch {
+      // The fetched copy serves just as well; only the next open has to fetch again.
+      return { ...ref, path: fetched.path, mimeType };
+    }
+  }
+
+  /**
    * A file the message only describes (a Slack post read back from its
    * thread): fetch it from Slack now. Channel and ts are read from metadata
    * the backend wrote, never from the text, so only the files of that Slack
@@ -528,15 +592,11 @@ export class MessageFileOpener {
     if (!this.deps.fetchSlackFile) return null;
     const card = slackFilesOfRow(src.content, src.metadata)?.files.find((f) => f.name === name);
     if (!card) return null;
-    const channelId = src.metadata?.['slackChannelId'];
-    const ts = src.metadata?.['slackTs'];
-    const threadTs = src.metadata?.['slackThreadTs'];
-    if (typeof channelId !== 'string' || !SLACK_CHANNEL_ID.test(channelId) || typeof ts !== 'string' || !SLACK_TS.test(ts)) return null;
+    const at = slackMessageOf(src);
+    if (!at) return null;
     const fetched = await this.deps.fetchSlackFile({
       ...(typeof card.id === 'string' && SLACK_FILE_ID.test(card.id) ? { fileId: card.id } : {}),
-      channelId,
-      ts,
-      ...(typeof threadTs === 'string' && SLACK_TS.test(threadTs) ? { threadTs } : {}),
+      ...at,
       name,
     });
     return { name, path: fetched.path, mimeType: card.mimeType ?? fetched.mimeType, origin: 'slack' };

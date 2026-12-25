@@ -447,7 +447,7 @@ describe('SlackImageService', () => {
       const testFile = path.join(imageDir, 'F001-old.png');
       await fs.writeFile(testFile, 'old data');
 
-      // Set mtime to 2 days ago (well past the 24h TTL)
+      // Set mtime to 2 days ago (just past the TTL)
       const oldTime = Date.now() - (SLACK_IMAGE_CONSTANTS.FILE_TTL + 60000);
       await fs.utimes(testFile, oldTime / 1000, oldTime / 1000);
 
@@ -465,11 +465,41 @@ describe('SlackImageService', () => {
       const testFile = path.join(imageDir, 'F002-new.png');
       await fs.writeFile(testFile, 'new data');
 
+      // Yesterday's picture is still in the conversation the portal shows
+      const yesterday = path.join(imageDir, 'F003-yesterday.png');
+      await fs.writeFile(yesterday, 'data');
+      const t = (Date.now() - 26 * 60 * 60 * 1000) / 1000;
+      await fs.utimes(yesterday, t, t);
+
       const count = await service.cleanupExpired();
       expect(count).toBe(0);
+      await expect(fs.access(yesterday)).resolves.not.toThrow();
 
       // Verify file still exists
       await expect(fs.access(testFile)).resolves.not.toThrow();
+    });
+  });
+
+  describe('cleanupExpired over the size cap', () => {
+    it('removes the oldest until the rest fit, never one under a day old', async () => {
+      const imageDir = service.getTempDir();
+      await fs.mkdir(imageDir, { recursive: true });
+      const put = async (name: string, share: number, ageHours: number): Promise<void> => {
+        const file = path.join(imageDir, name);
+        await fs.writeFile(file, '');
+        await fs.truncate(file, Math.round(SLACK_IMAGE_CONSTANTS.MAX_TEMP_DIR_SIZE * share));
+        const t = (Date.now() - ageHours * 60 * 60 * 1000) / 1000;
+        await fs.utimes(file, t, t);
+      };
+      await put('oldest.png', 0.4, 90);
+      await put('older.png', 0.4, 60);
+      await put('new.png', 0.5, 2);
+      expect(await service.cleanupExpired()).toBe(1);
+      expect((await fs.readdir(imageDir)).sort()).toEqual(['new.png', 'older.png']);
+
+      await put('newer.png', 0.9, 1);
+      expect(await service.cleanupExpired()).toBe(1);
+      expect((await fs.readdir(imageDir)).sort()).toEqual(['new.png', 'newer.png']);
     });
   });
 
