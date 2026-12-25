@@ -330,6 +330,8 @@ export function renderSettledCard(d: OwnerDecision, ownerName?: string, now: Dat
   return [
     { type: 'header', text: { type: 'plain_text', text: cardHeader(d), emoji: true } },
     ...(showsQuestionSection(d) ? [{ type: 'section', text: { type: 'mrkdwn', text: d.question } }] : []),
+    // What a tier card changes is said only in its body: without it the answered card says nothing.
+    ...(d.tierChange ? (d.body ?? []).map((text) => ({ type: 'section', text: { type: 'mrkdwn', text } })) : []),
     { type: 'context', elements: [{ type: 'mrkdwn', text: settledLine(d, ownerName, now, askerName) }] },
   ] as unknown as SlackBlock[];
 }

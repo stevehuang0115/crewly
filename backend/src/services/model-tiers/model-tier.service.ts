@@ -25,6 +25,8 @@
  * @module services/model-tiers/model-tier.service
  */
 
+import { tierCardWords } from './model-tier.wording.js';
+import type { DecisionLanguage } from '../../types/decision.types.js';
 import { randomUUID } from 'crypto';
 import { MODEL_TIER_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import type { ModelTier, Team, TeamMember, TeamTierModels, TierChangeMode } from '../../types/index.js';
@@ -93,6 +95,8 @@ export interface ModelTierDeps {
    * stops a busy member. Absent = members pick up the model at their next start.
    */
   restartIfIdle?: (session: string) => Promise<TierRestartOutcome>;
+  /** The language the owner writes in (cards are English when unknown) */
+  ownerLanguage?: () => Promise<DecisionLanguage | null>;
   now?: () => Date;
   logger?: TierLogger;
 }
@@ -349,6 +353,7 @@ export class ModelTierService implements DecisionKindHandler {
       '1. For each member, decide whether its work needs its tier. strong = hard reasoning, design, reviewing others. mid = normal implementation and writing. weak = routine work: polling, checks, formatting, sorting, first-pass triage, summaries.',
       `2. Propose a change for each member that should move: ${skill} --member "<name>" --tier weak --reason "<the work it does and why the tier fits>"`,
       `3. Propose routing rules for incoming work: ${skill} --routing "polling / formatting / sorting -> <member>"`,
+      'The owner reads each reason and rule as you write it: plain words in the language the owner writes in, saying who does what from now on.',
       send,
       'Do not lower a member whose work was often sent back, and do not lower yourself below mid.',
     ].join('\n');
@@ -535,47 +540,28 @@ export class ModelTierService implements DecisionKindHandler {
     const decisions = this.deps.decisions();
     if (!decisions) throw new ModelTierError(503, 'Owner notices are not running on this machine.');
     const reverted = subject.notice === 'reverted';
-    const body: string[] = [];
-    let question: string;
-    let options: DecisionOption[];
-    if (reverted) {
-      const c = done[0];
-      const m = subject.changes[0];
-      question = `${c.memberName}'s work was sent back more often on the ${c.from} tier, so it was moved back to ${tierLabel(c.clearTier ? null : c.to, c.toModel)}.`;
-      body.push(`${c.reason[0].toUpperCase()}${c.reason.slice(1)}.`);
-      options = [
-        { key: APPLY_KEY, label: 'Keep the lower tier', detail: `moves ${m.memberName} to ${m.to} again` },
-        { key: KEEP_KEY, label: 'OK', detail: 'leave it moved back' },
-      ];
-    } else {
-      const summary = done.map((c) => `${c.memberName} → ${targetLabel(c)}`).join(', ');
-      question = summary ? `${asker.name} changed model tiers for ${team.name}: ${summary}.` : `${asker.name} set new work routing for ${team.name}.`;
-      for (const c of done) {
-        const fixed = c.clearsModelId ? ` (its fixed model \`${c.clearsModelId}\` was cleared)` : '';
-        body.push(`• *${c.memberName}*: ${tierLabel(c.from, c.fromModel)} → ${tierLabel(c.clearTier ? null : c.to, c.toModel)}${fixed} — ${c.reason}`);
-      }
-      if (routing.length) body.push(`New work routing: ${routing.map((r) => `"${r}"`).join('; ')}`);
-      if (saving !== null) body.push(`Estimated change: ${saving >= 0 ? 'saves' : 'adds'} about $${Math.abs(saving).toFixed(2)} a week at API list price (from the last ${C.REPORT_WINDOW_DAYS} days).`);
-      options = [
-        { key: APPLY_KEY, label: 'Undo', detail: 'puts these back as they were' },
-        { key: KEEP_KEY, label: 'Keep', detail: 'nothing more to do' },
-      ];
-    }
-    if (done.length) body.push('Idle members switch to the new model now; busy ones at their next start.');
+    const lang = await this.ownerLanguage();
+    const words = tierCardWords({ card: reverted ? 'reverted' : 'applied', team: team.name, lead: asker.name, changes: done, routing, saving, windowDays: C.REPORT_WINDOW_DAYS, lang });
     const channel = await this.deps.teamChannelOf?.(team.id).catch(() => null);
     return decisions.askPrebuilt({
       kind: C.DECISION_KIND,
       asker: sessionOf(asker),
-      question,
-      title: reverted ? `Model tiers — quality check, ${team.name}` : `Model tiers — ${team.name}`,
-      body,
-      options,
+      question: words.question,
+      title: words.title,
+      body: words.body,
+      options: [{ key: APPLY_KEY, ...words.apply }, { key: KEEP_KEY, ...words.keep }],
+      ...(lang ? { ownerLanguage: lang } : {}),
       defaultKey: KEEP_KEY,
       yesKey: KEEP_KEY,
       deadline: new Date(this.now().getTime() + C.NOTICE_DEADLINE_MS),
       tierChange: subject,
       ...(channel ? { place: { slackChannelId: channel } } : {}),
     });
+  }
+
+  /** The language the owner writes in, when known. */
+  private async ownerLanguage(): Promise<DecisionLanguage | null> {
+    return this.deps.ownerLanguage ? this.deps.ownerLanguage().catch(() => null) : null;
   }
 
   /** Post the owner card for a draft (review) or a revert. */
@@ -592,32 +578,18 @@ export class ModelTierService implements DecisionKindHandler {
       askerSession: sessionOf(asker),
       askerName: asker.name,
     };
-    const summary = draft.changes.map((c) => `${c.memberName} ${c.from ?? 'no tier'}→${targetLabel(c)}`).join(', ');
-    const question =
-      kind === 'revert'
-        ? `Move ${summary.replace(/→/g, ' back to ')}? Quality dropped after the change.`
-        : `Change model tiers for ${team.name}? ${asker.name} proposes${summary ? `: ${summary}` : ' routing rules only'}.`;
-    const body: string[] = [...extraBody];
-    for (const c of draft.changes) {
-      const fixed = c.clearsModelId ? ` (clears the fixed model \`${c.clearsModelId}\`)` : c.restoreModelId ? ` (restores the fixed model \`${c.restoreModelId}\`)` : '';
-      body.push(`• *${c.memberName}*: ${tierLabel(c.from, c.fromModel)} → ${tierLabel(c.clearTier ? null : c.to, c.toModel)}${fixed} — ${c.reason}`);
-    }
-    if (draft.routing.length) body.push(`Routing: ${draft.routing.map((r) => `"${r}"`).join('; ')}`);
+    const lang = await this.ownerLanguage();
     const saving = kind === 'review' ? this.estimateSaving(team, draft.changes) : null;
-    if (saving !== null) body.push(`Estimated change: ${saving >= 0 ? 'saves' : 'adds'} about $${Math.abs(saving).toFixed(2)} a week at API list price (from the last ${C.REPORT_WINDOW_DAYS} days).`);
-    body.push('On Apply, idle members switch to the new model right away; busy ones at their next start.');
-    const options: DecisionOption[] = [
-      { key: APPLY_KEY, label: kind === 'revert' ? 'Move back' : 'Apply', detail: 'idle members switch now, busy ones at their next start' },
-      { key: KEEP_KEY, label: 'Keep as is', detail: 'nothing changes' },
-    ];
+    const words = tierCardWords({ card: kind === 'revert' ? 'revert' : 'ask', team: team.name, lead: asker.name, changes: draft.changes, routing: draft.routing, saving, windowDays: C.REPORT_WINDOW_DAYS, lang });
     const channel = await this.deps.teamChannelOf?.(team.id).catch(() => null);
     return decisions.askPrebuilt({
       kind: C.DECISION_KIND,
       asker: sessionOf(asker),
-      question,
-      title: kind === 'revert' ? `Model tiers — quality check, ${team.name}` : `Model tiers — ${team.name}`,
-      body,
-      options,
+      question: words.question,
+      title: words.title,
+      body: [...extraBody, ...words.body],
+      options: [{ key: APPLY_KEY, ...words.apply }, { key: KEEP_KEY, ...words.keep }],
+      ...(lang ? { ownerLanguage: lang } : {}),
       defaultKey: KEEP_KEY,
       yesKey: APPLY_KEY,
       deadline: new Date(this.now().getTime() + C.DECISION_DEADLINE_MS),
@@ -1030,11 +1002,6 @@ export function reverseEntry(c: TierChangeEntry, team: Pick<Team, 'members' | 't
     ...(c.clearsModelId ? { restoreModelId: c.clearsModelId } : {}),
     reason,
   };
-}
-
-/** "weak" / "no tier" for the target of a change. */
-function targetLabel(c: TierChangeEntry): string {
-  return c.clearTier ? 'no tier' : c.to;
 }
 
 /**

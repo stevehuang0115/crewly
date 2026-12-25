@@ -422,12 +422,14 @@ export function formatWhenZh(at: Date, now: Date = new Date()): string {
 export function contextSection(context: DecisionContext | undefined, lang: DecisionLanguage | undefined, merge = false): string | null {
   if (!context) return null;
   const t = cardText(lang);
-  const sep = lang === 'zh' ? '：' : ': ';
+  // The colon stands inside the bold with a space after it: Slack shows the asterisks themselves
+  // when a full-width mark or a Chinese word follows them directly (`*已先查过*：查了`).
+  const head = (label: string): string => (lang === 'zh' ? `*${label}：* ` : `*${label}*: `);
   const lines: string[] = [];
-  if (context.requestedBy) lines.push(`*${t.requestedBy}*${sep}${context.requestedBy}`);
-  if (context.ownerLastSaid) lines.push(`*${t.ownerLastSaid}*${sep}“${context.ownerLastSaid.replace(/^[“"「]+|[”"」]+$/gu, '')}”`);
-  if (context.runtimeChanges) lines.push(`*${merge ? t.mergeRuntimeChanges : t.runtimeChanges}*${sep}${context.runtimeChanges}`);
-  if (context.checked) lines.push(`*${t.checked}*${sep}${context.checked}`);
+  if (context.requestedBy) lines.push(`${head(t.requestedBy)}${context.requestedBy}`);
+  if (context.ownerLastSaid) lines.push(`${head(t.ownerLastSaid)}“${context.ownerLastSaid.replace(/^[“"「]+|[”"」]+$/gu, '')}”`);
+  if (context.runtimeChanges) lines.push(`${head(merge ? t.mergeRuntimeChanges : t.runtimeChanges)}${context.runtimeChanges}`);
+  if (context.checked) lines.push(`${head(t.checked)}${context.checked}`);
   return lines.length ? lines.join('\n') : null;
 }
 

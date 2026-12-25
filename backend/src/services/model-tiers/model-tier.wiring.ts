@@ -138,6 +138,12 @@ export function startModelTiers(input: ModelTierWiringInput): ModelTierService {
     workItems: () => TaskPoolService.getInstance().getAllItems(),
     decisions: () => input.decisions,
     deliverToAgent: input.sendToAgent,
+    // The same lookup the other owner cards use: the owner's recent messages decide.
+    ownerLanguage: async () => {
+      const { ownerLanguageOf } = await import('../orc/owner-completion-report.wiring.js');
+      const { getChatV2Service } = await import('../chat-v2/chat-v2.singleton.js');
+      return ownerLanguageOf({ kind: 'owner' }, null, getChatV2Service(), () => null);
+    },
     teamChannelOf: async (teamId) => {
       const mappings = (await getSlackTeamChannelService()?.listMappings().catch(() => [])) ?? [];
       return mappings.find((m) => m.teamId === teamId)?.slackChannelId ?? null;

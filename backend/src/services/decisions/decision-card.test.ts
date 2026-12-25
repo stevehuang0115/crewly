@@ -118,7 +118,7 @@ describe('renderOpenCard', () => {
     const blocks = blocksOf(renderOpenCard(d, 'i', NOW));
     expect(blocks[0].text.text).toBe('要不要让 agent 发的 Gmail 先经你同意再发出？');
     const ctx = blocks.find((b) => b.type === 'section')!.text.text as string;
-    expect(ctx).toBe('*谁提的*：Ella，10月6日\n*你上次说*：“我要的是视频 不是新增功能”\n*合并后会*：开机后每 30 秒查一次 Gmail');
+    expect(ctx).toBe('*谁提的：* Ella，10月6日\n*你上次说：* “我要的是视频 不是新增功能”\n*合并后会：* 开机后每 30 秒查一次 Gmail');
     const actions = blocks.find((b) => b.type === 'actions')!;
     expect(actions.elements.map((e: any) => e.text.text)).toEqual(['合并', '先不合', '明天再问']);
     const contexts = blocks.filter((b) => b.type === 'context');
