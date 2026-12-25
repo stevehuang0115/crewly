@@ -175,9 +175,9 @@ describe('ModelTierService', () => {
       expect(ask.defaultKey).toBe('b');
       expect(ask.yesKey).toBe('a');
       expect(ask.options.map((o) => o.label)).toEqual(['Apply', 'Keep as is']);
-      expect(ask.question).toBe('Change model tiers for Marketing? Owen proposes: Ella no tier→weak, Sam no tier→mid.');
+      expect(ask.question).toBe('Change model tiers for Marketing? Owen proposes Ella: no tier (sonnet) → weak (haiku); Sam: no tier (opus) → mid (sonnet). Also 1 routing rule.');
       expect(ask.body!.join('\n')).toContain('*Sam*: no tier (opus) → mid (sonnet) (clears the fixed model `opus`) — writes posts from approved briefs');
-      expect(ask.body!.join('\n')).toContain('Routing: "polling / formatting / sorting -> Ella"');
+      expect(ask.body!.join('\n')).toContain('• polling / formatting / sorting -> Ella');
       expect(ask.body!.join('\n')).toMatch(/saves about \$\d+\.\d\d a week/);
       expect(ask.tierChange!.changes).toHaveLength(2);
       expect((await service.settings('t1')).review.openDecisionId).toBe('D-1');
@@ -340,7 +340,7 @@ describe('ModelTierService', () => {
       expect(ask.kind).toBe('model_tier_change');
       expect(ask.place).toEqual({ slackChannelId: 'C-MKT' });
       expect(ask.title).toBe('Model tiers — Marketing');
-      expect(ask.question).toBe('Owen changed model tiers for Marketing: Ella → weak, Sam → mid.');
+      expect(ask.question).toBe('Owen changed model tiers for Marketing. Ella: no tier (sonnet) → weak (haiku); Sam: no tier (opus) → mid (sonnet). Also 1 routing rule.');
       expect(ask.options.map((o) => o.label)).toEqual(['Undo', 'Keep']);
       expect(ask.defaultKey).toBe('b');
       expect(ask.yesKey).toBe('b');
@@ -483,7 +483,7 @@ describe('ModelTierService', () => {
       expect(restarted).toEqual(['mkt-ella']);
       const ask = asks[1];
       expect(ask.title).toBe('Model tiers — quality check, Marketing');
-      expect(ask.question).toBe("Ella's work was sent back more often on the weak tier, so it was moved back to no tier (sonnet).");
+      expect(ask.question).toBe("Ella's work was sent back more often on weak (haiku), so it was moved back to no tier (sonnet).");
       expect(ask.body!.join('\n')).toContain('Since moving to weak: 3 of 5 sent back; before: 1 of 10 sent back.');
       expect(ask.options.map((o) => o.label)).toEqual(['Keep the lower tier', 'OK']);
       expect(ask.defaultKey).toBe('b');

@@ -324,6 +324,8 @@ export interface PrebuiltAsk {
   title?: string;
   /** Extra mrkdwn sections under the question (e.g. the quoted context a question points back at) */
   body?: string[];
+  /** Language the card is written in: its fixed lines follow it (default English) */
+  ownerLanguage?: DecisionLanguage;
   /** Post the card here (a thread) instead of the agent's work destination */
   place?: OwnerDecision['place'];
   /** The Request open item it tracks */
@@ -809,6 +811,7 @@ export class DecisionService {
       ...(ask.tierChange ? { tierChange: ask.tierChange } : {}),
       ...(ask.title ? { title: ask.title } : {}),
       ...(ask.body?.length ? { body: ask.body } : {}),
+      ...(ask.ownerLanguage ? { ownerLanguage: ask.ownerLanguage } : {}),
       ...(ask.place ? { place: ask.place } : {}),
       ...(ask.requestRef ? { requestRef: ask.requestRef } : {}),
       ...(ask.source ? { source: ask.source } : {}),
