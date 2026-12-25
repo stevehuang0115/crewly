@@ -92,3 +92,11 @@ offline gets it when the machine is back (held by Crewly Cloud, about a day).
 - Same account only. Reaching someone on another account is not possible.
 - Do not post the exchange in the owner's thread. If the owner asked, tell
   them the outcome in one line.
+- **The owner gets it where they asked.** When the owner asked you for
+  something a colleague has (a file, a link, an answer), ask the colleague to
+  send it **to you**, and put it in your own answer to the owner. Do not have
+  the colleague deliver it in another place: the owner would have to go and
+  look for it. A private link made with `share-file` opens only for the owner,
+  whoever passes it on, so it is safe to hand to you.
+- When a colleague asks you for something the owner wants from them, send it
+  to the colleague, with the link in your message.

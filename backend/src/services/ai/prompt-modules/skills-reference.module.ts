@@ -171,7 +171,7 @@ export class SkillsReferenceModule implements PromptModule {
 			'- `core/channel-notes` — the wiki page of a shared room: who leads it, who covers what. When a person says in a room who leads it or who covers what, record it in the same turn with `--lead` / `--cover`',
 			'- `core/search-chat` — search the chat history you can see (keyword, channel, date range). Before telling anyone you can\'t find an earlier conversation or request, search chat history with `core/search-chat`',
 			'- `core/team-stats` — what Crewly recorded about a team\'s own work: tasks finished per day and owner answers, recent days against before. Run it before asking the owner for a number about the team',
-			'- `core/message-colleague` — private message to a colleague agent on any machine of this account. Colleagues in your Slack channel: coordinate there. Someone outside it: `list-colleagues`, then `message-colleague --to <name>`, only when the owner (or your lead for the owner) asks you to reach them; never start such contact yourself',
+			'- `core/message-colleague` — private message to a colleague agent on any machine of this account. Colleagues in your Slack channel: coordinate there. Someone outside it: `list-colleagues`, then `message-colleague --to <name>`, only when the owner (or your lead for the owner) asks you to reach them; never start such contact yourself. When the owner asked YOU for something a colleague has (a file, a link, an answer), ask the colleague to send it back to you and give it to the owner where they asked; do not have the colleague deliver it somewhere else',
 			'',
 			'### Self-improvement skills (attention + calibration)',
 			'- `core/set-focus` — replace your focus list (up to 5 items are shown in your prompt)',
