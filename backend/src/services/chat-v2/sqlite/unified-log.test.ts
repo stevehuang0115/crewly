@@ -11,6 +11,7 @@ import { MessageStore } from './message.store.js';
 import {
   applyUnifiedLogUpgrades,
   deriveUnifiedColumns,
+  fileRecentDmReplies,
   reclassifyOwnerSlackRows,
   sourceFromChannelId,
   type DeriveUnifiedColumnsInput,
@@ -286,6 +287,40 @@ describe('outbox triggers on a fresh database', () => {
       ['sys', 'upsert'],
       ['sys', 'delete'],
     ]);
+  });
+
+  describe("an agent's reply in a Slack DM", () => {
+    const ext = (id: string) => JSON.parse((db.prepare('SELECT ext_ref FROM chat_messages WHERE id = ?').get(id) as { ext_ref: string | null }).ext_ref ?? '{}');
+    const reply = (id: string, channelId = 'dm-ella', metadata: Record<string, unknown> = { source: 'reply-tool', slackThreadKey: 'D0C85C4R5DG:1798225441.410359' }) =>
+      messages.insert({ id, channelId, senderType: 'agent', senderId: 'ella', content: 'on it', metadata });
+    const delivery = { slackDelivery: { slackChannelId: 'D0C85C4R5DG', ts: '1798225999.000100', threadTs: '1798225441.410359' } };
+
+    it('is filed in the thread it answers, and under its own ts once Slack has it', () => {
+      reply('r1');
+      expect(ext('r1')).toEqual({ slackTeamId: 'T1', slackChannelId: 'D0C85C4R5DG', threadTs: '1798225441.410359' });
+      messages.updateMetadata('r1', delivery);
+      expect(ext('r1')).toMatchObject({ ts: '1798225999.000100', threadTs: '1798225441.410359' });
+      expect(outbox()).toEqual([['r1', 'upsert'], ['r1', 'upsert']]);
+    });
+
+    it('is filed where Slack put it when it named no thread', () => {
+      reply('r2', 'dm-ella', { source: 'reply-tool' });
+      messages.updateMetadata('r2', delivery);
+      expect(ext('r2')).toMatchObject({ slackChannelId: 'D0C85C4R5DG', threadTs: '1798225441.410359' });
+    });
+
+    it('is put right at boot when it was posted before this, once', () => {
+      reply('old', 'dm-ella', { source: 'reply-tool', ...delivery });
+      expect(fileRecentDmReplies(db, 0)).toBe(1);
+      expect(ext('old')).toMatchObject({ threadTs: '1798225441.410359' });
+      expect(fileRecentDmReplies(db, 0)).toBe(0);
+    });
+
+    it('leaves a room alone: its threads are its own', () => {
+      reply('room', 'huddle-1');
+      messages.updateMetadata('room', delivery);
+      expect(ext('room')).toEqual({});
+    });
   });
 
   it('writes the unified columns on insert', () => {

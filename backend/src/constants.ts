@@ -8518,6 +8518,8 @@ export const CONVERSATION_LOG_CONSTANTS = {
 	},
 	/** Rows rewritten per transaction when backfilling legacy rows. */
 	BACKFILL_BATCH_SIZE: 2000,
+	/** How far back DM replies are filed in their Slack thread at boot (14 days). */
+	DM_REPLY_REPAIR_MS: 14 * 24 * 60 * 60 * 1000,
 	/** Default / maximum page size of the per-agent timeline. */
 	TIMELINE_DEFAULT_LIMIT: 50,
 	TIMELINE_MAX_LIMIT: 200,

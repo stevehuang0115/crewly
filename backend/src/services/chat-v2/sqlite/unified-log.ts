@@ -22,9 +22,10 @@
  * @module services/chat-v2/sqlite/unified-log
  */
 
-import { CONVERSATION_LOG_CONSTANTS, OWNER_EVIDENCE_METADATA } from '../../../constants.js';
+import { CONVERSATION_LOG_CONSTANTS, OWNER_EVIDENCE_METADATA, SLACK_THREAD_KEY_CONSTANTS } from '../../../constants.js';
 import type { ChatChannelType, ChatSenderType } from '../types.js';
 import type { ChatDatabase } from './chat-db.js';
+import { parseSlackThreadKey } from '../../slack/slack-thread-key.js';
 
 // ---------------------------------------------------------------------------
 // Vocabulary
@@ -202,6 +203,20 @@ function deriveSenderKind(input: DeriveUnifiedColumnsInput, source: Conversation
 }
 
 /**
+ * An agent's reply in a Slack DM names its thread only by `slackThreadKey`
+ * (`<channel>:<ts>`). Spelled out, it is filed in that thread like the
+ * message it answers; without it the reply stood outside its thread wherever
+ * the conversation is shown.
+ *
+ * @param md - Metadata
+ * @returns The metadata, with the thread's channel and ts when only the key had them
+ */
+function withSlackThreadKey(md: Record<string, unknown>): Record<string, unknown> {
+  const key = str(md, 'slackChannelId') ? null : parseSlackThreadKey(md[SLACK_THREAD_KEY_CONSTANTS.METADATA_KEY]);
+  return key ? { ...md, slackChannelId: key.slackChannelId, slackThreadTs: key.threadTs } : md;
+}
+
+/**
  * Pick the external ids that apply to this row.
  *
  * @param md - Metadata
@@ -290,7 +305,7 @@ export function deriveUnifiedColumns(input: DeriveUnifiedColumnsInput): UnifiedC
     direction: othersChatter ? 'internal' : direction,
     senderKind,
     agentSession,
-    extRef: deriveExtRef(input.metadata, source, input.owner),
+    extRef: deriveExtRef(input.channel.type === 'dm' ? withSlackThreadKey(input.metadata) : input.metadata, source, input.owner),
     cloudSync: othersChatter ? 0 : 1,
   };
 }
@@ -422,6 +437,7 @@ export function applyUnifiedLogUpgrades(db: ChatDatabase): UnifiedLogUpgradeRepo
   }
   db.exec(UNIFIED_LOG_SQL);
   const rowsBackfilled = backfillUnifiedColumns(db);
+  fileRecentDmReplies(db, Date.now() - CONVERSATION_LOG_CONSTANTS.DM_REPLY_REPAIR_MS);
   return { columnsAdded, rowsBackfilled };
 }
 
@@ -532,4 +548,58 @@ export function reclassifyOwnerSlackRows(db: ChatDatabase, ownerSlackUserId: str
     )
     .run(ownerSlackUserId);
   return result.changes;
+}
+
+/**
+ * File an agent's DM reply where Slack put it: once it is posted, its
+ * metadata says in which thread and under which ts (`slackDelivery`). The
+ * row's external ids take that over and the row is sent to Cloud again, so
+ * the portal shows the reply in the same thread as Slack does.
+ *
+ * @param db - The chat database handle
+ * @param messageId - The reply
+ * @returns True when the row changed
+ */
+export function fileDmReply(db: ChatDatabase, messageId: string): boolean {
+  const row = db
+    .prepare(
+      `SELECT m.metadata, m.ext_ref, m.cloud_sync FROM chat_messages m JOIN chat_channels c ON c.id = m.channel_id
+       WHERE m.id = ? AND m.sender_type = 'agent' AND c.type = 'dm'`,
+    )
+    .get(messageId) as { metadata: string | null; ext_ref: string | null; cloud_sync: number | null } | undefined;
+  const at = parseMetadataColumn(row?.metadata).slackDelivery as { slackChannelId?: unknown; ts?: unknown; threadTs?: unknown } | undefined;
+  if (!row || !at || typeof at.slackChannelId !== 'string') return false;
+  const before = parseMetadataColumn(row.ext_ref);
+  const after = {
+    ...before,
+    slackChannelId: at.slackChannelId,
+    ...(typeof at.ts === 'string' && at.ts ? { ts: at.ts } : {}),
+    ...(typeof at.threadTs === 'string' && at.threadTs ? { threadTs: at.threadTs } : {}),
+  };
+  if (Object.entries(after).every(([k, v]) => before[k] === v)) return false;
+  db.transaction(() => {
+    db.prepare('UPDATE chat_messages SET ext_ref = ? WHERE id = ?').run(JSON.stringify(after), messageId);
+    if ((row.cloud_sync ?? 1) === 1) db.prepare("INSERT INTO cloud_outbox(message_id, op, enqueued_at) VALUES (?, 'upsert', ?)").run(messageId, Date.now());
+  })();
+  return true;
+}
+
+/**
+ * Do the same for replies posted before {@link fileDmReply} existed. A filed
+ * reply is not looked at again.
+ *
+ * @param db - The chat database handle
+ * @param sinceMs - Only replies written after this
+ * @returns Rows changed
+ */
+export function fileRecentDmReplies(db: ChatDatabase, sinceMs: number): number {
+  const rows = db
+    .prepare(
+      `SELECT m.id FROM chat_messages m JOIN chat_channels c ON c.id = m.channel_id
+       WHERE c.type = 'dm' AND m.sender_type = 'agent' AND m.created_at >= ? AND json_valid(m.metadata)
+         AND json_extract(m.metadata, '$.slackDelivery.ts') IS NOT NULL
+         AND json_extract(COALESCE(m.ext_ref, '{}'), '$.ts') IS NULL`,
+    )
+    .all(sinceMs) as Array<{ id: string }>;
+  return rows.filter((r) => fileDmReply(db, r.id)).length;
 }
