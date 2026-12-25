@@ -26,7 +26,7 @@ import {
   type ChatSenderType,
 } from '../types.js';
 import type { ChatDatabase } from './chat-db.js';
-import { deriveUnifiedColumns, type OwnerIdentity } from './unified-log.js';
+import { deriveUnifiedColumns, fileDmReply, type OwnerIdentity } from './unified-log.js';
 
 // ---------------------------------------------------------------------------
 // Constants — shared SELECT column list, single source of truth
@@ -829,6 +829,7 @@ export class MessageStore {
     this.db
       .prepare(`UPDATE chat_messages SET metadata = json_patch(?, ?) WHERE id = ?`)
       .run(baseExpr, patchJson, id);
+    if (safePatch.slackDelivery) fileDmReply(this.db, id);
     return this.getById(id);
   }
 
