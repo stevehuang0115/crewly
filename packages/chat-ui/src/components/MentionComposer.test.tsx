@@ -168,6 +168,15 @@ describe('MentionComposer', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it('does NOT send on the Enter Safari reports after a composition (key code 229)', async () => {
+    const onSend = vi.fn();
+    render(<MentionComposer mentionables={mentionables} onSend={onSend} />);
+    const ta = screen.getByTestId('mention-textarea');
+    await userEvent.type(ta, 'hello');
+    fireEvent.keyDown(ta, { key: 'Enter', keyCode: 229 });
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it('does NOT send on Shift+Enter (newline behavior)', async () => {
     const onSend = vi.fn();
     render(<MentionComposer mentionables={mentionables} onSend={onSend} />);

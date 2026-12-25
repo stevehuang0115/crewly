@@ -15,6 +15,7 @@ import { FormInput } from '@crewly/ui/Form';
 import type { PrefillField, PrefillConfidence, PrefillExtractionMethod } from '../../types/onboarding.types';
 import { ConfidencePill } from './ConfidencePill';
 import { SourceDrawer } from './SourceDrawer';
+import { isImeKey } from '@crewly/chat-ui';
 
 export interface EditableFieldRowProps {
   /** Display label for the field */
@@ -113,6 +114,7 @@ export const EditableFieldRow: React.FC<EditableFieldRowProps> = ({
                 value={editValue}
                 onChange={(e) => setEditValue(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeKey(e)) return;
                   if (e.key === 'Enter') handleSaveEdit();
                   if (e.key === 'Escape') setIsEditing(false);
                 }}

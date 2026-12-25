@@ -4,6 +4,7 @@ import { Button } from '@crewly/ui/Button';
 import { FormGroup, FormInput, FormLabel, FormRow, FormSelect, FormTextarea } from '@crewly/ui/Form';
 import { Modal, ModalFooter } from '@crewly/ui/Modal';
 import { KanbanTask } from './KanbanBoard';
+import { isImeKey } from '@crewly/chat-ui';
 
 interface TaskModalProps {
   task?: KanbanTask | null;
@@ -85,6 +86,7 @@ export const TaskModal: React.FC<TaskModalProps> = ({ task, onSubmit, onClose })
   };
 
   const handleAddTag = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeKey(e)) return;
     if (e.key === 'Enter' && tagInput.trim()) {
       e.preventDefault();
       if (!formData.tags.includes(tagInput.trim())) {

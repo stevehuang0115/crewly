@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Button } from '@crewly/ui/Button';
 import { FormSelect } from '@crewly/ui/Form';
+import { isImeKey } from '@crewly/chat-ui';
 
 interface CodeEditorProps {
   content: string;
@@ -90,7 +91,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
 
     // Handle Enter for auto-indentation
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' && !isImeKey(e)) {
       const target = e.currentTarget;
       const start = target.selectionStart;
       const lineStart = content.lastIndexOf('\n', start - 1) + 1;

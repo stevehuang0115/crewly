@@ -10,6 +10,7 @@ import { Link } from 'react-router-dom';
 import { ArrowUp, Check } from 'lucide-react';
 import { chatService } from '@/services/chat.service';
 import { ROUTES } from '@/constants/routes.constants';
+import { isImeKey } from '@crewly/chat-ui';
 
 /** Fired to put the cursor in the box (from "Go to"). */
 export const FOCUS_ASK_EVENT = 'crewly:focus-ask';
@@ -56,7 +57,7 @@ export const AskBox: React.FC = () => {
             if (state !== 'sending') setState('idle');
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.key === 'Enter' && !e.shiftKey && !isImeKey(e)) {
               e.preventDefault();
               void send();
             }
