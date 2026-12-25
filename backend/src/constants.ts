@@ -12789,6 +12789,8 @@ export const AGENT_AVATAR_CONSTANTS = {
 	PALETTE: ['#2563eb', '#0891b2', '#059669', '#65a30d', '#ca8a04', '#ea580c', '#dc2626', '#db2777', '#9333ea', '#4f46e5', '#475569', '#1f2937'] as readonly string[],
 	/** What an agent session looks like. */
 	SESSION_PATTERN: /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/,
+	/** A team's logo is kept under this and the team's id. */
+	TEAM_KEY_PREFIX: 'team.',
 	/** Most avatars kept on one machine. */
 	MAX_AGENTS: 1000,
 } as const;
