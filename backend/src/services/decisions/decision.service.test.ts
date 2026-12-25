@@ -2063,6 +2063,21 @@ describe('owner threads (specs/2026-10-08-owner-thread-sentinel.md)', () => {
     expect(b.card?.threadTs).toBeUndefined();
   });
 
+  it("a question from a colleague's message is not put in another team's owner thread: the agent says which, a built-in card goes to its team", async () => {
+    const elsewhere = { slackChannelId: 'C-STEAM', threadTs: '77.7' };
+    const h = await harness({ workDestination: async () => elsewhere, ownerThreadOf: async () => elsewhere, belongsToTurn: async (_s, p) => p.slackChannelId !== 'C-STEAM' });
+    const built = await h.service.askPrebuilt({ ...browserAsk, deadline: new Date(h.clock.now.getTime() + 2 * HOUR) });
+    expect(built.card?.slackChannelId).toBe('C-TEAM');
+    const { ticket: _t, project: _p, ...plain } = ticketAsk;
+    await expect(h.service.ask('dev-ann', plain)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('--about other') });
+    const other = await h.service.ask('dev-ann', { ...plain, about: 'other' });
+    expect(other.card?.slackChannelId).toBe('C-TEAM');
+    expect(other.card?.threadTs).toBeUndefined();
+    const there = await h.service.ask('dev-ann', { ...plain, question: 'Which photos should the yearly report leave out?', about: 'thread' });
+    expect(there.card).toMatchObject(elsewhere);
+    await expect(h.service.ask('dev-ann', { ...plain, question: 'Is the intro too long for parents?', about: 'here' })).rejects.toMatchObject({ status: 400 });
+  });
+
   it('tells the sentinel when a card goes up and when it settles (expiry, withdrawal)', async () => {
     const events: Array<[string, string, string]> = [];
     const h = await harness({ onCardEvent: (d, what) => void events.push([d.id, what, d.status]) });

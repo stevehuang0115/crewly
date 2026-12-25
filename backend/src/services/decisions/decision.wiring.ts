@@ -26,8 +26,9 @@ import type { ProjectTicketWorkflowService } from '../project-tickets/project-ti
 import { DecisionError, DecisionService, type BlockActionsPayload, type DecisionServiceDeps, type DecisionPostIdentity, type DecisionSlackPlace, type DecisionTicketContext } from './decision.service.js';
 import { DecisionStore } from './decision-store.js';
 import { TicketThreadStore, setTicketThreadStore, getTicketThreadStore } from './ticket-thread-store.js';
-import { chatRefOfSlackPlace, pickTicketAsker, teamOfSession, trackedClosedReason, type TrackedState } from './decision-routing.js';
+import { belongsToTurn, chatRefOfSlackPlace, pickTicketAsker, teamOfSession, trackedClosedReason, type TrackedState } from './decision-routing.js';
 import { SLACK_AGENT_DM_CONSTANTS } from '../../constants.js';
+import { getTurnTriggerTracker } from '../trace/turn-trigger.js';
 import { peekChatV2Service } from '../chat-v2/chat-v2.singleton.js';
 import { handOffRecurringChange, recurringSchedules } from './recurring-change-handoff.js';
 import { TriggerEngine } from '../v3/trigger-engine.service.js';
@@ -215,6 +216,15 @@ export function createDecisionService(input: DecisionWiringInput): DecisionServi
     // thread hears when a card goes up elsewhere or expires
     // (specs/2026-10-08-owner-thread-sentinel.md).
     ownerThreadOf: async (session) => getOwnerThreadSentinel()?.ownerThreadFor(session) ?? null,
+    belongsToTurn: async (session, place) => {
+      const teamChannels = getSlackTeamChannelService();
+      const teamId = teamOfSession(session, await input.getTeams());
+      const mappings = teamId ? ((await teamChannels?.listMappings()) ?? []) : [];
+      return belongsToTurn(place, getTurnTriggerTracker().askingTrigger(session), {
+        ownChannel: mappings.find((m) => m.teamId === teamId)?.slackChannelId ?? null,
+        conversationOf: (slackChannelId) => teamChannels?.findBySlackChannelId(slackChannelId)?.chatChannelId,
+      });
+    },
     onCardEvent: (d, what) => {
       const event = sentinelEventForDecision(d, what);
       if (event) reportOwnerThreadBlocking(d.asker, event);

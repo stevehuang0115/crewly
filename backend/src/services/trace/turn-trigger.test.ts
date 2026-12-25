@@ -92,6 +92,16 @@ describe('TurnTriggerTracker', () => {
 		expect(t.noteDelivery('flopost-pia-1', text, {}, NOW)).toMatchObject({ triggerKind: 'agent_message', sender: 'think-tank-atlas-b4e166f6' });
 	});
 
+	it('a colleague on another computer is an agent; a bare reply still answers the owner (2026-12-25)', () => {
+		t.noteDelivery('pia', '[CHAT:steamfun] <o@#x> list the photos', {}, NOW);
+		const text = "[Message from colleague Milo (team edu-game, machine air) — id m1. This is a colleague agent, not the owner. Reply with: message-colleague --to Milo --reply-to m1]\nSteve wants to see the draft";
+		expect(t.noteDelivery('pia', text, {}, NOW + 1000)).toMatchObject({ triggerKind: 'agent_message', remote: true, rootKind: 'agent_message' });
+		expect(t.askingTrigger('pia', NOW + 2000)).toMatchObject({ triggerKind: 'agent_message', remote: true });
+		expect(t.routedTrigger('pia', NOW + 2000)).toMatchObject({ triggerKind: 'owner_message', conversationId: 'steamfun' });
+		t.noteDelivery('pia', 'Agent status: all quiet', {}, NOW + 3000);
+		expect(t.askingTrigger('pia', NOW + 4000)?.remote).toBe(true);
+	});
+
 	it('a send is matched once; harness services are not agents', () => {
 		t.noteSender('lyra', 'Status check on the queued work item please', 'WorkItemDispatch', NOW);
 		expect(t.noteDelivery('lyra', 'Status check on the queued work item please', {}, NOW).triggerKind).toBe('system');

@@ -62,6 +62,8 @@ export interface ClassifiedTrigger {
 	 * chain goes there.
 	 */
 	route?: MessageRoute;
+	/** An `agent_message` from an agent on another computer: it is answered there, never by a bare reply here */
+	remote?: true;
 	/** Sending agent named by the text itself (`[RESULT] From <session>`) */
 	textSender?: string;
 }
@@ -124,6 +126,8 @@ export function classifyTurnTrigger(text: string): ClassifiedTrigger {
 		const route = parseRouteToken(firstLine(t));
 		return { triggerKind: 'agent_message', ...(route ? { route } : {}) };
 	}
+	// The same from an agent on another computer.
+	if (COLLEAGUE_RE.test(t)) return { triggerKind: 'agent_message', remote: true };
 	// A delegate's result for work this agent handed out: it names the work
 	// item and the route the delegator was answering when it delegated.
 	const result = RESULT_RE.exec(t);
@@ -167,6 +171,9 @@ function workItemOf(text: string): { workItemId?: string } {
 /** `[RESULT] From <session>` — a delegate's result relayed to its delegator. */
 const RESULT_RE = /^\s*\[RESULT\] From ([a-z0-9][a-z0-9_-]*)/;
 
+/** `[Message from colleague <name> …]` — an agent on another computer (colleague-framing.ts). */
+const COLLEAGUE_RE = /^\s*\[Message from colleague /;
+
 /** The first line of a text (where harness headers live). */
 function firstLine(text: string): string {
 	const nl = text.indexOf('\n');
@@ -199,6 +206,8 @@ export class TurnTriggerTracker {
 	private readonly current = new Map<string, TurnTrigger>();
 	/** Per session: the latest trigger that names what the agent answers ({@link ROUTED_KINDS}) */
 	private readonly routed = new Map<string, TurnTrigger>();
+	/** Per session: like `routed`, messages from agents on other computers included */
+	private readonly asked = new Map<string, TurnTrigger>();
 	private readonly sends = new Map<string, PendingSend[]>();
 	/** Per session: conversation id → when the owner last wrote to it there */
 	private readonly ownerAsks = new Map<string, Map<string, number>>();
@@ -261,7 +270,10 @@ export class TurnTriggerTracker {
 		}
 		if (opts.traceId) trigger.traceId = opts.traceId;
 		if (session) this.current.set(session, trigger);
-		if (session && ROUTED_KINDS.has(trigger.triggerKind)) this.routed.set(session, trigger);
+		if (session && ROUTED_KINDS.has(trigger.triggerKind)) {
+			this.asked.set(session, trigger);
+			if (!trigger.remote) this.routed.set(session, trigger);
+		}
 		if (session && trigger.triggerKind === 'owner_message' && trigger.conversationId) {
 			const asks = this.ownerAsks.get(session) ?? new Map<string, number>();
 			asks.set(trigger.conversationId, now);
@@ -316,6 +328,20 @@ export class TurnTriggerTracker {
 			return null;
 		}
 		return t;
+	}
+
+	/**
+	 * What `session` is working on now, for a question it asks the owner: like
+	 * {@link routedTrigger}, but a message from an agent on another computer
+	 * counts too. (It does not steer a bare reply, which cannot go there.)
+	 *
+	 * @param session - Agent session
+	 * @param now - Clock (epoch ms)
+	 * @returns The trigger, or null
+	 */
+	askingTrigger(session: string, now: number = Date.now()): TurnTrigger | null {
+		const t = session ? this.asked.get(session) : undefined;
+		return t && now - t.at <= C.FRESH_MS ? t : null;
 	}
 
 	/**
@@ -374,6 +400,7 @@ export class TurnTriggerTracker {
 	reset(): void {
 		this.current.clear();
 		this.routed.clear();
+		this.asked.clear();
 		this.sends.clear();
 		this.ownerAsks.clear();
 		this.answered.clear();

@@ -64,6 +64,7 @@ confirm it. Cards with `--sensitive`, and merge cards, need no `--checked`: appr
 | `--checked` | Where you looked before asking, and what you found (≤ 200 characters). Required, except with `--sensitive` and on merge cards. `n/a` or `none` is rejected |
 | `--deadline` | Optional, ISO (`2026-10-02T12:00`). Default: tomorrow 12:00 |
 | `--ticket APP-12 --project P` | Optional. Ask about a ticket; the card goes in the ticket's thread, asked by its assignee |
+| `--about thread\|other` | Optional. You talk with the owner in one channel and a colleague's message is about something else: `thread` = the owner's conversation, `other` = your own team channel. Crewly asks you to say it when it cannot tell |
 | `--sensitive email\|publish\|deploy\|spend` | Required for messages to outside people, public publishing, prod deploys, spending money. These are never auto-applied: the owner is re-asked once, then the question is parked |
 | `--requested-by "Ella, Oct 6"` | Optional. Who asked for this work, and when |
 | `--owner-last-said "…"` | Optional. What the owner said last about it (quote them) |
