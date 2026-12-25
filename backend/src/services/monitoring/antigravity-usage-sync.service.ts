@@ -12,13 +12,18 @@
  *
  * - only blobs that carry exactly that shape are counted; anything else is
  *   skipped, never guessed;
- * - agy does not expose cached input there, so Antigravity events have no
- *   `cachedInput` (their total = input + output as recorded);
+ * - the input served from the cache is in field 5, on top of field 2 (absent
+ *   when nothing was cached);
  * - the model is stored as an enum, so events use the model id
  *   `antigravity-cli-default`.
  *
  * `agy --output-format stream-json` is print mode only; Crewly runs agy as an
  * interactive PTY, so the conversation database is the only source.
+ *
+ * That was before the stream-json transport. A stream-json session records its
+ * own turns, so its steps are only marked as counted here, never recorded: a
+ * session looks idle for a while around every restart, and a pass that ran
+ * then recorded each of its steps a second time (December 2026).
  *
  * Attribution: Crewly records each agy agent's conversation id in the
  * session state right after launch (runtime-session-recovery). Steps are
@@ -101,9 +106,9 @@ export function decodeProtoFields(buf: Buffer): ProtoField[] | null {
  * The usage a step's metadata blob records.
  *
  * @param metadata - `steps.metadata` blob
- * @returns Input / output tokens, or null when the blob carries no usage
+ * @returns Input / output tokens (and cached input, when any), or null when the blob carries no usage
  */
-export function antigravityStepUsage(metadata: Buffer | null | undefined): { input: number; output: number } | null {
+export function antigravityStepUsage(metadata: Buffer | null | undefined): { input: number; output: number; cachedInput?: number } | null {
   if (!metadata || metadata.length === 0) return null;
   const top = decodeProtoFields(metadata);
   const usageField = top?.find((f) => f.field === C.USAGE_FIELD && f.wireType === 2);
@@ -113,7 +118,8 @@ export function antigravityStepUsage(metadata: Buffer | null | undefined): { inp
   const input = usage.find((f) => f.field === C.INPUT_FIELD && f.wireType === 0)?.int;
   const output = usage.find((f) => f.field === C.OUTPUT_FIELD && f.wireType === 0)?.int;
   if (typeof input !== 'number' || typeof output !== 'number' || input + output <= 0) return null;
-  return { input, output };
+  const cached = usage.find((f) => f.field === C.CACHED_FIELD && f.wireType === 0)?.int;
+  return { input, output, ...(cached ? { cachedInput: cached } : {}) };
 }
 
 /**
@@ -144,6 +150,8 @@ export interface AntigravityUsageEvent {
   model: string;
   input: number;
   output: number;
+  /** Input served from the cache, on top of `input` */
+  cachedInput?: number;
 }
 
 /** Collaborators. */
@@ -155,6 +163,8 @@ export interface AntigravityUsageSyncDeps {
   /** Read the step rows of a conversation database (null = unreadable) */
   readSteps: (dbPath: string) => AntigravityStepRow[] | null;
   record: (session: string, event: AntigravityUsageEvent) => void;
+  /** Whether agy sessions run on the stream-json transport, which records its own turns */
+  selfRecording?: () => boolean;
   now?: () => Date;
   logger?: { info(m: string, meta?: Record<string, unknown>): void; warn(m: string, meta?: Record<string, unknown>): void };
 }
@@ -256,13 +266,15 @@ export class AntigravityUsageSyncService {
         cursor.mtimeMs = mtimeMs;
         changed = true;
         const counted = new Set(cursor.counted);
+        const selfRecorded = this.deps.selfRecording?.() ?? false;
         for (const row of rows) {
           if (counted.has(row.idx)) continue;
           const usage = antigravityStepUsage(row.metadata);
           if (!usage || !row.metadata) continue;
           counted.add(row.idx);
+          if (selfRecorded) continue;
           const timestamp = antigravityStepTime(row.metadata) ?? (this.deps.now?.() ?? new Date()).toISOString();
-          this.deps.record(cursor.session, { timestamp, model: C.MODEL, input: usage.input, output: usage.output });
+          this.deps.record(cursor.session, { timestamp, model: C.MODEL, ...usage });
           result.eventsRecorded += 1;
           result.tokensRecorded += usage.input + usage.output;
         }

@@ -10183,6 +10183,8 @@ export const ANTIGRAVITY_USAGE_SYNC_CONSTANTS = {
 	USAGE_FIELD: 9,
 	INPUT_FIELD: 2,
 	OUTPUT_FIELD: 3,
+	/** Input tokens served from the cache, on top of INPUT_FIELD (absent when none were) */
+	CACHED_FIELD: 5,
 } as const;
 
 /**

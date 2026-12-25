@@ -7,6 +7,7 @@
  * @module services/monitoring/token-usage.service
  */
 
+import { ANTIGRAVITY_USAGE_SYNC_CONSTANTS } from '../../constants.js';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { calculateCost as calculateCacheAwareCost, resolveRate } from './model-pricing.js';
@@ -917,6 +918,8 @@ export class TokenUsageService {
     if (read.status !== 'ok') return;
     const records = read.data;
     dropCrossSessionDuplicates(records);
+    const twice = dropAntigravityDoubleCounts(records);
+    if (twice > 0) this.getLogger().info('Antigravity steps recorded twice were removed from the token ledger', { events: twice });
     for (const record of records) {
       const current = this.sessions.get(record.sessionName);
       if (!current) {
@@ -1050,6 +1053,56 @@ function recomputeTotals(r: SessionUsageRecord): void {
   r.totalOutput = r.events.reduce((n, e) => n + e.output, 0);
   const cached = r.events.reduce((n, e) => n + (e.cachedInput ?? 0), 0);
   if (r.totalCachedInput !== undefined || cached > 0) r.totalCachedInput = cached;
+}
+
+/** How many steps back from a turn's end its first step is looked for. */
+const TURN_MATCH_WINDOW = 400;
+
+/**
+ * Remove Antigravity steps that were recorded twice: once as part of the turn
+ * the stream-json runtime recorded, and again one by one from the CLI's own
+ * files (see antigravity-usage-sync). A run of file steps is a duplicate when
+ * it has the turn's number of steps and adds up to exactly its input and
+ * output. Steps no turn accounts for (a turn cut off before it ended) stay.
+ *
+ * @param records - Session records, changed in place
+ * @returns How many events were removed
+ */
+export function dropAntigravityDoubleCounts(records: SessionUsageRecord[]): number {
+  let removed = 0;
+  for (const record of records) {
+    const events = record.events ?? [];
+    const steps = events.filter((e) => e.model === ANTIGRAVITY_USAGE_SYNC_CONSTANTS.MODEL).sort(byTimestamp);
+    if (steps.length === 0) continue;
+    const turns = events.filter((e) => e.steps !== undefined && /^gemini/i.test(e.model ?? '')).sort(byTimestamp);
+    if (turns.length === 0) continue;
+    const at = steps.map((e) => Date.parse(e.timestamp));
+    const twice = new Set<TokenUsageEvent>();
+    let end = 0;
+    for (const turn of turns) {
+      const t = Date.parse(turn.timestamp);
+      while (end < steps.length && at[end] <= t) end += 1;
+      const size = turn.steps ?? 1;
+      for (let first = end - size; first >= 0 && first >= end - size - TURN_MATCH_WINDOW; first -= 1) {
+        let input = 0;
+        let output = 0;
+        let free = true;
+        for (let i = first; i < first + size && free; i += 1) {
+          if (twice.has(steps[i])) free = false;
+          input += steps[i].input;
+          output += steps[i].output;
+        }
+        if (!free || input !== turn.input || output !== turn.output) continue;
+        for (let i = first; i < first + size; i += 1) twice.add(steps[i]);
+        break;
+      }
+    }
+    if (twice.size === 0) continue;
+    record.events = events.filter((e) => !twice.has(e));
+    recomputeTotals(record);
+    removed += twice.size;
+  }
+  return removed;
 }
 
 /**
