@@ -10,7 +10,8 @@
  * They are kept in their own file, not on the team member record: member
  * records are read by agents all day (`GET /api/teams`), and an image there
  * would be carried into every one of those answers. The orchestrator, which
- * has no member record, gets an avatar the same way.
+ * has no member record, gets an avatar the same way, and so does a team: its
+ * logo is the entry `team.<team id>`.
  *
  * @module services/agent/agent-avatar.service
  */
@@ -38,8 +39,9 @@ export type AgentAvatarMap = Record<string, AgentAvatar>;
  * - `too_large`: the image is over the size limit
  * - `unknown_agent`: no agent of this machine has that session
  * - `full`: the machine already keeps the most avatars it will
+ * - `not_allowed`: this agent may not set that team's logo
  */
-export type AgentAvatarErrorCode = 'invalid' | 'too_large' | 'unknown_agent' | 'full';
+export type AgentAvatarErrorCode = 'invalid' | 'too_large' | 'unknown_agent' | 'full' | 'not_allowed';
 
 /** A refused avatar, with the HTTP status to answer with. */
 export class AgentAvatarError extends Error {

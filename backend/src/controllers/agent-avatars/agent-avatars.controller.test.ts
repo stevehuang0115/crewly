@@ -52,6 +52,44 @@ describe('agent avatars controller', () => {
 		expect(r.body).toEqual({ success: true, data: { avatars: { 'mkt-ella': { type: 'emoji', value: '🦊' } } } });
 	});
 
+	describe('a team\'s logo', () => {
+		const logo = { type: 'emoji', value: '🎬' };
+		const teams = [
+			{ id: 't1', name: 'Flopost', members: [{ sessionName: 'flopost-pia' }] },
+			{ id: 't2', name: 'CE', members: [{ sessionName: 'ce-owen' }] },
+		];
+		const post = async (who: string | null, team: unknown): Promise<TestRes> => {
+			(ctx.storageService.getTeams as jest.Mock).mockResolvedValue(teams);
+			service.set.mockResolvedValue(logo);
+			const r = res();
+			await setAgentAvatar.call(ctx, req(who, { team, avatar: logo }), r);
+			return r;
+		};
+
+		it('is set by the owner for any team, and by an agent for its own', async () => {
+			expect((await post('owner', 't2')).body).toEqual({ success: true, data: { session: 'team.t2', avatar: logo } });
+			expect((await post('relay-owner', 'flopost')).statusCode).toBe(200);
+			expect((await post('flopost-pia', true)).body).toMatchObject({ data: { session: 'team.t1' } });
+			expect((await post('flopost-pia', 'Flopost')).statusCode).toBe(200);
+			expect((await post('crewly-orc', 'CE')).statusCode).toBe(200);
+			expect(service.set).toHaveBeenLastCalledWith('team.t2', logo);
+		});
+
+		it('is not set by an agent of another team, a caller nobody knows, or for a team that is not here', async () => {
+			expect(await post('flopost-pia', 'CE')).toMatchObject({ statusCode: 403, body: { code: 'not_allowed' } });
+			expect((await post(null, 't1')).statusCode).toBeGreaterThanOrEqual(401);
+			expect((await post('owner', 'nope')).statusCode).toBe(404);
+			expect((await post('someone-else', true)).statusCode).toBe(404);
+			expect(service.set).not.toHaveBeenCalled();
+		});
+
+		it('gives an agent no way to set an avatar', async () => {
+			const r = res();
+			await setAgentAvatar.call(ctx, req('flopost-pia', { session: 'flopost-pia', avatar: logo }), r);
+			expect(r.statusCode).toBe(403);
+		});
+	});
+
 	it('lets the owner set an avatar', async () => {
 		service.set.mockResolvedValue({ type: 'color', value: '#dc2626' });
 		const r = res();
