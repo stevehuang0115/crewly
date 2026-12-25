@@ -106,6 +106,15 @@ describe('deriveBoardColumn', () => {
     expect(deriveBoardColumn({ ...base, status: 'waiting_confirmation' })).toBe('blocked');
   });
 
+  it('is being done while an agent works on it or owes what it promised, whatever the ticket says', () => {
+    const promise = (status: string) => [{ id: 'c-1', type: 'commitment', status }] as never;
+    expect(deriveBoardColumn({ ...base, status: 'open' }, [{ status: 'running' }])).toBe('in_progress');
+    expect(deriveBoardColumn({ ...base, status: 'awaiting_followup' }, [{ status: 'running' }])).toBe('in_progress');
+    expect(deriveBoardColumn({ ...base, status: 'awaiting_followup', openItems: promise('open') })).toBe('in_progress');
+    expect(deriveBoardColumn({ ...base, status: 'awaiting_followup', openItems: promise('delivered') })).toBe('todo');
+    expect(deriveBoardColumn({ ...base, status: 'awaiting_followup' })).toBe('todo');
+  });
+
   it('done / cancelled map to their own columns', () => {
     expect(deriveBoardColumn({ ...base, status: 'done' })).toBe('done');
     expect(deriveBoardColumn({ ...base, status: 'cancelled' })).toBe('cancelled');

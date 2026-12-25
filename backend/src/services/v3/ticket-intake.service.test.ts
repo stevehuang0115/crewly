@@ -168,6 +168,17 @@ describe('suppression gate', () => {
 });
 
 describe('intake — creating tickets', () => {
+  it('says who has a ticket that names nobody: who answered it, else who was handed the message', async () => {
+    const chatRef = { channelId: 'room', messageId: 'm1', threadRootId: 'm1' };
+    const board = new TicketIntakeService({ requests: store as never, respondersOf: (id) => (id === 'm1' ? ['pia'] : []) });
+    const t = (await svc.intake(msg({ text: '帮我做一个团队的插件' })))!;
+    const row = (over: Partial<Request>) => board.toListItem({ ...t, assignee: undefined, ...over });
+    expect((await row({})).assignee).toBeNull();
+    expect(await row({ chatRef })).toMatchObject({ assignee: 'pia', chatRef });
+    expect((await row({ chatRef, reply: { at: '2026-12-25T21:15:00Z', by: 'dex', messageId: 'm2', excerpt: 'on it' } })).assignee).toBe('dex');
+    expect((await row({ chatRef, assignee: 'owen' })).assignee).toBe('owen');
+  });
+
   it('creates a numbered ticket with origin, kind, assignee and tags, and posts one receipt', async () => {
     const outcome = await svc.intakeWithOutcome(msg({ targetAgent: 'dev-1', tags: ['slack'] }));
     expect(outcome.action).toBe('created');

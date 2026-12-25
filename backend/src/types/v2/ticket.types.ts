@@ -10,6 +10,7 @@
  */
 
 import { TICKET_CONSTANTS } from '../../constants.js';
+import { ACTIVE_OPEN_ITEM_STATUSES } from './open-item.types.js';
 import type { Request } from './request.types.js';
 
 // ---------------------------------------------------------------------------
@@ -291,6 +292,8 @@ export function ticketPriorityLabel(priority: Request['priority']): TicketPriori
 /** Minimal WorkItem view needed to derive the board column. */
 export interface BoardWorkItemView {
   status: string;
+  /** The agent it is for, when known. */
+  target?: string;
 }
 
 /** WorkItem statuses that count as terminal success for "to review". */
@@ -304,7 +307,7 @@ const WORK_ITEM_SUCCESS = new Set(['done', 'verified']);
  * @returns Board column
  */
 export function deriveBoardColumn(
-  request: Pick<Request, 'status' | 'kind' | 'requiresConfirmation'>,
+  request: Pick<Request, 'status' | 'kind' | 'requiresConfirmation'> & Partial<Pick<Request, 'openItems'>>,
   workItems: readonly BoardWorkItemView[] = [],
 ): TicketBoardColumn {
   if (request.status === 'done') return 'done';
@@ -328,7 +331,11 @@ export function deriveBoardColumn(
       return 'blocked';
     case 'running':
       return 'in_progress';
+    // Answered, with something still promised: an agent has it, so it is not waiting in line.
+    case 'awaiting_followup':
+      return workItems.some((w) => w.status === 'running') || (request.openItems ?? []).some((i) => i.type === 'commitment' && ACTIVE_OPEN_ITEM_STATUSES.has(i.status)) ? 'in_progress' : 'todo';
     case 'open':
+      if (workItems.some((w) => w.status === 'running')) return 'in_progress';
       return request.kind === 'idea' ? 'idea' : 'todo';
     default:
       return 'todo';

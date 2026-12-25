@@ -787,6 +787,10 @@ export class CrewlyServer {
 			const ticketIntake = new TicketIntakeService({
 				requests: RequestService.getInstance(),
 				findWorkItem: (id) => TaskPoolService.getInstance().findWorkItem(id),
+				respondersOf: (messageId) => {
+					const named = getChatV2Service().getMessageForBridge(messageId)?.metadata?.[ROOM_RESPONDER_CONSTANTS.CHOSEN_RESPONDERS_METADATA_KEY];
+					return Array.isArray(named) ? named.filter((x): x is string => typeof x === 'string') : [];
+				},
 				outcomeLog: intakeOutcomeLog,
 			});
 			ticketIntake.setReceiptSink(
