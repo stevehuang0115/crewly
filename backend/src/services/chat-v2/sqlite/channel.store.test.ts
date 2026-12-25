@@ -363,6 +363,26 @@ describe('ChannelStore', () => {
     });
   });
 
+  describe('listRecentRooms', () => {
+    it('gives rooms a person wrote in lately, newest message first; not agents\' chatter, old, archived or 1:1 ones', () => {
+      let seq = 0;
+      const room = (id: string, by: string, at: number, type: 'huddle' | 'dm' = 'huddle'): void => {
+        store.create({ id, agentSession: 'x', ownerUserId: 'u', name: `#${id}`, type });
+        db.prepare("INSERT INTO chat_messages (id, channel_id, seq, sender_type, sender_id, content, created_at) VALUES (?, ?, 1, ?, 's', 'hi', ?)").run(`m${(seq += 1)}`, id, by, at);
+        db.prepare('UPDATE chat_channels SET last_message_at = ? WHERE id = ?').run(at, id);
+      };
+      room('book', 'user', 900);
+      room('daily', 'user', 950);
+      room('bots', 'agent', 990);
+      room('old', 'user', 100);
+      room('direct', 'user', 999, 'dm');
+      room('gone', 'user', 998);
+      store.archive('gone');
+      expect(store.listRecentRooms(500, 10)).toEqual([{ id: 'daily', name: '#daily', lastMessageAt: 950 }, { id: 'book', name: '#book', lastMessageAt: 900 }]);
+      expect(store.listRecentRooms(500, 1)).toHaveLength(1);
+    });
+  });
+
   describe('listByOwner', () => {
     it('returns only this user\'s channels', () => {
       store.create({ agentSession: 'sess-a', ownerUserId: 'user-a', name: 'A', nowMs: 100 });

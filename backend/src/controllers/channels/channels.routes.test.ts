@@ -45,6 +45,16 @@ describe('/api/channels', () => {
     expect(service.list).toHaveBeenCalledWith({ member: 'eng-atlas', includeArchived: true });
   });
 
+  it('says which rooms people talked in lately, and still lists the channels when that fails', async () => {
+    const room = { id: 'huddle-1', name: 'tech-brief', lastMessageAt: 5 };
+    const make = (recent: () => (typeof room)[]) => express().use(ownerUnlessAgentForTests).use('/api/channels', createChannelsRouter(() => service as unknown as CrewlyChannelService, () => null, recent));
+    expect((await request(make(() => [room])).get('/api/channels')).body.data).toEqual({ channels: [CHANNEL], recent: [room] });
+    const failing = make(() => {
+      throw new Error('no chat store');
+    });
+    expect((await request(failing).get('/api/channels')).body.data).toEqual({ channels: [CHANNEL], recent: [] });
+  });
+
   it('the owner creates, renames, adds/removes members and archives', async () => {
     const created = await request(app).post('/api/channels').send({ name: 'Tech Brief', purpose: 'p', memberSessions: ['a', 'b'] });
     expect(created.status).toBe(201);
