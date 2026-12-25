@@ -10,6 +10,8 @@
  * - it addresses none, and other-machine agents are in the thread: their
  *   @names are added (those agents only, never anyone else), unless the thread
  *   is already a long run of agent turns, or the kill switch is set;
+ * - the post names a person, or the newest message of the thread is a person's:
+ *   it is meant for them, so no agent is tagged (CREW-1967);
  * - otherwise (could not or must not add): the author is told who did not get it.
  *
  * Addressing mirrors what Cloud counts as a mention: `<@botUser>`, `@Name`
@@ -52,6 +54,14 @@ export interface CrossMachinePlan {
 	unreached: RemoteRoomAgent[];
 	/** One line for the author, or null when there is nothing new to say */
 	note: string | null;
+}
+
+/** Who in the room is a person, and which mentions are bots. */
+export interface RoomPeople {
+	/** Display names of the people in the room */
+	humanNames?: readonly string[];
+	/** Slack user ids of agents and bots; a `<@id>` of anyone else is a person */
+	botUserIds?: readonly string[];
 }
 
 const NO_PLAN = (content: string): CrossMachinePlan => ({ content, added: [], unreached: [], note: null });
@@ -138,6 +148,34 @@ export function trailingAgentTurns(turns: readonly ThreadTurn[]): number {
 }
 
 /**
+ * Whether the post names a person: a `<@id>` that is not an agent or bot, or
+ * `@Name` anywhere / `Name,` opening the text, by full or first name. A bare
+ * name in the middle of a sentence does not count.
+ *
+ * @param text - The post
+ * @param room - Other-machine agents in the room
+ * @param people - Names of people and ids of bots
+ * @returns True when a person is named
+ */
+export function namesHuman(text: string, room: readonly RemoteRoomAgent[], people: RoomPeople = {}): boolean {
+	const body = text.trim();
+	const bots = new Set([...(people.botUserIds ?? []), ...room.map((a) => a.botUserId)]);
+	for (const match of body.matchAll(/<@([A-Z0-9]+)(?:\|[^>]*)?>/g)) {
+		if (!bots.has(match[1])) return true;
+	}
+	const agentNames = new Set(room.flatMap(namesOf).map((n) => n.toLowerCase()));
+	for (const name of people.humanNames ?? []) {
+		for (const n of [name.trim(), name.trim().split(/\s+/)[0]]) {
+			if (!n || agentNames.has(n.toLowerCase())) continue;
+			const e = escapeRegExp(n);
+			if (new RegExp(`^${e}\\s*[,，:：]`, 'iu').test(body)) return true;
+			if (new RegExp(`(?:^|[^\\p{L}\\p{N}_<])@${e}(?![A-Za-z0-9_])`, 'iu').test(body)) return true;
+		}
+	}
+	return false;
+}
+
+/**
  * Plan one outgoing post.
  *
  * @param content - What the agent wrote
@@ -145,6 +183,7 @@ export function trailingAgentTurns(turns: readonly ThreadTurn[]): number {
  * @param turns - The thread's messages as this machine has them
  * @param env - Environment (kill switch)
  * @param localNames - Display names of this machine's agents with a bot (see {@link addresses})
+ * @param people - Who is a person in the room (see {@link namesHuman})
  * @returns What to post and what to tell the author
  */
 export function planCrossMachineMention(
@@ -153,6 +192,7 @@ export function planCrossMachineMention(
 	turns: readonly ThreadTurn[],
 	env: NodeJS.ProcessEnv = process.env,
 	localNames: readonly string[] = [],
+	people: RoomPeople = {},
 ): CrossMachinePlan {
 	if (room.length === 0 || !content.trim()) return NO_PLAN(content);
 	if (room.some((a) => addresses(content, a, room, localNames))) return NO_PLAN(content);
@@ -161,6 +201,19 @@ export function planCrossMachineMention(
 
 	const where = (agents: RemoteRoomAgent[]): string => [...new Set(agents.map((a) => a.machine ?? 'another machine'))].join(', ');
 	const names = (agents: RemoteRoomAgent[]): string => agents.map((a) => a.name).join(', ');
+	const forPerson = namesHuman(content, room, people)
+		? 'it names a person'
+		: turns.at(-1)?.by === 'human'
+			? "it answers a person's message"
+			: null;
+	if (forPerson) {
+		return {
+			content,
+			added: [],
+			unreached: inThread,
+			note: `No agent on ${where(inThread)} was tagged because ${forPerson}, so ${names(inThread)} did not get it. If you mean them, post again with @name.`,
+		};
+	}
 	const autoAdd =
 		env[C.AUTO_ADD_ENV] !== C.AUTO_ADD_OFF_VALUE && trailingAgentTurns(turns) < C.MAX_CONSECUTIVE_AGENT_TURNS;
 	if (autoAdd) {

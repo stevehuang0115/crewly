@@ -566,6 +566,24 @@ describe('chat-v2 controller (REST)', () => {
       expect(res.body.data.content).toBe('<@UOWEN> Here is the enquiry form.');
     });
 
+    it('tags nobody when the post names a person of the room, or the newest message is a person\'s (CREW-1967)', async () => {
+      const steve = { ...ENTRY('Steve Huang', 'none'), agentSession: null, botUserId: null, source: 'channel', kind: 'human' };
+      for (const [thread, content] of [
+        [[HUMAN, OWEN_POSTED], '@Steve here it is'],
+        [[OWEN_POSTED, HUMAN], 'Here it is.'],
+      ] as const) {
+        const res = await post([ENTRY('Owen', 'ce-owen-1'), steve], [...thread], content);
+        expect(res.body.data.content).toBe(content);
+        expect(res.body.crossMachine).toMatchObject({ added: [], unreached: ['Owen'] });
+      }
+    });
+
+    it('a system note after a remote agent\'s message does not count as a person speaking (CREW-1967)', async () => {
+      const note = { senderType: 'system', senderId: 'system', metadata: {}, mentions: [] };
+      const res = await post([ENTRY('Owen', 'ce-owen-1')], [HUMAN, OWEN_POSTED, note], 'Done.');
+      expect(res.body.data.content).toBe('@Owen Done.');
+    });
+
     it('(c) with auto-add off the post goes unchanged and the author is told it reached nobody', async () => {
       const res = await post([ENTRY('Owen', 'ce-owen-1')], [HUMAN, OWEN_POSTED], 'Here is the form.', { CREWLY_CROSS_MACHINE_AUTO_MENTION: 'off' });
       expect(res.body.data.content).toBe('Here is the form.');
