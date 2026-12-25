@@ -1,11 +1,13 @@
 import { SLACK_THREAD_REPLY_CONSTANTS } from '../../constants.js';
 import type { SlackIncomingMessage, SlackOutgoingMessage } from '../../types/slack.types.js';
+import { OwnerFilesError } from '../file-handoff/owner-message-files.js';
 import { SlackThreadReplyError, SlackThreadReplyService, type SlackThreadReplyDeps } from './slack-thread-reply.service.js';
 
 describe('SlackThreadReplyService', () => {
   let sent: SlackOutgoingMessage[];
   let delivered: SlackIncomingMessage[];
   let failWith: string[];
+  let uploaded: unknown[];
   let clock: number;
   let deps: SlackThreadReplyDeps;
   const make = (over: Partial<SlackThreadReplyDeps> = {}): SlackThreadReplyService => new SlackThreadReplyService({ ...deps, ...over });
@@ -23,6 +25,7 @@ describe('SlackThreadReplyService', () => {
     sent = [];
     delivered = [];
     failWith = [];
+    uploaded = [];
     clock = 1_000_000;
     deps = {
       isConnected: () => true,
@@ -35,6 +38,9 @@ describe('SlackThreadReplyService', () => {
       ownerUserId: () => 'UOWNER',
       ownerName: async () => 'Steve',
       agentBotToken: async () => 'xoxb-agent',
+      takeFiles: async (text, ids) => [text, ...ids.map((id) => `[Slack Image: /files/${id}/roof.png, image/png]`)].filter(Boolean).join('\n'),
+      filesDir: () => '/files',
+      uploadFile: async (f) => void uploaded.push(f),
       deliver: (m) => delivered.push(m),
       errorCode: (err) => (err as { data?: { error?: string } }).data?.error ?? 'unknown',
       now: () => clock,
@@ -90,5 +96,37 @@ describe('SlackThreadReplyService', () => {
     expect(await code(make({ ownerUserId: () => null }).reply(input))).toBe('owner_unknown:409');
     expect(sent).toHaveLength(0);
     expect(delivered).toHaveLength(0);
+  });
+
+  it('files go to the agent as paths under the words, and to Slack as names in the post and files in the thread', async () => {
+    failWith = ['not_in_channel'];
+    await make().reply({ ...input, text: 'This roof', ownerFiles: ['hf_abcdefghijklmnopqrstuv'] });
+    expect(sent[1]!.text).toBe('*Steve* (from Crewly): This roof\n📎 roof.png');
+    expect(delivered[0]!.text).toBe('This roof\n[Slack Image: /files/hf_abcdefghijklmnopqrstuv/roof.png, image/png]');
+    // The app that could post the words posts the file too.
+    expect(uploaded).toEqual([{ channelId: 'C0EVERSHIP', filePath: '/files/hf_abcdefghijklmnopqrstuv/roof.png', filename: 'roof.png', title: 'roof.png', threadTs: input.threadTs, notAnAnswer: true, botToken: 'xoxb-agent' }]);
+  });
+
+  it('a file needs no words; one that Slack refuses does not undo the reply', async () => {
+    const lost: string[] = [];
+    await make({ uploadFile: async () => Promise.reject(new Error('missing_scope')), onFileNotPosted: (name) => lost.push(name) }).reply({ ...input, text: '', ownerFiles: ['hf_abcdefghijklmnopqrstuv'] });
+    expect(sent[0]!.text).toBe('*Steve* (from Crewly): 📎 roof.png');
+    expect(delivered).toHaveLength(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(lost).toEqual(['roof.png']);
+  });
+
+  it('nothing is posted when a file does not arrive or the list is not one of file ids; a repeat fetches once', async () => {
+    const gone = make({ takeFiles: async () => Promise.reject(new OwnerFilesError(502, 'owner_files_not_received', 'gone')) });
+    expect(await code(gone.reply({ ...input, ownerFiles: ['hf_abcdefghijklmnopqrstuv'] }))).toBe('files_not_received:502');
+    expect(await code(make().reply({ ...input, ownerFiles: ['../../etc/passwd'] }))).toBe('invalid:400');
+    expect(sent).toHaveLength(0);
+    const takeFiles = jest.fn(deps.takeFiles);
+    const svc = make({ takeFiles });
+    const again = { ...input, clientMessageId: 'c9', ownerFiles: ['hf_abcdefghijklmnopqrstuv'] };
+    await Promise.all([svc.reply(again), svc.reply(again)]);
+    await svc.reply(again);
+    expect(takeFiles).toHaveBeenCalledTimes(1);
+    expect(sent).toHaveLength(1);
   });
 });

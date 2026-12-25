@@ -11,6 +11,11 @@
  *     them in Slack. The agent then answers into the same thread, and Slack's
  *     echo of the post is a repeat of a message already handled.
  *
+ * Files the owner attached (`ownerFiles`) are fetched first: Slack gets their
+ * names in the post and the files themselves under it, the agent gets their
+ * paths on this machine under the words. A file that does not arrive refuses
+ * the reply before anything is posted.
+ *
  * The owner's Slack id comes from this machine's own settings, never from
  * the caller; the route is owner-only.
  *
@@ -19,6 +24,8 @@
 
 import { SLACK_THREAD_REPLY_CONSTANTS as C } from '../../constants.js';
 import type { SlackIncomingMessage, SlackOutgoingMessage } from '../../types/slack.types.js';
+import type { SlackService } from './slack.service.js';
+import { OwnerFilesError, parseOwnerFiles, splitOwnerFiles } from '../file-handoff/owner-message-files.js';
 import { toSlackMrkdwn } from './slack-mrkdwn.js';
 
 /** What the portal sends. */
@@ -29,14 +36,16 @@ export interface SlackThreadReplyInput {
   channelId: string;
   /** The thread's root ts */
   threadTs: string;
-  /** The owner's words */
+  /** The owner's words; may be empty when files come with it */
   text: string;
+  /** Files that go with it: Cloud handoff ids, as received */
+  ownerFiles?: unknown;
   /** The portal's id for this reply: a repeat with the same id is answered from the first */
   clientMessageId?: string;
 }
 
 /** Why a reply was not made. */
-export type SlackThreadReplyErrorCode = 'invalid' | 'not_connected' | 'owner_unknown' | 'no_agent_bot' | 'post_failed';
+export type SlackThreadReplyErrorCode = 'invalid' | 'not_connected' | 'owner_unknown' | 'no_agent_bot' | 'post_failed' | 'files_not_received';
 
 /** A refusal with a code the portal can word. */
 export class SlackThreadReplyError extends Error {
@@ -50,7 +59,7 @@ export class SlackThreadReplyError extends Error {
 
   /** HTTP status for the code. */
   get status(): number {
-    return this.code === 'invalid' ? 400 : this.code === 'post_failed' ? 502 : 409;
+    return this.code === 'invalid' ? 400 : this.code === 'post_failed' || this.code === 'files_not_received' ? 502 : 409;
   }
 }
 
@@ -65,6 +74,14 @@ export interface SlackThreadReplyDeps {
   ownerName: (userId: string) => Promise<string | null>;
   /** The agent's own Slack app token, when it has one */
   agentBotToken: (agentSession: string) => Promise<string | null>;
+  /** Fetch files to this machine and put their lines under the words (`withOwnerFiles`) */
+  takeFiles: (text: string, ids: readonly string[]) => Promise<string>;
+  /** Folder fetched files are kept in */
+  filesDir: () => string;
+  /** Put a file into a Slack thread */
+  uploadFile: (file: Parameters<SlackService['uploadFile']>[0]) => Promise<unknown>;
+  /** A file that did not get into Slack (the reply itself did) */
+  onFileNotPosted?: (name: string, err: unknown) => void;
   /** Hand a message to the bridge as if Slack had delivered it */
   deliver: (message: SlackIncomingMessage) => void;
   /** Slack's error code of a failed post */
@@ -99,18 +116,25 @@ export class SlackThreadReplyService {
     const channelId = typeof input.channelId === 'string' ? input.channelId.trim() : '';
     const threadTs = typeof input.threadTs === 'string' ? input.threadTs.trim() : '';
     const text = typeof input.text === 'string' ? input.text.trim() : '';
-    if (!agentSession || !CHANNEL_RE.test(channelId) || !TS_RE.test(threadTs) || !text || text.length > C.MAX_TEXT_LENGTH) {
-      throw new SlackThreadReplyError('invalid', 'agentSession, channelId, threadTs and text (up to 8000 characters) are required.');
+    let files: string[];
+    try {
+      files = parseOwnerFiles(input.ownerFiles);
+    } catch (err) {
+      throw new SlackThreadReplyError('invalid', err instanceof Error ? err.message : String(err));
+    }
+    const hasFiles = files.length > 0;
+    if (!agentSession || !CHANNEL_RE.test(channelId) || !TS_RE.test(threadTs) || (!text && !hasFiles) || text.length > C.MAX_TEXT_LENGTH) {
+      throw new SlackThreadReplyError('invalid', 'agentSession, channelId, threadTs and text (up to 8000 characters) or files are required.');
     }
     const id = typeof input.clientMessageId === 'string' ? input.clientMessageId.trim().slice(0, 128) : '';
-    if (!id) return this.post(agentSession, channelId, threadTs, text);
+    if (!id) return this.post(agentSession, channelId, threadTs, text, files);
 
     const key = `${channelId}:${threadTs}:${id}`;
     const before = this.done.get(key);
     if (before && this.now() - before.at < C.REPEAT_WINDOW_MS) return { ts: before.ts };
     const running = this.inFlight.get(key);
     if (running) return running;
-    const work = this.post(agentSession, channelId, threadTs, text).finally(() => this.inFlight.delete(key));
+    const work = this.post(agentSession, channelId, threadTs, text, files).finally(() => this.inFlight.delete(key));
     this.inFlight.set(key, work);
     const out = await work;
     this.done.set(key, { ts: out.ts, at: this.now() });
@@ -118,7 +142,7 @@ export class SlackThreadReplyService {
     return out;
   }
 
-  private async post(agentSession: string, channelId: string, threadTs: string, text: string): Promise<{ ts: string }> {
+  private async post(agentSession: string, channelId: string, threadTs: string, words: string, fileIds: readonly string[]): Promise<{ ts: string }> {
     if (!this.deps.isConnected()) throw new SlackThreadReplyError('not_connected', 'Slack is not connected on this machine.');
     const owner = this.deps.ownerUserId();
     if (!owner) throw new SlackThreadReplyError('owner_unknown', 'This machine does not know which Slack user is the owner.');
@@ -126,15 +150,29 @@ export class SlackThreadReplyService {
     const agentToken = await this.deps.agentBotToken(agentSession);
     // A DM belongs to the agent's own Slack app: only that app can post in it.
     if (direct && !agentToken) throw new SlackThreadReplyError('no_agent_bot', 'That agent has no Slack app of its own to post with.');
+    let text = words;
+    if (fileIds.length > 0) {
+      try {
+        text = await this.deps.takeFiles(words, fileIds);
+      } catch (err) {
+        if (err instanceof OwnerFilesError) throw new SlackThreadReplyError('files_not_received', err.message);
+        throw err;
+      }
+    }
+    // A path on this machine says nothing in Slack: the files are named there, and posted below.
+    const files = fileIds.length > 0 ? splitOwnerFiles(text, this.deps.filesDir()).files : [];
+    const said = [words, ...files.map((f) => `📎 ${f.name}`)].filter(Boolean).join('\n');
     const name = (await this.deps.ownerName(owner).catch(() => null)) || 'Owner';
-    const line = `*${name}* (from Crewly): ${toSlackMrkdwn(text)}`;
+    const line = `*${name}* (from Crewly): ${toSlackMrkdwn(said)}`;
     // A channel: the workspace bot first, then the agent's own app when the bot is not in the room.
     const tokens: Array<string | undefined> = direct ? [agentToken as string] : [undefined, ...(agentToken ? [agentToken] : [])];
     let ts = '';
+    let postedWith: string | undefined;
     let lastError = '';
     for (const botToken of tokens) {
       try {
         ts = await this.deps.sendMessage({ channelId, text: line, threadTs, skipChatV2Mirror: true, notAnAnswer: true, ...(botToken ? { botToken } : {}) });
+        postedWith = botToken;
         break;
       } catch (err) {
         lastError = this.deps.errorCode(err);
@@ -156,6 +194,27 @@ export class SlackThreadReplyService {
       source: 'cloud',
       ...(direct ? { agentSession } : {}),
     });
+    // Not waited for: the agent already has the files, and a big one takes a while.
+    if (files.length > 0) void this.postFiles(files, channelId, threadTs, postedWith);
     return { ts };
+  }
+
+  /**
+   * Put the reply's files into its Slack thread, one after the other. Never
+   * throws: the reply is already there and names each file.
+   *
+   * @param files - The files, on this machine
+   * @param channelId - The Slack channel
+   * @param threadTs - The thread
+   * @param botToken - The app that posted the reply; undefined = the workspace bot
+   */
+  private async postFiles(files: ReadonlyArray<{ path: string; name: string }>, channelId: string, threadTs: string, botToken?: string): Promise<void> {
+    for (const f of files) {
+      try {
+        await this.deps.uploadFile({ channelId, filePath: f.path, filename: f.name, title: f.name, threadTs, notAnAnswer: true, ...(botToken ? { botToken } : {}) });
+      } catch (err) {
+        this.deps.onFileNotPosted?.(f.name, err);
+      }
+    }
   }
 }
