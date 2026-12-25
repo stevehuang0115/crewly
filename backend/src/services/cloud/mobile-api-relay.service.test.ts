@@ -67,6 +67,10 @@ describe('isAllowedMobileApiCall', () => {
     expect(isAllowedMobileApiCall('POST', '/agent-avatars')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/agent-avatars/other')).toBe(false);
     expect(isAllowedMobileApiCall('GET', '/agent-avatars-old')).toBe(false);
+    for (const p of ['/team-goals/t1', '/team-goals/t1/g1', '/team-goals/t1/g1/results', '/team-goals/t1/g1/results/r1']) expect(isAllowedMobileApiCall('POST', p)).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/team-goals/t1')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/team-goals/t1/g1/other')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/missions')).toBe(false);
   });
 
   it('allows the owner Upgrade / Restart controls but not other system mutations', () => {

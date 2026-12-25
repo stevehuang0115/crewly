@@ -148,6 +148,11 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // Exact, so nothing else opens under the name.
   { method: 'GET', prefix: '/agent-avatars', exact: true },
   { method: 'POST', prefix: '/agent-avatars', exact: true },
+  // A team's goals and their numbers: the owner reads and sets them in the
+  // portal. The routes behind them (`/missions`) stay on the machine: they
+  // take any field, and can start planning and reviews.
+  { method: 'GET', prefix: '/team-goals/', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}$/ },
+  { method: 'POST', prefix: '/team-goals/', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}(\/[A-Za-z0-9._-]{1,128}(\/results(\/[A-Za-z0-9._-]{1,128})?)?)?$/ },
   // The owner edits a team from the portal: its name, description, the team above it, and who leads it.
   // (Reading it is under GET /teams above.) Each entry pins the whole path: `PUT /teams/:id` (members, prompts, permission levels), start, stop and delete stay off the relay.
   { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/profile$/ },
