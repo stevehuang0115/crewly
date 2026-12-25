@@ -587,9 +587,15 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     await initPromise;
 
     const pendingTurn = svc.handleMessage('Draft post');
+    const step = { step_type: 'agent_response', state: 'DONE', usage: { input_tokens: 400, output_tokens: 20, cache_read_tokens: 9000 } };
+    first.emitStdout(JSON.stringify({ event: 'step_update', step_update: step }) + '\n');
     first.emitExit(137, 'SIGKILL');
 
     await expect(pendingTurn).rejects.toThrow(/exited/);
+    // The step it finished was billed, so it is counted, once.
+    expect(recordUsageSpy).toHaveBeenCalledTimes(1);
+    expect(recordUsageSpy.mock.calls[0].slice(2, 4)).toEqual([400, 20]);
+    expect(recordUsageSpy.mock.calls[0][6]).toEqual({ cachedInput: 9000, steps: 1 });
 
     // Recycle spawns a replacement with --conversation=conv-persist-9
     await new Promise((r) => setImmediate(r));

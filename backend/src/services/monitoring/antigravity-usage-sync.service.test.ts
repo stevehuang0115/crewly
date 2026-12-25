@@ -105,6 +105,33 @@ describe('AntigravityUsageSyncService', () => {
     expect(recorded).toHaveLength(2);
   });
 
+  it('records the cached input of a step', () => {
+    const usage = Buffer.concat([vfield(1, 1466), vfield(2, 2408), vfield(3, 317), vfield(5, 75563), vfield(9, 79)]);
+    expect(antigravityStepUsage(lfield(9, usage))).toEqual({ input: 2408, output: 317, cachedInput: 75563 });
+  });
+
+  it('only marks the steps of a transport that records its own turns, so none is ever recorded twice', async () => {
+    await fs.mkdir(path.join(home, 'conversations'), { recursive: true });
+    await fs.writeFile(path.join(home, 'conversations', `${ID}.db`), 'x');
+    rows = [{ idx: 1, metadata: stepMeta(1790861989, 12719, 169) }];
+    let stream = true;
+    const service = new AntigravityUsageSyncService({
+      configDir: home,
+      cursorFile: path.join(home, 'cursors.json'),
+      sessions: () => new Map([['ce-ana-1', { runtimeType: 'antigravity-cli', claudeSessionId: ID }]]),
+      readSteps: () => rows,
+      record: (session, event) => recorded.push({ session, event }),
+      selfRecording: () => stream,
+    });
+    await service.sync();
+    expect(recorded).toEqual([]);
+    stream = false;
+    rows = [...rows, { idx: 2, metadata: stepMeta(1790862000, 50, 5) }];
+    await fs.utimes(path.join(home, 'conversations', `${ID}.db`), 1, 1);
+    await service.sync();
+    expect(recorded.map((r) => r.event.input)).toEqual([50]);
+  });
+
   it('reads a real SQLite conversation database', async () => {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const Database = require('better-sqlite3');

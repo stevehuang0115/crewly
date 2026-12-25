@@ -651,6 +651,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
         dispatched: false,
         resolve: (result) => {
           clearTimers(turn);
+          turn.stepInputTokens = turn.stepOutputTokens = turn.stepCachedTokens = 0;
           const preview = result.text ? result.text.substring(0, 150) : '(no text)';
           this.logBuffer.append(
             session,
@@ -675,6 +676,14 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
         reject: (error) => {
           clearTimers(turn);
           this.logBuffer.append(session, 'error', `Antigravity error: ${error.message}`);
+          // The steps a cut-off turn did finish were billed all the same. Once: a turn can be rejected twice.
+          const spent = { input: turn.stepInputTokens, output: turn.stepOutputTokens, cachedInput: turn.stepCachedTokens };
+          turn.stepInputTokens = turn.stepOutputTokens = turn.stepCachedTokens = 0;
+          try {
+            this.recordTokenUsage(session, { usage: spent, steps: Math.max(turn.steps, 1) });
+          } catch (err) {
+            this.logBuffer.append(session, 'warn', `Token usage not recorded: ${(err as Error).message}`);
+          }
           const combined = `${error.message}\n${this.recentStderr}`;
           reportRuntimeOutput(session, RUNTIME_TYPES.ANTIGRAVITY_CLI, combined, 'error');
           try {
@@ -1335,7 +1344,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
     }
   }
 
-  private recordTokenUsage(session: string, result: AgentRunResult): void {
+  private recordTokenUsage(session: string, result: Pick<AgentRunResult, 'usage' | 'steps'>): void {
     if (result.usage.input <= 0 && result.usage.output <= 0) return;
     TokenUsageService.getInstance().recordUsage(
       session,

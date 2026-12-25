@@ -101,6 +101,9 @@ const HAIKU_4_5_TIER = perMillion(1, 5, 0.1, 1.25);
  */
 export const FABLE_TIER = perMillion(10, 50, 0.25, 12.5);
 
+/** Gemini 4 Neon: $3 input / $0.15 cache read / $15 output (thinking included) per 1M tokens. */
+const GEMINI_4_NEON_TIER = perMillion(3, 15, 0.15, 3);
+
 /**
  * Per-model rates, keyed by the exact model id the runtime reports.
  * Source: Anthropic first-party API list prices (checked 2026-10-21).
@@ -167,6 +170,17 @@ const FAMILY_RATES: ReadonlyArray<readonly [string, ModelRate]> = [
 	['gpt-5-nano', perMillion(0.05, 0.4, 0.005, 0.05)],
 	['gpt-5-mini', perMillion(0.25, 2, 0.025, 0.25)],
 	['gpt-5', perMillion(1.25, 10, 0.125, 1.25)],
+	// Gemini 4 and 3.x Flash (ai.google.dev pricing, read 2026-12-25). Caching is
+	// implicit with no write fee, so a write is the input price. The CLI names a
+	// model with its effort (`gemini-4-neon-medium`). 3.6 / 3.8 Flash: the price
+	// from 2027-01-01 (half of it until then).
+	['gemini-4-neon', GEMINI_4_NEON_TIER],
+	['gemini-4-carbon', perMillion(4, 20, 0.2, 4)],
+	['gemini-4-hydrogen', perMillion(1.5, 7.5, 0.075, 1.5)],
+	['gemini-3.8-flash', perMillion(1.5, 7.5, 0.15, 1.5)],
+	['gemini-3.6-flash', perMillion(1.5, 7.5, 0.15, 1.5)],
+	// Steps read from Antigravity's own files, which do not name the model: its default is Neon.
+	['antigravity-cli-default', GEMINI_4_NEON_TIER],
 	['gemini-2.5-pro', perMillion(1.25, 10, 0.31, 1.25)],
 	['gemini-2.5-flash', perMillion(0.3, 2.5, 0.075, 0.3)],
 ];
@@ -184,7 +198,8 @@ const FAMILY_RATES: ReadonlyArray<readonly [string, ModelRate]> = [
  * ```
  */
 export function resolveRate(model: string): ResolvedModelRate {
-	const id = (model || '').toLowerCase();
+	// Antigravity also reports display names: `Gemini 4 Neon (Medium)`.
+	const id = (model || '').toLowerCase().replace(/\s+/g, '-');
 
 	const exact = EXACT_RATES[id];
 	if (exact) return { ...exact, source: 'exact' };

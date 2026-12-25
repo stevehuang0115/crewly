@@ -7853,6 +7853,7 @@ void (async () => {
 		}
 		try {
 			const { AntigravityUsageSyncService, sqliteStepReader } = await import('./services/monitoring/antigravity-usage-sync.service.js');
+			const { isAntigravityStreamTransportEnabled } = await import('./services/agent/antigravity-stream-runtime.service.js');
 			const { getAntigravityConfigDir } = await import('./utils/antigravity-settings.utils.js');
 			const { createBareModuleRequire } = await import('./utils/node-require.utils.js');
 			const agy = new AntigravityUsageSyncService({
@@ -7864,7 +7865,9 @@ void (async () => {
 					tokenUsage.recordUsage(session, session, e.input, e.output, e.model, undefined, {
 						timestamp: e.timestamp,
 						runtime: RUNTIME_TYPES.ANTIGRAVITY_CLI,
+						...(e.cachedInput ? { cachedInput: e.cachedInput } : {}),
 					}),
+				selfRecording: isAntigravityStreamTransportEnabled,
 				logger: LoggerService.getInstance().createComponentLogger('AntigravityUsageSync'),
 			});
 			await agy.start();
