@@ -234,13 +234,15 @@ export class MissionContextService {
     teamScope: string[],
   ): Promise<Mission[]> {
     if (teamScope.length === 0) return [];
-    const dir = getMissionsDir(projectPath);
-    let files: string[];
-    try {
-      files = await fs.readdir(dir);
-    } catch {
-      // Directory missing == no missions == empty section. Not an error.
-      return [];
+    // The agent's project may keep missions of its own; the ones set over the
+    // API (the owner's goals for a team) are in the machine's store.
+    const files: string[] = [];
+    for (const dir of new Set([getMissionsDir(projectPath), getMissionsDir()])) {
+      try {
+        files.push(...(await fs.readdir(dir)).map((name) => path.join(dir, name)));
+      } catch {
+        // Directory missing == no missions == empty section. Not an error.
+      }
     }
 
     const scope = new Set(teamScope);
@@ -248,9 +250,9 @@ export class MissionContextService {
     for (const file of files) {
       if (!file.endsWith('.json')) continue;
       try {
-        const raw = await fs.readFile(path.join(dir, file), 'utf-8');
+        const raw = await fs.readFile(file, 'utf-8');
         const parsed = JSON.parse(raw) as Mission;
-        if (parsed.status === 'active' && scope.has(parsed.ownerTeamId)) {
+        if (parsed.status === 'active' && scope.has(parsed.ownerTeamId) && !missions.some((m) => m.id === parsed.id)) {
           missions.push(parsed);
         }
       } catch (err) {

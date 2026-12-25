@@ -22,6 +22,7 @@ import { createWorkspaceRouter } from './workspace/workspace.routes.js';
 import { createAgentStreamRouter } from './agent-stream/agent-stream.routes.js';
 import { createExpertRouter } from './expert/index.js';
 import { createContentApprovalsRouter } from './content-approvals/content-approvals.routes.js';
+import { createTeamGoalsRouter } from './team-goals/team-goals.controller.js';
 import { createAgentAvatarRouter } from './agent-avatars/agent-avatars.controller.js';
 
 /**
@@ -58,6 +59,7 @@ export function createApiRouter(context: ApiContext): Router {
   router.use('/experts', createExpertRouter());
   router.use('/content-approvals', createContentApprovalsRouter());
   router.use('/agent-avatars', createAgentAvatarRouter(context));
+  router.use('/team-goals', createTeamGoalsRouter(context));
 
   return router;
 }

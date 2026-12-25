@@ -12767,6 +12767,22 @@ export const LIMITS_CONSTANTS = {
 	WINDOW_BY_MINUTES: { 300: 'five_hour', 10080: 'seven_day' } as Readonly<Record<number, 'five_hour' | 'seven_day'>>,
 } as const;
 
+/** A team's goals, as the owner sets them (services/team-goals). */
+export const TEAM_GOALS_CONSTANTS = {
+	/** Longest goal (characters). */
+	OBJECTIVE_MAX_CHARS: 500,
+	/** Longest name of a result (characters). */
+	RESULT_MAX_CHARS: 200,
+	/** Longest unit (characters). */
+	UNIT_MAX_CHARS: 16,
+	/** Open goals a team can have: all of them go into its agents' prompts. */
+	MAX_OPEN: 10,
+	/** Results a goal can have. */
+	MAX_RESULTS: 10,
+	/** Kept as the unit of a plain count, which the store does not leave empty; not shown. */
+	NO_UNIT: 'count',
+} as const;
+
 /**
  * Agent avatars: the picture the owner chose for an agent (an emoji, a colour
  * or a small image), kept on this machine and read by the Cloud portal
