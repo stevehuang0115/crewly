@@ -5897,11 +5897,17 @@ export const SLACK_IMAGE_CONSTANTS = {
 	} as const,
 	/** Interval for cleaning up expired temp files (1 hour) */
 	CLEANUP_INTERVAL: 60 * 60 * 1000,
-	/** Maximum age for temp files before cleanup (24 hours) */
-	FILE_TTL: 24 * 60 * 60 * 1000,
+	/**
+	 * Maximum age for downloaded pictures before cleanup (30 days, like files
+	 * posted in Slack). The portal shows them in the conversation from here, so
+	 * at one day yesterday's pictures could not be opened.
+	 */
+	FILE_TTL: 30 * 24 * 60 * 60 * 1000,
+	/** A picture this new is never removed to get under MAX_TEMP_DIR_SIZE (24 hours: an agent may still be about to read it) */
+	SIZE_CAP_MIN_AGE: 24 * 60 * 60 * 1000,
 	/** Maximum concurrent image downloads per message */
 	MAX_CONCURRENT_DOWNLOADS: 3,
-	/** Warning threshold for temp directory total size (500 MB) */
+	/** Cap on the pictures kept (500 MB): cleanup removes the oldest first until they fit */
 	MAX_TEMP_DIR_SIZE: 500 * 1024 * 1024,
 	/** Maximum redirect hops to follow during file download */
 	MAX_DOWNLOAD_REDIRECTS: 5,

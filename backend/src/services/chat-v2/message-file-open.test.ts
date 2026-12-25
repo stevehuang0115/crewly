@@ -143,6 +143,7 @@ describe('MessageFileOpener', () => {
           return { handoffId: `hf_${uploads.length}` };
         },
         slackFilesDir: () => slackDir,
+        slackImagesDir: () => path.join(home, 'tmp', 'slack-images'),
         attachmentsDir: () => uploadDir,
         crewlyHomes: () => [home],
         projectDirs: async () => [project],
@@ -194,6 +195,28 @@ describe('MessageFileOpener', () => {
       expect(requests).toEqual([]);
     });
 
+    it('fetches a picture again that was cleaned up here, and puts it back where it was', async () => {
+      const gone = path.join(home, 'tmp', 'slack-images', 'F0D021HF4KW-IMG_7097.png');
+      withFetch(async () => ({ path: write(path.join(slackDir, 'F0D021HF4KW-IMG_7097.png'), 321), mimeType: 'image/png' }));
+      msg('m1', { content: `motion?\n[Slack Image: ${gone} (1320x2868), image/png]`, metadata: meta });
+      expect(await opener.open('m1', 'IMG_7097.png')).toMatchObject({ fileName: 'IMG_7097.png', mimeType: 'image/png', sizeBytes: 321 });
+      expect(requests).toEqual([{ channelId: 'C0ROOM0001', ts: '1766000000.000200', threadTs: '1766000000.000100', textFileId: 'F0D021HF4KW', name: 'IMG_7097.png' }]);
+      expect(uploads[0].file).toBe(gone);
+      clock += 60 * 60_000;
+      await opener.open('m1', 'IMG_7097.png');
+      expect(requests).toHaveLength(1);
+    });
+
+    it('does not ask Slack for a cleaned-up file outside the Slack folders, or of a row that is not from Slack', async () => {
+      withFetch(async () => ({ path: write(path.join(slackDir, 'x.png')), mimeType: 'image/png' }));
+      const image = (p: string): string => `[Slack Image: ${p} (1x1), image/png]`;
+      msg('elsewhere', { content: image(path.join(home, 'secrets', 'F0D021HF4KW-a.png')), metadata: meta });
+      msg('climbs', { content: image(`${home}/tmp/slack-images/../../F0D021HF4KW-a.png`), metadata: meta });
+      msg('typed', { content: image(path.join(home, 'tmp', 'slack-images', 'F0D021HF4KW-a.png')), metadata: null });
+      for (const id of ['elsewhere', 'climbs', 'typed']) expect(await code(opener.open(id, 'a.png'))).toBe('file_missing');
+      expect(requests).toEqual([]);
+    });
+
     it('without a Slack fetcher such a file is simply not found', async () => {
       msg('m1', { content: line, metadata: meta });
       expect(await code(opener.open('m1', 'xhs28_sidebyside.mp4'))).toBe('file_not_found');
@@ -223,6 +246,20 @@ describe('MessageFileOpener', () => {
       const get = async (ref: string): Promise<FetchedSlackFile> => (ref.startsWith('https://') ? file('first.png', ['F0SECOND001', 'F0THIRD0001']) : file(ref === 'F0THIRD0001' ? 'third.mp4' : 'second.pdf'));
       expect(await fetchSlackFileOfMessage(get, { channelId: 'C0ROOM0001', ts: '1766000000.000200', name: 'third.mp4' }, 10)).toEqual({ path: '/s/third.mp4', mimeType: 'video/mp4' });
       expect(await code(fetchSlackFileOfMessage(get, { channelId: 'C0ROOM0001', ts: '1766000000.000200', name: 'nope.mp4' }, 10))).toBe('file_not_found');
+    });
+
+    it('an id read from the text picks among the message\'s files and is never fetched on its own', async () => {
+      const asked: string[] = [];
+      const get2 = async (ref: string): Promise<{ meta: { id: string; name: string; mimetype: string; otherFileIds?: string[] }; localPath: string }> => {
+        asked.push(ref);
+        if (ref.startsWith('https:')) return { meta: { id: 'F0FIRST0001', name: 'My photo.png', mimetype: 'image/png', otherFileIds: ['F0SECOND001'] }, localPath: '/s/1' };
+        return { meta: { id: ref, name: 'Other photo.png', mimetype: 'image/png' }, localPath: `/s/${ref}` };
+      };
+      const at = { channelId: 'C0ROOM0001', ts: '1766000000.000200' };
+      expect(await fetchSlackFileOfMessage(get2, { ...at, textFileId: 'F0FIRST0001', name: 'My_photo.png' }, 10)).toEqual({ path: '/s/1', mimeType: 'image/png' });
+      expect(await fetchSlackFileOfMessage(get2, { ...at, textFileId: 'F0SECOND001', name: 'Other_photo.png' }, 10)).toEqual({ path: '/s/F0SECOND001', mimeType: 'image/png' });
+      expect(await code(fetchSlackFileOfMessage(get2, { ...at, textFileId: 'F0FOREIGN01', name: 'stolen.png' }, 10))).toBe('file_not_found');
+      expect(asked).not.toContain('F0FOREIGN01');
     });
 
     it('words a file over the cap as too large and any other Slack refusal as missing', async () => {
