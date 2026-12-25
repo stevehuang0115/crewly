@@ -38,8 +38,8 @@ export function isAntigravityApiTarget(target: string | null | undefined): boole
 	return target === RUNTIME_FALLBACK_CONSTANTS.ANTIGRAVITY_API_TARGET;
 }
 
-/** Why a runtime target is unusable. */
-export type ExhaustedKind = 'usage_limit' | 'billing' | 'login';
+/** Why a runtime target is unusable. `budget`: it reached the monthly limit the owner set for it. */
+export type ExhaustedKind = 'usage_limit' | 'billing' | 'login' | 'budget';
 
 /** Why an agent runs on a runtime other than its configured one. */
 /**
@@ -83,9 +83,14 @@ export interface ExhaustedRuntime {
 	 * no timed retry, probed at most every BILLING_PROBE_INTERVAL_MS).
 	 * `login`: one of the owner's other Claude Code accounts is signed out
 	 * (its login expired); it comes back after the owner signs it in again.
+	 * `budget`: Crewly counted as much spending on it this month as the owner
+	 * allows; it comes back when the limit is raised or removed, or with the
+	 * new month. No probe or working agent clears it.
 	 * Missing = `usage_limit` (state from before the field existed).
 	 */
 	kind?: ExhaustedKind;
+	/** `budget`: the owner's monthly limit (USD) it reached */
+	limitUsd?: number;
 	/** Switch-backs that failed (the limit came straight back); backs off the next probe */
 	failedReverts?: number;
 	/** Rule that matched (never contains output) */
@@ -100,6 +105,16 @@ export interface ExhaustedRuntime {
 	notified: boolean;
 	/** No fallback was available for at least one agent */
 	noFallback?: boolean;
+}
+
+/** A login that spent its monthly limit. */
+export interface OverBudgetLogin {
+	/** Runtime target (`antigravity-cli@api`) */
+	target: string;
+	/** The owner's limit (USD a month) */
+	limitUsd: number;
+	/** ISO time the next month starts */
+	until: string;
 }
 
 /** Owner-editable settings. */

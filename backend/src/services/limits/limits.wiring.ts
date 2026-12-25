@@ -14,10 +14,11 @@ import { claudeAccountsRoot, describeClaudeAccounts } from '../harness/claude-ac
 import { describeRuntimeAccounts } from '../harness/runtime-accounts.js';
 import { eventCostUsd, TokenUsageService } from '../monitoring/token-usage.service.js';
 import { getRuntimeFallbackService } from '../runtime-fallback/runtime-fallback.service.js';
+import type { OverBudgetLogin } from '../runtime-fallback/runtime-fallback.types.js';
 import { runtimeOfEvent } from '../spend/spend-ledger.service.js';
 import { readClaudeReadings, readCodexReading } from './limit-readings.js';
 import { LimitsBudgetsStore } from './limits-budgets.store.js';
-import { LimitsService } from './limits.service.js';
+import { LimitsService, monthOf } from './limits.service.js';
 import type { LimitsView } from './limits.types.js';
 
 /** The backend is still starting: the runtime fallback is not there yet. */
@@ -52,6 +53,22 @@ export function spendByLoginSince(since: Date): Map<string, number> {
 		out.set(key, (out.get(key) ?? 0) + eventCostUsd(event));
 	}, since);
 	return out;
+}
+
+/**
+ * The logins that spent the monthly limit the owner set for them.
+ *
+ * @param nowMs - Now
+ * @returns Logins at or over their limit, with when the next month starts
+ * @throws Error while the usage events are not loaded: spending would read as nothing
+ */
+export function loginsOverBudget(nowMs: number = Date.now()): OverBudgetLogin[] {
+	const budgets = Object.entries(getLimitsBudgetsStore().all());
+	if (budgets.length === 0) return [];
+	if (!TokenUsageService.getInstance().isLoaded()) throw new Error('The usage events are not loaded yet');
+	const { start, end } = monthOf(nowMs);
+	const spend = spendByLoginSince(start);
+	return budgets.filter(([target, limitUsd]) => (spend.get(target) ?? 0) >= limitUsd).map(([target, limitUsd]) => ({ target, limitUsd, until: end.toISOString() }));
 }
 
 /** The store of the owner's monthly limits. */

@@ -30,6 +30,7 @@ import {
 	type HandoverRequest,
 } from './runtime-fallback.service.js';
 import { runtimeLabel } from './runtime-fallback.types.js';
+import { loginsOverBudget } from '../limits/limits.wiring.js';
 
 /**
  * Whether the fallback Gemini API key for Antigravity CLI is stored.
@@ -347,6 +348,7 @@ export function startBackendRuntimeFallback(ctx: RuntimeFallbackWiringContext): 
 			});
 		},
 		probe,
+		overBudget: () => loginsOverBudget(),
 		probeMissesBilling: async (runtime) => {
 			const { runtime: base, account } = parseRuntimeTarget(runtime);
 			if (base !== RUNTIME_TYPES.CLAUDE_CODE || !account) return false;
