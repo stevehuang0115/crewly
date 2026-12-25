@@ -163,6 +163,7 @@ import { ResourceModeService } from '../agent/resource-mode.service.js';
 import { noteMemoryStop, resetMemoryStops } from '../agent/memory-stop-hold.js';
 import { setLocalApiPort, resetLocalApiPortForTesting } from '../../utils/local-api-url.utils.js';
 import { NetworkStatusService } from '../core/network-status.service.js';
+import { registerInProcessRuntime, unregisterInProcessRuntime } from '../agent/crewly-agent/in-process-runtime-registry.js';
 
 /** The provider's answer, as a full outcome (CREW-304). */
 async function wakeResult(
@@ -1731,6 +1732,39 @@ describe('LiveReconcilerDataProvider', () => {
         expect(await wakeResult(provider, buildAction())).toMatchObject({ outcome: 'skipped', reason: 'redelivery backoff' });
         mockPool.findWorkItem.mockResolvedValue({ ...queuedWi, status: 'done' });
         expect(await wakeResult(provider, buildAction())).toMatchObject({ outcome: 'skipped' });
+      });
+
+      describe('CREW-767 — no reminder behind a running turn', () => {
+        const runtime = { isBusy: jest.fn(), handleMessage: jest.fn() };
+        beforeEach(() => registerInProcessRuntime('sora', runtime as never));
+        afterEach(() => unregisterInProcessRuntime('sora'));
+
+        it('writes nothing while busy, however often it looks, and nothing once the item closed', async () => {
+          runtime.isBusy.mockReturnValue(true);
+          mockPool.findWorkItem.mockResolvedValue(queuedWi);
+          const now = jest.spyOn(Date, 'now');
+          let clock = 1_800_000_000_000;
+          for (let look = 0; look < 3; look++) {
+            now.mockReturnValue((clock += 6 * 60_000));
+            expect(await wakeResult(provider, buildAction())).toMatchObject({ outcome: 'pending', reason: 'agent is mid-turn' });
+          }
+          runtime.isBusy.mockReturnValue(false);
+          mockPool.findWorkItem.mockResolvedValue({ ...queuedWi, status: 'done' });
+          expect(await wakeResult(provider, buildAction())).toMatchObject({ outcome: 'skipped' });
+          expect(mockSubscriber.redispatch).not.toHaveBeenCalled();
+        });
+
+        it('still delivers, at the base backoff, once an undelivered item finds the agent idle', async () => {
+          runtime.isBusy.mockReturnValue(true);
+          mockPool.findWorkItem.mockResolvedValue(queuedWi);
+          const now = jest.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+          await wakeResult(provider, buildAction());
+          expect(provider.redeliverCooldownMs('wi-sora-1')).toBe(5 * 60 * 1000);
+          runtime.isBusy.mockReturnValue(false);
+          now.mockReturnValue(1_800_000_000_000 + 6 * 60_000);
+          expect(await wakeResult(provider, buildAction())).toEqual({ outcome: 'ok' });
+          expect(mockSubscriber.redispatch).toHaveBeenCalledTimes(1);
+        });
       });
 
       it('says failed when the redelivery write did not land', async () => {

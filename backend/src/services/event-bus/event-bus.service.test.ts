@@ -104,6 +104,64 @@ describe('EventBusService', () => {
     });
   });
 
+  describe('one delivery per subscriber (CREW-767)', () => {
+    const blocked = () => createTestEvent({ type: 'task:blocked', changedField: 'taskStatus' as AgentEvent['changedField'] });
+    const standing = (extra?: Partial<CreateSubscriptionInput>) =>
+      createTestSubscriptionInput({ eventType: 'task:blocked', filter: { teamId: 'team-1' }, oneShot: false, ...extra });
+
+    it('reuses an identical subscription instead of adding another', () => {
+      const first = eventBus.subscribe(standing({ ttlMinutes: 60 }));
+      const second = eventBus.subscribe(standing({ ttlMinutes: 600 }));
+      expect(second.id).toBe(first.id);
+      expect(eventBus.listSubscriptions('crewly-orc')).toHaveLength(1);
+      expect(Date.parse(second.expiresAt!)).toBe(Date.now() + 600 * 60_000);
+      // A shorter re-subscribe never cuts the expiry back.
+      expect(Date.parse(eventBus.subscribe(standing({ ttlMinutes: 1 })).expiresAt!)).toBe(Date.now() + 600 * 60_000);
+    });
+
+    it('delivers one copy of an event that several of its subscriptions match', () => {
+      eventBus.subscribe(standing());
+      eventBus.subscribe(standing({ filter: { sessionName: 'agent-joe' } }));
+      eventBus.subscribe(standing({ eventType: ['task:blocked', 'task:failed'] }));
+      eventBus.subscribe(standing({ subscriberSession: 'team-lead' }));
+      eventBus.publish(blocked());
+      expect(mockQueueService.enqueue.mock.calls.map((c: any[]) => c[0].targetSession).sort()).toEqual(['crewly-orc', 'team-lead']);
+    });
+
+    it('still delivers each later event once across repeated registrations', () => {
+      for (let turn = 1; turn <= 3; turn++) {
+        eventBus.subscribe(standing());
+        eventBus.publish(blocked());
+        expect(mockQueueService.enqueue).toHaveBeenCalledTimes(turn);
+        // Past the publish debounce, so the next event is a new one.
+        jest.advanceTimersByTime(60_000);
+      }
+    });
+
+    it('keeps a differently worded message and removes a one-shot that was folded in', () => {
+      eventBus.subscribe(standing());
+      eventBus.subscribe(standing({ messageTemplate: 'Act now: {memberName}' }));
+      eventBus.subscribe(standing({ filter: { sessionName: 'agent-joe' }, oneShot: true }));
+      eventBus.publish(blocked());
+      expect(mockQueueService.enqueue).toHaveBeenCalledTimes(2);
+      expect(eventBus.listSubscriptions('crewly-orc')).toHaveLength(2);
+    });
+
+    // Subscriptions live in memory and events are not replayed, so this passed
+    // before CREW-767 too: it pins that a restart adds no copy.
+    it('delivers nothing again after a restart, and once after re-subscribing', () => {
+      eventBus.subscribe(standing());
+      eventBus.publish(blocked());
+      const restarted = new EventBusService();
+      restarted.setMessageQueueService(mockQueueService);
+      expect(mockQueueService.enqueue).toHaveBeenCalledTimes(1);
+      restarted.subscribe(standing());
+      restarted.publish(blocked());
+      expect(mockQueueService.enqueue).toHaveBeenCalledTimes(2);
+      restarted.cleanup();
+    });
+  });
+
   describe('subscribe', () => {
     it('should create a subscription with defaults', () => {
       const sub = eventBus.subscribe(createTestSubscriptionInput());
@@ -157,7 +215,7 @@ describe('EventBusService', () => {
     it('should enforce per-session subscription limit', () => {
       // Create max subscriptions
       for (let i = 0; i < 50; i++) {
-        eventBus.subscribe(createTestSubscriptionInput());
+        eventBus.subscribe(createTestSubscriptionInput({ filter: { sessionName: `agent-${i}` } }));
       }
 
       expect(() => {

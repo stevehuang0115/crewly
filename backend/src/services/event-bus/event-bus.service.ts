@@ -52,6 +52,20 @@ interface BufferedNotification {
 }
 
 /**
+ * A canonical key of everything that decides what a subscription delivers.
+ *
+ * @param sub - A subscription or a subscribe request
+ * @returns Equal strings for subscriptions that would deliver the same thing
+ */
+function subscriptionSignature(sub: CreateSubscriptionInput | EventSubscription): string {
+  const types = Array.isArray(sub.eventType) ? [...sub.eventType].sort() : [sub.eventType];
+  const filter = Object.entries(sub.filter)
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([sub.subscriberSession, types, filter, sub.oneShot ?? true, sub.messageTemplate ?? '']);
+}
+
+/**
  * EventBusService manages event subscriptions and publishes agent lifecycle
  * events. When an event matches a subscription, a notification message is
  * enqueued into the MessageQueueService for delivery to the subscriber.
@@ -156,6 +170,14 @@ export class EventBusService extends EventEmitter {
       throw new Error('Invalid subscription input');
     }
 
+    // CREW-767: agents subscribe again on every registration. An identical
+    // subscription would deliver every event once more, so reuse the live one.
+    const existing = this.findIdenticalSubscription(input);
+    if (existing) {
+      this.refreshExpiry(existing, input.ttlMinutes);
+      return existing;
+    }
+
     // Check per-session limit
     const sessionCount = this.getSubscriptionCountForSession(input.subscriberSession);
     if (sessionCount >= EVENT_BUS_CONSTANTS.MAX_SUBSCRIPTIONS_PER_SESSION) {
@@ -171,10 +193,7 @@ export class EventBusService extends EventEmitter {
       );
     }
 
-    const ttlMinutes = Math.min(
-      input.ttlMinutes ?? EVENT_BUS_CONSTANTS.DEFAULT_SUBSCRIPTION_TTL_MINUTES,
-      EVENT_BUS_CONSTANTS.MAX_SUBSCRIPTION_TTL_MINUTES
-    );
+    const ttlMinutes = this.effectiveTtlMinutes(input.ttlMinutes);
 
     const now = new Date();
     const expiresAt = new Date(now.getTime() + ttlMinutes * 60 * 1000);
@@ -201,6 +220,53 @@ export class EventBusService extends EventEmitter {
     });
 
     return subscription;
+  }
+
+  /**
+   * The TTL a subscription gets: the requested one (or the default), capped.
+   *
+   * @param requested - TTL asked for, in minutes
+   * @returns TTL in minutes
+   */
+  private effectiveTtlMinutes(requested: number | undefined): number {
+    return Math.min(
+      requested ?? EVENT_BUS_CONSTANTS.DEFAULT_SUBSCRIPTION_TTL_MINUTES,
+      EVENT_BUS_CONSTANTS.MAX_SUBSCRIPTION_TTL_MINUTES
+    );
+  }
+
+  /**
+   * Find a live subscription that would deliver exactly what `input` asks for:
+   * same subscriber, event types, filter, one-shot flag and message template.
+   *
+   * @param input - The requested subscription
+   * @returns The matching subscription, or undefined
+   */
+  private findIdenticalSubscription(input: CreateSubscriptionInput): EventSubscription | undefined {
+    const now = Date.now();
+    const signature = subscriptionSignature(input);
+    for (const sub of this.subscriptions.values()) {
+      if (sub.expiresAt && Date.parse(sub.expiresAt) < now) continue;
+      if (subscriptionSignature(sub) === signature) return sub;
+    }
+    return undefined;
+  }
+
+  /**
+   * Push a subscription's expiry out to the newly requested TTL. Never shortens it.
+   *
+   * @param sub - The live subscription
+   * @param requestedTtlMinutes - TTL asked for by the repeat subscribe
+   */
+  private refreshExpiry(sub: EventSubscription, requestedTtlMinutes: number | undefined): void {
+    const requested = Date.now() + this.effectiveTtlMinutes(requestedTtlMinutes) * 60 * 1000;
+    if (!sub.expiresAt || requested > Date.parse(sub.expiresAt)) {
+      sub.expiresAt = new Date(requested).toISOString();
+    }
+    this.logger.info('Subscription already exists, reused', {
+      subscriptionId: sub.id,
+      subscriber: sub.subscriberSession,
+    });
   }
 
   /**
@@ -299,6 +365,10 @@ export class EventBusService extends EventEmitter {
     this.dispatchInProcess(event);
 
     const toRemove: string[] = [];
+    // CREW-767: one event reaches one agent once, however many of its
+    // subscriptions match. Different custom templates say different things,
+    // so each of those is still delivered.
+    const notified = new Set<string>();
 
     const now = new Date();
     for (const [id, sub] of this.subscriptions) {
@@ -323,6 +393,20 @@ export class EventBusService extends EventEmitter {
         continue;
       }
 
+      if (sub.oneShot) {
+        toRemove.push(id);
+      }
+
+      const audience = JSON.stringify([sub.subscriberSession, sub.messageTemplate ?? '']);
+      if (notified.has(audience)) {
+        this.logger.debug('Event already delivered to this subscriber', {
+          subscriptionId: sub.id,
+          eventId: event.id,
+        });
+        continue;
+      }
+      notified.add(audience);
+
       // Format notification and buffer for debounced delivery.
       // Dedup: same agent + same subscriber = keep only latest event.
       const message = this.formatNotification(event, sub);
@@ -334,10 +418,6 @@ export class EventBusService extends EventEmitter {
         eventId: event.id,
         eventType: event.type,
       });
-
-      if (sub.oneShot) {
-        toRemove.push(id);
-      }
     }
 
     // Clean up one-shot and expired subscriptions
@@ -528,7 +608,7 @@ export class EventBusService extends EventEmitter {
   private bufferNotification(sub: EventSubscription, message: string, event: AgentEvent): void {
     // Critical events bypass debounce — deliver immediately
     if (isCriticalEventType(event.type)) {
-      this.deliverImmediately(sub.subscriberSession, message);
+      this.deliverImmediately(sub.subscriberSession, message, event.id);
       return;
     }
 
@@ -571,8 +651,9 @@ export class EventBusService extends EventEmitter {
    *
    * @param subscriberSession - The session to deliver to
    * @param message - The formatted notification message
+   * @param eventId - Id of the event, for the delivery log
    */
-  private deliverImmediately(subscriberSession: string, message: string): void {
+  private deliverImmediately(subscriberSession: string, message: string, eventId: string): void {
     if (!this.messageQueueService) {
       this.logger.warn('MessageQueueService not set, discarding critical notification', {
         subscriberSession,
@@ -581,13 +662,13 @@ export class EventBusService extends EventEmitter {
     }
 
     try {
-      this.messageQueueService.enqueue({
+      const queued = this.messageQueueService.enqueue({
         content: message,
         conversationId: 'system',
         source: 'system_event',
         targetSession: subscriberSession,
       });
-      this.logger.info('Critical event delivered immediately', { subscriberSession });
+      this.logger.info('Critical event delivered immediately', { subscriberSession, eventId, messageId: queued?.id });
     } catch (error) {
       this.logger.error('Failed to deliver critical event notification', {
         error: formatError(error),
@@ -624,11 +705,13 @@ export class EventBusService extends EventEmitter {
 
     // Group messages by subscriber session (extracted from dedup key format: subscriberSession||agentSession)
     const bySubscriber = new Map<string, string[]>();
+    const eventIds = new Map<string, string[]>();
     for (const [dedupKey, entry] of this.pendingNotifications) {
       const subscriberSession = dedupKey.split('||')[0];
       const existing = bySubscriber.get(subscriberSession) ?? [];
       existing.push(entry.message);
       bySubscriber.set(subscriberSession, existing);
+      eventIds.set(subscriberSession, [...(eventIds.get(subscriberSession) ?? []), entry.event.id]);
     }
 
     const totalCount = this.pendingNotifications.size;
@@ -638,11 +721,16 @@ export class EventBusService extends EventEmitter {
       const combinedContent = messages.join('\n');
 
       try {
-        this.messageQueueService.enqueue({
+        const queued = this.messageQueueService.enqueue({
           content: combinedContent,
           conversationId: 'system',
           source: 'system_event',
           targetSession: subscriberSession,
+        });
+        this.logger.info('Batched event notification queued', {
+          subscriberSession,
+          eventIds: eventIds.get(subscriberSession),
+          messageId: queued?.id,
         });
       } catch (error) {
         this.logger.error('Failed to enqueue batched event notifications', {

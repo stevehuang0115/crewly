@@ -42,6 +42,7 @@ import { TriggerEngine } from '../v3/trigger-engine.service.js';
 import type { Trigger } from '../../types/v2/trigger.types.js';
 import { ResourceModeService, RESOURCE_MODE_CONSTANTS } from '../agent/resource-mode.service.js';
 import { memoryStopHold } from '../agent/memory-stop-hold.js';
+import { getInProcessRuntime } from '../agent/crewly-agent/in-process-runtime-registry.js';
 import type { EventBusService } from '../event-bus/event-bus.service.js';
 import { AGENT_SUSPEND_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
@@ -1463,6 +1464,13 @@ export class LiveReconcilerDataProvider implements ReconcilerDataProvider {
           });
           // Nothing was attempted: not a failed wake (CREW-304).
           return { outcome: 'skipped', reason: 'redelivery backoff' };
+        }
+        // CREW-767: an in-process runtime queues every write behind the turn
+        // it is running, so a reminder sent mid-turn arrives after the work is
+        // done. Look again once it is idle; the WI stays queued until then.
+        if (getInProcessRuntime(agentSessionName)?.isBusy?.()) {
+          this.lastRedeliverAt.set(wi.id, Date.now());
+          return { outcome: 'pending', reason: 'agent is mid-turn' };
         }
         // One reminder per agent, not one per WorkItem: every other queued
         // WI for the same target rides along in the same message, so an

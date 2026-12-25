@@ -11,6 +11,7 @@
  */
 
 import type { Request } from '../../types/v2/request.types.js';
+import { logDelivery } from './delivery-log.js';
 import { blockedOnOf, blockedUntilOf, type WorkItem, type WorkItemStatus } from '../../types/v2/work-item.types.js';
 import { OPEN_ITEMS_CONSTANTS, TRACE_CONSTANTS } from '../../constants.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
@@ -93,6 +94,7 @@ export function ensureTraceForSession(session: string | null | undefined): strin
  * @returns The trace the turn is now on, or null
  */
 export function noteTurnDelivery(session: string, text: string, runtime: string = 'pty'): string | null {
+	safely(() => logDelivery(session, text, runtime), undefined);
 	return safely(() => getTraceContext().noteTurnDelivery(session, text, runtime), null);
 }
 
@@ -109,6 +111,7 @@ export function noteTurnDelivery(session: string, text: string, runtime: string 
 export function noteMidTurnDelivery(session: string, text: string): void {
 	safely(() => {
 		if (!session || typeof text !== 'string' || text.length === 0) return;
+		logDelivery(session, text, 'mid-turn');
 		const trigger = getTurnTriggerTracker().noteDelivery(session, text, { traceId: getTraceContext().currentTrace(session) });
 		// Another agent's message: remember it, as a delivery does.
 		if (trigger.triggerKind === 'agent_message' && trigger.sender) getAgentAskLedger()?.noteDelivered(session, trigger.sender, text);
