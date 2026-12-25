@@ -2650,3 +2650,55 @@ describe('activate-on-send holds the message before the start (steamfun-ops 2026
     expect(queue.hasPending('ella')).toBe(false);
   });
 });
+
+describe('the owner speaks to a team in Crewly without naming anyone (2026-12-24, media-team)', () => {
+  const OWNER = 'steve';
+  function setup(over: Partial<ConstructorParameters<typeof ChatV2DispatcherService>[0]> = {}) {
+    const delivered: string[] = [];
+    const handed: Array<[string, string[]]> = [];
+    const resolve = jest.fn(async () => []);
+    const dispatcher = new ChatV2DispatcherService({
+      agentSink: { sendMessageToAgent: async (session: string) => { delivered.push(session); return { success: true }; } },
+      mentionResolver: { resolve } as never,
+      isOwnerMessage: (m) => m.senderId === OWNER,
+      teamLeaderFor: async (teamId) => (teamId === 'media' ? 'media-remy' : null),
+      huddleMembersFor: () => ['media-remy', 'media-luma'],
+      huddleLeaderFor: async () => 'media-remy',
+      lastThreadSpeakerFor: (_c, threadId) => (threadId === 'root' ? 'media-luma' : null),
+      recordHandedTo: (id, sessions) => { handed.push([id, sessions]); },
+      ...over,
+    });
+    return { dispatcher, delivered, handed };
+  }
+  const room = makeChannel({ id: 'general', type: 'channel', teamId: 'media', agentSession: undefined });
+  const said = (over: Partial<ChatMessageDTO> = {}) => makeMessage({ channelId: 'general', senderId: OWNER, mentions: [], content: '可以帮我看看footage', ...over });
+
+  it('goes to the team\'s lead, and the message says who has it', async () => {
+    const { dispatcher, delivered, handed } = setup();
+    const result = await dispatcher.dispatchMessage(room, said({ id: 'm1' }));
+    expect(result.dispatched).toBe(true);
+    expect(delivered).toEqual(['media-remy']);
+    expect(handed).toEqual([['m1', ['media-remy']]]);
+  });
+
+  it('in a thread it goes to the agent that spoke last there', async () => {
+    const { dispatcher, delivered } = setup();
+    await dispatcher.dispatchMessage(room, said({ threadId: 'root' }));
+    expect(delivered).toEqual(['media-luma']);
+  });
+
+  it('nobody but the owner wakes the lead this way', async () => {
+    const { dispatcher, delivered } = setup();
+    await dispatcher.dispatchMessage(room, said({ senderId: 'someone' }));
+    await dispatcher.dispatchMessage(room, said({ metadata: { source: 'slack' } }));
+    await dispatcher.dispatchMessage(room, said({ metadata: { authorAgentSession: 'media-luma' } }));
+    expect(delivered).toEqual([]);
+  });
+
+  it('a room whose Slack copy could not be posted is still answered, not only read', async () => {
+    const { dispatcher } = setup();
+    const huddle = makeChannel({ id: 'h1', type: 'huddle', agentSession: undefined });
+    expect(await dispatcher.planHuddleTargets(huddle, said({ channelId: 'h1' }))).toEqual(new Map([['media-remy', 'required']]));
+    expect(await dispatcher.planHuddleTargets(huddle, said({ channelId: 'h1', metadata: { source: 'slack' } }))).toEqual(new Map([['media-remy', 'optional']]));
+  });
+});

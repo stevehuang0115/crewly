@@ -4559,7 +4559,7 @@ export class SlackTeamChannelService {
       if (dto.senderType === 'user' && isOwnerTypedInCrewly(dto) && !isDriveModeRow(dto)) {
         await this.load();
         const room = this.findByChatChannelId(dto.channelId);
-        if (room && isAdhocMapping(room)) return { attempted: !!(await this.postOwnerMessageOnce(room, dto)), delivery: null };
+        if (room) return { attempted: !!(await this.postOwnerMessageOnce(room, dto)), delivery: null };
       }
       // A colleague agent on another machine: its post was made in Slack by
       // that machine and reached this one from Slack, stored as a user turn on
@@ -5185,7 +5185,7 @@ export class SlackTeamChannelService {
    * seen, so its echo is never dispatched: the original is delivered once, by
    * {@link routeOwnerPost} (or by the chat-v2 dispatcher when that declines).
    *
-   * @param mapping - The room (ad-hoc mapping)
+   * @param mapping - The room
    * @param dto - The owner's chat row
    * @returns Where Slack put it, or null when Slack did not take it
    */
@@ -5308,7 +5308,9 @@ export class SlackTeamChannelService {
    * rules: at most the lead of one team got it as optional reading, with no
    * thread, no sign in Slack that anyone had it, and nobody watching for an
    * answer (2026-12-22, #daily-info: a link the owner sent from the portal
-   * was mirrored to Slack and never answered).
+   * was mirrored to Slack and never answered). A team's own Slack channel is
+   * such a room too: left out at first, it had the same hole (2026-12-24,
+   * #pro-media-team).
    *
    * @param dto - The chat row just written
    * @returns True when the room's Slack routing has taken the message — the
@@ -5325,7 +5327,7 @@ export class SlackTeamChannelService {
     if (!known && (!isOwnerTypedInCrewly(dto) || isDriveModeRow(dto))) return false;
     await this.load();
     const room = this.findByChatChannelId(dto.channelId);
-    if (!room || !isAdhocMapping(room)) return false;
+    if (!room) return false;
     const owner = this.deps.getOwnerUserId?.() ?? null;
     if (!owner) {
       // Without the owner's Slack id the inbound path cannot treat it as the
