@@ -1319,7 +1319,8 @@ export function generateRequestTitle(content: string, intentCategory: IntentCate
 
   // For longer messages, extract the first sentence or clause
   // and split on Chinese sentence-ending punctuation as well.
-  const firstSentence = content.match(/^[^.!?\n。！？]+[.!?。！？]?/)?.[0] || content;
+  // A dot ends a sentence only before a space or the end: "for1.ai", "v1.2" and "report.pdf" are one word.
+  const firstSentence = content.match(/^(?:[^.!?\n。！？]|[.!?](?=[^\s.!?]))+[.!?。！？]?/)?.[0] || content;
   const core = firstSentence.trim();
 
   const label = prefix || 'Request';
