@@ -4,6 +4,10 @@ User-visible changes. Newest first.
 
 ## Unreleased
 
+### Fixed
+
+- **Claude Code agents in stream-json mode can claim tasks again.** They have no terminal session, so the liveness check read them as down: claims were refused with `agent_not_active`, and a stream-json orchestrator showed as offline.
+
 ### Changed
 
 - **Project tickets stay out of git for public repositories.** They can hold private details. When a project's remote is public, or Crewly cannot check it with `gh`, new ticket files are ignored by git. Tickets already committed stay tracked. Private repositories work as before. A team move onto a machine that has the project but no tickets now copies them.

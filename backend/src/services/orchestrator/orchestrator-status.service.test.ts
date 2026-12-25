@@ -521,13 +521,30 @@ describe('OrchestratorStatusService', () => {
       expect(result.message).toContain('active and ready');
     });
 
-    it('does not consult in-process registry for claude-code runtime (PTY path untouched)', async () => {
+    it('reports a claude-code stream-json orchestrator active when its runtime is ready', async () => {
       mockOrchestratorData.value = createMockOrchestratorStatus('active'); // claude-code
       mockSessionState.exists = false;
-      mockInProcessRegistryState.active = true; // would report active if consulted
+      mockInProcessRegistryState.active = true;
 
       const result = await getOrchestratorStatus();
-      // Stays inactive — registry is NOT consulted for claude-code
+      expect(result.isActive).toBe(true);
+    });
+
+    it('reports a claude-code orchestrator inactive with no PTY and no ready runtime', async () => {
+      mockOrchestratorData.value = createMockOrchestratorStatus('active'); // claude-code
+      mockSessionState.exists = false;
+      mockInProcessRegistryState.active = false;
+
+      const result = await getOrchestratorStatus();
+      expect(result.isActive).toBe(false);
+    });
+
+    it('does not use the registry for a runtime that always needs a PTY', async () => {
+      mockOrchestratorData.value = { ...createMockOrchestratorStatus('active'), runtimeType: 'codex-cli' };
+      mockSessionState.exists = false;
+      mockInProcessRegistryState.active = true;
+
+      const result = await getOrchestratorStatus();
       expect(result.isActive).toBe(false);
     });
 
@@ -629,13 +646,28 @@ describe('OrchestratorStatusService', () => {
         expect(result).toBe(true);
       });
 
-      it('does NOT widen the gate: a PTY-less claude-code agent stays inactive even if the registry reports active', async () => {
+      it('returns true for a PTY-less claude-code stream-json member when its runtime is ready in the registry', async () => {
         mockMembersBySession.set('crewly-product-leo', { runtimeType: 'claude-code' });
         mockSessionState.exists = false;
-        mockInProcessRegistryState.active = true; // would pass if runtime type were ignored
+        mockInProcessRegistryState.active = true;
 
-        const result = await isAgentActive('crewly-product-leo');
-        expect(result).toBe(false);
+        expect(await isAgentActive('crewly-product-leo')).toBe(true);
+      });
+
+      it('returns false for a claude-code member with no PTY and no ready runtime (stopped or never registered)', async () => {
+        mockMembersBySession.set('crewly-product-leo', { runtimeType: 'claude-code' });
+        mockSessionState.exists = false;
+        mockInProcessRegistryState.active = false;
+
+        expect(await isAgentActive('crewly-product-leo')).toBe(false);
+      });
+
+      it('does NOT widen the gate to a runtime that always needs a PTY', async () => {
+        mockMembersBySession.set('crewly-product-leo', { runtimeType: 'codex-cli' });
+        mockSessionState.exists = false;
+        mockInProcessRegistryState.active = true;
+
+        expect(await isAgentActive('crewly-product-leo')).toBe(false);
       });
 
       it('returns false for a crewly-agent member when the in-process registry has no ready runtime', async () => {
