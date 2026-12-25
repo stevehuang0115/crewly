@@ -61,7 +61,18 @@ const FALLBACK_YES: RegExp[] = [
  * @returns Phrase without the closing punctuation
  */
 function tidy(s: string): string {
-  return s.replace(/\s+/g, ' ').replace(/[。.!！;；]+$/u, '').trim();
+  return unpairedBoldOff(s.replace(/\s+/g, ' ').replace(/[。.!！;；]+$/u, '').trim());
+}
+
+/**
+ * A phrase without a bold mark whose other half was cut away with the rest
+ * of its sentence.
+ *
+ * @param s - Phrase
+ * @returns The phrase; unchanged when its marks pair up
+ */
+function unpairedBoldOff(s: string): string {
+  return (s.match(/\*/g)?.length ?? 0) === 1 ? s.replace('*', '') : s;
 }
 
 /**
@@ -267,6 +278,57 @@ function recommendationOf(content: string, question: string): { text: string; ne
   return text ? { text: tidy(text), negative: C.RECOMMENDATION_NEGATIVE_PATTERN.test(text) } : null;
 }
 
+/** The recommendation itself is a "don't" ("不建议 A"), not a "do A, and don't touch B". */
+const AGAINST_NAMED = /不(?:太|是很)?(?:建议|推荐)|(?:do not|don'?t|wouldn'?t|not) (?:recommend|suggest)/iu;
+
+/**
+ * Where an option is named in a text. An option that is a verb and a letter
+ * ("按 A", "go with A") is also named by the letter alone.
+ *
+ * @param label - The option's label
+ * @param text - Text to look in
+ * @returns Index of the first mention, or -1
+ */
+function namedAt(label: string, text: string): number {
+  const find = (l: string): number => {
+    const esc = l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return /^[\w ]+$/u.test(l) ? text.search(new RegExp(`(?<![\\w])${esc}(?![\\w])`, 'i')) : text.indexOf(l);
+  };
+  const whole = find(label);
+  if (whole >= 0) return whole;
+  const letter = /(?:^|[^A-Za-z])([A-Z])$/.exec(label)?.[1];
+  // As written: "a" in an English sentence is a word, not option A.
+  return letter ? text.search(new RegExp(`(?<![A-Za-z])${letter}(?![A-Za-z])`)) : -1;
+}
+
+/**
+ * The option a recommendation is for: the first one named after "I
+ * recommend". A sentence often names the other one too ("建议先走 A，以后再接
+ * B"), and that one was marked (Dana's card D-658, 2026-12-24: the opposite
+ * of what she advised). Named only before the verb, it counts when it is the
+ * only one named at all.
+ *
+ * @param options - The card's options
+ * @param text - The recommendation sentence
+ * @returns Its index, or null when none is named
+ */
+function recommendedOption(options: readonly DecisionOption[], text: string): number | null {
+  const C = OPEN_ITEMS_CONSTANTS;
+  const verb = C.RECOMMENDATION_PATTERN.exec(text);
+  const after = verb ? text.slice(verb.index + verb[0].length) : text;
+  const named = (part: string): Array<{ i: number; at: number }> =>
+    options
+      .map((o, i) => ({ i, label: o.label.trim() }))
+      .filter(({ label }) => label && label !== C.YES_LABEL && label !== C.NO_LABEL && label !== C.REPLY_LABEL)
+      .map(({ i, label }) => ({ i, at: namedAt(label, part) }))
+      .filter(({ at }) => at >= 0)
+      .sort((a, b) => a.at - b.at);
+  const first = named(after)[0];
+  if (first) return first.i;
+  const anywhere = named(text);
+  return anywhere.length === 1 ? anywhere[0].i : null;
+}
+
 /**
  * Make a derived card stand alone: prepend the subject to a vague question,
  * and carry the agent's recommendation onto the option it favours (#1242).
@@ -295,14 +357,10 @@ function enrichCard(card: DerivedQuestionCard, q: ExtractedQuestion, ctx: Questi
       label: o.label.length + C.RECOMMENDED_SUFFIX.length > labelMax ? o.label : `${o.label}${C.RECOMMENDED_SUFFIX}`,
       detail: detail(rec.text),
     });
-    const mentions = (o: DecisionOption): boolean => {
-      const l = o.label.trim();
-      if (!l || l === C.YES_LABEL || l === C.NO_LABEL || l === C.REPLY_LABEL) return false;
-      const esc = l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return /^[\w ]+$/u.test(l) ? new RegExp(`(?<![\\w])${esc}(?![\\w])`, 'i').test(rec.text) : rec.text.includes(l);
-    };
-    const named = out.options.findIndex(mentions);
-    const target = named >= 0 ? named : out.options.findIndex((o) => o.label === (rec.negative ? C.NO_LABEL : C.YES_LABEL));
+    const named = recommendedOption(out.options, rec.text);
+    // Named, but argued against: nothing is said for the others, so none is marked.
+    if (named !== null && AGAINST_NAMED.test(rec.text)) return out;
+    const target = named ?? out.options.findIndex((o) => o.label === (rec.negative ? C.NO_LABEL : C.YES_LABEL));
     // An option the harness derived from a fallback already carries the agent's words: keep them.
     if (target >= 0 && !out.options[target].detail) out = { ...out, options: out.options.map((o, i) => (i === target ? mark(o) : o)) };
   }
