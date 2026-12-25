@@ -123,14 +123,13 @@ export async function getOrchestratorStatus(): Promise<OrchestratorStatusResult>
       // Ignore session check errors - fall back to storage-based status
     }
 
-    // Runtime-aware fallback (B0 hot-fix + Antigravity stream-json):
-    // Non-PTY runtimes (`crewly-agent` and `antigravity-cli` stream-json) have
-    // no PTY session, so `sessionExists()` returns false. Treat the session as
-    // alive when the runtime type supports non-PTY execution AND the in-process
-    // registry confirms a ready runtime is registered.
+    // Runtime-aware fallback: an in-process runtime (Crewly Agent, or Claude
+    // Code / Antigravity in stream-json mode) has no PTY session, so
+    // `sessionExists()` returns false. It is alive when the registry holds a
+    // ready runtime for it.
     const effectiveOrcRuntime = effectiveRuntimeType(sessionName, orchestratorStatus?.runtimeType ?? '');
     if (!sessionExists
-      && (effectiveOrcRuntime === RUNTIME_TYPES.CREWLY_AGENT || effectiveOrcRuntime === RUNTIME_TYPES.ANTIGRAVITY_CLI)
+      && runsWithoutPty(effectiveOrcRuntime)
       && sessionName
       && isInProcessRuntimeActive(sessionName)
     ) {
@@ -255,6 +254,19 @@ export async function getOrchestratorStatus(): Promise<OrchestratorStatusResult>
 }
 
 /**
+ * Whether a runtime type can run as an in-process runtime, with no PTY session.
+ * The one list behind both liveness checks in this file.
+ *
+ * @param runtimeType - The session's effective runtime type
+ * @returns True for Crewly Agent, and for Claude Code and Antigravity (stream-json)
+ */
+function runsWithoutPty(runtimeType: string | undefined): boolean {
+  return runtimeType === RUNTIME_TYPES.CREWLY_AGENT
+    || runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI
+    || runtimeType === RUNTIME_TYPES.CLAUDE_CODE;
+}
+
+/**
  * Resolve the configured runtime type for a session name.
  *
  * Looks the session up as a team member first, then falls back to the
@@ -291,20 +303,17 @@ async function resolveRuntimeTypeForSession(
  * Check if a specific agent is currently active.
  *
  * Two liveness paths, checked in order:
- * 1. **PTY path (unchanged)** — the agent's PTY session exists AND its child
- *    process (the AI runtime) is alive. This is the ground truth for
- *    `claude-code`, `gemini-cli` and `codex-cli` runtimes.
- * 2. **In-process fallback** — in-process Crewly Agent runtimes have no PTY
- *    session at all, so `sessionExists()` always returns `false` for them.
- *    When the in-process registry reports a ready runtime for this session
- *    AND the session's configured runtime type is `crewly-agent`, the agent
- *    is alive. This mirrors the B0 hot-fix fallback in
- *    {@link getOrchestratorStatus}.
+ * 1. **PTY path** — the agent's PTY session exists AND its child process (the
+ *    AI runtime) is alive. This is the ground truth for agents that launch in
+ *    a terminal.
+ * 2. **In-process fallback** — Crewly Agent, and Claude Code or Antigravity in
+ *    stream-json mode, have no PTY session. The agent is alive when the
+ *    in-process registry reports a ready runtime for this session AND its
+ *    runtime type can run without a PTY ({@link runsWithoutPty}).
  *
- * The fallback is deliberately narrow: it requires BOTH a ready registry
- * entry and a `crewly-agent` runtime type. A PTY-less `claude-code` agent
- * still reports inactive — widening the gate would let dead agents claim
- * work from the task pool, which is worse than the bug this fixes.
+ * The fallback requires BOTH. A session with no registry entry, or whose
+ * runtime is not ready (stopped, exited, restarting), reports inactive, so a
+ * dead agent cannot claim work from the task pool.
  *
  * The registry probe runs before the storage lookup because it is a
  * synchronous map hit; when it misses (the common case for a genuinely dead
@@ -329,14 +338,13 @@ export async function isAgentActive(sessionName: string): Promise<boolean> {
       }
     }
 
-    // Runtime-aware fallback: non-PTY runtimes (`crewly-agent` and
-    // `antigravity-cli` stream-json) have no PTY session. Cheap synchronous
-    // registry probe first, storage lookup only if it hits.
+    // In-process runtimes have no PTY session. Cheap synchronous registry
+    // probe first, storage lookup only if it hits.
     if (!isInProcessRuntimeActive(sessionName)) {
       return false;
     }
     const runtimeType = await resolveRuntimeTypeForSession(sessionName);
-    return Boolean(runtimeType) && (runtimeType === RUNTIME_TYPES.CREWLY_AGENT || runtimeType === RUNTIME_TYPES.ANTIGRAVITY_CLI);
+    return runsWithoutPty(runtimeType);
   } catch {
     return false;
   }
