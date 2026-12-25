@@ -12,6 +12,7 @@ import { useChat } from '../../contexts/ChatContext';
 import { Button } from '@crewly/ui/Button';
 import { Alert } from '@crewly/ui/Alert';
 import './ChatInput.css';
+import { isImeKey } from '@crewly/chat-ui';
 
 // =============================================================================
 // Types
@@ -88,6 +89,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
    * Handle keyboard events for shortcuts
    */
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeKey(e)) return;
     // Submit on Enter (without Shift)
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();

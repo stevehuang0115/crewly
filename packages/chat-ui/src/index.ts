@@ -95,3 +95,5 @@ export type {
   MentionKind,
   MentionTarget,
 } from './types/team-chat.types';
+
+export { isImeKey } from './utils/ime-key';

@@ -43,6 +43,7 @@ import { WikiMarkdown } from '../components/Wiki/WikiMarkdown.js';
 import { SopCatalogModal } from '../components/Wiki/SopCatalogModal.js';
 import { WikiPageEditor, type OverlayFolder } from '../components/Wiki/WikiPageEditor.js';
 import './Wiki.css';
+import { isImeKey } from '@crewly/chat-ui';
 
 /** Search scope: the selected vault only, or every vault. */
 type SearchScope = 'this' | 'all';
@@ -656,6 +657,7 @@ export function Wiki(): JSX.Element {
   /** Keyboard nav in the global search input: ↑/↓ highlight, Enter open, Esc close. */
   const handleSearchKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (isImeKey(e)) return;
       if (e.key === 'Escape') {
         if (searchQuery) setSearchQuery('');
         setIsSearchOpen(false);

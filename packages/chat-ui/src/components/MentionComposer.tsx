@@ -38,6 +38,7 @@ import {
 import { AtSign, Code, Paperclip, Plus, Send, Smile } from 'lucide-react';
 import type { MentionTarget } from '../types/team-chat.types';
 import type { ChatPresenceStatus } from './AgentStatusBadge';
+import { isImeKey } from '../utils/ime-key';
 
 export interface MentionComposerSendPayload {
   content: string;
@@ -164,8 +165,8 @@ export function MentionComposer({
       if (e.key === 'Enter' && !e.shiftKey) {
         // Don't send mid-IME-composition — Enter is committing the candidate,
         // not submitting the message. `isComposingRef` (composition events) +
-        // the native `isComposing` flag together cover all browsers/IMEs.
-        if (isComposingRef.current || e.nativeEvent.isComposing) return;
+        // `isImeKey` (the event's own marks) together cover all browsers/IMEs.
+        if (isComposingRef.current || isImeKey(e)) return;
         e.preventDefault();
         handleSend();
       }

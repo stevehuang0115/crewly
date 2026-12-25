@@ -17,6 +17,7 @@
 import { useCallback, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
 import type { MessageAttachment } from '../types/chat.types';
 import { useSendMessage } from '../hooks/useSendMessage';
+import { isImeKey } from '../utils/ime-key';
 
 export interface MessageInputProps {
   channelId: string | null;
@@ -62,6 +63,7 @@ export function MessageInput({
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
+      if (isImeKey(e)) return;
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         void handleSend();

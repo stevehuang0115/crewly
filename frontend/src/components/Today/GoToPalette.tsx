@@ -13,6 +13,7 @@ import { CornerDownLeft, PenLine, Search } from 'lucide-react';
 import { ROUTES } from '@/constants/routes.constants';
 import { FOCUS_ASK_EVENT } from './AskBox';
 import { findPlaces, matchedOldName } from './today.utils';
+import { isImeKey } from '@crewly/chat-ui';
 
 /** Fired to open the palette (the sidebar button). */
 export const OPEN_GO_TO_EVENT = 'crewly:open-go-to';
@@ -124,6 +125,7 @@ export const GoToPalette: React.FC = () => {
               setAt(0);
             }}
             onKeyDown={(e) => {
+              if (isImeKey(e)) return;
               if (e.key === 'Escape') setOpen(false);
               else if (e.key === 'ArrowDown') {
                 e.preventDefault();
