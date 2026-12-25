@@ -114,9 +114,9 @@ describe('card sections', () => {
     expect(contextSection({ requestedBy: 'Ella, Oct 6', runtimeChanges: 'Starts a Gmail poller' }, 'en', true)).toBe(
       '*Asked for by*: Ella, Oct 6\n*What merging changes*: Starts a Gmail poller',
     );
-    expect(contextSection({ ownerLastSaid: '「我要的是视频」' }, 'zh')).toBe('*你上次说*：“我要的是视频”');
+    expect(contextSection({ ownerLastSaid: '「我要的是视频」' }, 'zh')).toBe('*你上次说：* “我要的是视频”');
     expect(contextSection({ checked: 'The task pool: no start date' }, 'en')).toBe('*Checked first*: The task pool: no start date');
-    expect(contextSection({ checked: '查了任务记录' }, 'zh')).toBe('*已先查过*：查了任务记录');
+    expect(contextSection({ checked: '查了任务记录' }, 'zh')).toBe('*已先查过：* 查了任务记录');
     expect(contextSection(undefined, 'en')).toBeNull();
     expect(contextSection({ link: 'x' }, 'en')).toBeNull();
   });

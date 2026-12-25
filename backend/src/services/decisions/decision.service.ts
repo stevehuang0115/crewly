@@ -900,13 +900,36 @@ export class DecisionService {
     return expired;
   }
 
+  /** Cards being posted now, by decision id. */
+  private readonly posting = new Map<string, Promise<OwnerDecision>>();
+
   /**
-   * Post (or re-try posting) the card of an open decision.
+   * Post (or re-try posting) the card of an open decision, once: Slack can
+   * take ten seconds, and a tick in that time saw a decision without a card
+   * and posted a second one. The owner pressed one of the two and the answer
+   * was drawn on the other. Whoever asks meanwhile gets the same post.
    *
    * @param decision - Decision without a card
    * @returns The decision with `card` or `postError`
    */
   async postCard(decision: OwnerDecision): Promise<OwnerDecision> {
+    const running = this.posting.get(decision.id);
+    if (running) return running;
+    const post = (async (): Promise<OwnerDecision> => {
+      // The caller's copy may be older than a post that finished since.
+      const current = await this.deps.store.get(decision.id);
+      return current?.card ? current : this.sendCard(decision);
+    })();
+    this.posting.set(decision.id, post);
+    try {
+      return await post;
+    } finally {
+      this.posting.delete(decision.id);
+    }
+  }
+
+  /** {@link postCard} without the check that it happens once. */
+  private async sendCard(decision: OwnerDecision): Promise<OwnerDecision> {
     const slack = this.deps.slack();
     if (!slack || !slack.isConnected()) {
       return (await this.deps.store.update(decision.id, () => ({ postError: 'Slack is not connected' }))) ?? decision;

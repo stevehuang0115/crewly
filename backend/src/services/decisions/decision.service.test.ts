@@ -293,6 +293,31 @@ describe('ask + routing', () => {
     expect(h.slack.sent.every((m) => !m.botToken && m.username === 'Ann')).toBe(true);
   });
 
+  it('posts one card when a tick comes while Slack is still taking the first post, and draws the answer on it', async () => {
+    const h = await harness();
+    let letThrough: () => void = () => undefined;
+    const held = new Promise<void>((r) => (letThrough = r));
+    const send = h.slack.sendMessage.bind(h.slack);
+    h.slack.sendMessage = async (m) => {
+      await held;
+      return send(m);
+    };
+    const cards = () => h.slack.sent.filter((m) => m.blocks);
+    const asking = h.service.ask('dev-ann', ticketAsk);
+    for (let i = 0; i < 50 && (await h.deps.store.list(() => true)).length === 0; i += 1) await new Promise((r) => setTimeout(r, 5));
+    const ticking = h.service.tick();
+    await new Promise((r) => setTimeout(r, 30));
+    letThrough();
+    const d = await asking;
+    await ticking;
+    expect(cards()).toHaveLength(1);
+    // A caller still holding the decision from before the post gets the card, not another post.
+    expect((await h.service.postCard({ ...d, card: undefined })).card).toEqual(d.card);
+    expect(cards()).toHaveLength(1);
+    await h.service.handleInteraction(click(d, 'a'));
+    expect(h.slack.updates[h.slack.updates.length - 1].ts).toBe(d.card!.messageTs);
+  });
+
   it('a permanent Slack error stops the retries after a bounded number of attempts, marks the card failed and logs one warn', async () => {
     const logger = quiet();
     const h = await harness({ logger });
@@ -2268,7 +2293,7 @@ describe('owner wording (crewly#1367, crewly#1369 §3)', () => {
     const texts = JSON.stringify(card.blocks);
     expect(texts).toContain('明天再问');
     expect(texts).not.toContain('"Skip"');
-    expect(texts).toContain('*合并后会*：开机后每 30 秒查一次 Gmail');
+    expect(texts).toContain('*合并后会：* 开机后每 30 秒查一次 Gmail');
     expect(places.length).toBeGreaterThan(0);
   });
 
