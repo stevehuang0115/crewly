@@ -59,6 +59,21 @@ const API_KEY_TARGETS: readonly string[] = ['antigravity-cli@api', RUNTIME_TYPES
 const RUNNING: readonly string[] = ['active', 'started'];
 
 /**
+ * The calendar month a time is in, on this computer's clock.
+ *
+ * @param nowMs - A time
+ * @returns Its first moment, and the next month's
+ */
+export function monthOf(nowMs: number): { start: Date; end: Date } {
+	const start = new Date(nowMs);
+	start.setDate(1);
+	start.setHours(0, 0, 0, 0);
+	const end = new Date(start);
+	end.setMonth(end.getMonth() + 1);
+	return { start, end };
+}
+
+/**
  * Builds the view.
  */
 export class LimitsService {
@@ -108,11 +123,7 @@ export class LimitsService {
 			this.codexReadings(snap, nowMs),
 			this.deps.teams().catch(() => []),
 		]);
-		const monthStart = new Date(nowMs);
-		monthStart.setDate(1);
-		monthStart.setHours(0, 0, 0, 0);
-		const monthEnd = new Date(monthStart);
-		monthEnd.setMonth(monthEnd.getMonth() + 1);
+		const { start: monthStart, end: monthEnd } = monthOf(nowMs);
 		const spend = this.deps.spendSince(monthStart);
 		const budgets = this.deps.budgets();
 
@@ -156,6 +167,7 @@ export class LimitsService {
 						position: i + 1,
 						state: gone ? (gone.kind === 'login' ? 'signed_out' : 'out') : r.selectable ? 'working' : 'not_set_up',
 						...(gone?.until && gone.kind !== 'login' ? { until: gone.until } : {}),
+						...(gone?.kind === 'budget' ? { byLimit: true } : {}),
 						...(!gone && !r.selectable && r.reason ? { reason: r.reason } : {}),
 						agents: agents.get(r.runtime) ?? 0,
 						...(reading ? { reading: { at: reading.at, meters: reading.meters } } : {}),

@@ -48,6 +48,8 @@ export interface LimitLogin {
 	state: LimitState;
 	/** `out`: ISO time it comes back, when the vendor said */
 	until?: string;
+	/** `out` because it reached the owner's own monthly limit, not the vendor's */
+	byLimit?: boolean;
 	/** `not_set_up`: why, in words */
 	reason?: string;
 	/** Running agents on this login now */

@@ -76,6 +76,7 @@ import {
 	resolveChain,
 	runtimeShortLabel,
 	type ExhaustedRuntime,
+	type OverBudgetLogin,
 	type RuntimeAvailability,
 	type RuntimeFallbackSettings,
 	type RuntimeFallbackState,
@@ -188,6 +189,11 @@ export interface RuntimeFallbackDeps {
 	isBusy: (sessionName: string) => Promise<boolean>;
 	/** Which runtimes are installed and signed in */
 	getAvailability: (settings: RuntimeFallbackSettings) => Promise<RuntimeAvailability[]>;
+	/**
+	 * Logins that spent the monthly limit the owner set. Throws while the
+	 * spending is not known yet (just started): nothing changes then.
+	 */
+	overBudget?: () => OverBudgetLogin[];
 	/** Does the runtime (target: `claude-code@work` probes that account) have usage again? */
 	probe: (runtime: string) => Promise<ProbeResult>;
 	/**
@@ -544,7 +550,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 */
 	private async recheckAfterLogin(target: string): Promise<void> {
 		const entry = this.state.exhausted[target];
-		if (!entry) return;
+		if (!entry || entry.kind === 'budget') return;
 		const result = await this.deps.probe(target).catch((): ProbeResult => 'unknown');
 		entry.lastProbeAt = new Date(this.now()).toISOString();
 		if (result === 'available') {
@@ -606,7 +612,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		const base = target ? baseRuntimeOf(target) : null;
 		if (!target || (base !== RUNTIME_TYPES.CLAUDE_CODE && base !== RUNTIME_TYPES.ANTIGRAVITY_CLI)) return;
 		const entry = this.state.exhausted[target];
-		if (!entry || entry.kind === 'login') return;
+		if (!entry || entry.kind === 'login' || entry.kind === 'budget') return;
 		if (this.now() - Date.parse(entry.since) < C.WORKING_EVIDENCE_GRACE_MS) return;
 		this.logger.info('A session is working on a runtime marked out of usage — clearing the mark', { runtime: target, sessionName, since: entry.since });
 		await this.recover(target);
@@ -666,12 +672,19 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	 *
 	 * @param sessionName - Session
 	 * @param runtime - Runtime the caller resolved
-	 * @returns `queue` while a switch runs or when the session's runtime is out of usage and a fallback exists
+	 * @returns `queue` while a switch runs, when the session's runtime is out of usage and a fallback exists, or when its login spent the owner's monthly limit
 	 */
 	beforeDelivery(sessionName: string, runtime: string): 'deliver' | 'queue' {
-		if (!this.state.settings.enabled || this.isExempt(sessionName)) return 'deliver';
-		if (this.switching.has(sessionName)) return 'queue';
+		if (this.isExempt(sessionName)) return 'deliver';
 		const current = this.state.overrides[sessionName]?.runtime ?? runtime;
+		if (this.state.exhausted[current]?.kind === 'budget') {
+			// The owner's limit holds even when there is nowhere to go: the message waits, it is not spent.
+			const canMove = this.state.settings.enabled && (sessionName !== ORCHESTRATOR_SESSION_NAME || this.state.settings.orcFollows) && this.hasCandidateSync(current);
+			if (canMove && !this.switching.has(sessionName)) void this.switchSession(sessionName, { waitForSafePoint: true, flushAfter: false });
+			return 'queue';
+		}
+		if (!this.state.settings.enabled) return 'deliver';
+		if (this.switching.has(sessionName)) return 'queue';
 		if (!this.state.exhausted[current]) return 'deliver';
 		if (sessionName === ORCHESTRATOR_SESSION_NAME && !this.state.settings.orcFollows) return 'deliver';
 		if (!this.hasCandidateSync(current)) return 'deliver';
@@ -894,7 +907,9 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		const known = this.state.exhausted[runtime];
 		const billing = match.kind === 'billing';
 		if (known) {
-			if (billing && known.kind !== 'billing') {
+			if (known.kind === 'budget') {
+				// Already closed for the month; what the vendor says about it changes nothing until then.
+			} else if (billing && known.kind !== 'billing') {
 				// Out of credit trumps a window limit: no reset time to wait for.
 				known.kind = 'billing';
 				known.ruleId = match.ruleId;
@@ -1293,6 +1308,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		if (this.ticking) return;
 		this.ticking = true;
 		try {
+			await this.enforceBudgets();
 			await this.flushNotices();
 			for (const runtime of Object.keys(this.state.exhausted)) {
 				await this.checkRecovery(runtime);
@@ -1306,13 +1322,87 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
+	 * Hold the monthly limits the owner set. A login that reached its limit is
+	 * marked `budget`: no agent starts on it, the agents on it move to the next
+	 * login of their order (at their safe point), and where there is none their
+	 * messages wait. A login under its limit again (raised, removed, a new
+	 * month) is opened and what waited is delivered.
+	 */
+	private async enforceBudgets(): Promise<void> {
+		if (!this.deps.overBudget) return;
+		let over: Map<string, OverBudgetLogin>;
+		try {
+			over = new Map(this.deps.overBudget().map((b) => [b.target, b]));
+		} catch (err) {
+			this.logger.debug('Spending is not known yet — monthly limits stay as they are', { error: err instanceof Error ? err.message : String(err) });
+			return;
+		}
+		for (const [runtime, entry] of Object.entries(this.state.exhausted)) {
+			if (entry.kind !== 'budget' || over.has(runtime)) continue;
+			this.logger.info('Login is under its monthly limit again', { runtime });
+			await this.recover(runtime);
+			for (const sessionName of await this.sessionsOn(runtime)) await this.deps.flushQueued(sessionName).catch(() => undefined);
+		}
+		for (const { target, limitUsd, until } of over.values()) {
+			const known = this.state.exhausted[target];
+			if (!known) {
+				this.trials.delete(target);
+				this.state.exhausted[target] = { runtime: target, since: new Date(this.now()).toISOString(), until, kind: 'budget', limitUsd, ruleId: 'monthly_limit', switched: [], switchedTo: [], notified: false };
+				this.save();
+				this.logger.info('Login reached its monthly limit — closed until the limit changes or the month ends', { runtime: target, limitUsd, until });
+			} else if (known.kind === 'budget' && (known.limitUsd !== limitUsd || known.until !== until)) {
+				known.limitUsd = limitUsd;
+				known.until = until;
+				this.save();
+			}
+			if (this.state.exhausted[target].kind !== 'budget') continue;
+			await this.clearOff(target);
+		}
+	}
+
+	/**
+	 * Move every running agent off a login that reached its monthly limit. The
+	 * moves run on their own: one can wait minutes for its agent's safe point.
+	 *
+	 * @param target - Login
+	 */
+	private async clearOff(target: string): Promise<void> {
+		for (const sessionName of await this.sessionsOn(target)) {
+			if (this.switching.has(sessionName)) continue;
+			const agent = await this.deps.getAgent(sessionName).catch(() => null);
+			if (!agent) continue;
+			const mayMove = this.state.settings.enabled && (!agent.isOrchestrator || this.state.settings.orcFollows);
+			if (mayMove && (await this.pickFallback(agent, target))) void this.switchSession(sessionName, { waitForSafePoint: true, flushAfter: false });
+			else this.markNoFallback(target);
+		}
+	}
+
+	/**
+	 * Running agents on a login now.
+	 *
+	 * @param target - Login
+	 * @returns Session names
+	 */
+	private async sessionsOn(target: string): Promise<string[]> {
+		const names = new Set([...Object.keys(this.state.overrides), ...((await this.deps.listSessions?.().catch(() => [])) ?? [])]);
+		const out: string[] = [];
+		for (const sessionName of names) {
+			if (this.isExempt(sessionName) || !this.deps.isLive(sessionName)) continue;
+			const on = this.state.overrides[sessionName]?.runtime ?? (await this.deps.getAgent(sessionName).catch(() => null))?.primary;
+			if (on === target) out.push(sessionName);
+		}
+		return out;
+	}
+
+	/**
 	 * Is an exhausted runtime back?
 	 *
 	 * @param runtime - Runtime
 	 */
 	private async checkRecovery(runtime: string): Promise<void> {
 		const entry = this.state.exhausted[runtime];
-		if (!entry) return;
+		// A monthly limit ends in enforceBudgets, never on a probe: the login itself works.
+		if (!entry || entry.kind === 'budget') return;
 		const now = this.now();
 		if (!this.isRecoveryCheckDue(entry, now)) return;
 		if (entry.kind === 'login' && !accountOf(runtime)) {
@@ -1744,6 +1834,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private async limitNoticeText(entry: ExhaustedRuntime): Promise<string> {
 		if (entry.kind === 'billing') return this.billingNoticeText(entry);
 		if (entry.kind === 'login') return this.signedOutNoticeText(entry);
+		if (entry.kind === 'budget') return this.budgetNoticeText(entry);
 		const label = this.label(entry.runtime);
 		const reset = entry.until ? ` (resets ~${this.formatTime(Date.parse(entry.until))})` : '';
 		const head = `${label} hit its usage limit on ${this.deps.machineName()}${reset}.`;
@@ -1811,6 +1902,23 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		let text = `${head} ${who} ${names.length === 1 ? 'is' : 'are'} running on ${targets} meanwhile.`;
 		if (entry.noFallback) text += ' Some agents had no fallback available and wait for the top-up.';
 		return text;
+	}
+
+	/**
+	 * "Antigravity (API key) reached the $200 monthly limit you set for it on
+	 * mac-mini. 3 agents switched to Claude Code (work)."
+	 *
+	 * @param entry - The limit event
+	 * @returns Owner message
+	 */
+	private budgetNoticeText(entry: ExhaustedRuntime): string {
+		const limit = entry.limitUsd ? `$${entry.limitUsd.toLocaleString('en-US')} ` : '';
+		const back = entry.until ? ` It opens again on ${this.formatTime(Date.parse(entry.until))}, or when you change the limit in Settings → Limits.` : '';
+		const n = entry.switched.length;
+		const targets = entry.switchedTo.map((r) => this.label(r)).join(' / ');
+		const moved = n > 0 ? ` ${agents(n)} switched to ${targets}.` : '';
+		const waits = entry.noFallback ? ` ${n > 0 ? 'Some agents have' : 'Its agents have'} no other login to use: new messages for them wait.` : '';
+		return `${this.label(entry.runtime)} reached the ${limit}monthly limit you set for it on ${this.deps.machineName()}, so it is no longer used.${moved}${waits}${back}`;
 	}
 
 	/**

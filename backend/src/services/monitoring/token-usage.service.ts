@@ -935,6 +935,16 @@ export class TokenUsageService {
   }
 
   /**
+   * Whether the events on disk were read: before that, sums over the ledger
+   * miss everything from before this start.
+   *
+   * @returns True once loaded
+   */
+  isLoaded(): boolean {
+    return this.loadState === 'loaded';
+  }
+
+  /**
    * Whether the ledger refuses to flush because its file is bad and could
    * not be copied aside yet.
    *
