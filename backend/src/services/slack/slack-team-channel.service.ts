@@ -67,7 +67,7 @@ import {
   type OneResponderOptions,
   type PeopleAddressing,
 } from '../chat-v2/chat-v2.dispatcher.service.js';
-import { ROOM_RESPONDER_CONSTANTS } from '../../constants.js';
+import { ALSO_IN_CHANNEL_METADATA_KEY, ROOM_RESPONDER_CONSTANTS } from '../../constants.js';
 import { usageLimitOf } from '../runtime-fallback/usage-limit-state.js';
 import { approvalCardNote } from '../autorun/autorun.wiring.js';
 import { isDriveModeRow } from '../drive/drive-row.utils.js';
@@ -5208,7 +5208,7 @@ export class SlackTeamChannelService {
         this.deps.slack.sendMessage({
           channelId: mapping.slackChannelId,
           text,
-          ...(threadTs ? { threadTs } : {}),
+          ...(threadTs ? { threadTs, ...(dto.metadata?.[ALSO_IN_CHANNEL_METADATA_KEY] === true ? { replyBroadcast: true } : {}) } : {}),
           skipChatV2Mirror: true,
           notAnAnswer: true,
           ...(botToken ? { botToken } : {}),

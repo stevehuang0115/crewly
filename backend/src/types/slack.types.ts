@@ -653,6 +653,8 @@ export interface SlackOutgoingMessage {
   channelId: string;
   text: string;
   threadTs?: string; // Reply in thread
+  /** The thread reply is shown in the channel too (Slack's "Also send to channel"). */
+  replyBroadcast?: boolean;
   blocks?: SlackBlock[];
   attachments?: SlackAttachment[];
   unfurlLinks?: boolean;
