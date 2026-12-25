@@ -28,6 +28,10 @@
  *    back as plain JSON. POST only; a GET (no server-to-agent stream) is
  *    405 and a DELETE stops the agent's copy.
  *
+ * 7. a connection shared by all of the owner's computers has its address and
+ *    sign-in in Cloud: they are asked for here (and once more on a 401). A
+ *    tool installed on another computer is called there, through Cloud.
+ *
  * Nothing about the URL, token or body is logged.
  *
  * @module controllers/connector/remote-mcp-proxy.controller
@@ -44,6 +48,8 @@ import { actorFromRequest } from '../../services/activity/activity-log.service.j
 import { RemoteMcpService, isCommandServer, remoteMcpConnectorId, type RemoteMcpServer } from '../../services/connector/remote-mcp.service.js';
 import { StdioMcpPool, type StdioRpcMessage } from '../../services/connector/remote-mcp-stdio.service.js';
 import { RemoteMcpAuthService } from '../../services/connector/remote-mcp-auth.service.js';
+import { resolveSharedServer } from '../../services/connector/remote-mcp-sharing.js';
+import { SharedConnectionError, SharedConnectionsService } from '../../services/connector/shared-connections.service.js';
 import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
 import { isAbortError } from '../../utils/unhandled-rejection.utils.js';
 import { deniedToolsFor, parseRpc, isDeniedCall, isToolsList, isToolCall, filterToolsBody } from './remote-mcp-tool-policy.js';
@@ -72,6 +78,8 @@ export interface ProxyDeps {
   fetchImpl: (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal: AbortSignal }) => Promise<UpstreamResponse>;
   /** The running command (stdio) servers. */
   stdio: () => Pick<StdioMcpPool, 'forward' | 'closeSession'>;
+  /** Connections shared by all computers. */
+  shared: () => Pick<SharedConnectionsService, 'credential' | 'call'>;
 }
 
 let deps: ProxyDeps = {
@@ -80,6 +88,7 @@ let deps: ProxyDeps = {
   access: () => ConnectorAccessService.getInstance(),
   fetchImpl: (url, init) => fetch(url, init) as unknown as Promise<UpstreamResponse>,
   stdio: () => StdioMcpPool.getInstance(),
+  shared: () => SharedConnectionsService.getInstance(),
 };
 
 /**
@@ -230,10 +239,17 @@ async function forwardRemoteMcp(req: Request, res: Response): Promise<void> {
     await forwardToCommand(req, res, server, caller.session || 'unknown', body, filterList ? denied : null);
     return;
   }
+  if (server.shared?.kind === 'local') {
+    await forwardToOtherComputer(req, res, server, { session: caller.session || 'unknown', role: caller.role || 'unknown' }, body, filterList ? denied : null);
+    return;
+  }
   const auth = deps.auth();
-  const oauth = await auth.usesOAuth(server.id);
+  const shared = Boolean(server.shared);
+  const oauth = !shared && (await auth.usesOAuth(server.id));
   const needsSignIn = async (): Promise<void> => {
-    void auth.onUnauthorized(server!, caller.session).catch(() => undefined);
+    // A shared one needs its address before a sign-in can start.
+    const target = shared ? resolveSharedServer(server!, { signedOut: true }, { shared: deps.shared }) : Promise.resolve(server!);
+    void target.then((s) => auth.onUnauthorized(s, caller.session)).catch(() => undefined);
     logger.info('Remote MCP proxy: owner sign-in needed', { id, session: caller.session });
     refuse(
       res,
@@ -249,6 +265,17 @@ async function forwardRemoteMcp(req: Request, res: Response): Promise<void> {
     token = await auth.getAccessToken(server.id);
     if (!token) {
       await needsSignIn();
+      return;
+    }
+  }
+
+  if (shared) {
+    try {
+      server = await resolveSharedServer(server, { ...(caller.role ? { role: caller.role } : {}) }, { shared: deps.shared });
+    } catch (err) {
+      if (err instanceof SharedConnectionError && err.code === 'needs_auth') return needsSignIn();
+      logger.warn('Remote MCP proxy: no credential for a shared connection', { id, code: err instanceof SharedConnectionError ? err.code : 'unknown' });
+      refuse(res, body, err instanceof SharedConnectionError && err.code === 'not_allowed' ? `${server.label} is not offered to this computer.` : `${server.label} cannot be used right now: Crewly Cloud did not give access. Try again in a minute.`, 502);
       return;
     }
   }
@@ -282,6 +309,20 @@ async function forwardRemoteMcp(req: Request, res: Response): Promise<void> {
       if (upstream.status === 401) {
         await upstream.text().catch(() => '');
         await needsSignIn();
+        return;
+      }
+    } else if (upstream.status === 401 && shared) {
+      await upstream.text().catch(() => '');
+      try {
+        server = await resolveSharedServer(server, { force: true, ...(caller.role ? { role: caller.role } : {}) }, { shared: deps.shared });
+      } catch (err) {
+        if (err instanceof SharedConnectionError && err.code === 'needs_auth') return needsSignIn();
+        throw err;
+      }
+      upstream = await send(null);
+      if (upstream.status === 401) {
+        await upstream.text().catch(() => '');
+        refuse(res, body, `${server.label} refused the request (401). The owner should check it in Connections.`, 502);
         return;
       }
     } else if (upstream.status === 401) {
@@ -373,6 +414,61 @@ async function forwardToCommand(req: Request, res: Response, server: RemoteMcpSe
     rpc.batch,
   );
   if (res.destroyed || res.writableEnded) return; // the agent went away while the command worked
+  if (out.status === 202 || out.body === undefined) {
+    res.status(202).end();
+    return;
+  }
+  const text = JSON.stringify(out.body);
+  res.status(200).type('application/json').send(denied ? filterToolsBody(text, 'application/json', denied) : text);
+}
+
+/** What an agent is told when a tool on another computer could not be used. */
+const ELSEWHERE_MESSAGE: Record<string, string> = {
+  host_offline: 'the computer it is installed on is not online',
+  relay_off: 'it is not offered to other computers',
+  not_allowed: 'it is not offered to this computer or role',
+  timeout: 'the computer it is installed on did not answer in time',
+  too_large: 'the request is too large to pass between computers',
+};
+
+/**
+ * Carry one agent request to a tool installed on another computer.
+ *
+ * @param req - Agent request
+ * @param res - Response
+ * @param server - The shared connection
+ * @param from - The calling agent
+ * @param body - Raw request body
+ * @param denied - Tools to take out of a `tools/list` answer, or null
+ */
+async function forwardToOtherComputer(req: Request, res: Response, server: RemoteMcpServer, from: { session: string; role: string }, body: string | undefined, denied: Set<string> | null): Promise<void> {
+  // Its copy there stops by itself when nobody calls it any more.
+  if (req.method === 'DELETE') {
+    res.status(200).json({ success: true });
+    return;
+  }
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST, DELETE');
+    res.status(405).json({ success: false, error: 'This server answers POST requests only.' });
+    return;
+  }
+  const rpc = parseRpc(body);
+  if (!rpc || rpc.messages.length === 0) {
+    refuse(res, undefined, 'Only JSON-RPC requests are accepted for this server.', 400);
+    return;
+  }
+  let out: { status: number; body?: unknown };
+  try {
+    out = await deps.shared().call(server.id, from, rpc.messages, rpc.batch);
+  } catch (err) {
+    if (res.destroyed || res.writableEnded) return;
+    const code = err instanceof SharedConnectionError ? err.code : 'unknown';
+    logger.info('Remote MCP proxy: a tool on another computer was not reached', { id: server.id, code });
+    const why = ELSEWHERE_MESSAGE[code] ?? (code === 'tool_failed' && err instanceof Error ? err.message : 'Crewly Cloud could not pass the request on');
+    refuse(res, body, `${server.label} cannot be used right now: ${why.replace(/\.$/, '')}.`, 502);
+    return;
+  }
+  if (res.destroyed || res.writableEnded) return;
   if (out.status === 202 || out.body === undefined) {
     res.status(202).end();
     return;

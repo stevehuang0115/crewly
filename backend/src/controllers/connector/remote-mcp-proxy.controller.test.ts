@@ -15,6 +15,7 @@ import { ownerUnlessAgentForTests } from '../../middleware/caller-identity.testi
 import { proxyRemoteMcp, rpcIdOf, setRemoteMcpProxyDeps, type ProxyDeps } from './remote-mcp-proxy.controller.js';
 import type { RemoteMcpServer } from '../../services/connector/remote-mcp.service.js';
 import { ConnectorUseAuditService, setConnectorUseAuditForTesting } from '../../services/connector/connector-use-audit.service.js';
+import { SharedConnectionError } from '../../services/connector/shared-connections.service.js';
 import type { ActivityEntryInput } from '../../services/activity/activity-log.service.js';
 
 const logs: unknown[][] = [];
@@ -486,5 +487,48 @@ describe('command (stdio) servers', () => {
     const res = await post({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'read_file' } });
     expect(res.body).toEqual({ jsonrpc: '2.0', id: 9, error: { code: -32000, message: 'The remote MCP proxy could not complete this request. Try again.' } });
     expect(JSON.stringify(logs)).not.toContain('COMMANDSECRET');
+  });
+});
+
+describe('connections shared by all of the owner\'s computers', () => {
+  const shared = (over: object) => ({ shared: { id: 'zoho', label: 'Zoho', provider: 'zoho', kind: 'remote', host: 'x', machines: { mode: 'all' }, roles: null, rev: 1, createdAt: '', here: false, ...over } }) as unknown as Partial<RemoteMcpServer>;
+  let credential: jest.Mock;
+  let call: jest.Mock;
+  beforeEach(() => {
+    server = { ...server, url: '', headers: undefined, ...shared({}) };
+    credential = jest.fn(async (_id: string, o: { force?: boolean }) => ({ url: upstreamUrl, headers: { 'X-A': '1' }, bearer: o.force ? 'NEW' : 'OLD' }));
+    call = jest.fn(async () => ({ status: 200, body: { jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'find' }] } } }));
+    setRemoteMcpProxyDeps({ shared: () => ({ credential, call }) as never });
+  });
+
+  it('are called with what Cloud gives, and once more with a new one after a 401', async () => {
+    const good = respond;
+    respond = (req, res, body) => (req.headers.authorization === 'Bearer OLD' ? (res.writeHead(401), res.end()) : good(req, res, body));
+    const res = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(res.status).toBe(200);
+    expect(seen.map((s) => s.headers.authorization)).toEqual(['Bearer OLD', 'Bearer NEW']);
+    expect(seen[1].headers['x-a']).toBe('1');
+    expect(credential).toHaveBeenLastCalledWith('zoho', { force: true, role: 'developer' });
+    // This computer's own sign-ins are not asked.
+    expect(auth.getAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('ask the owner to sign in when Cloud has no valid sign-in', async () => {
+    credential.mockRejectedValue(new SharedConnectionError('needs_auth', 'x', { url: upstreamUrl }));
+    const res = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(res.body.error.code).toBe(-32001);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(auth.onUnauthorized).toHaveBeenCalledWith(expect.objectContaining({ url: upstreamUrl }), 'dev-1');
+  });
+
+  it('a tool on another computer is used there, and the agent is told when that computer is off', async () => {
+    server = { ...server, ...shared({ kind: 'local', hostInstanceId: 'mini' }) };
+    const ok = await rpc({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    expect(ok.body.result.tools).toEqual([{ name: 'find' }]);
+    expect(call).toHaveBeenCalledWith('zoho', { session: 'dev-1', role: 'developer' }, [expect.objectContaining({ method: 'tools/list' })], false);
+    expect(seen).toEqual([]);
+    call.mockRejectedValue(new SharedConnectionError('host_offline', 'x'));
+    const off = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'find' } });
+    expect(off.body.error.message).toMatch(/not online/);
   });
 });

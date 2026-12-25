@@ -19,6 +19,7 @@ beforeEach(() => {
   deps = {
     servers: () => ({ list: async () => [{ id: 'zoho', label: 'Zoho', url: 'https://x.zohomcp.com/k/SECRETKEY99/mcp', provider: 'zoho' as const, createdAt: '' }] }),
     auth: () => ({ usesOAuth: async () => true, getAccessToken: async () => 'AT' }),
+    resolveShared: async (s) => s,
     fetchImpl: async (_u, init) => {
       const msg = JSON.parse(init.body ?? '{}');
       calls.push(msg);

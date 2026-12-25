@@ -28,6 +28,7 @@ import {
   removeRemoteMcp,
   renameRemoteMcp,
   setRemoteMcpAccess,
+  shareRemoteMcp,
   testRemoteMcp,
   updateRemoteMcp,
 } from './remote-mcp.controller.js';
@@ -56,6 +57,8 @@ export function createConnectorRouter(): Router {
   router.post('/remote-mcp/:id/test', testRemoteMcp);
   // Start (or reuse) an OAuth sign-in; returns the phone-friendly link.
   router.post('/remote-mcp/:id/authorize', authorizeRemoteMcp);
+  // Let all of the owner's computers use one made here.
+  router.post('/remote-mcp/:id/share', shareRemoteMcp);
   // Agents only: streamable-HTTP proxy to the server (URL + tokens stay here).
   router.all('/remote-mcp/:id/mcp', proxyRemoteMcp);
   // Agents only: save a Zoho draft (mode forced to draft server-side; CREW-400).

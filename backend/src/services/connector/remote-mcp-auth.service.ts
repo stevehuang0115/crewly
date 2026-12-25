@@ -81,6 +81,8 @@ export interface RemoteMcpOAuthRecord {
   pending?: PendingAuthorization;
   /** Last Slack card: when, and for which link. */
   lastCard?: { at: number; state: string };
+  /** A new sign-in for a connection shared by all computers: where it is (Cloud gave it for this). */
+  reshare?: { url: string; headers?: Record<string, string> };
 }
 
 /** The whole encrypted file. */
@@ -127,6 +129,8 @@ export interface RemoteMcpAuthDeps {
   getServer?: (id: string) => Promise<RemoteMcpServer | undefined>;
   /** List tools after sign-in (for the receipt). */
   countTools?: (server: RemoteMcpServer, headers: Record<string, string>) => Promise<number | null>;
+  /** The owner has signed in (shares the connection; see remote-mcp-sharing). */
+  onConnected?: (id: string) => Promise<void>;
 }
 
 /** Owner-facing failure of an authorization start. */
@@ -199,6 +203,8 @@ export class RemoteMcpAuthService {
           const r = await probeRemoteMcp({ url: server.url, headers: { ...(server.headers ?? {}), ...headers } });
           return r.ok ? r.toolCount : null;
         },
+        // Loaded when needed: sharing uses this service.
+        onConnected: async (id) => (await import('./remote-mcp-sharing.js')).afterSignIn(id),
       });
     }
     return RemoteMcpAuthService.instance;
@@ -513,6 +519,7 @@ export class RemoteMcpAuthService {
       const r = d.servers[server.id] ?? rec!;
       r.client = finalClient;
       r.pending = pending;
+      if (server.shared) r.reshare = { url: server.url, ...(server.headers ? { headers: server.headers } : {}) };
       if (r.status !== 'connected') r.status = 'needs_auth';
       d.servers[server.id] = r;
     });
@@ -671,7 +678,8 @@ export class RemoteMcpAuthService {
    */
   private async complete(id: string, pending: PendingAuthorization, code: string): Promise<void> {
     const rec = (await this.load()).servers[id];
-    const server = await this.deps.getServer?.(id);
+    const listed = await this.deps.getServer?.(id);
+    const server = listed && rec?.reshare ? { ...listed, url: rec.reshare.url, headers: rec.reshare.headers } : listed;
     const label = server?.label ?? id;
     let ok = false;
     let message: string;
@@ -700,6 +708,7 @@ export class RemoteMcpAuthService {
       }
       message = tools !== null ? `${tools} tool${tools === 1 ? '' : 's'} ready for your agents.` : 'Your agents can use it now.';
       this.logger.info('Remote MCP server signed in', { id, tools });
+      await this.deps.onConnected?.(id);
     } catch (err) {
       message = err instanceof RemoteMcpOAuthError ? err.message : 'Crewly could not finish the sign-in.';
       await this.mutate((d) => {

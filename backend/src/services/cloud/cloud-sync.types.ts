@@ -206,6 +206,12 @@ export type MessageType =
   // `{actionId, instanceId, session, kind}` - no text; CanvasInboundService
   // fetches the action from Cloud with this machine's token.
   | 'canvas_action'
+  // Shared connections (services/connector/shared-connections-inbound): the
+  // list in Cloud changed; a tool here is used from another computer (signed);
+  // the answer to a call made from here.
+  | 'connections_changed'
+  | 'connection_call'
+  | 'connection_result'
   // The owner replied in a thread whose decision card another machine of the
   // account holds. `data` is `{channel, ts, threadTs}` only; that machine reads
   // the message from Slack itself (decision-remote-reply.service.ts).

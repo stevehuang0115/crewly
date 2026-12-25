@@ -25,6 +25,12 @@
  * arguments and environment values are encrypted together (`commandEnc`)
  * and, like a token, exist in the clear only in memory.
  *
+ * Connections shared by all of the owner's computers (see
+ * shared-connections.service) are listed here beside this computer's own,
+ * marked `shared`, so every reader of the list serves them alike. Their
+ * address and sign-in are not on file: remote-mcp-sharing asks Cloud when
+ * one is used.
+ *
  * Each server is a gated connector `mcp:<id>` in
  * {@link ConnectorAccessService}: open to every agent until the owner picks
  * roles.
@@ -40,6 +46,8 @@ import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
 import { ConnectorAccessService } from './connector-access.service.js';
 import { decrypt, encrypt, ensureMasterKey } from '../../utils/encryption.utils.js';
 import { commandProgramName, validateRemoteMcpCommand } from './remote-mcp-command.js';
+import { SharedConnectionsService } from './shared-connections.service.js';
+import type { SharedConnection } from './shared-connections.contract.js';
 
 const C = REMOTE_MCP_CONSTANTS;
 
@@ -116,10 +124,17 @@ export interface RemoteMcpServer {
    * restart to see the current tools.
    */
   rev?: number;
+  /** Shared by all of the owner's computers; absent for one that is only here. */
+  shared?: SharedConnection & {
+    /** `local`: the tool is installed on this computer. */
+    here: boolean;
+  };
+  /** Made to be shared: it is as soon as its sign-in is done. */
+  autoShare?: boolean;
 }
 
 /** On disk: the token is encrypted, never in `headers`. */
-type StoredRemoteMcpServer = Omit<RemoteMcpServer, 'hasToken' | 'args' | 'env'> & {
+type StoredRemoteMcpServer = Omit<RemoteMcpServer, 'hasToken' | 'args' | 'env' | 'shared'> & {
   /** base64 of the AES-256-GCM token blob. */
   tokenEnc?: string;
   /** Command server: base64 of the AES-256-GCM blob of `{ args, env }`. */
@@ -163,6 +178,12 @@ export interface RemoteMcpServerView {
   /** The last check: result, time, tool count and names. */
   lastCheck?: RemoteMcpLastCheck;
   updatedAt?: string;
+  /** All of the owner's computers can have it (absent on a Crewly older than shared connections). */
+  shared: boolean;
+  /** `local`: a tool installed on one computer. */
+  kind: 'remote' | 'local';
+  /** `local` and shared: the computer it is installed on. */
+  hostInstanceId?: string;
 }
 
 /** Input for {@link RemoteMcpService.add}. */
@@ -180,6 +201,8 @@ export interface AddRemoteMcpInput {
   /** A check that already passed for exactly this input. */
   lastCheck?: RemoteMcpLastCheck;
   identity?: RemoteMcpIdentity;
+  /** See {@link RemoteMcpServer.autoShare}. */
+  autoShare?: boolean;
 }
 
 /** Changes {@link RemoteMcpService.update} applies; an absent key is left alone. */
@@ -390,25 +413,29 @@ export function toView(server: RemoteMcpServer): RemoteMcpServerView {
   // The Authorization header a token was hydrated into is reported as `hasToken`, not as a header.
   const headerNames = Object.keys(server.headers ?? {}).filter((n) => !(server.hasToken && n.toLowerCase() === 'authorization'));
   const stdio = isCommandServer(server);
+  const kind = server.shared?.kind ?? (stdio ? 'local' : 'remote');
   return {
     id: server.id,
     label: server.label,
     provider: server.provider ?? 'custom',
-    urlMasked: stdio ? '' : maskRemoteMcpUrl(server.url),
-    transport: stdio ? 'stdio' : 'http',
+    urlMasked: kind === 'local' ? '' : server.shared ? (server.shared.host ? `https://${server.shared.host}/…` : '') : maskRemoteMcpUrl(server.url),
+    transport: kind === 'local' ? 'stdio' : 'http',
     ...(stdio
       ? { command: commandProgramName(server.command ?? ''), argCount: (server.args ?? []).length, envNames: Object.keys(server.env ?? {}) }
       : {}),
     headerNames,
     createdAt: server.createdAt,
     connectorId: remoteMcpConnectorId(server.id),
-    host: stdio ? C.STDIO.HOST_LABEL : remoteMcpHost(server.url),
+    host: kind === 'local' ? C.STDIO.HOST_LABEL : server.shared ? server.shared.host : remoteMcpHost(server.url),
     ...(server.settings?.readOnly !== undefined ? { readOnly: server.settings.readOnly } : {}),
     ...(server.settings?.projectRef ? { projectRef: server.settings.projectRef } : {}),
     hasToken: Boolean(server.hasToken),
     ...(server.identity ? { identity: server.identity } : {}),
     ...(server.lastCheck ? { lastCheck: server.lastCheck } : {}),
     ...(server.updatedAt ? { updatedAt: server.updatedAt } : {}),
+    shared: Boolean(server.shared),
+    kind,
+    ...(server.shared?.hostInstanceId ? { hostInstanceId: server.shared.hostInstanceId } : {}),
   };
 }
 
@@ -421,17 +448,28 @@ export class RemoteMcpService {
   private readonly filePath: string;
   private readonly masterKeyPath: string;
   private readonly access: () => ConnectorAccessService;
+  private readonly sharedOnes: () => Promise<{ connections: SharedConnection[]; here: string }>;
   private writeChain: Promise<unknown> = Promise.resolve();
 
   /**
    * @param crewlyHome - Override the home directory (tests)
    * @param access - Connector access service (tests)
+   * @param shared - The shared connections and this computer's id (tests; none when only the home is overridden)
    */
-  constructor(crewlyHome?: string, access?: ConnectorAccessService) {
+  constructor(crewlyHome?: string, access?: ConnectorAccessService, shared?: () => Promise<{ connections: SharedConnection[]; here: string }>) {
     this.logger = LoggerService.getInstance().createComponentLogger('RemoteMcp');
     this.filePath = path.join(crewlyHome || getCrewlyHomePath(), C.STORE_FILE);
     this.masterKeyPath = path.join(crewlyHome || getCrewlyHomePath(), C.OAUTH_MASTER_KEY_FILE);
     this.access = () => access ?? ConnectorAccessService.getInstance();
+    this.sharedOnes =
+      shared ??
+      (crewlyHome
+        ? async () => ({ connections: [], here: '' })
+        : async () => {
+            const service = SharedConnectionsService.getInstance();
+            const connections = await service.list();
+            return { connections, here: connections.length > 0 ? await service.thisInstance() : '' };
+          });
   }
 
   static getInstance(): RemoteMcpService {
@@ -450,12 +488,49 @@ export class RemoteMcpService {
   }
 
   /**
-   * Every stored server, with secrets: a stored token is decrypted into
-   * `headers.Authorization`. Unreadable entries are dropped.
+   * Every connection this computer has: its own, with secrets (a stored
+   * token is decrypted into `headers.Authorization`; unreadable entries are
+   * dropped), then the shared ones, without. A tool installed here that is
+   * shared is one entry with both.
    *
    * @returns Servers in the order they were added
    */
   async list(): Promise<RemoteMcpServer[]> {
+    const own = await this.listOwn();
+    const { connections, here } = await this.sharedOnes();
+    const byId = new Map(connections.map((c) => [c.id, c]));
+    const out: RemoteMcpServer[] = own.map((s) => {
+      const c = byId.get(s.id);
+      return c && c.kind === 'local' && c.hostInstanceId === here && isCommandServer(s) ? { ...s, label: c.label, shared: { ...c, here: true } } : s;
+    });
+    const taken = new Set(own.map((s) => s.id));
+    for (const c of connections) {
+      // Its own entry of that name comes first until it is shared itself; a tool of this computer without its program is gone.
+      if (taken.has(c.id) || (c.kind === 'local' && c.hostInstanceId === here)) continue;
+      out.push({
+        id: c.id,
+        label: c.label,
+        url: '',
+        provider: c.provider,
+        createdAt: c.createdAt,
+        ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
+        ...(c.settings ? { settings: c.settings } : {}),
+        ...(c.identity ? { identity: c.identity } : {}),
+        ...(c.lastCheck ? { lastCheck: c.lastCheck } : {}),
+        rev: c.rev,
+        ...(c.signIn?.mode === 'token' ? { hasToken: true } : {}),
+        shared: { ...c, here: false },
+      });
+    }
+    return out;
+  }
+
+  /**
+   * This computer's own connections only, with secrets.
+   *
+   * @returns Servers in the order they were added
+   */
+  async listOwn(): Promise<RemoteMcpServer[]> {
     return Promise.all((await this.readStored()).map((s) => this.hydrate(s)));
   }
 
@@ -559,10 +634,11 @@ export class RemoteMcpService {
     const provider: RemoteMcpProvider = input.provider && C.PROVIDERS.includes(input.provider) ? (input.provider as RemoteMcpProvider) : 'custom';
     const tokenEnc = input.token ? await this.seal(input.token) : undefined;
     const settings = cleanSettings(input.settings);
+    const taken = (await this.sharedOnes()).connections.map((c) => c.id);
     const stored = await this.mutate(async (servers) => {
       if (servers.length >= C.MAX_SERVERS) throw new RemoteMcpValidationError(`At most ${C.MAX_SERVERS} servers.`);
       if (servers.some((s) => s.transport !== 'stdio' && sameEndpoint(s.url, url))) throw new RemoteMcpValidationError('That server is already connected.');
-      const id = deriveRemoteMcpId(label, new Set(servers.map((s) => s.id)));
+      const id = deriveRemoteMcpId(label, new Set([...servers.map((s) => s.id), ...taken]));
       const server: StoredRemoteMcpServer = {
         id,
         label,
@@ -575,6 +651,7 @@ export class RemoteMcpService {
         ...(input.identity ? { identity: input.identity } : {}),
         ...(input.lastCheck ? { lastCheck: input.lastCheck } : {}),
         rev: 1,
+        ...(input.autoShare ? { autoShare: true } : {}),
       };
       this.logger.info('Remote MCP server added', { id, provider, host: maskRemoteMcpUrl(url), hasToken: Boolean(tokenEnc) });
       return { servers: [...servers, server], result: server };
@@ -595,9 +672,10 @@ export class RemoteMcpService {
     const label = normalizeRemoteMcpLabel(input.label);
     const spec = validateRemoteMcpCommand(raw);
     const commandEnc = await this.sealCommand(spec.args, spec.env);
+    const taken = (await this.sharedOnes()).connections.map((c) => c.id);
     const stored = await this.mutate(async (servers) => {
       if (servers.length >= C.MAX_SERVERS) throw new RemoteMcpValidationError(`At most ${C.MAX_SERVERS} servers.`);
-      const id = deriveRemoteMcpId(label, new Set(servers.map((s) => s.id)));
+      const id = deriveRemoteMcpId(label, new Set([...servers.map((s) => s.id), ...taken]));
       const server: StoredRemoteMcpServer = {
         id,
         label,
@@ -741,18 +819,33 @@ export class RemoteMcpService {
    * Remove a server and its allowlist.
    *
    * @param id - Server id
+   * @param options - `keepRule`: it goes on as a shared connection, whose rule is this one now
    * @returns True when it existed
    */
-  async remove(id: string): Promise<boolean> {
+  async remove(id: string, options: { keepRule?: boolean } = {}): Promise<boolean> {
     const removed = await this.mutate(async (servers) => {
       const next = servers.filter((s) => s.id !== id);
       return { servers: next, result: next.length !== servers.length };
     });
     if (removed) {
-      await this.access().removeRule(remoteMcpConnectorId(id));
+      if (!options.keepRule) await this.access().removeRule(remoteMcpConnectorId(id));
       this.logger.info('Remote MCP server removed', { id });
     }
     return removed;
+  }
+
+  /**
+   * Give a server another id (another computer's shared connection has its
+   * name), its allowlist with it.
+   *
+   * @param id - Server id
+   * @param next - New id
+   */
+  async changeId(id: string, next: string): Promise<void> {
+    await this.mutate(async (servers) => ({ servers: servers.map((s) => (s.id === id ? { ...s, id: next } : s)), result: undefined }));
+    const roles = await this.access().allowedRoles(remoteMcpConnectorId(id));
+    if (roles.length > 0) await this.access().setAllowedRoles(remoteMcpConnectorId(next), roles);
+    await this.access().removeRule(remoteMcpConnectorId(id));
   }
 
   /**
