@@ -16,6 +16,8 @@ import { getSlackService } from '../../services/slack/slack.service.js';
 import { getSlackOrchestratorBridge } from '../../services/slack/slack-orchestrator-bridge.js';
 import { saveSlackCredentials, deleteSlackCredentials, hasSavedCredentials } from '../../services/slack/slack-credentials.service.js';
 import { getSlackTeamChannelService } from '../../services/slack/slack-team-channel.service.js';
+import { getFileHandoffService, ownerFilesDir } from '../../services/file-handoff/file-handoff.wiring.js';
+import { withOwnerFiles } from '../../services/file-handoff/owner-message-files.js';
 import { SlackThreadReplyError, SlackThreadReplyService } from '../../services/slack/slack-thread-reply.service.js';
 import { getSlackAgentIdentityService, SlackIdentityCloudError } from '../../services/slack/slack-agent-identity.service.js';
 import { getSlackAgentPostService, SlackAgentPostError } from '../../services/slack/slack-agent-post.service.js';
@@ -515,6 +517,11 @@ export function getSlackThreadReplyService(): SlackThreadReplyService {
         await identities.load();
         return identities.getInstalled(agentSession)?.botToken ?? null;
       },
+      takeFiles: (text, ids) => withOwnerFiles(text, ids, ownerFilesDir(), getFileHandoffService()),
+      filesDir: ownerFilesDir,
+      uploadFile: (file) => slack.uploadFile(file),
+      onFileNotPosted: (_name, err) =>
+        LoggerService.getInstance().createComponentLogger('SlackController').warn('A file of an owner reply from Crewly was not posted to Slack', { error: describeSlackError(err).slackError }),
       deliver: (message) => getSlackOrchestratorBridge().deliverRoutedOwnerMessage(message),
       errorCode: (err) => describeSlackError(err).slackError,
     });
@@ -529,7 +536,7 @@ export function getSlackThreadReplyService(): SlackThreadReplyService {
  * into the thread and handed to the agent as the owner's message there.
  * Owner only (this machine's dashboard, or the portal over the relay).
  *
- * @param req - Body `{ agentSession, channelId, threadTs, text, clientMessageId? }`
+ * @param req - Body `{ agentSession, channelId, threadTs, text, clientMessageId?, ownerFiles? }`; with files the text may be empty
  * @param res - `{ success, data: { ts } }`
  */
 router.post('/thread-reply', async (req: Request, res: Response) => {
@@ -542,6 +549,7 @@ router.post('/thread-reply', async (req: Request, res: Response) => {
       threadTs: body.threadTs as string,
       text: body.text as string,
       clientMessageId: body.clientMessageId as string | undefined,
+      ownerFiles: body.ownerFiles,
     });
     res.json({ success: true, data });
   } catch (err) {
