@@ -347,13 +347,15 @@ export class CrewlyChannelService {
   // -------------------------------------------------------------------------
 
   /**
-   * Create a channel. With Slack connected the Slack channel is created (or
-   * an existing one of that name reused), the owner and the members' bots
-   * are invited; without Slack it is a Crewly-only channel.
+   * Create a channel. It is made in Crewly first and copied to Slack by
+   * itself: at once when Slack is connected (an existing Slack channel of
+   * that name is used, the owner and the members' bots are invited), else as
+   * soon as Slack is there ({@link linkUnlinked}). Slack refusing never
+   * stops a channel from being made.
    *
    * @param input - Name (normalised the Slack way), optional purpose, agent sessions from any team
    * @returns The channel
-   * @throws CrewlyChannelError 400 on a bad name/roster, 409 on a name in use, 502 when Slack refuses
+   * @throws CrewlyChannelError 400 on a bad name/roster, 409 on a name in use, 502 when a channel for other machines' agents only cannot be made in Slack
    */
   async create(input: { name: string; purpose?: string; memberSessions: string[]; allowNoLocalMembers?: boolean }): Promise<CrewlyChannelDTO> {
     const name = this.normaliseName(input.name);
@@ -369,10 +371,42 @@ export class CrewlyChannelService {
     const store = await this.load();
     const rooms = this.deps.getRooms();
     let record: CrewlyChannelRecord;
-    if (rooms?.isConnected()) {
+    if (members.length > 0) {
+      // Crewly's own channel first: it is there whatever Slack says.
+      const huddle = this.deps.chat.createHuddle({
+        name: `#${name}`,
+        purpose: purpose ?? CREWLY_CHANNEL_CONSTANTS.DEFAULT_PURPOSE,
+        memberSessions: members,
+        principal: SYSTEM_PRINCIPAL,
+      });
+      record = { id: huddle.id, name, ...(purpose ? { purpose } : {}), origin: 'crewly', createdAt: this.nowIso() };
+      if (rooms?.isConnected()) {
+        try {
+          const mapping = await rooms.ensureAgentChannel({
+            name,
+            purpose: purpose ?? CREWLY_CHANNEL_CONSTANTS.DEFAULT_PURPOSE,
+            memberSessions: members,
+            applyPrefix: false,
+            chatChannelId: huddle.id,
+          });
+          // Slack already had this room with a conversation of its own here: that one is the channel.
+          if (mapping.chatChannelId !== huddle.id) this.deps.chat.archiveChannelForBridge(huddle.id);
+          record = { ...record, id: mapping.chatChannelId, name: mapping.slackChannelName, slackChannelId: mapping.slackChannelId };
+        } catch (err) {
+          // The name is a team's channel: waiting would never help, another name does.
+          if (err instanceof Error && /already linked to/.test(err.message)) {
+            this.deps.chat.archiveChannelForBridge(huddle.id);
+            throw new CrewlyChannelError(`#${name} is already used. Pick another name.`, 409, 'conflict');
+          }
+          // Not the owner's problem now: linkUnlinked tries again by itself.
+          this.logger.warn('Channel made; its Slack copy follows later', { name, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    } else {
+      // Agents on other machines only: they join through Slack's room, so it has to exist.
       let mapping;
       try {
-        mapping = await rooms.ensureAgentChannel({
+        mapping = await rooms!.ensureAgentChannel({
           name,
           purpose: purpose ?? CREWLY_CHANNEL_CONSTANTS.DEFAULT_PURPOSE,
           memberSessions: members,
@@ -389,14 +423,6 @@ export class CrewlyChannelService {
         origin: 'crewly',
         createdAt: this.nowIso(),
       };
-    } else {
-      const huddle = this.deps.chat.createHuddle({
-        name: `#${name}`,
-        purpose: purpose ?? CREWLY_CHANNEL_CONSTANTS.DEFAULT_PURPOSE,
-        memberSessions: members,
-        principal: SYSTEM_PRINCIPAL,
-      });
-      record = { id: huddle.id, name, ...(purpose ? { purpose } : {}), origin: 'crewly', createdAt: this.nowIso() };
     }
     store.channels = store.channels.filter((c) => c.id !== record.id);
     store.channels.push(record);
