@@ -5709,6 +5709,17 @@ describe('Crewly channels: ad-hoc rooms managed from Crewly and kept in step wit
     ...extra,
   });
 
+  it('a reply the owner also sends to the channel is broadcast in Slack; any other reply is not', async () => {
+    const svc = roomService();
+    const mapping = await roomWithElla(svc);
+    expect(await svc.mirrorOutbound(ownerRow(mapping.chatChannelId, { id: 'root-1' }))).toBe(true);
+    slack.sent = [];
+    chat.messages.push(ownerRow(mapping.chatChannelId, { id: 'root-1', metadata: { slackThreadTs: '1.000', slackChannelId: 'C-brief', slackTs: '1.000' } }) as never);
+    await svc.mirrorOutbound(ownerRow(mapping.chatChannelId, { id: 'r-1', threadId: 'root-1', content: 'done, all', metadata: { alsoInChannel: true } }));
+    await svc.mirrorOutbound(ownerRow(mapping.chatChannelId, { id: 'r-2', threadId: 'root-1', content: 'only here' }));
+    expect(slack.sent.map((m) => [Boolean(m.threadTs), m.replyBroadcast])).toEqual([[true, true], [true, undefined]]);
+  });
+
   it('an owner message typed in Crewly is posted to the Slack channel by the Crewly bot, and its echo is not dispatched again', async () => {
     const svc = roomService();
     const mapping = await roomWithElla(svc);

@@ -609,6 +609,17 @@ describe('chat-v2 controller (REST)', () => {
     });
   });
 
+  it('POST /api/chat/channels/:id/messages — a reply can be shown in the channel too; a new message and an agent cannot ask for that', async () => {
+    const { app } = buildApp();
+    const created = await request(app).post('/api/chat/channels').send({ agentSession: 'sess-a', name: 'Ch' });
+    const url = `/api/chat/channels/${created.body.data.id}/messages`;
+    const root = await request(app).post(url).send({ content: 'q', alsoInChannel: true });
+    expect(root.body.data.metadata?.alsoInChannel).toBeUndefined();
+    const threadId = root.body.data.id;
+    expect((await request(app).post(url).send({ content: 'to all', threadId, alsoInChannel: true })).body.data.metadata).toMatchObject({ alsoInChannel: true });
+    expect((await request(app).post(url).send({ content: 'here', threadId })).body.data.metadata?.alsoInChannel).toBeUndefined();
+  });
+
   it('POST /api/chat/channels/:id/messages — a reply in a thread a colleague already answered is held (409 already_answered) unless addsNew (specs/2026-10-03-one-responder-per-message.md §2)', async () => {
     const { app, service } = buildApp();
     try {

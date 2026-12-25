@@ -1076,6 +1076,7 @@ export function createChatV2Controller(
           mentions: body.mentions,
           threadId: body.threadId,
           interim: body.interim === true,
+          alsoInChannel: body.alsoInChannel === true,
           ...(provenance?.triggeredBy ? { triggeredBy: provenance.triggeredBy } : {}),
         });
         // An agent's reply waits for its Slack mirror before it is acked

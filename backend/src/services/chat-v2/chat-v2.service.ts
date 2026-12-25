@@ -22,6 +22,7 @@ import { openChatDatabase, type ChatDatabase } from './sqlite/chat-db.js';
 import { CloudOutboxStore } from './sqlite/cloud-outbox.store.js';
 import { reclassifyOwnerSlackRows, type OwnerIdentity } from './sqlite/unified-log.js';
 import {
+  ALSO_IN_CHANNEL_METADATA_KEY,
   CONVERSATION_LOG_CONSTANTS,
   OWNER_EVIDENCE_METADATA,
   SLACK_THREAD_KEY_CONSTANTS,
@@ -184,6 +185,8 @@ export interface SendMessageArgs {
    * honoured for agent senders; stored as `metadata.interim`.
    */
   interim?: boolean;
+  /** The owner's reply in a thread is shown in the channel too (`metadata.alsoInChannel`). Ignored outside a thread and for agents. */
+  alsoInChannel?: boolean;
   contentType?: ChatContentType;
   clientMessageId?: string;
   /**
@@ -2243,7 +2246,9 @@ export class ChatV2Service extends EventEmitter {
             }
           : isTalk
             ? { metadata: { source: 'cloud-talk' } }
-            : {}),
+            : senderType === 'user' && threadId && args.alsoInChannel
+              ? { metadata: { [ALSO_IN_CHANNEL_METADATA_KEY]: true } }
+              : {}),
     });
 
     const dto = this.toMessageDTO(persisted, args.attachments ?? []);

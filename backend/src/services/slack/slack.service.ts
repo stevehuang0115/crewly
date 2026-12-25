@@ -1888,6 +1888,7 @@ export class SlackService extends EventEmitter {
         channel: message.channelId,
         text: resolveOutgoingText(message),
         thread_ts: message.threadTs,
+        ...(message.threadTs && message.replyBroadcast ? { reply_broadcast: true as const } : {}),
         blocks: message.blocks,
         attachments: message.attachments,
         unfurl_links: message.unfurlLinks,

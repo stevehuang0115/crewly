@@ -6189,6 +6189,12 @@ export const OWNER_EVIDENCE_METADATA = {
 	OWNER_VERIFIED: 'ownerVerified',
 } as const;
 
+/**
+ * On an owner's reply in a thread that is shown in the channel too, as
+ * Slack's "Also send to channel".
+ */
+export const ALSO_IN_CHANNEL_METADATA_KEY = 'alsoInChannel';
+
 export const MESSAGE_SOURCES = {
 	SLACK: 'slack',
 	WHATSAPP: 'whatsapp',
