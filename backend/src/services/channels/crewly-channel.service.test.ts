@@ -326,11 +326,22 @@ describe('CrewlyChannelService — Slack connected', () => {
     await expect(service.get('#nope')).rejects.toBeInstanceOf(CrewlyChannelError);
   });
 
-  it('reports Slack refusing to create the channel as 502', async () => {
+  it('makes the channel in Crewly when Slack refuses, and links it by itself later', async () => {
+    const works = slack.createChannel;
     slack.createChannel = async () => {
       throw new Error('restricted_action');
     };
-    await expect(service.create({ name: 'brief', memberSessions: ['research-ella'] })).rejects.toMatchObject({ httpStatus: 502 });
+    const made = await service.create({ name: 'brief', memberSessions: ['research-ella'] });
+    expect(made.name).toBe('brief');
+    slack.createChannel = works;
+    expect(await service.linkUnlinked()).toEqual([made.id]);
+    // The same channel, with its history: only its Slack copy is new.
+    expect((await service.get('#brief')).id).toBe(made.id);
+  });
+
+  it('a name a team\'s Slack channel has is refused at once', async () => {
+    jest.spyOn(rooms!, 'ensureAgentChannel').mockRejectedValueOnce(new Error('#brief is already linked to a team'));
+    await expect(service.create({ name: 'brief', memberSessions: ['research-ella'] })).rejects.toMatchObject({ httpStatus: 409 });
   });
 });
 
