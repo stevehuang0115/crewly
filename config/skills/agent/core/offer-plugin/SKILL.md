@@ -1,5 +1,5 @@
 ---
-name: Share Plugin
+name: Offer Plugin
 description: "Put a Crewly plugin you made (skills, settings, its own screen) into the owner's Toolbox so they can install it. For the owner's own plugins: nothing is made public."
 version: 1.0.0
 category: development
@@ -9,7 +9,7 @@ assignableRoles:
 triggers:
   - make a plugin
   - create a crewly plugin
-  - share plugin
+  - offer plugin
   - 做一个插件
   - 做个 plugin
 tags:
@@ -22,7 +22,7 @@ execution:
     timeoutMs: 30000
 ---
 
-# Share Plugin
+# Offer Plugin
 
 When the owner asks for a plugin, build it in your project and run this. It is checked, copied to `~/.crewly/own-plugins/<id>/` and listed in the owner's Toolbox under Plugins, marked as made by their own team. **The owner installs it**; you cannot, so tell them where to find it.
 
