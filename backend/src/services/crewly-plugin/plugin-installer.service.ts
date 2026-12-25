@@ -29,6 +29,7 @@ import type {
 } from '../../types/marketplace.types.js';
 import type { PluginManifest, PluginRegistryItem } from './plugin-manifest.types.js';
 import type { PluginSettingsManifest } from './plugin-settings.types.js';
+import { isOwnSource, readOwnFile } from './own-plugins.service.js';
 import { permissionGrowth } from './plugin-permissions.js';
 import { bundledSkillFolders, checkPluginChecksum, validatePluginManifest } from './plugin-manifest.validator.js';
 import { describeScanFailure, scanSidecarCollections } from './plugin-collection-scan.js';
@@ -753,6 +754,7 @@ export async function createDefaultDeps(): Promise<PluginInstallerDeps> {
   };
   return {
     fetchFile: async (rel) => {
+      if (isOwnSource(rel)) return readOwnFile(rel);
       const res = await fetch(`${MARKETPLACE_CONSTANTS.PUBLIC_CDN_BASE}/${rel}`, {
         signal: AbortSignal.timeout(MARKETPLACE_CONSTANTS.GITHUB_FILE_TIMEOUT),
       });

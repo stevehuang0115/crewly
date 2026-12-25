@@ -1501,6 +1501,13 @@ describe('classifyIntent — Chinese keywords', () => {
 });
 
 describe('generateRequestTitle', () => {
+  it('does not end the title at a dot inside a name, a version or an address', () => {
+    const long = ' 这个域名我已经买了，在 Mini 的那台电脑 Chrome 里有登录 Cloudflare';
+    const more = '\n里面你可以设置对应的 DNS，设置好以后把截图发给我看一下就可以了，谢谢，有问题随时告诉我';
+    expect(generateRequestTitle(`Ok for1.ai${long}${more}`, 'other')).toBe(`[Request] Ok for1.ai${long}`);
+    expect(generateRequestTitle('Ship v1.2 today. Then write to everyone who asked for it and tell them it is out', 'other')).toBe('[Request] Ship v1.2 today.');
+  });
+
   it('should always add prefix to short messages', () => {
     const title = generateRequestTitle('帮我查一下现在有多少团队', 'research');
     expect(title).toContain('[Research]');

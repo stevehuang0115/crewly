@@ -43,6 +43,78 @@ export interface BuildPluginRegistryResult {
 }
 
 /**
+ * Lists one plugin folder, after checking everything an install needs.
+ *
+ * @param dir - Absolute plugin folder
+ * @param name - The folder's name, which must be the plugin's id
+ * @param source - Where its files are fetched from, as the registry names it
+ * @param skills - Which skills exist outside the plugin
+ * @param validator - Manifest validator functions
+ * @returns The registry entry, or why there is none
+ */
+export function pluginItemOf(
+	dir: string,
+	name: string,
+	source: string,
+	skills: { skillExists(id: string): boolean; shippedSkillExists(id: string): boolean },
+	validator: PluginValidator,
+): { item: PluginRegistryItem; reason: '' } | { item: null; reason: string } {
+	const { skillExists, shippedSkillExists } = skills;
+	const manifestPath = path.join(dir, CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE);
+	if (!existsSync(manifestPath)) {
+	  return { item: null, reason: `no ${CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE}` };
+	}
+	let manifest: unknown;
+	try {
+	  manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
+	} catch (err) {
+	  return { item: null, reason: `plugin.json is not valid JSON: ${(err as Error).message}` };
+	}
+	const result = validator.validatePluginManifest(manifest, {
+	  skillExists,
+	  shippedSkillExists,
+	  bundledSkillFolders: validator.bundledSkillFolders(treeHash(dir).files),
+	});
+	if (!result.valid) {
+	  return { item: null, reason: result.errors.map((e) => `${e.field}: ${e.message}`).join('; ') };
+	}
+	const m = manifest as PluginManifest;
+	if (m.id !== name) {
+	  return { item: null, reason: `id "${m.id}" must equal the folder name "${name}"` };
+	}
+	const schemaProblem = checkSettingsSchema(dir, m, validator);
+	if (schemaProblem) {
+	  return { item: null, reason: schemaProblem };
+	}
+	const tree = treeHash(dir);
+	const item: PluginRegistryItem = {
+	  id: m.id,
+	  type: 'plugin',
+	  name: m.name,
+	  description: m.description,
+	  author: m.author,
+	  version: m.version,
+	  category: m.category,
+	  tags: m.tags,
+	  license: m.license,
+	  source,
+	  assets: { archive: source, checksum: tree.checksum, sizeBytes: tree.sizeBytes },
+	  metadata: {
+	    platforms: m.platforms,
+	    includesSkills: m.skills.map((s) => s.id),
+	    hasUi: m.ui !== undefined,
+	    spendsMoney: m.permissions?.spendsMoney === true,
+	    files: tree.files,
+	  },
+	};
+	const checksumProblem = validator.checkPluginChecksum(item);
+	if (checksumProblem) {
+	  return { item: null, reason: checksumProblem };
+	}
+	return { item, reason: '' };
+}
+
+/**
  * Reads every `config/plugins/<id>/plugin.json`, validates it and lists it.
  *
  * Folders without a manifest, with an invalid manifest, or whose `id` differs
@@ -74,63 +146,9 @@ export function buildPluginRegistry(
 	  : [];
 
 	for (const name of names) {
-	  const dir = path.join(pluginsDir, name);
-	  const manifestPath = path.join(dir, CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE);
-	  if (!existsSync(manifestPath)) {
-	    skipped.push({ dir: name, reason: `no ${CREWLY_PLUGIN_CONSTANTS.MANIFEST_FILE}` });
-	    continue;
-	  }
-	  let manifest: unknown;
-	  try {
-	    manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
-	  } catch (err) {
-	    skipped.push({ dir: name, reason: `plugin.json is not valid JSON: ${(err as Error).message}` });
-	    continue;
-	  }
-	  const result = validator.validatePluginManifest(manifest, {
-	    skillExists,
-	    shippedSkillExists,
-	    bundledSkillFolders: validator.bundledSkillFolders(treeHash(dir).files),
-	  });
-	  if (!result.valid) {
-	    skipped.push({ dir: name, reason: result.errors.map((e) => `${e.field}: ${e.message}`).join('; ') });
-	    continue;
-	  }
-	  const m = manifest as PluginManifest;
-	  if (m.id !== name) {
-	    skipped.push({ dir: name, reason: `id "${m.id}" must equal the folder name "${name}"` });
-	    continue;
-	  }
-	  const schemaProblem = checkSettingsSchema(dir, m, validator);
-	  if (schemaProblem) {
-	    skipped.push({ dir: name, reason: schemaProblem });
-	    continue;
-	  }
-	  const tree = treeHash(dir);
-	  const source = `${CREWLY_PLUGIN_CONSTANTS.SOURCE_REL_DIR}/${m.id}`;
-	  const item: PluginRegistryItem = {
-	    id: m.id,
-	    type: 'plugin',
-	    name: m.name,
-	    description: m.description,
-	    author: m.author,
-	    version: m.version,
-	    category: m.category,
-	    tags: m.tags,
-	    license: m.license,
-	    source,
-	    assets: { archive: source, checksum: tree.checksum, sizeBytes: tree.sizeBytes },
-	    metadata: {
-	      platforms: m.platforms,
-	      includesSkills: m.skills.map((s) => s.id),
-	      hasUi: m.ui !== undefined,
-	      spendsMoney: m.permissions?.spendsMoney === true,
-	      files: tree.files,
-	    },
-	  };
-	  const checksumProblem = validator.checkPluginChecksum(item);
-	  if (checksumProblem) {
-	    skipped.push({ dir: name, reason: checksumProblem });
+	  const { item, reason } = pluginItemOf(path.join(pluginsDir, name), name, `${CREWLY_PLUGIN_CONSTANTS.SOURCE_REL_DIR}/${name}`, { skillExists, shippedSkillExists }, validator);
+	  if (!item) {
+	    skipped.push({ dir: name, reason });
 	    continue;
 	  }
 	  items.push(item);

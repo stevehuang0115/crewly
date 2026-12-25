@@ -9,6 +9,7 @@
  * - DELETE /:id/prompts/:name      — remove the override (owner only)
  *
  * - GET    /                       — plugins: registry merged with this machine
+ * - POST   /own                    — { dir } list a plugin this machine's agents made (owner or agent)
  * - GET    /jobs/:jobId            — one install or uninstall job
  * - GET    /:id                    — one plugin
  * - POST   /:id/install            — { version, ownerTeam? } starts a job (owner only)
@@ -22,8 +23,9 @@
  */
 
 import { Router, type Request, type Response } from 'express';
-import { ownerOnly } from '../../middleware/caller-identity.middleware.js';
+import { getCallerIdentity, isOwnerCaller, ownerOnly } from '../../middleware/caller-identity.middleware.js';
 import { PluginApiError, type PluginApiService, getSharedPluginApiService } from '../../services/crewly-plugin/plugin-api.service.js';
+import { addOwnPlugin } from '../../services/crewly-plugin/own-plugins.service.js';
 import { PluginDataError, PluginSettingsService, getSharedPluginSettingsService } from '../../services/crewly-plugin/plugin-settings.service.js';
 
 const OWNER_ONLY = Object.freeze({
@@ -70,6 +72,18 @@ export function createCrewlyPluginRouter(
 
 	router.get('/', handle(async (_req, res) => {
 		res.json({ success: true, data: await apiFactory().list() });
+	}));
+
+	// An agent may offer what it made; putting it to use (`install`) stays the owner's.
+	router.post('/own', handle(async (req, res) => {
+		const { kind } = getCallerIdentity(req);
+		if (!isOwnerCaller(req) && kind !== 'agent') {
+			res.status(403).json(OWNER_ONLY);
+			return;
+		}
+		const added = addOwnPlugin(req.body?.dir);
+		if (!added.ok) throw new PluginApiError('invalid_plugin', 400, added.reason);
+		res.status(201).json({ success: true, data: { id: added.item.id, name: added.item.name, version: added.item.version, note: "Listed in the owner's Toolbox under Plugins. It is not in use until the owner installs it there." } });
 	}));
 
 	// Registered before /:id so "jobs" is never read as a plugin id.
