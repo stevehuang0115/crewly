@@ -234,6 +234,15 @@ describe('derived cards stand on their own (#1242)', () => {
     expect(card.options.find((o) => o.key === 'b')?.label).toBe('B');
   });
 
+  it('marks the option that is advised, not another one the same sentence names (D-658, 2026-12-24)', () => {
+    const card = (rec: string, question = '你看按 A 还是 B？') => deriveQuestionCard({ type: 'question', text: question }, { content: `${rec}${question}` });
+    const marked = (rec: string, question?: string) => card(rec, question).options.filter((o) => / \(recommended\)$/.test(o.label)).map((o) => o.label);
+    expect(marked('我们的建议是*先走 A 把图表硬伤清掉、留一个不出错的底版，等你后面有空录音再接 B*。')).toEqual(['按 A (recommended)']);
+    expect(marked('相比 A，我更推荐 B。')).toEqual(['B (recommended)']);
+    expect(marked('建议走 A，别动 B。')).toEqual(['按 A (recommended)']);
+    expect(marked('我不建议 A。')).toEqual([]);
+  });
+
   it('a yes/no recommendation marks Yes; a negative one marks No', () => {
     const yes = deriveQuestionCard({ type: 'question', text: '这版文案可以发吗？' }, { content: '我建议现在就发，赶得上周五。\n\n这版文案可以发吗？' });
     expect(yes.options[0].label).toBe('Yes (recommended)');
