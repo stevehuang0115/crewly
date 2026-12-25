@@ -347,7 +347,7 @@ describe('ModelTierService', () => {
       const body = ask.body!.join('\n');
       expect(body).toContain('*Ella*: no tier (sonnet) → weak (haiku) — polls the inbox');
       expect(body).toContain("(its fixed model `opus` was cleared)");
-      expect(body).toContain('New work routing: "polling -> Ella"');
+      expect(body).toContain('• polling -> Ella');
       expect(body).not.toMatch(/D-\d|TR-/);
       expect(ask.tierChange).toMatchObject({ kind: 'undo', notice: 'applied', removeRouting: ['polling -> Ella'] });
       // a notice does not hold up the next review
