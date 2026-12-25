@@ -258,7 +258,9 @@ export class SharedConnectionsService {
 
   /**
    * Who may use a shared connection is decided in Cloud; the rest of this
-   * computer asks connector access, so the rule is written there.
+   * computer asks connector access, so the rule is written there. A tool
+   * installed here outlives its sharing (taken back, or signed out of Cloud):
+   * its rule stays, or every agent here could suddenly use it.
    *
    * @param before - The connections before
    * @param after - The connections now
@@ -270,7 +272,10 @@ export class SharedConnectionsService {
       const have = [...(await access.allowedRoles(`mcp:${c.id}`))].sort();
       if (JSON.stringify(want) !== JSON.stringify(have)) await access.setAllowedRoles(`mcp:${c.id}`, c.roles ?? []);
     }
-    for (const c of before) if (!after.some((n) => n.id === c.id)) await access.removeRule(`mcp:${c.id}`);
+    const gone = before.filter((c) => !after.some((n) => n.id === c.id));
+    if (gone.length === 0) return;
+    const here = await this.instanceId();
+    for (const c of gone) if (c.kind !== 'local' || c.hostInstanceId !== here) await access.removeRule(`mcp:${c.id}`);
   }
 
   // ------------------------------------------------------------ credentials

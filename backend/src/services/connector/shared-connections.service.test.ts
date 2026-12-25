@@ -72,6 +72,17 @@ describe('SharedConnectionsService', () => {
     expect(await access.isAllowed('mcp:zoho', 'sales')).toBe(true);
   });
 
+  it('a tool installed here keeps its rule when it is no longer shared', async () => {
+    const tool = { ...zoho, id: 'footage', kind: 'local', host: '', hostInstanceId: 'mini', relay: true, roles: ['Editor'] };
+    answer = () => ({ status: 200, body: { success: true, data: { version: 'v1', connections: [tool] } } });
+    const s = make();
+    await s.sync();
+    answer = () => ({ status: 200, body: { success: true, data: { version: 'v2', connections: [] } } });
+    await s.sync();
+    expect(await s.list()).toEqual([]);
+    expect(await access.isAllowed('mcp:footage', 'sales')).toBe(false);
+  });
+
   it('a Cloud without shared connections means none, without noise', async () => {
     answer = () => ({ status: 404, body: { error: 'Not found' } });
     const s = make();
