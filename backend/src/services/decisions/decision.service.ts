@@ -208,6 +208,11 @@ export interface DecisionServiceDeps {
    */
   ownerThreadOf?: (session: string) => Promise<DecisionSlackPlace | null>;
   /**
+   * Whether a question the asker asks now may go to this owner conversation
+   * (decision-routing.ts `belongsToTurn`). Omitted: always.
+   */
+  belongsToTurn?: (session: string, place: DecisionSlackPlace) => Promise<boolean>;
+  /**
    * A card went up (`posted`) or its decision reached an end state
    * (`settled`: resolved, defaulted, parked, expired, cancelled). The
    * owner-thread sentinel says so in the thread that waits on the asker.
@@ -677,6 +682,7 @@ export class DecisionService {
       this.logger.info('Owner decision asked again while the same card is open — reusing it', { decisionId: same.id, asker });
       return { ...same, reused: true };
     }
+    const pinned = ticket ? null : await this.placeAskedFor(asker, input.about, teamId);
     const workItemId = callerSession ? await this.deps.currentWorkItemId?.(callerSession).catch(() => undefined) : undefined;
     const askerName = await this.deps.displayName?.(asker).catch(() => undefined);
 
@@ -696,6 +702,7 @@ export class DecisionService {
       ...(ticket ? { ticket } : {}),
       ...(teamId ? { teamId } : {}),
       ...(workItemId ? { workItemId } : {}),
+      ...(pinned ? { place: pinned } : {}),
       status: 'open',
     });
     this.audit(decision, 'decision.asked', callerSession ? { type: 'agent', id: callerSession } : { type: 'owner' });
@@ -1000,6 +1007,9 @@ export class DecisionService {
    * 6. top-level in the team channel, only when there is no thread at all;
    * 7. the owner's DM, when the asker has no team channel (the orc).
    *
+   * 2 and 4 are skipped when another agent's message started the turn and the
+   * thread is not what it is about ({@link inHand}).
+   *
    * The owner's conversation used to lose to the ticket thread: a ticket ask
    * landed in an old ticket thread while the owner waited elsewhere
    * (2026-10-08 card audit).
@@ -1022,10 +1032,9 @@ export class DecisionService {
       const created = await this.deps.threads.set(t.projectPath, t.id, { slackChannelId: channel, threadTs: ts, ...(decision.teamId ? { teamId: decision.teamId } : {}) });
       return { slackChannelId: created.slackChannelId, threadTs: created.threadTs, teamId: created.teamId };
     }
-    const ownerThread = await this.deps.ownerThreadOf?.(decision.asker).catch(() => null);
-    if (ownerThread?.slackChannelId) return { ...ownerThread, ...team };
-    const work = await this.deps.workDestination?.(decision.asker).catch(() => null);
-    if (work?.slackChannelId) return work;
+    const { ownerThread, work } = await this.inHand(decision.asker);
+    if (ownerThread) return { ...ownerThread, ...team };
+    if (work) return work;
     const channel = decision.teamId ? await this.deps.teamChannelOf(decision.teamId) : null;
     if (channel) return { slackChannelId: channel, ...team };
     // No team channel (the orc has no team): ask in the owner's DM with the
@@ -1044,15 +1053,67 @@ export class DecisionService {
    * @returns The thread, or null when the card would start one / go top-level
    */
   private async threadPlace(asker: string, ticket: OwnerDecision['ticket'] | undefined): Promise<DecisionSlackPlace | null> {
-    const ownerThread = await this.deps.ownerThreadOf?.(asker).catch(() => null);
-    if (ownerThread?.slackChannelId && ownerThread.threadTs) return ownerThread;
+    const { ownerThread, work } = await this.inHand(asker);
+    if (ownerThread?.threadTs) return ownerThread;
     if (ticket) {
       const existing = await this.deps.threads.get(ticket.projectPath, ticket.id).catch(() => null);
       if (existing) return { slackChannelId: existing.slackChannelId, threadTs: existing.threadTs, ...(existing.teamId ? { teamId: existing.teamId } : {}) };
     }
-    const work = await this.deps.workDestination?.(asker).catch(() => null);
-    if (work?.slackChannelId && work.threadTs) return work;
-    return null;
+    return work?.threadTs ? work : null;
+  }
+
+  /**
+   * The owner conversations the asker has in hand (the one it owes, the one
+   * of its work), without those this turn's question may not belong to
+   * ({@link DecisionServiceDeps.belongsToTurn}).
+   *
+   * @param asker - Asking agent
+   * @returns What may be used, and the first conversation left out
+   */
+  private async inHand(asker: string): Promise<{ ownerThread?: DecisionSlackPlace; work?: DecisionSlackPlace; other?: DecisionSlackPlace }> {
+    const out: { ownerThread?: DecisionSlackPlace; work?: DecisionSlackPlace; other?: DecisionSlackPlace } = {};
+    const found = {
+      ownerThread: await this.deps.ownerThreadOf?.(asker).catch(() => null),
+      work: await this.deps.workDestination?.(asker).catch(() => null),
+    };
+    for (const k of ['ownerThread', 'work'] as const) {
+      const place = found[k];
+      if (!place?.slackChannelId) continue;
+      if ((await this.deps.belongsToTurn?.(asker, place).catch(() => true)) ?? true) out[k] = place;
+      else out.other ??= place;
+    }
+    return out;
+  }
+
+  /**
+   * Where the asker says its question belongs. A question that could be about
+   * the owner conversation in hand or about a colleague's message is not
+   * placed by guessing: the agent has to say which.
+   *
+   * @param asker - Asking agent
+   * @param about - `thread` (the owner conversation in hand) or `other`
+   * @param teamId - The asker's team
+   * @returns The place to pin the card to, or null to place it as usual
+   * @throws DecisionError(409) when it must be said, (400) for an unknown value or no conversation in hand
+   */
+  private async placeAskedFor(asker: string, about: unknown, teamId: string | undefined): Promise<OwnerDecision['place'] | null> {
+    if (about !== undefined && about !== 'thread' && about !== 'other') throw new DecisionError(400, '--about must be "thread" or "other"');
+    const { ownerThread, work, other } = await this.inHand(asker);
+    if (about === 'thread') {
+      const place = ownerThread ?? other ?? work;
+      if (!place) throw new DecisionError(400, 'You have no conversation with the owner in hand. Leave --about out.');
+      return { slackChannelId: place.slackChannelId, ...(place.threadTs ? { threadTs: place.threadTs } : {}) };
+    }
+    if (about === 'other') {
+      const channel = teamId ? await this.deps.teamChannelOf(teamId) : null;
+      return channel ? { slackChannelId: channel } : null;
+    }
+    if (!other || ownerThread) return null;
+    throw new DecisionError(
+      409,
+      'Your latest message is from another agent, and you also have a conversation with the owner in another channel. Say which one this question is about: ' +
+        '--about thread (what the owner asked there) or --about other (anything else; it goes to your own team channel).',
+    );
   }
 
   /**

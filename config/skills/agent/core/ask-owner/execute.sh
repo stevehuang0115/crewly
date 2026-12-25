@@ -15,6 +15,10 @@ Usage:
     [--deadline 2026-10-02T12:00] [--ticket APP-12 --project P] \
     [--sensitive email|publish|deploy|spend] \
     [--requested-by "Ella, Oct 6"] [--owner-last-said "…"] [--runtime-changes "…"] [--link URL]
+    [--about thread|other]
+                                       --about says what the question is about when you talk with the owner
+                                       in one channel and a colleague asked you something else: thread = the
+                                       owner's conversation, other = your own team channel.
                                        --checked is required, except on --sensitive and merge cards.
                                        --runtime-changes is required when the card asks to merge a PR.
   bash execute.sh --withdraw D-7 [--reason "posted by mistake"]
@@ -28,7 +32,7 @@ EOF_USAGE
 }
 
 QUESTION=""; OPTIONS_JSON="[]"; DEFAULT_OPT=""; DEADLINE=""; SENSITIVE=""; TICKET=""; PROJECT=""; CANCEL=""; REASON=""; STATUS_ID=""; MINE=""
-CONTEXT_JSON="{}"
+CONTEXT_JSON="{}"; ABOUT=""
 
 if [[ $# -gt 0 && ${1:0:1} == '{' ]]; then
   J="$1"; shift
@@ -41,6 +45,7 @@ if [[ $# -gt 0 && ${1:0:1} == '{' ]]; then
   PROJECT=$(printf '%s' "$J" | jq -r '.project // empty')
   CANCEL=$(printf '%s' "$J" | jq -r '.cancel // .withdraw // empty')
   REASON=$(printf '%s' "$J" | jq -r '.reason // empty')
+  ABOUT=$(printf '%s' "$J" | jq -r '.about // empty')
   CONTEXT_JSON=$(printf '%s' "$J" | jq -c 'if (.context|type) == "object" then .context else {} end')
 fi
 
@@ -62,6 +67,7 @@ while [[ $# -gt 0 ]]; do
     --checked)         [ $# -ge 2 ] || error_exit "--checked requires a value"; add_context checked "$2"; shift 2 ;;
     --link)            [ $# -ge 2 ] || error_exit "--link requires a value"; add_context link "$2"; shift 2 ;;
     --cancel|--withdraw) [ $# -ge 2 ] || error_exit "$1 requires a decision id"; CANCEL="$2"; shift 2 ;;
+    --about)        [ $# -ge 2 ] || error_exit "--about requires thread or other"; ABOUT="$2"; shift 2 ;;
     --mine)         MINE=1; shift ;;
     --reason)       [ $# -ge 2 ] || error_exit "--reason requires a value"; REASON="$2"; shift 2 ;;
     --status)       [ $# -ge 2 ] || error_exit "--status requires a decision id"; STATUS_ID="$2"; shift 2 ;;
@@ -102,13 +108,14 @@ fi
 
 require_param "question" "$QUESTION"
 BODY=$(jq -n --arg q "$QUESTION" --argjson o "$OPTIONS_JSON" --arg d "$DEFAULT_OPT" --arg dl "$DEADLINE" \
-  --arg s "$SENSITIVE" --arg t "$TICKET" --arg p "$PROJECT" --argjson c "$CONTEXT_JSON" \
+  --arg s "$SENSITIVE" --arg t "$TICKET" --arg p "$PROJECT" --argjson c "$CONTEXT_JSON" --arg a "$ABOUT" \
   '{question: $q, options: $o}
    + (if $d != "" then {default: $d} else {} end)
    + (if $dl != "" then {deadline: $dl} else {} end)
    + (if $s != "" then {sensitive: $s} else {} end)
    + (if $t != "" then {ticket: $t} else {} end)
    + (if $p != "" then {project: $p} else {} end)
+   + (if $a != "" then {about: $a} else {} end)
    + (if ($c | length) > 0 then {context: $c} else {} end)')
 api_call POST "/decisions" "$BODY" \
   | jq '{success, decision: (.data | {id, asker, status, deadline, posted: (.card != null), postError, reused: (.reused // false)})}'

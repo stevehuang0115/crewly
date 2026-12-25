@@ -528,6 +528,8 @@ export interface OwnerDecision {
 
 /** Input of ask-owner (skill / API). */
 export interface AskOwnerInput {
+  /** What the question is about when the asker has an owner conversation in hand and a colleague's message too: `thread` or `other` */
+  about?: unknown;
   question?: unknown;
   /** `[{label, detail?}]`, or `["Label", "Label — detail"]` */
   options?: unknown;

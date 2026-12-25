@@ -1,7 +1,8 @@
 /**
  * Tests for who asks the owner about a ticket (specs/2026-10-01-decision-cards.md §2).
  */
-import { chatRefOfSlackPlace, pickTicketAsker, teamOfSession, trackedClosedReason, type ChatPlaceLookups } from './decision-routing.js';
+import { chatRefOfSlackPlace, pickTicketAsker, teamOfSession, trackedClosedReason, type ChatPlaceLookups, belongsToTurn } from './decision-routing.js';
+import type { TurnTrigger } from '../trace/turn-trigger.js';
 import type { Team, TeamMember } from '../../types/index.js';
 
 function member(id: string, sessionName: string, role = 'developer'): TeamMember {
@@ -92,5 +93,29 @@ describe('chatRefOfSlackPlace', () => {
   it("names an agent's DM as a dm, and nothing for a conversation that is not mirrored", () => {
     expect(chatRefOfSlackPlace({ slackChannelId: 'D-ANN' }, lookups)).toEqual({ channelId: 'chat-dm-ann', kind: 'dm' });
     expect(chatRefOfSlackPlace({ slackChannelId: 'C-OTHER', threadTs: '111.0001' }, lookups)).toBeNull();
+  });
+});
+
+describe('belongsToTurn', () => {
+  const steamfun = { slackChannelId: 'C-STEAM', threadTs: '1.1' };
+  const ctx = { ownChannel: 'C-FLOPOST', conversationOf: (c: string) => (c === 'C-STEAM' ? 'chat-steam' : null) };
+  const from = (over: Partial<TurnTrigger>): TurnTrigger => ({ triggerKind: 'agent_message', rootKind: 'agent_message', viaAgents: [], at: 0, ...over });
+
+  it("a colleague's message does not send its question into another team's thread (Pia, 2026-12-25)", () => {
+    expect(belongsToTurn(steamfun, from({ remote: true }), ctx)).toBe(false);
+    expect(belongsToTurn(steamfun, from({ rootKind: 'owner_message', rootRef: 'chat-other' }), ctx)).toBe(false);
+    expect(belongsToTurn(steamfun, from({ route: { kind: 'owner', conversationId: 'chat-other', thread: 'C-X:9.9' } }), ctx)).toBe(false);
+  });
+
+  it('a message that comes from that thread may ask there', () => {
+    expect(belongsToTurn(steamfun, from({ rootKind: 'owner_message', rootRef: 'chat-steam' }), ctx)).toBe(true);
+    expect(belongsToTurn(steamfun, from({ route: { kind: 'owner', conversationId: 'chat-steam', thread: 'C-STEAM:1.1' } }), ctx)).toBe(true);
+  });
+
+  it("the owner's own message, the asker's team channel and its DM are always fine", () => {
+    expect(belongsToTurn(steamfun, from({ triggerKind: 'owner_message' }), ctx)).toBe(true);
+    expect(belongsToTurn(steamfun, null, ctx)).toBe(true);
+    expect(belongsToTurn({ slackChannelId: 'C-FLOPOST', threadTs: '2.2' }, from({}), ctx)).toBe(true);
+    expect(belongsToTurn({ slackChannelId: 'D-PIA' }, from({}), ctx)).toBe(true);
   });
 });

@@ -19,6 +19,8 @@ import type { DecisionChatRef, OwnerDecision } from '../../types/decision.types.
 import { ACTIVE_OPEN_ITEM_STATUSES } from '../../types/v2/open-item.types.js';
 import type { ProjectTicket } from '../../types/project-ticket.types.js';
 import { getTeamLeads } from '../../utils/team.utils.js';
+import { parseSlackThreadKey } from '../slack/slack-thread-key.js';
+import type { TurnTrigger } from '../trace/turn-trigger.js';
 
 /** The chosen asker. */
 export interface TicketAsker {
@@ -112,6 +114,42 @@ export function trackedClosedReason(d: Pick<OwnerDecision, 'requestRef' | 'ticke
   // explicit card moot.
   if (d.ticket && state.ticketStatus === 'cancelled') return R.TICKET_CANCELLED;
   return null;
+}
+
+/** What {@link belongsToTurn} knows beside the place and the trigger. */
+export interface TurnPlaceContext {
+  /** Slack channel of the asker's own team, when it has one */
+  ownChannel?: string | null;
+  /** Chat conversation a Slack channel is mirrored in */
+  conversationOf: (slackChannelId: string) => string | null | undefined;
+}
+
+/**
+ * Whether a question asked in this turn may go to an owner conversation the
+ * agent happens to have in hand. Pure.
+ *
+ * A turn another agent's message started need not be about that conversation:
+ * Pia, asked by a colleague about a Christmas video, put the question in the
+ * SteamFun thread she had answered a minute before (2026-12-25). Such a turn
+ * may use the conversation only when the message came from it, or when it is
+ * the asker's own (its team channel, its DM with the owner), where nobody
+ * else's work is interrupted.
+ *
+ * @param place - The conversation in hand
+ * @param trigger - What the agent is working on now, or null when unknown
+ * @param ctx - The asker's own channel, and lookups
+ * @returns False when the question may belong elsewhere
+ */
+export function belongsToTurn(place: { slackChannelId: string; threadTs?: string }, trigger: TurnTrigger | null, ctx: TurnPlaceContext): boolean {
+  if (trigger?.triggerKind !== 'agent_message' && trigger?.triggerKind !== 'delegated_result') return true;
+  if (place.slackChannelId.startsWith('D') || place.slackChannelId === ctx.ownChannel) return true;
+  const conversation = ctx.conversationOf(place.slackChannelId);
+  if (trigger.route?.kind === 'owner') {
+    const key = parseSlackThreadKey(trigger.route.thread);
+    if (key) return key.slackChannelId === place.slackChannelId && (!place.threadTs || key.threadTs === place.threadTs);
+    return !!conversation && trigger.route.conversationId === conversation;
+  }
+  return trigger.rootKind === 'owner_message' && !!conversation && trigger.rootRef === conversation;
 }
 
 /** How a Slack place is looked up in this machine's own chat. */
