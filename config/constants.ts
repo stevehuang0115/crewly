@@ -1957,6 +1957,10 @@ export const CREWLY_PLUGIN_CONSTANTS = {
 	REGISTRY_SCHEMA_VERSION: 1,
 	/** Folder under ~/.crewly/marketplace/ where installed plugins live. */
 	INSTALL_DIR_NAME: 'plugins',
+	/** Folder of ~/.crewly holding the plugins the owner's own agents made, one folder each */
+	OWN_DIR_NAME: 'own-plugins',
+	/** How the registry names such a plugin's source: `own:<id>` */
+	OWN_SOURCE_PREFIX: 'own:',
 	/** Folder under ~/.crewly/ for per-plugin user data (settings, prompt edits). */
 	DATA_DIR_NAME: 'plugin-data',
 	/** Plugin and skill id pattern. */

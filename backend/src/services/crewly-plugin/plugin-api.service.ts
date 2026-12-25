@@ -13,6 +13,7 @@ import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import path from 'path';
 import { existsSync } from 'fs';
+import { isOwnSource, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
 import { treeHash } from '../../../../config/plugins/tree-hash.js';
 import { CREWLY_APPS_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest, MarketplaceOperationResult } from '../../types/marketplace.types.js';
@@ -344,7 +345,8 @@ export class PluginApiService {
       sidecar: sidecarView(record, shown, item),
       inRegistry: !!item,
       license: item?.license ?? shown?.license ?? null,
-      official: !!item,
+      official: !!item && !isOwnSource(item.source),
+      own: !!item && isOwnSource(item.source),
       openUrl: record?.pluginAppId ? `${CREWLY_APPS_CONSTANTS.APPS_ORIGIN}/${record.pluginAppId}` : null,
       manifestError: shown ? null : manifestsUnknown ? 'Crewly could not read this plugin.' : item ? 'Crewly could not download or read the plugin file from the registry.' : record ? 'The installed copy of this plugin could not be read.' : null,
     };
@@ -459,8 +461,9 @@ let shared: PluginApiService | null = null;
 export function getSharedPluginApiService(): PluginApiService {
   if (shared) return shared;
   shared = new PluginApiService({
-    fetchRegistry: async () => (await import('./plugin-registry.service.js')).fetchPluginRegistryResult(),
+    fetchRegistry: async () => withOwnPlugins(await (await import('./plugin-registry.service.js')).fetchPluginRegistryResult()),
     fetchFile: async (rel) => {
+      if (isOwnSource(rel)) return readOwnFile(rel);
       const res = await fetch(`${MARKETPLACE_CONSTANTS.PUBLIC_CDN_BASE}/${rel}`, { signal: AbortSignal.timeout(MARKETPLACE_CONSTANTS.GITHUB_FILE_TIMEOUT) });
       if (!res.ok) throw new Error(`${rel}: ${res.status}`);
       return Buffer.from(await res.arrayBuffer());

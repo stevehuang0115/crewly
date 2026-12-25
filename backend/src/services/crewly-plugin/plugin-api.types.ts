@@ -96,6 +96,8 @@ export interface PluginView {
   license: string | null;
   /** True for plugins listed in Crewly's own registry (the only kind in the first release). */
   official: boolean;
+  /** Made by the owner's own agents and kept on this machine (`own-plugins.service`). */
+  own: boolean;
   /** Address of the published board, once it exists; null before. */
   openUrl: string | null;
   /** Why the manifest could not be read (shown next to "unknown"); null when it was read. */
