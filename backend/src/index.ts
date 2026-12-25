@@ -7276,8 +7276,12 @@ void (async () => {
 					if (!intake) throw new Error('ticket service is not ready');
 					// Only tickets that can be in 待验收 need their WorkItems looked up
 					// (this runs every 30 s; done / cancelled / no-review tickets never are).
-					const candidates = (await RequestService.getInstance().listAll()).filter(
-						(r) => typeof r.ticketNumber === 'number' && r.requiresConfirmation && r.status !== 'done' && r.status !== 'cancelled',
+					// Nor is work listed that the owner already went past by talking on.
+					const all = await RequestService.getInstance().listAll();
+					const { lastSpokenIn, movedOnFrom } = await import('./services/cloud/waiting-moved-on.js');
+					const spoken = lastSpokenIn(all);
+					const candidates = all.filter(
+						(r) => typeof r.ticketNumber === 'number' && r.requiresConfirmation && r.status !== 'done' && r.status !== 'cancelled' && !movedOnFrom(r, spoken),
 					);
 					const rows = await Promise.all(candidates.map((r) => intake.toListItem(r)));
 					return rows.filter((row) => row.column === 'to_review');
