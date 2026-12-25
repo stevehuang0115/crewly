@@ -1,7 +1,8 @@
 /**
  * Crewly channels API (specs/2026-10-07-crewly-channels.md).
  *
- * - `GET    /api/channels`                       — list `{ channels }`; `?member=<session>` = that agent's channels; `?archived=true`
+ * - `GET    /api/channels`                       — list `{ channels, recent }`; `?member=<session>` = that agent's channels; `?archived=true`.
+ *   `recent`: the rooms people talked in lately (channels and team rooms, which carry `teamId`), newest first
  * - `GET    /api/channels/:ref`                  — one channel by id, `#name`, name or Slack channel id
  * - `POST   /api/channels`                       — create `{ name, purpose?, memberSessions[] }`
  * - `POST   /api/channels/compose`               — orchestrator: create/extend with named agents, any machine `{ name | channel, members[], purpose? }`
@@ -22,6 +23,17 @@ import { Router, type Request, type Response } from 'express';
 import { rejectNonOwner, rejectNonOwnerOrOrchestrator } from '../../middleware/caller-identity.middleware.js';
 import { CrewlyChannelError, type CrewlyChannelService } from '../../services/channels/crewly-channel.service.js';
 import type { ChannelComposeService } from '../../services/channels/crewly-channel-compose.service.js';
+
+/** A room people talked in lately. */
+export interface RecentRoom {
+  /** Chat id of the room (a channel's own id) */
+  id: string;
+  name: string;
+  /** The team whose room it is; absent for a channel across teams */
+  teamId?: string;
+  /** Epoch ms of its newest message */
+  lastMessageAt: number;
+}
 
 const OWNER_ONLY_CHANNELS = Object.freeze({
   success: false,
@@ -55,11 +67,13 @@ function sendError(res: Response, err: unknown): void {
  *
  * @param getService - Resolves the channel service (null → 503)
  * @param getCompose - Resolves the compose service (null → 503)
+ * @param getRecent - The rooms people talked in lately
  * @returns Router for `/api/channels`
  */
 export function createChannelsRouter(
   getService: () => CrewlyChannelService | null,
   getCompose: () => ChannelComposeService | null = () => null,
+  getRecent: () => RecentRoom[] = () => [],
 ): Router {
   const router = Router();
 
@@ -90,7 +104,15 @@ export function createChannelsRouter(
     withService(false, async (service, req, res) => {
       const member = typeof req.query.member === 'string' && req.query.member.trim() ? req.query.member.trim() : undefined;
       const includeArchived = req.query.archived === 'true' || req.query.archived === '1';
-      res.json({ success: true, data: { channels: await service.list({ member, includeArchived }) } });
+      const channels = await service.list({ member, includeArchived });
+      // The list is what matters: a recent-rooms lookup that fails leaves its part empty.
+      let recent: RecentRoom[] = [];
+      try {
+        recent = getRecent();
+      } catch {
+        /* see above */
+      }
+      res.json({ success: true, data: { channels, recent } });
     }),
   );
 

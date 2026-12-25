@@ -2837,6 +2837,9 @@ export const SLACK_MESSAGE_DISPLAY_CONSTANTS = {
  * connected.
  */
 export const CREWLY_CHANNEL_CONSTANTS = {
+	/** The portal's recent rooms: a person wrote in them within this many days, at most this many */
+	RECENT_ROOMS_DAYS: 14,
+	RECENT_ROOMS_MAX: 10,
 	/** Registry filename under CREWLY_HOME */
 	STORE_FILENAME: 'crewly-channels.json',
 	/** Most agents one channel may hold (same cap as a huddle) */

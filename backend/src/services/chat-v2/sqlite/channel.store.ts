@@ -324,6 +324,28 @@ export class ChannelStore {
   }
 
   /**
+   * Rooms (huddles, not archived) the owner or another person wrote in since
+   * a time, the one with the newest message first. A room where only agents
+   * talk is not one the owner "talked in".
+   *
+   * @param since - Epoch ms; people's messages before it do not count
+   * @param limit - Max rows (capped at 50)
+   * @returns Id, name and time of the newest message
+   */
+  listRecentRooms(since: number, limit: number): Array<{ id: string; name: string; lastMessageAt: number }> {
+    return this.db
+      .prepare(
+        `SELECT c.id AS id, c.name AS name, c.last_message_at AS lastMessageAt
+         FROM chat_channels c
+         WHERE c.type = 'huddle' AND c.archived_at IS NULL AND c.last_message_at IS NOT NULL
+           AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.channel_id = c.id AND m.sender_type = 'user' AND m.created_at >= ?)
+         ORDER BY c.last_message_at DESC
+         LIMIT ?`,
+      )
+      .all(since, Math.min(Math.max(1, limit), 50)) as Array<{ id: string; name: string; lastMessageAt: number }>;
+  }
+
+  /**
    * A room (huddle, not archived) by its name, with or without the leading
    * `#`, ignoring case. The most recently active one wins when several share
    * the name.

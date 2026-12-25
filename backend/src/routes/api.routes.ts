@@ -101,6 +101,7 @@ import { createStandingRouter } from '../controllers/standing/standing.controlle
 import { createTraceRouter } from '../controllers/trace/trace.controller.js';
 import { traceHttpMiddleware } from '../services/trace/trace-http.middleware.js';
 import { createChatV2Router } from '../controllers/chat-v2/index.js';
+import { recentRooms } from '../services/channels/recent-rooms.js';
 import { createChannelsRouter } from '../controllers/channels/channels.routes.js';
 import { createChannelNotesRouter } from '../controllers/channels/channel-notes.routes.js';
 import { findRoomByRef } from '../services/wiki/channel-page.server.js';
@@ -531,7 +532,7 @@ export function createApiRoutes(apiController: ApiController): Router {
     }
     return channelCompose;
   };
-  router.use('/channels', createChannelsRouter(() => getCrewlyChannelService(), getChannelCompose));
+  router.use('/channels', createChannelsRouter(() => getCrewlyChannelService(), getChannelCompose, recentRooms));
   // Channel notes: the wiki page of a room (lead, who covers what, notes).
   router.use('/channel-notes', createChannelNotesRouter({ findRoom: findRoomByRef, vaultPath: () => channelPageVault() }));
 

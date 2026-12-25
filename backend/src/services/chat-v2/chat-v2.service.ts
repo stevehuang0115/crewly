@@ -2959,6 +2959,18 @@ export class ChatV2Service extends EventEmitter {
     return { total: channels.reduce((n, c) => n + c.unreadCount, 0), channels };
   }
 
+  /**
+   * The rooms people talked in lately, newest message first
+   * ({@link ChannelStore.listRecentRooms}).
+   *
+   * @param since - Epoch ms
+   * @param limit - Max rooms
+   * @returns Rooms
+   */
+  listRecentRooms(since: number, limit: number): Array<{ id: string; name: string; lastMessageAt: number }> {
+    return this.channels.listRecentRooms(since, limit);
+  }
+
   /** Validate a seq argument: integer, >= `min`. */
   private assertSeq(seq: unknown, min: number): asserts seq is number {
     if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < min) {
