@@ -372,6 +372,9 @@ export interface TicketListItem {
   priority: Request['priority'];
   priorityLabel: TicketPriorityLabel;
   origin: TicketOrigin | null;
+  /** The message it was made from, so a conversation can show its ticket */
+  chatRef: Request['chatRef'] | null;
+  /** Who has it: named by the ticket, else whoever answered or was handed the message */
   assignee: string | null;
   workItemIds: string[];
   tags: string[];
@@ -495,6 +498,8 @@ export interface TicketIntakeServiceDeps {
   requests: TicketRequestStore;
   /** WorkItem lookup for the derived board column (optional) */
   findWorkItem?: (id: string) => Promise<BoardWorkItemView | null | undefined>;
+  /** Who was handed an owner message in a room (session names), by its message id (optional) */
+  respondersOf?: (messageId: string) => readonly string[];
   now?: () => Date;
   /** Post receipts (default {@link TICKET_CONSTANTS.RECEIPT.ENABLED}, i.e. off) */
   receiptsEnabled?: boolean;
@@ -1402,6 +1407,20 @@ export class TicketIntakeService {
   }
 
   /**
+   * Who has a ticket that names nobody. A message to a room names no agent,
+   * but one of them takes it: without this its ticket read "not assigned" and
+   * was missing from the team's own list while the agent worked on it.
+   *
+   * @param r - The Request
+   * @returns The agent's session, or null when nobody has it yet
+   */
+  private holderOf(r: Request): string | null {
+    if (r.reply?.by) return r.reply.by;
+    const handed = r.chatRef && this.deps.respondersOf ? this.deps.respondersOf(r.chatRef.messageId) : [];
+    return handed[0] ?? null;
+  }
+
+  /**
    * Shape one Request as a board row.
    *
    * @param r - The Request
@@ -1423,12 +1442,13 @@ export class TicketIntakeService {
       title: r.title,
       description: r.description,
       kind,
-      column: deriveBoardColumn({ status: r.status, kind, requiresConfirmation: r.requiresConfirmation }, workItems),
+      column: deriveBoardColumn({ status: r.status, kind, requiresConfirmation: r.requiresConfirmation, openItems: r.openItems }, workItems),
       status: r.status,
       priority: r.priority,
       priorityLabel: ticketPriorityLabel(r.priority),
       origin: r.origin ?? null,
-      assignee: r.assignee ?? null,
+      chatRef: r.chatRef ?? null,
+      assignee: r.assignee ?? this.holderOf(r),
       workItemIds: r.workItemIds,
       tags: r.tags,
       createdAt: r.createdAt,
