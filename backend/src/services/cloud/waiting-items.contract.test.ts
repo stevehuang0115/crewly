@@ -81,6 +81,12 @@ describe('toWaitingIngestItem', () => {
   });
 });
 
+describe('toWaitingIngestItem — a thread that went on', () => {
+  it('is named after the owner\'s latest words the answer is about', () => {
+    expect(toWaitingIngestItem(row({ title: '[Request] 可以放宽到 12 分钟', latestAsk: { text: '感觉的背景音乐不是很干净', at: '2026-12-25T22:25:19.682Z' } })).title).toBe('感觉的背景音乐不是很干净');
+  });
+});
+
 describe('parseWaitingActionRelayData', () => {
   it('accepts a well-formed push and refuses anything else', () => {
     expect(parseWaitingActionRelayData({ v: 1, actionId: 'a', itemId: 'i', instanceId: 'dev', ticketId: 't', extra: 1 })).toEqual({

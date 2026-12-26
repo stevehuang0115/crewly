@@ -10,7 +10,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { RequestService } from './request.service.js';
-import { answerNeedsOwner, isStaleTicket, planTicketCleanup, runTicketCleanup, staleCloseUpdate, ticketLastActivity } from './ticket-hygiene.js';
+import { answerNeedsOwner, isStaleTicket, latestAsk, planTicketCleanup, runTicketCleanup, staleCloseUpdate, ticketLastActivity } from './ticket-hygiene.js';
 import { TICKET_CONSTANTS } from '../../constants.js';
 import { createRequest, type Request } from '../../types/v2/request.types.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
@@ -197,5 +197,35 @@ describe('runTicketCleanup — against a real RequestService', () => {
     expect(again).toMatchObject({ accept: 0, stale: 0 });
     expect(again.actions.map((a) => a.id)).toEqual([reviewLive]);
     expect((await requests.getById(open))?.discussion).toHaveLength(1);
+  });
+});
+
+describe('latestAsk — what the latest answer is about', () => {
+  const reply = { at: '2026-12-25T22:32:43.093Z', by: 'dana', messageId: 'm', excerpt: 'x' };
+  const said = (at: string, text: string, ref = `slackch-C1-1.1-msg-${at}`, author = 'U1') => ({ at, author, text, ref });
+
+  it('is the owner\'s last follow-up before the answer, joined with the ones said just before it', () => {
+    const discussion = [
+      said('2026-12-25T18:40:46.854Z', '可以'),
+      said('2026-12-25T20:32:36.708Z', 'A'),
+      said('2026-12-25T22:25:19.682Z', '感觉的背景音乐不是很干净 有很混杂的声音'),
+      said('2026-12-25T22:27:41.702Z', '因为太嘈杂了 我都没法看'),
+      said('2026-12-25T23:00:00.000Z', '后来说的这句还没有人回答呢'),
+    ];
+    expect(latestAsk({ discussion, reply })).toEqual({ text: '感觉的背景音乐不是很干净 有很混杂的声音\n因为太嘈杂了 我都没法看', at: '2026-12-25T22:27:41.702Z' });
+  });
+
+  it('is null when nothing was asked after the ticket was opened', () => {
+    expect(latestAsk({ discussion: [], reply })).toBeNull();
+    expect(latestAsk({ discussion: [said('2026-12-25T20:00:00.000Z', 'A'), said('2026-12-25T20:05:00.000Z', '可以')], reply })).toBeNull();
+    expect(latestAsk({ discussion: [said('2026-12-25T20:00:00.000Z', '这句话够长了吧')], reply: undefined })).toBeNull();
+  });
+
+  it('leaves out Crewly\'s own notes', () => {
+    const discussion = [
+      said('2026-12-25T20:00:00.000Z', 'Closed: nobody touched it for a long time', 'stale-2026-12-25T20:00:00.000Z', TICKET_CONSTANTS.STALE.NOTE_AUTHOR),
+      said('2026-12-25T21:00:00.000Z', 'Sent back: not what I asked for', 'reject-2026-12-25T21:00:00.000Z', 'owner'),
+    ];
+    expect(latestAsk({ discussion, reply })).toBeNull();
   });
 });
