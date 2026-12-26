@@ -12823,3 +12823,56 @@ export const AGENT_AVATAR_CONSTANTS = {
 	/** Most avatars kept on one machine. */
 	MAX_AGENTS: 1000,
 } as const;
+
+/**
+ * The IDE on this computer's own Crewly (no Crewly Cloud): the IDE's static
+ * build is served by this backend, and what it asks Crewly Cloud for is
+ * answered here under {@link IDE_LOCAL_CONSTANTS.PREFIX} with the Cloud's
+ * paths and shapes (services/ide-local, controllers/ide-local).
+ */
+export const IDE_LOCAL_CONSTANTS = {
+	/** Where the Cloud's API paths are answered on this backend. */
+	PREFIX: '/cloud-compat',
+	/** Folder of the IDE's static build, under the package root. */
+	DEFAULT_DIR: 'ide',
+	/** Overrides the folder of the IDE's static build. */
+	DIR_ENV: 'CREWLY_IDE_DIR',
+	/** URL prefixes that are the IDE's alone: a path under one that is not a file is a 404, never the dashboard. */
+	OWN_PREFIXES: ['/portal', '/_next'] as readonly string[],
+	/** Files under CREWLY_HOME (kept in this folder). */
+	HOME_DIR: 'ide-local',
+	/** The HS256 secret of local sessions (mode 600). */
+	SECRET_FILE: 'session-secret',
+	/** The IDE's preferences (`/api/cloud/ui-prefs`). */
+	UI_PREFS_FILE: 'ui-prefs.json',
+	/** Bytes of the session secret. */
+	SECRET_BYTES: 48,
+	/** `iss` of a local session token. */
+	TOKEN_ISSUER: 'crewly-local',
+	/** `client` claim (the Cloud's portal sign-in carries the same). */
+	TOKEN_CLIENT: 'portal',
+	/** Prefix of the stable local user id (`sub`); the rest comes from this computer's device id. */
+	USER_ID_PREFIX: 'local-',
+	/** Lifetime of an access token (s): 30 days, the owner cookie's own lifetime. */
+	ACCESS_TTL_S: 30 * 24 * 60 * 60,
+	/** Lifetime of a refresh token (s). */
+	REFRESH_TTL_S: 90 * 24 * 60 * 60,
+	/** `expiresIn` reported by `/api/cloud/refresh` (s). */
+	REFRESH_EXPIRES_IN_S: 30 * 24 * 60 * 60,
+	/** Plan reported for the local owner. */
+	PLAN: 'local',
+	/** Longest a `/queue/poll` is held open (ms); the Cloud relay's own ceiling. */
+	MAX_LONG_POLL_MS: 25_000,
+	/** Most undelivered messages kept for one browser queue; the oldest are dropped. */
+	MAX_QUEUE_MESSAGES: 500,
+	/** A browser queue nobody polled or registered for this long is forgotten (ms). */
+	QUEUE_IDLE_MS: 10 * 60 * 1000,
+	/** Most browser queues kept; the idlest is dropped. */
+	MAX_QUEUES: 32,
+	/** Relay queue ids, as the Cloud relay accepts them. */
+	QUEUE_ID_PATTERN: /^[A-Za-z0-9._:-]{1,128}$/,
+	/** Largest preferences document (UTF-8 bytes of its JSON), as on the Cloud. */
+	UI_PREFS_MAX_BYTES: 64 * 1024,
+	/** Allowed top-level preference keys, as on the Cloud. */
+	UI_PREFS_KEY_PATTERN: /^[a-z][a-zA-Z0-9.]{0,63}$/,
+} as const;

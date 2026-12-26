@@ -1,0 +1,149 @@
+/**
+ * Puts the local IDE layer together: one set of services per backend, this
+ * computer as "the instance", and the relay handlers listening on the
+ * in-process relay (the same classes the Cloud relay path uses).
+ *
+ * @module services/ide-local/ide-local.wiring
+ */
+
+import { LoggerService } from '../core/logger.service.js';
+import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
+import { DeviceIdentityService } from '../cloud/device-identity.service.js';
+import { MobileApiRelayService } from '../cloud/mobile-api-relay.service.js';
+import { ChatV2RelayAdapter, type ChatV2RelayAdapterOptions } from '../chat-v2/chat-v2.relay-adapter.service.js';
+import type { SlackInstanceRegistryPayload } from '../../types/slack.types.js';
+import { LocalSessionService } from './local-session.service.js';
+import { RelayLoopbackService } from './relay-loopback.service.js';
+import { UiPrefsStore } from './ui-prefs.store.js';
+
+const logger = LoggerService.getInstance().createComponentLogger('IdeLocal');
+
+/** The services behind `/cloud-compat`. */
+export interface IdeLocalServices {
+  sessions: LocalSessionService;
+  relay: RelayLoopbackService;
+  prefs: UiPrefsStore;
+}
+
+let services: IdeLocalServices | null = null;
+let apiRelay: MobileApiRelayService | null = null;
+let chatRelay: ChatV2RelayAdapter | null = null;
+let chatOptions: Omit<ChatV2RelayAdapterOptions, 'cloudSync'> | null = null;
+
+/**
+ * This computer's identity as the IDE sees a machine.
+ *
+ * @returns Instance id (also its relay queue id) and name
+ */
+export async function localMachine(): Promise<{ instanceId: string; queueId: string; deviceName: string; createdAt: string }> {
+  const identity = await DeviceIdentityService.getInstance().getOrCreateIdentity();
+  return { instanceId: identity.deviceId, queueId: identity.deviceId, deviceName: identity.deviceName, createdAt: identity.createdAt };
+}
+
+/**
+ * The process-wide services (created on first use).
+ *
+ * @returns Sessions, relay and preferences
+ */
+export function getIdeLocalServices(): IdeLocalServices {
+  if (!services) {
+    const home = getCrewlyHomePath();
+    services = {
+      sessions: new LocalSessionService({
+        home,
+        identity: async () => DeviceIdentityService.getInstance().getOrCreateIdentity(),
+      }),
+      relay: new RelayLoopbackService({ machine: localMachine }),
+      prefs: new UiPrefsStore(home),
+    };
+  }
+  return services;
+}
+
+/**
+ * This computer as the Cloud lists an instance (`SlackInstanceView`), from
+ * the registration the computer would send the Cloud.
+ *
+ * @param payload - The computer's registration (`PUT /slack/instances/:id` body)
+ * @param machine - Its identity
+ * @param nowIso - Current time
+ * @returns The view; always the primary, always live
+ */
+export function toLocalInstanceView(
+  payload: SlackInstanceRegistryPayload,
+  machine: { instanceId: string; queueId: string; deviceName: string; createdAt: string },
+  nowIso: string,
+): Record<string, unknown> {
+  return {
+    instanceId: machine.instanceId,
+    deviceName: payload.deviceName || machine.deviceName,
+    // The queue the local relay answers on (not the Cloud relay's, if this computer also has one).
+    relayQueueId: machine.queueId,
+    primary: true,
+    slackTeamId: payload.slackTeamId ?? null,
+    teams: payload.teams,
+    rooms: payload.rooms ?? [],
+    ...(payload.awakeAgents ? { awakeAgents: payload.awakeAgents } : {}),
+    ...(payload.capabilities ? { capabilities: payload.capabilities } : {}),
+    crewlyVersion: payload.crewlyVersion,
+    createdAt: machine.createdAt || nowIso,
+    lastSeenAt: nowIso,
+    live: true,
+  };
+}
+
+/**
+ * This computer as the account's only instance.
+ *
+ * @returns The `SlackInstanceView` of this computer
+ */
+export async function localInstanceView(): Promise<Record<string, unknown>> {
+  // The registry builds what the computer registers with the Cloud; building it needs no Cloud.
+  const { ensureSlackInstanceRegistry } = await import('../slack/slack-initializer.js');
+  const [payload, machine] = await Promise.all([(await ensureSlackInstanceRegistry()).buildPayload(), localMachine()]);
+  return toLocalInstanceView(payload, machine, new Date().toISOString());
+}
+
+/**
+ * Turn the local IDE's relay on: the allowlisted REST passthrough of the
+ * Cloud relay path answers the IDE's `api_request`s on the in-process relay,
+ * and the chat adapter joins as soon as the chat service is up. Idempotent.
+ *
+ * @param webPort - Port this backend's REST API listens on
+ */
+export function startIdeLocalApiRelay(webPort: number): void {
+  if (apiRelay) return;
+  apiRelay = new MobileApiRelayService({ cloudSync: getIdeLocalServices().relay, webPort });
+  apiRelay.start();
+  logger.info('Local IDE relay: REST passthrough started');
+  startChatRelayIfReady();
+}
+
+/**
+ * Answer the IDE's `chat_request`s and push `chat_event`s: the chat adapter
+ * of the Cloud relay path, on the in-process relay. Does nothing until the
+ * local IDE is on ({@link startIdeLocalApiRelay}). Idempotent.
+ *
+ * @param options - The adapter's options, without the relay
+ */
+export function startIdeLocalChatRelay(options: Omit<ChatV2RelayAdapterOptions, 'cloudSync'>): void {
+  chatOptions = options;
+  startChatRelayIfReady();
+}
+
+function startChatRelayIfReady(): void {
+  if (chatRelay || !apiRelay || !chatOptions) return;
+  chatRelay = new ChatV2RelayAdapter({ ...chatOptions, cloudSync: getIdeLocalServices().relay as unknown as ChatV2RelayAdapterOptions['cloudSync'] });
+  chatRelay.start();
+  logger.info('Local IDE relay: chat adapter started');
+}
+
+/** Stop the relay handlers and forget the services (shutdown, tests). */
+export function resetIdeLocal(): void {
+  apiRelay?.stop();
+  chatRelay?.stop();
+  apiRelay = null;
+  chatRelay = null;
+  chatOptions = null;
+  services = null;
+}
