@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Work Queue</title>
+<!-- The Crewly kit: the IDE's look and the common parts. Crewly adds these two files when it publishes the screen. -->
+<link rel="stylesheet" href="crewly-kit/crewly-kit.css">
+<script src="crewly-kit/crewly-kit.js"></script>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/*
+ * One document per piece of work, in the collection `items`:
+ *   { title, note, state: 'waiting' | 'doing' | 'done', step, progress (0..1), ref, link,
+ *     choices: ['Ship it', 'One more round'], answer, updatedBy, updatedAt }
+ * The team writes them (skill `app-data`). When the owner picks a choice the
+ * screen writes `answer`, and Crewly tells the team: that is the whole loop.
+ */
+var app = document.getElementById('app');
+var show = 'all';
+
+function answer(doc, choice) {
+  return crewly.db.update('items', doc.id, { answer: choice, answeredAt: new Date().toISOString() });
+}
+
+function view(docs) {
+  var by = { waiting: [], doing: [], done: [] };
+  docs.forEach(function (d) { (by[d.data.state] || by.doing).push(d); });
+  var pick = function (k) { return function () { show = show === k ? 'all' : k; view(docs); }; };
+  var on = function (k) { return show === 'all' || show === k; };
+  var newest = docs.map(function (d) { return d.updatedAt || ''; }).sort().pop();
+  CrewlyKit.draw(app, {
+    sub: newest ? 'Updated ' + new Date(newest).toLocaleString() : '',
+    stats: [
+      { label: 'Waiting for you', value: by.waiting.length, tone: 'wait', picked: show === 'waiting', onPick: pick('waiting') },
+      { label: 'In progress', value: by.doing.length, picked: show === 'doing', onPick: pick('doing') },
+      { label: 'Done', value: by.done.length, tone: 'done', picked: show === 'done', onPick: pick('done') },
+    ],
+    sections: [
+      { title: 'Waiting for you', tone: 'wait', cards: on('waiting') ? by.waiting.map(function (d) {
+        var x = d.data;
+        var acts = x.link ? [{ label: 'Open', main: true, href: x.link }] : [];
+        (x.choices || []).forEach(function (c) { acts.push({ label: c, onPick: function () { return answer(d, c); } }); });
+        return { title: x.title, note: x.answer ? 'You answered: ' + x.answer + '. The team has been told.' : x.note, actions: x.answer ? [] : acts, chips: x.ref ? [x.ref] : [] };
+      }) : [] },
+      { title: 'In progress', rows: on('doing') ? by.doing.map(function (d) {
+        var x = d.data;
+        return { title: x.title, note: x.note, step: x.step, progress: x.progress, chips: x.ref ? [x.ref] : [] };
+      }) : [] },
+      { title: 'Done', tone: 'done', rows: on('done') ? by.done.map(function (d) {
+        var x = d.data;
+        return { title: x.title, note: x.note, chips: x.ref ? [x.ref] : [], actions: x.link ? [{ label: 'Open', href: x.link }] : [] };
+      }) : [] },
+    ],
+    empty: { title: docs.length ? 'Nothing here' : 'No work yet', note: docs.length ? 'Pick another group above.' : 'The team that made this plugin writes the work here. Ask them to fill it in.' },
+  });
+}
+
+function load() {
+  return crewly.db.list('items', { limit: 200 }).then(function (r) { view(r.docs); });
+}
+function fail(err) {
+  CrewlyKit.draw(app, { empty: { title: 'This screen could not load its data', note: String((err && err.message) || err) } });
+}
+crewly.ready.then(function () {
+  // The IDE already shows this plugin's name and the way back, so Crewly's own bar is put away (a small handle brings it back).
+  if (crewly.shell && crewly.shell.setChrome) crewly.shell.setChrome('hidden').catch(function () {});
+  crewly.db.subscribe('items', load);
+  return load();
+}).catch(fail);
+</script>
+</body>
+</html>

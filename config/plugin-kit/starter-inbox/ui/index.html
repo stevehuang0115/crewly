@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared Inbox</title>
+<link rel="stylesheet" href="crewly-kit/crewly-kit.css">
+<script src="crewly-kit/crewly-kit.js"></script>
+</head>
+<body>
+<div id="app"></div>
+<script>
+/*
+ * One document per conversation, in the collection `threads`:
+ *   { subject, from, state: 'needs_you' | 'with_team' | 'closed', kind, updated,
+ *     messages: [{ from, time, text, mine }], draft, why,
+ *     decision: 'send' | 'rewrite', reply, decidedAt }
+ * The team reads what came in, writes `draft` (and `why` it needs the owner)
+ * and sets state `needs_you`. The owner edits the draft and sends it, or asks
+ * for another one. The screen writes `decision` + `reply`; Crewly tells the
+ * team, and the team does the sending and moves the thread on.
+ */
+var app = document.getElementById('app');
+var tab = 'needs_you';
+var open = null;
+var docs = [];
+
+function decide(doc, decision, text) {
+  return crewly.db.update('threads', doc.id, { decision: decision, reply: text, decidedAt: new Date().toISOString() });
+}
+
+function view() {
+  var count = function (k) { return docs.filter(function (d) { return d.data.state === k; }).length; };
+  var tabOf = function (k, label) { return { label: label, count: count(k), picked: tab === k, onPick: function () { tab = k; open = null; view(); } }; };
+  var mine = docs.filter(function (d) { return d.data.state === tab; });
+  var doc = docs.filter(function (d) { return d.id === open; })[0];
+  var x = doc && doc.data;
+  var waits = x && x.state === 'needs_you' && !x.decision;
+  CrewlyKit.draw(app, {
+    tabs: [tabOf('needs_you', 'Needs you'), tabOf('with_team', 'With the team'), tabOf('closed', 'Closed')],
+    sections: tab === 'closed'
+      ? [{ table: { columns: [{ key: 'subject', label: 'Subject' }, { key: 'from', label: 'From' }, { key: 'kind', label: 'Kind' }, { key: 'updated', label: 'Closed' }],
+          rows: mine.map(function (d) { return { picked: d.id === open, onPick: function () { open = d.id; view(); }, cells: { subject: d.data.subject, from: d.data.from, kind: d.data.kind ? { label: d.data.kind } : '', updated: d.data.updated } }; }) } }]
+      : [{ rows: mine.map(function (d) {
+          return { title: d.data.subject, note: d.data.from + (d.data.why ? ' · ' + d.data.why : ''), time: d.data.updated, unread: d.data.state === 'needs_you' && !d.data.decision, picked: d.id === open,
+            chips: d.data.decision ? [{ label: 'Answered', tone: 'done' }] : [], onPick: function () { open = d.id; view(); } };
+        }) }],
+    empty: { title: tab === 'needs_you' ? 'Nothing needs you' : 'Nothing here', note: tab === 'needs_you' ? 'The team answers what it can. What it cannot is listed here with a draft.' : '' },
+    detail: x ? {
+      title: x.subject, sub: x.from, chips: x.kind ? [x.kind] : [], closeLabel: 'Back', onClose: function () { open = null; view(); },
+      messages: x.messages || [],
+      note: x.decision ? (x.decision === 'send' ? 'You approved the answer. The team is sending it.' : 'You asked for another draft. The team is writing it.') : x.why,
+      reply: waits ? { id: doc.id, label: 'Draft from the team: change anything', draft: x.draft, hint: 'Nothing is sent until you press Send.',
+        actions: [
+          { label: 'Send', main: true, onSend: function (text) { return decide(doc, 'send', text); } },
+          { label: 'Write another draft', onSend: function (text) { return decide(doc, 'rewrite', text); } },
+        ] } : null,
+    } : null,
+  });
+}
+
+function load() {
+  return crewly.db.list('threads', { limit: 200 }).then(function (r) { docs = r.docs; view(); });
+}
+function fail(err) {
+  CrewlyKit.draw(app, { empty: { title: 'This screen could not load its data', note: String((err && err.message) || err) } });
+}
+crewly.ready.then(function () {
+  if (crewly.shell && crewly.shell.setChrome) crewly.shell.setChrome('hidden').catch(function () {});
+  crewly.db.subscribe('threads', load);
+  return load();
+}).catch(fail);
+</script>
+</body>
+</html>

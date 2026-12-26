@@ -103,6 +103,8 @@ export interface InstalledItemRecord {
   publishError?: string;
   /** Team that receives the sidecar's changes, as chosen at install (name or id). */
   ownerTeam?: string;
+  /** True once the owner picked the team themselves: it is then never moved to the team that made the plugin. */
+  ownerChosen?: boolean;
   /** Shown on the plugin page, e.g. "owner team removed, changes go to X". */
   ownerNotice?: string;
   /** True while no team can receive the sidecar's changes (they stay queued as app data). */

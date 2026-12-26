@@ -3,7 +3,8 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { addOwnPlugin, isOwnSource, listOwnPlugins, ownPluginsDir, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
+import { addOwnPlugin, isOwnSource, listOwnPlugins, makerTeamOf, ownPluginsDir, readOwnFile, recordMaker, withOwnPlugins } from './own-plugins.service.js';
+import { scanSidecarCollections } from './plugin-collection-scan.js';
 import { PluginApiService, type PluginApiDeps } from './plugin-api.service.js';
 
 const EXAMPLE = path.resolve(__dirname, '../../../../config/plugins/video-studio');
@@ -92,9 +93,30 @@ describe('own plugins', () => {
 		expect(plugins).toEqual([expect.objectContaining({ id: 'flopost-orders', own: true, official: false, permissions: { ui: { appData: ['orders'] } } })]);
 	});
 
+	it.each([['starter', 'items'], ['starter-inbox', 'threads']])('takes the %s plugin, and its screen touches only the data it names', (folder, collection) => {
+		const starter = path.resolve(__dirname, '../../../../config/plugin-kit', folder);
+		const copy = path.join(work, folder);
+		cpSync(starter, copy, { recursive: true });
+		const added = addOwnPlugin(copy);
+		expect(added).toEqual(expect.objectContaining({ ok: true }));
+		const manifest = JSON.parse(readFileSync(path.join(starter, 'plugin.json'), 'utf8'));
+		const entries = new Map([['ui/index.html', readFileSync(path.join(starter, 'ui/index.html'))]]);
+		expect(scanSidecarCollections(entries, manifest)).toMatchObject({ ok: true, collections: [collection], problems: [] });
+	});
+
 	it('takes the example plugin that agents are told to copy', () => {
 		const copy = path.join(work, 'copy');
 		cpSync(EXAMPLE, copy, { recursive: true });
 		expect(addOwnPlugin(copy)).toMatchObject({ ok: true });
+	});
+
+	it('remembers which team made a plugin, and the record is never listed as a plugin', () => {
+		addOwnPlugin(make());
+		expect(makerTeamOf('flopost-orders')).toBeUndefined();
+		recordMaker('flopost-orders', 'team-1');
+		recordMaker('other-one', 'team-2');
+		expect(makerTeamOf('flopost-orders')).toBe('team-1');
+		expect(makerTeamOf('other-one')).toBe('team-2');
+		expect(listOwnPlugins().map((i) => i.id)).toEqual(['flopost-orders']);
 	});
 });

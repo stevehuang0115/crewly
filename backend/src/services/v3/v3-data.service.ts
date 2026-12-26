@@ -1296,6 +1296,31 @@ const INTENT_TITLE_PREFIXES: Partial<Record<IntentCategory, string>> = {
 };
 
 /**
+ * A message as a title reads it: a link is its site's name (a long address
+ * is never cut in the middle, and Slack's `<url|label>` reads as the label),
+ * and a first line of a few words takes the next line with it ("这个呢" then
+ * a link says nothing alone).
+ *
+ * @param content - The owner's message
+ * @returns The words a title is made of
+ */
+export function titleWords(content: string): string {
+  const host = (url: string): string => {
+    try {
+      return new URL(url.replace(/&amp;/g, '&')).hostname.replace(/^www\./, '') || url;
+    } catch {
+      return url;
+    }
+  };
+  const linked = content
+    .replace(/<(https?:\/\/[^>|\s]+)(?:\|([^>]*))?>/g, (_m, url: string, label?: string) => (label && !/^https?:\/\//.test(label) ? label : host(url)))
+    .replace(/https?:\/\/[^\s<>]+/g, (url) => host(url));
+  const lines = linked.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length > 1 && lines[0].length <= 12) return [`${lines[0]} ${lines[1]}`, ...lines.slice(2)].join('\n');
+  return lines.join('\n');
+}
+
+/**
  * Generates a summarized title for a Request instead of copying raw content.
  *
  * For short messages (under 60 chars), uses the content directly with an
@@ -1306,8 +1331,9 @@ const INTENT_TITLE_PREFIXES: Partial<Record<IntentCategory, string>> = {
  * @param intentCategory - The classified intent category
  * @returns A concise, informative title (max 80 chars)
  */
-export function generateRequestTitle(content: string, intentCategory: IntentCategory): string {
+export function generateRequestTitle(raw: string, intentCategory: IntentCategory): string {
   const prefix = INTENT_TITLE_PREFIXES[intentCategory];
+  const content = titleWords(raw);
 
   // For short messages (under 60 chars), always add a prefix.
   // If no category-specific prefix, use a generic "Request" prefix

@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "id": "work-queue",
+  "name": "Work Queue",
+  "description": "A starting point for a plugin where the owner and the team work through a list together: what waits for the owner, what the team is doing, what is done.",
+  "version": "0.1.0",
+  "author": "Your team",
+  "license": "UNLICENSED",
+  "category": "productivity",
+  "tags": [
+    "workflow"
+  ],
+  "crewly": {
+    "minVersion": "1.48.84"
+  },
+  "platforms": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "skills": [],
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Work Queue",
+    "icon": "list-checks",
+    "placement": [
+      "dashboard",
+      "portal"
+    ]
+  },
+  "permissions": {
+    "agentRoles": [
+      "*"
+    ],
+    "ui": {
+      "appData": [
+        "items"
+      ]
+    }
+  }
+}

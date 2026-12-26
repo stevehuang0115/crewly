@@ -23,9 +23,10 @@
  */
 
 import { Router, type Request, type Response } from 'express';
-import { getCallerIdentity, isOwnerCaller, ownerOnly } from '../../middleware/caller-identity.middleware.js';
+import { callerAgentSession, getCallerIdentity, isOwnerCaller, ownerOnly } from '../../middleware/caller-identity.middleware.js';
 import { PluginApiError, type PluginApiService, getSharedPluginApiService } from '../../services/crewly-plugin/plugin-api.service.js';
-import { addOwnPlugin } from '../../services/crewly-plugin/own-plugins.service.js';
+import { addOwnPlugin, recordMaker } from '../../services/crewly-plugin/own-plugins.service.js';
+import { teamOfSession } from '../../services/crewly-plugin/plugin-sidecar.wiring.js';
 import { PluginDataError, PluginSettingsService, getSharedPluginSettingsService } from '../../services/crewly-plugin/plugin-settings.service.js';
 
 const OWNER_ONLY = Object.freeze({
@@ -83,6 +84,13 @@ export function createCrewlyPluginRouter(
 		}
 		const added = addOwnPlugin(req.body?.dir);
 		if (!added.ok) throw new PluginApiError('invalid_plugin', 400, added.reason);
+		// The team that made it handles what the owner changes on its screen; one already installed under another team is handed over.
+		const session = callerAgentSession(req);
+		const team = session ? await teamOfSession(session).catch(() => null) : null;
+		if (team) {
+			recordMaker(added.item.id, team);
+			await apiFactory().adoptMaker(added.item.id).catch(() => false);
+		}
 		res.status(201).json({ success: true, data: { id: added.item.id, name: added.item.name, version: added.item.version, note: "Listed in the owner's Toolbox under Plugins. It is not in use until the owner installs it there." } });
 	}));
 

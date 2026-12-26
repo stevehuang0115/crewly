@@ -13,7 +13,7 @@ import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import path from 'path';
 import { existsSync } from 'fs';
-import { isOwnSource, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
+import { isOwnSource, makerTeamOf, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
 import { treeHash } from '../../../../config/plugins/tree-hash.js';
 import { CREWLY_APPS_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest, MarketplaceOperationResult } from '../../types/marketplace.types.js';
@@ -87,6 +87,10 @@ export interface PluginApiDeps {
   install(item: PluginRegistryItem, options: InstallPluginOptions): Promise<PluginInstallResult>;
   uninstall(id: string, options: UninstallPluginOptions): Promise<MarketplaceOperationResult>;
   sidecarDeps(): SidecarDeps;
+  /** The team that made an own plugin (see own-plugins.service), when one is recorded. */
+  makerTeam?(id: string): string | undefined;
+  /** Tell a team something (through its lead). Absent in tests that do not care. */
+  tellTeam?(team: string, text: string): Promise<boolean>;
   now?(): number;
   idFactory?(): string;
 }
@@ -169,8 +173,16 @@ export class PluginApiService {
       throw new PluginApiError('version_moved', 409, `The registry now has version ${item.version}, not ${body.version}. Reload the page and review it first.`);
     }
     if (body.ownerTeam !== undefined && typeof body.ownerTeam !== 'string') throw new PluginApiError('bad_owner', 400, 'ownerTeam must be a team id or name.');
-    const ownerTeam = body.ownerTeam as string | undefined;
-    return this.startJob(id, 'install', () => this.deps.install(item, ownerTeam ? { ownerTeam } : {}));
+    const picked = body.ownerTeam as string | undefined;
+    // Nobody picked a team and none is recorded yet: what the owner changes goes to the team that made the plugin.
+    const had = (await this.deps.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin')?.ownerTeam;
+    const ownerTeam = picked || (had ? undefined : this.deps.makerTeam?.(id));
+    return this.startJob(id, 'install', async () => {
+      const result = await this.deps.install(item, ownerTeam ? { ownerTeam } : {});
+      if (picked) await this.markOwnerChosen(id);
+      if (result.success && !(result as PluginInstallResult).skipped) await this.tellOwnerTeam(id, item, !!had).catch(() => undefined);
+      return result;
+    });
   }
 
   /**
@@ -220,10 +232,42 @@ export class PluginApiService {
       if (!record.pluginAppId) throw new PluginApiError('no_board', 409, 'This plugin has no published board yet, so there is nothing to hand over.');
       const owner = await resolveSidecarOwner(this.deps.sidecarDeps(), record.pluginAppId, team);
       applySidecarOwner(record, owner);
+      record.ownerChosen = true;
       const saved = await saveSidecarFields({ loadManifest: this.deps.loadManifest, saveManifest: this.deps.saveManifest }, record);
       if (!saved) throw new PluginApiError('not_found', 404, `Plugin ${id} was removed while the owner was being set.`);
     });
     return (await this.get(id)).plugin;
+  }
+
+  /**
+   * Hands an installed own plugin's screen to the team that made it, unless
+   * the owner picked a team themselves. Run when the team offers the plugin:
+   * a screen that went to another team (no team was named at install) is put right.
+   *
+   * @param id - Plugin id
+   * @returns True when the team was changed
+   */
+  async adoptMaker(id: string): Promise<boolean> {
+    const maker = this.deps.makerTeam?.(id);
+    if (!maker) return false;
+    return withPluginLock(id, async () => {
+      const record = (await this.deps.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin');
+      if (!record?.pluginAppId || record.ownerChosen || record.ownerTeam === maker) return false;
+      const owner = await resolveSidecarOwner(this.deps.sidecarDeps(), record.pluginAppId, maker);
+      if (owner.ownerTeam !== maker) return false;
+      applySidecarOwner(record, owner);
+      return Boolean(await saveSidecarFields({ loadManifest: this.deps.loadManifest, saveManifest: this.deps.saveManifest }, record));
+    });
+  }
+
+  /** Records that the owner picked the team, so it is not moved later. */
+  private async markOwnerChosen(id: string): Promise<void> {
+    await withPluginLock(id, async () => {
+      const record = (await this.deps.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin');
+      if (!record || record.ownerChosen) return;
+      record.ownerChosen = true;
+      await saveSidecarFields({ loadManifest: this.deps.loadManifest, saveManifest: this.deps.saveManifest }, record);
+    });
   }
 
   private startJob(pluginId: string, kind: 'install' | 'uninstall', run: () => Promise<MarketplaceOperationResult>): PluginJobView {
@@ -297,6 +341,43 @@ export class PluginApiService {
     }
   }
 
+  /**
+   * Tell the team that handles a plugin's screen that the owner now has it,
+   * so they fill it and look at it before the owner finds it empty. Nothing is
+   * said for a plugin with no screen or no team.
+   *
+   * @param id - Plugin id
+   * @param item - Its registry entry
+   * @param update - True when it was installed before
+   */
+  private async tellOwnerTeam(id: string, item: PluginRegistryItem, update: boolean): Promise<void> {
+    if (!this.deps.tellTeam) return;
+    const record = (await this.deps.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin');
+    if (!record?.ownerTeam || !record.pluginAppId) return;
+    const text = [
+      `[PLUGIN ${update ? 'UPDATED' : 'INSTALLED'}] The owner ${update ? 'updated' : 'installed'} the plugin "${item.name}" (${id}) to ${item.version}.`,
+      `Its screen is the app ${record.pluginAppId} (${CREWLY_APPS_CONSTANTS.APPS_ORIGIN}/${record.pluginAppId}) and your team handles it: what the owner presses or writes there reaches you as [APP CHANGES].`,
+      'Now: 1) fill its data with the app-data skill so the owner never opens an empty screen, 2) read the data back and check each item says what waits for the owner, 3) keep it fresh on a schedule, not by hand.',
+      'Do not ask the owner to allow this: the screen is already yours.',
+    ].join('\n');
+    await this.deps.tellTeam(record.ownerTeam, text);
+  }
+
+  /**
+   * Put the owner team's name beside its reference, so a screen can say who
+   * handles changes without showing an id. A team that cannot be read or is
+   * gone leaves the name empty; the reference stays.
+   *
+   * @param view - The screen block, or null
+   * @returns The same block with `ownerTeamName`
+   */
+  private async withTeamName(view: PluginSidecarView | null): Promise<PluginSidecarView | null> {
+    if (!view || !view.ownerTeam) return view;
+    const teams = await Promise.resolve().then(() => this.deps.sidecarDeps().listTeams()).catch(() => []);
+    const team = teams.find((t) => t.id === view.ownerTeam || t.name === view.ownerTeam);
+    return { ...view, ownerTeamName: team?.name ?? null };
+  }
+
   private async buildView(id: string, item: PluginRegistryItem | undefined, installed: InstalledItemsManifest, manifestsUnknown = false): Promise<PluginView> {
     const record = installed.items.find((r) => r.id === id && r.type === 'plugin');
     const readInstalled = record && !manifestsUnknown ? await this.deps.readInstalledManifest(record.installPath).catch(() => null) : null;
@@ -342,7 +423,7 @@ export class PluginApiService {
       skills,
       requiresSkills,
       icon: typeof shown?.ui?.icon === 'string' ? shown.ui.icon : null,
-      sidecar: sidecarView(record, shown, item),
+      sidecar: await this.withTeamName(sidecarView(record, shown, item)),
       inRegistry: !!item,
       license: item?.license ?? shown?.license ?? null,
       official: !!item && !isOwnSource(item.source),
@@ -496,6 +577,8 @@ export function getSharedPluginApiService(): PluginApiService {
       return uninstallPlugin(id, await createDefaultDeps(), options);
     },
     sidecarDeps: () => getSidecarDeps(),
+    makerTeam: (id) => makerTeamOf(id),
+    tellTeam: async (team, text) => (await import('./plugin-sidecar.wiring.js')).tellTeam(team, text),
   });
   return shared;
 }

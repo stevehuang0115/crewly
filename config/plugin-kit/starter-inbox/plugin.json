@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "id": "shared-inbox",
+  "name": "Shared Inbox",
+  "description": "A starting point for a plugin where the team reads what comes in (mail, support tickets, leads), drafts the answer, and the owner approves, edits or sends it back.",
+  "version": "0.1.0",
+  "author": "Your team",
+  "license": "UNLICENSED",
+  "category": "productivity",
+  "tags": [
+    "workflow"
+  ],
+  "crewly": {
+    "minVersion": "1.48.84"
+  },
+  "platforms": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "skills": [],
+  "ui": {
+    "entry": "ui/index.html",
+    "title": "Shared Inbox",
+    "icon": "inbox",
+    "placement": [
+      "dashboard",
+      "portal"
+    ]
+  },
+  "permissions": {
+    "agentRoles": [
+      "*"
+    ],
+    "ui": {
+      "appData": [
+        "threads"
+      ]
+    }
+  }
+}

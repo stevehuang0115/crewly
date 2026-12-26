@@ -292,6 +292,66 @@ describe('PluginApiService.setOwner', () => {
   });
 });
 
+describe('the team that made an own plugin', () => {
+  const sidecar = (teams: string[]) => ({
+    listTeams: async () => teams.map((id) => ({ id, name: id })),
+    fallbackTeam: async () => 'first-team',
+    apps: { setOwner: jest.fn(async () => undefined) },
+  }) as never;
+
+  it('gets the screen at install when nobody picked a team and none is recorded', async () => {
+    const { svc, deps } = make({ makerTeam: () => 'flopost' });
+    await svc.startInstall('clip-board', { version: '1.1.0' });
+    expect(deps.install).toHaveBeenCalledWith(expect.anything(), { ownerTeam: 'flopost' });
+
+    // The owner's pick wins, and a team already recorded stays.
+    const picked = make({ makerTeam: () => 'flopost' });
+    await picked.svc.startInstall('clip-board', { version: '1.1.0', ownerTeam: 'ops' });
+    expect(picked.deps.install).toHaveBeenCalledWith(expect.anything(), { ownerTeam: 'ops' });
+    const kept = make({ makerTeam: () => 'flopost' }, [rec({ id: 'clip-board', type: 'plugin', ownerTeam: 'ops' } as never)]);
+    await kept.svc.startInstall('clip-board', { version: '1.1.0' });
+    expect(kept.deps.install).toHaveBeenCalledWith(expect.anything(), {});
+  });
+
+  it('tells the team that handles the screen when the owner installs it, and nobody when there is no screen', async () => {
+    const tellTeam = jest.fn(async () => true);
+    const withScreen = make({ tellTeam }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'flopost' } as never)]);
+    await withScreen.svc.startInstall('clip-board', { version: '1.1.0' });
+    await new Promise((r) => setImmediate(r));
+    expect(tellTeam).toHaveBeenCalledWith('flopost', expect.stringContaining('[PLUGIN UPDATED]'));
+    expect((tellTeam.mock.calls[0] as unknown[])[1]).toContain('app1');
+
+    const none = jest.fn(async () => true);
+    const bare = make({ tellTeam: none }, [rec({ id: 'clip-board', type: 'plugin' } as never)]);
+    await bare.svc.startInstall('clip-board', { version: '1.1.0' });
+    await new Promise((r) => setImmediate(r));
+    expect(none).not.toHaveBeenCalled();
+  });
+
+  it('says the owner team by name, and keeps the reference when the team is gone', async () => {
+    const named = () => ({ listTeams: async () => [{ id: 'team-1', name: 'Flopost' }] }) as never;
+    const here = make({ sidecarDeps: named }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'team-1' } as never)]);
+    expect((await here.svc.list()).plugins[0].sidecar).toMatchObject({ ownerTeam: 'team-1', ownerTeamName: 'Flopost' });
+    const gone = make({ sidecarDeps: named }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'team-9' } as never)]);
+    expect((await gone.svc.list()).plugins[0].sidecar).toMatchObject({ ownerTeam: 'team-9', ownerTeamName: null });
+  });
+
+  it('is handed a screen that went to another team, unless the owner picked that team', async () => {
+    const wrong = make({ makerTeam: () => 'flopost', sidecarDeps: () => sidecar(['flopost', 'first-team']) }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'first-team' } as never)]);
+    await expect(wrong.svc.adoptMaker('clip-board')).resolves.toBe(true);
+    expect(wrong.store.items[0]).toMatchObject({ ownerTeam: 'flopost' });
+
+    const chosen = make({ makerTeam: () => 'flopost', sidecarDeps: () => sidecar(['flopost', 'ops']) }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'ops', ownerChosen: true } as never)]);
+    await expect(chosen.svc.adoptMaker('clip-board')).resolves.toBe(false);
+    expect(chosen.store.items[0]).toMatchObject({ ownerTeam: 'ops' });
+
+    // A maker team that is gone changes nothing; neither does a plugin nobody is recorded for.
+    const gone = make({ makerTeam: () => 'flopost', sidecarDeps: () => sidecar(['first-team']) }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'first-team' } as never)]);
+    await expect(gone.svc.adoptMaker('clip-board')).resolves.toBe(false);
+    await expect(make().svc.adoptMaker('clip-board')).resolves.toBe(false);
+  });
+});
+
 describe('defaultRunToolCheck', () => {
   it('runs safe checks and refuses anything else', async () => {
     await expect(defaultRunToolCheck('command -v node')).resolves.toBe(true);
