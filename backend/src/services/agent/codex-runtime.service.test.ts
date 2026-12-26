@@ -400,8 +400,8 @@ describe('codex 0.158 first-run screens (owner stuck on "Press enter to continue
 				if (state.pending && --state.pending === 0) state.cursor++;
 				return screen();
 			}),
-			sendKey: jest.fn(async () => {
-				if (keys === 'ok') state.cursor++;
+			sendKey: jest.fn(async (_session: string, key: string) => {
+				if (keys === 'ok') state.cursor += key === 'Up' ? -1 : 1;
 				if (keys === 'slow') state.pending = 2;
 			}),
 			sendEnter: jest.fn(async () => {
@@ -409,13 +409,36 @@ describe('codex 0.158 first-run screens (owner stuck on "Press enter to continue
 			}),
 		};
 		const svc = new CodexRuntimeService(helper as never, '/tmp');
-		return { state, helper, answer: () => svc.answerKnownPrompt('s', screen()) };
+		return {
+			state,
+			helper,
+			answer: () => svc.answerKnownPrompt('s', screen()),
+			ready: () => svc.isReadyForInput(screen()),
+		};
 	}
 
 	const MENUS = [
 		['update', 'Update available!', ['Update now (runs x)', 'Skip', 'Skip until next version']],
 		['model migration', 'Codex just got an upgrade.', ['Try new model', 'Use existing model']],
 	] as const;
+
+	describe('update menu with the cursor on option 3 (CREW-1994)', () => {
+		const [, title, options] = MENUS[0];
+
+		it('is not ready and confirms nothing when Up is dropped', async () => {
+			const menu = await fakeMenu(title, [...options], 'drop', 2);
+			expect(menu.ready()).toBe(false);
+			expect(await menu.answer()).toBe(false);
+			expect(menu.helper.sendEnter).not.toHaveBeenCalled();
+		});
+
+		it('goes back up and confirms option 2', async () => {
+			const menu = await fakeMenu(title, [...options], 'ok', 2);
+			expect(await menu.answer()).toBe(true);
+			expect(menu.helper.sendKey).toHaveBeenCalledWith('s', 'Up');
+			expect(menu.state.confirmed).toBe(2);
+		});
+	});
 
 	describe.each(MENUS)('%s menu (CREW-1994)', (_name, title, options) => {
 		it('confirms nothing when Down is dropped', async () => {

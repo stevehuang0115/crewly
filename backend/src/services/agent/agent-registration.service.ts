@@ -2136,12 +2136,16 @@ export class AgentRegistrationService {
 
 			if (cancelled()) return;
 			if (!inputReady && (await this.isOnSignInScreen(sessionName))) return;
-			const sent = await this.sendPromptRobustly(sessionName, prompt, runtimeType, signal);
+			// An open start-up menu gets nothing typed; the re-delivery below tries
+			// again once it has been answered.
+			if (!(await this.isOnStartupMenu(sessionName, runtimeType))) {
+				const sent = await this.sendPromptRobustly(sessionName, prompt, runtimeType, signal);
 
-			if (sent) {
-				this.logger.info('Registration prompt sent successfully', { sessionName, role });
-			} else {
-				this.logger.warn('Registration prompt delivery returned false', { sessionName, role, runtimeType });
+				if (sent) {
+					this.logger.info('Registration prompt sent successfully', { sessionName, role });
+				} else {
+					this.logger.warn('Registration prompt delivery returned false', { sessionName, role, runtimeType });
+				}
 			}
 
 			// Make a silent non-registration loud, and re-deliver once. Previously a
@@ -2183,6 +2187,32 @@ export class AgentRegistrationService {
 		}
 		if (!isSignInScreen(screen)) return false;
 		this.logger.warn('Runtime is on its sign-in screen — not typing the registration instruction into it', { sessionName });
+		return true;
+	}
+
+	/**
+	 * Whether a known start-up menu is still open. Typing into one would submit
+	 * whichever option is highlighted (e.g. codex's "Update now").
+	 *
+	 * @param sessionName - PTY session name
+	 * @param runtimeType - Runtime whose menus to look for
+	 * @returns True (and logs) while such a menu is showing
+	 */
+	private async isOnStartupMenu(sessionName: string, runtimeType: RuntimeType): Promise<boolean> {
+		const runtimeService = this.createRuntimeService(runtimeType);
+		if (typeof runtimeService.isKnownMenuOpen !== 'function') return false;
+		const sessionHelper = await this.getSessionHelper();
+		let screen = '';
+		try {
+			screen = sessionHelper.capturePane(sessionName);
+		} catch {
+			return false;
+		}
+		if (!runtimeService.isKnownMenuOpen(screen)) return false;
+		this.logger.warn('Runtime is still on a start-up menu — not typing the registration instruction into it', {
+			sessionName,
+			runtimeType,
+		});
 		return true;
 	}
 
@@ -2356,6 +2386,7 @@ export class AgentRegistrationService {
 			const readyAgain = await this.waitForRuntimeInputReady(sessionName, runtimeType, abortSignal);
 			if (this.isFlowCancelled(sessionName, abortSignal)) return;
 			if (!readyAgain && (await this.isOnSignInScreen(sessionName))) return;
+			if (await this.isOnStartupMenu(sessionName, runtimeType)) continue;
 			const resent = await this.sendPromptRobustly(sessionName, prompt, runtimeType, abortSignal);
 			this.logger.info('registration re-delivered', { sessionName, role, runtimeType, resent });
 		}

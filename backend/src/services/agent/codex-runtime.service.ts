@@ -46,7 +46,11 @@ export const CODEX_KNOWN_PROMPTS: readonly KnownRuntimePrompt[] = [
 		id: 'codex.update_available',
 		match: [/Updateavailable/i, /1\.Updatenow/i, /Skipuntilnextversion/i],
 		keys: ['Down', 'Enter'],
-		highlight: { initial: /^1\.Updatenow/i, wanted: /^2\.Skip(?!until)/i },
+		highlight: {
+			options: /^(?:1\.Updatenow|2\.Skip|3\.Skipuntilnextversion)/i,
+			wanted: /^2\.Skip(?!until)/i,
+			past: /^3\./,
+		},
 	},
 	/**
 	 * Model migration notice ("Codex just got an upgrade. Introducing
@@ -59,7 +63,10 @@ export const CODEX_KNOWN_PROMPTS: readonly KnownRuntimePrompt[] = [
 		id: 'codex.model_migration',
 		match: [/Codexjustgotanupgrade/i, /Trynewmodel/i, /Useexistingmodel/i],
 		keys: ['Down', 'Enter'],
-		highlight: { initial: /^(?:1\.)?Trynewmodel/i, wanted: /^(?:2\.)?Useexistingmodel/i },
+		highlight: {
+			options: /^(?:[12]\.)?(?:Trynewmodel|Useexistingmodel)/i,
+			wanted: /^(?:2\.)?Useexistingmodel/i,
+		},
 	},
 ];
 

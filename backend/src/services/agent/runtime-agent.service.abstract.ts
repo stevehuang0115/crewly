@@ -732,10 +732,11 @@ export abstract class RuntimeAgentService {
 		if (!prompt) return false;
 		const context = { sessionName, runtimeType: this.getRuntimeType(), prompt: prompt.id };
 		let keys = prompt.keys;
-		const wanted = prompt.highlight?.wanted;
-		if (wanted) {
-			const moves = keys.filter((key) => key !== 'Enter');
-			if (!wanted.test(highlightedText(screen))) {
+		if (prompt.highlight) {
+			const { wanted, past } = prompt.highlight;
+			const cursor = highlightedText(screen);
+			const moves = past?.test(cursor) ? ['Up'] : keys.filter((key) => key !== 'Enter');
+			if (!wanted.test(cursor)) {
 				for (const key of moves) await this.sessionHelper.sendKey(sessionName, key);
 				if (!(await this.waitForHighlight(sessionName, wanted))) {
 					this.logger.warn('Known start-up prompt not answered: highlight did not move, nothing confirmed', context);
@@ -760,7 +761,7 @@ export abstract class RuntimeAgentService {
 	 * @param screen - Captured screen text
 	 * @returns True while such a menu is showing
 	 */
-	private isMenuOpen(screen: string): boolean {
+	isKnownMenuOpen(screen: string): boolean {
 		const menus = this.getKnownPrompts().filter((p) => p.highlight);
 		return matchKnownPrompt(menus, stripAnsiCodes(screen ?? '')) !== undefined;
 	}
@@ -815,7 +816,7 @@ export abstract class RuntimeAgentService {
 				const readyPatterns = this.getRuntimeReadyPatterns();
 
 				// Check if any ready pattern is found in the output
-				const hasReadySignal = !this.isMenuOpen(output) && readyPatterns.some((pattern) => output.includes(pattern));
+				const hasReadySignal = !this.isKnownMenuOpen(output) && readyPatterns.some((pattern) => output.includes(pattern));
 				// A resumed conversation fills the pane with its old transcript and
 				// pushes the start-up banner (the usual ready text) off screen, while
 				// the runtime already sits at its input prompt (CREW-1391). The
@@ -912,7 +913,7 @@ export abstract class RuntimeAgentService {
 		const clean = stripAnsiCodes(screen);
 		// A menu nobody answered yet paints the prompt glyph too: typing into
 		// it would confirm whatever is highlighted.
-		if (this.isMenuOpen(clean)) return false;
+		if (this.isKnownMenuOpen(clean)) return false;
 		const lines = clean.split('\n').filter((line) => line.trim().length > 0);
 		if (lines.length === 0) return false;
 
@@ -1333,12 +1334,12 @@ export interface KnownRuntimePrompt {
 	/** Keys that answer it ('Enter' or a key name the session helper knows) */
 	keys: readonly string[];
 	/**
-	 * For a menu with a `›` cursor: the whitespace-stripped text right after
-	 * the last `›` when it is on the pre-selected option, and on the option to
-	 * confirm. The prompt matches only while the cursor is on one of the two,
-	 * and Enter waits for `wanted`.
+	 * Set for cursor menus whose pre-selected answer must never be confirmed.
+	 * All patterns test the text after the `›` marker: the menu is open while
+	 * it matches `options` (any of the menu's options), Enter waits for
+	 * `wanted`, and a cursor matching `past` (below `wanted`) is moved Up.
 	 */
-	highlight?: { initial: RegExp; wanted: RegExp };
+	highlight?: { options: RegExp; wanted: RegExp; past?: RegExp };
 }
 
 /** How often and how long to look for the menu highlight to move. */
@@ -1374,6 +1375,6 @@ export function matchKnownPrompt(
 	return prompts.find(
 		(p) =>
 			p.match.every((re) => re.test(flat)) &&
-			(!p.highlight || p.highlight.initial.test(cursor) || p.highlight.wanted.test(cursor)),
+			(!p.highlight || p.highlight.options.test(cursor)),
 	);
 }
