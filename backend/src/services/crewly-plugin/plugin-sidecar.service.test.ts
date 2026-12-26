@@ -95,6 +95,19 @@ describe('publishSidecar', () => {
     expect(calls.setOwner).toEqual([{ appId: 'app-1', spec: 'team:Product' }]);
   });
 
+  it('a screen that links the kit gets the kit published beside it; its own copy wins', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kit-'));
+    await mkdir(path.join(dir, 'ui', 'crewly-kit'), { recursive: true });
+    await writeFile(path.join(dir, 'ui', 'index.html'), '<link rel="stylesheet" href="crewly-kit/crewly-kit.css"><script src="crewly-kit/crewly-kit.js"></script>');
+    await writeFile(path.join(dir, 'ui', 'crewly-kit', 'crewly-kit.css'), 'body{color:red}');
+    const { deps, calls } = makeDeps();
+    await publishSidecar(deps, MANIFEST, dir, { ownerTeam: "Product" });
+    const files = calls.publish[0].input.files as Array<{ path: string; contentBase64: string }>;
+    expect(files.map((f) => f.path).sort()).toEqual(['crewly-kit/crewly-kit.css', 'crewly-kit/crewly-kit.js', 'index.html']);
+    expect(Buffer.from(files.find((f) => f.path === 'crewly-kit/crewly-kit.css')!.contentBase64, 'base64').toString()).toBe('body{color:red}');
+    expect(Buffer.from(files.find((f) => f.path === 'crewly-kit/crewly-kit.js')!.contentBase64, 'base64').toString()).toContain('window.CrewlyKit');
+  });
+
   it('signed out: makes no Apps call and says to sign in', async () => {
     const dir = await makeInstall();
     const { deps, calls } = makeDeps({ signedIn: false });

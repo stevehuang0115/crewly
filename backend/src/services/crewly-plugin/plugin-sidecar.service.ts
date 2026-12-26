@@ -16,6 +16,10 @@ import { readFile, readdir } from 'fs/promises';
 import { CREWLY_PLUGIN_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest } from '../../types/marketplace.types.js';
 import type { PluginManifest } from './plugin-manifest.types.js';
+import { runningPackageRoot } from '../../utils/package-root.js';
+
+/** Folder name a screen links the kit under, and where the kit sits in the Crewly package. */
+export const PLUGIN_KIT = { LINK_DIR: 'crewly-kit', PACKAGE_DIR: 'config/plugin-kit', FILES: ['crewly-kit.css', 'crewly-kit.js'] } as const;
 
 const SIDECAR = CREWLY_PLUGIN_CONSTANTS.SIDECAR;
 
@@ -124,7 +128,31 @@ async function readBundle(installDir: string, manifest: PluginManifest) {
       ...(contentType ? { contentType } : {}),
     });
   }
+  files.push(...(await kitFilesFor(files)));
   return { files, entry };
+}
+
+/**
+ * The Crewly plugin kit (the IDE's look and its common parts), for a screen
+ * that links it. A screen that never names `crewly-kit/` gets nothing added,
+ * and a plugin's own file at the same path is kept: the kit is a start, not a
+ * rule.
+ *
+ * @param files - The plugin's own screen files
+ * @returns The kit files to publish beside them
+ */
+async function kitFilesFor(files: Array<{ path: string; contentBase64: string }>) {
+  const linked = files.some((f) => /\.html?$/i.test(f.path) && Buffer.from(f.contentBase64, 'base64').toString('utf8').includes(`${PLUGIN_KIT.LINK_DIR}/`));
+  if (!linked) return [];
+  const out: Array<{ path: string; contentBase64: string; contentType?: string }> = [];
+  for (const name of PLUGIN_KIT.FILES) {
+    const rel = `${PLUGIN_KIT.LINK_DIR}/${name}`;
+    if (files.some((f) => f.path === rel)) continue;
+    const contentType = SIDECAR.CONTENT_TYPES[path.posix.extname(name) as keyof typeof SIDECAR.CONTENT_TYPES];
+    const data = await readFile(path.join(runningPackageRoot(), PLUGIN_KIT.PACKAGE_DIR, name));
+    out.push({ path: rel, contentBase64: data.toString('base64'), ...(contentType ? { contentType } : {}) });
+  }
+  return out;
 }
 
 /**

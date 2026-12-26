@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'os';
 import path from 'path';
 import { addOwnPlugin, isOwnSource, listOwnPlugins, makerTeamOf, ownPluginsDir, readOwnFile, recordMaker, withOwnPlugins } from './own-plugins.service.js';
+import { scanSidecarCollections } from './plugin-collection-scan.js';
 import { PluginApiService, type PluginApiDeps } from './plugin-api.service.js';
 
 const EXAMPLE = path.resolve(__dirname, '../../../../config/plugins/video-studio');
@@ -90,6 +91,17 @@ describe('own plugins', () => {
 		} as unknown as PluginApiDeps);
 		const { plugins } = await api.list();
 		expect(plugins).toEqual([expect.objectContaining({ id: 'flopost-orders', own: true, official: false, permissions: { ui: { appData: ['orders'] } } })]);
+	});
+
+	it('takes the starter plugin, and its screen touches only the data it names', () => {
+		const starter = path.resolve(__dirname, '../../../../config/plugin-kit/starter');
+		const copy = path.join(work, 'starter');
+		cpSync(starter, copy, { recursive: true });
+		const added = addOwnPlugin(copy);
+		expect(added).toEqual(expect.objectContaining({ ok: true }));
+		const manifest = JSON.parse(readFileSync(path.join(starter, 'plugin.json'), 'utf8'));
+		const entries = new Map([['ui/index.html', readFileSync(path.join(starter, 'ui/index.html'))]]);
+		expect(scanSidecarCollections(entries, manifest)).toMatchObject({ ok: true, collections: ['items'], problems: [] });
 	});
 
 	it('takes the example plugin that agents are told to copy', () => {
