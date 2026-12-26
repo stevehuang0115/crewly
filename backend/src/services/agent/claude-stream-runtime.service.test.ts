@@ -361,3 +361,27 @@ describe('ClaudeStreamRuntimeService', () => {
 		expect(rt.isReady()).toBe(false);
 	});
 });
+
+describe('ClaudeStreamRuntimeService process record (CREW-2018)', () => {
+	it('writes the process down, drops it on exit, and does not restart it when the server is exiting', async () => {
+		const { spawnFn, children } = fakeSpawn();
+		const processLedger = { record: jest.fn().mockResolvedValue(undefined), forget: jest.fn().mockResolvedValue(undefined) };
+		const rt = new ClaudeStreamRuntimeService('/install', {
+			spawnFn,
+			processLedger: processLedger as never,
+			startupSettleMs: 10,
+			logBuffer: InProcessLogBuffer.getInstance(),
+			assertAutorunApproved: jest.fn().mockResolvedValue(undefined),
+		});
+		await rt.initializeStream(BASE);
+		const pid = rt.childPid;
+		expect(processLedger.record).toHaveBeenCalledWith(pid, BASE.sessionName);
+
+		rt.prepareForServerExit();
+		children[0].exit(0);
+		await tick(30);
+
+		expect(processLedger.forget).toHaveBeenCalledWith(pid);
+		expect(children).toHaveLength(1);
+	});
+});

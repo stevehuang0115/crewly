@@ -313,6 +313,21 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     });
   }
 
+  it('writes its process down and drops it on exit (CREW-2018)', async () => {
+    const fake = createFakeChild(7777);
+    const processLedger = { record: jest.fn().mockResolvedValue(undefined), forget: jest.fn().mockResolvedValue(undefined) };
+    const svc = makeService(jest.fn().mockReturnValue(fake.proc), { processLedger: processLedger as never, initTimeoutMs: 20 });
+    const started = svc.initializeStream({ sessionName: 'agy-sam', role: 'developer', projectPath: '/project/app' } as never).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(processLedger.record).toHaveBeenCalledWith(7777, 'agy-sam');
+
+    svc.prepareForServerExit();
+    fake.proc.emit('exit', 0, null);
+    await started;
+
+    expect(processLedger.forget).toHaveBeenCalledWith(7777);
+  });
+
   it('prepares OAuth mode without forcing gemini provider, and fails fast if gemini provider lacks a key', async () => {
     const ensureSettings = jest.fn().mockResolvedValue('written');
     const svcOauth = makeService(jest.fn(), {

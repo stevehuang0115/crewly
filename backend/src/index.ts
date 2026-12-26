@@ -147,6 +147,7 @@ import { teamMoveCapabilities } from './services/team-move/team-move-driver.serv
 import { SUB_AGENT_QUEUE_CONSTANTS, CHAT_CONTEXT_CONSTANTS, SAFE_RESTART, AUTO_UPDATE_CONSTANTS, PROCESS_EXIT_CODES, CLAUDE_STARTUP_CONSTANTS, WEB_CONSTANTS, TICKET_CONSTANTS, UNASSIGNED_ROUTE_CONSTANTS, CLOUD_TALK_CONSTANTS, STANDING_ANSWERS_CONSTANTS, TICKET_AUTOPILOT_CONSTANTS, TICKET_HYGIENE_CONSTANTS, EXPERIMENT_CONSTANTS, WORK_ITEM_DESTINATION_CONSTANTS, CODEX_USAGE_SYNC_CONSTANTS, ANTIGRAVITY_USAGE_SYNC_CONSTANTS, OWNER_AUTH_CONSTANTS, CREWLY_APPS_CONSTANTS, SLACK_AGENT_DM_CONSTANTS, BRIEFING_CONSTANTS, DRIVE_CONSTANTS, MEETING_CONSTANTS, ORC_CONVERSATION_CONSTANTS, POOL_PRUNE_CONSTANTS, AGENT_DEFINITION_FILE_CONSTANTS, STALL_WATCHER_CONSTANTS, VERIFIED_SPOT_CHECK_CONSTANTS, OWNER_RECEIPT_CONSTANTS } from './constants.js';
 import { randomUUID } from 'crypto';
 import { PtyActivityTrackerService } from './services/agent/pty-activity-tracker.service.js';
+import { getAgentProcessLedger } from './services/agent/agent-process-ledger.js';
 import { InFlightTurnTracker } from './services/restart/in-flight-turn-tracker.service.js';
 import {
 	TicketIntakeService,
@@ -2515,6 +2516,11 @@ void (async () => {
 	}
 
 	async start(): Promise<void> {
+		// Before any session can be resumed: end agent processes an earlier
+		// server left running, or one conversation runs twice (CREW-2018).
+		await getAgentProcessLedger()
+			.reapLeftovers()
+			.catch((error) => this.logger.warn('Failed to check for leftover agent processes', { error: error instanceof Error ? error.message : String(error) }));
 		try {
 			// Validate environment configuration (fail fast with clear errors)
 			const { validateEnvConfig, logEnvValidation } = await import('./services/core/env.config.js');
@@ -9331,6 +9337,15 @@ void (async () => {
 			if (this.healthMonitoringInterval) {
 				clearInterval(this.healthMonitoringInterval);
 				this.healthMonitoringInterval = null;
+			}
+
+			// Stream agents are plain child processes: end them here, or a restart
+			// that sends no signal leaves them running (CREW-2018).
+			try {
+				this.apiController.agentRegistrationService.prepareRuntimesForServerExit();
+				await getAgentProcessLedger().terminateOwn();
+			} catch (error) {
+				this.logger.warn('Failed to end agent processes', { error: error instanceof Error ? error.message : String(error) });
 			}
 
 			// Unload addons (call their unregister hooks)

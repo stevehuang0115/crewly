@@ -16,6 +16,7 @@ import {
   WorkItemClaimedError,
   type PoolFilters,
 } from '../../services/task-pool/task-pool.service.js';
+import { judgeReviewRepeat } from '../../services/task-pool/review-verdict-guard.js';
 import { TaskProjectionService } from '../../services/v3/task-projection.service.js';
 import { ServiceContractGate } from '../../services/v3/service-contract-gate.service.js';
 import { StorageService } from '../../services/core/storage.service.js';
@@ -1111,6 +1112,30 @@ export async function completeItem(req: Request, res: Response): Promise<void> {
       return;
     }
 
+    // CREW-2018: a review item takes one verdict. A second completion used to
+    // answer success and merge its result into the first one.
+    const reviewOf = typeof existing?.metadata?.verifyOf === 'string' ? existing.metadata.verifyOf : undefined;
+    const caller = resolveTransitionActor(req, 'POST /task-pool/complete').session ?? agentId;
+    if (existing && reviewOf) {
+      const source = await getService().findWorkItem(reviewOf).catch(() => null);
+      const repeat = judgeReviewRepeat(existing, source, result, caller);
+      if (repeat.action === 'refuse') {
+        res.status(409).json({
+          success: false,
+          error:
+            `Review item ${workItemId} already has a verdict: ${repeat.verdict}. It was not changed and nothing from this call was recorded. ` +
+            `Read ${reviewOf} before doing anything else.`,
+          code: 'verdict_already_recorded',
+          verdict: repeat.verdict,
+        });
+        return;
+      }
+      if (repeat.action === 'already_recorded') {
+        res.json({ success: true, message: `Review item ${workItemId} already has this verdict: ${repeat.verdict}`, verdict: repeat.verdict });
+        return;
+      }
+    }
+
     // CREW-947: a rejected item cannot be completed (rejected -> queued is its
     // only edge); its work moved to a retry. Say which one instead of the
     // state machine's bare "invalid status transition". Never redirects: the
@@ -1187,6 +1212,7 @@ export async function completeItem(req: Request, res: Response): Promise<void> {
         // The validated evidence (only known fields), replacing the raw value.
         ...(decision.evidence ? { evidence: decision.evidence } : {}),
         ...(reviewCheck?.decision.action === 'accept' ? { checks: reviewCheck.decision.checks } : {}),
+        ...(reviewOf ? { verdict: result?.['verdict'] === 'rejected' ? 'rejected' : 'verified', completedBy: caller } : {}),
       };
       await getService().setOutput(workItemId, mergedOutput);
     } catch (err) {
