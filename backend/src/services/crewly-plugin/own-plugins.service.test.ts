@@ -93,15 +93,15 @@ describe('own plugins', () => {
 		expect(plugins).toEqual([expect.objectContaining({ id: 'flopost-orders', own: true, official: false, permissions: { ui: { appData: ['orders'] } } })]);
 	});
 
-	it('takes the starter plugin, and its screen touches only the data it names', () => {
-		const starter = path.resolve(__dirname, '../../../../config/plugin-kit/starter');
-		const copy = path.join(work, 'starter');
+	it.each([['starter', 'items'], ['starter-inbox', 'threads']])('takes the %s plugin, and its screen touches only the data it names', (folder, collection) => {
+		const starter = path.resolve(__dirname, '../../../../config/plugin-kit', folder);
+		const copy = path.join(work, folder);
 		cpSync(starter, copy, { recursive: true });
 		const added = addOwnPlugin(copy);
 		expect(added).toEqual(expect.objectContaining({ ok: true }));
 		const manifest = JSON.parse(readFileSync(path.join(starter, 'plugin.json'), 'utf8'));
 		const entries = new Map([['ui/index.html', readFileSync(path.join(starter, 'ui/index.html'))]]);
-		expect(scanSidecarCollections(entries, manifest)).toMatchObject({ ok: true, collections: ['items'], problems: [] });
+		expect(scanSidecarCollections(entries, manifest)).toMatchObject({ ok: true, collections: [collection], problems: [] });
 	});
 
 	it('takes the example plugin that agents are told to copy', () => {

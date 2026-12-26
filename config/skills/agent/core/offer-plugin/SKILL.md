@@ -43,7 +43,14 @@ One question settles most cases: **does the owner come back to it to move work f
 
 ## The screen: start from the kit
 
-A plugin's screen should read as part of the IDE. Crewly ships a kit for that, and a starter that already works:
+A plugin's screen should read as part of the IDE. Crewly ships a kit for that, and two starters that already work. Pick the nearer one:
+
+| Starter | For | The loop |
+|---|---|---|
+| `starter/` (work queue) | Work that moves through steps and sometimes needs a yes or a choice: orders, content, releases | You list the work; the owner presses a choice on what waits for them |
+| `starter-inbox/` (shared inbox) | Things that come in and need an answer: mail, support tickets, leads | You read it and write a draft; the owner edits and sends, or asks for another |
+
+A CRM or any list of records is the inbox shape with a table and editable fields (`table`, `detail.fields` with `onChange`).
 
 ```bash
 # from this skill's folder
@@ -53,7 +60,8 @@ cp -R ../../../../plugin-kit/starter /path/to/your/project/plugins/my-plugin
 The kit is `config/plugin-kit/` in the Crewly package: `crewly-kit.css`, `crewly-kit.js`, `starter/`. Change `id`, `name` and the texts in the copy.
 
 - Link the kit in your page as `crewly-kit/crewly-kit.css` and `crewly-kit/crewly-kit.js`. **Do not copy the two files**: Crewly puts them beside your screen when the owner installs, so every plugin gets the current look.
-- `CrewlyKit.draw(root, view)` draws the common parts from plain data: numbers that filter, cards with buttons for what waits for the owner, rows with a step and a progress bar, an empty state. The top of `crewly-kit.js` lists every field.
+- `CrewlyKit.draw(root, view)` draws the common parts from plain data: numbers that filter, tabs, cards with buttons for what waits for the owner, rows with a step and a progress bar, tables, an empty state, and one thing open beside the list (its fields, the conversation so far, a reply box with your draft in it). The top of `crewly-kit.js` lists every field. Draw again whenever the data changes: what the owner has typed is kept.
+- Nothing leaves on the owner's behalf from the screen itself. The screen writes the owner's decision to app data; **you** act on it (send the mail, update the CRM) and write back what happened.
 - The starter is a **work queue**: one document per piece of work in the collection `items`, `state` = `waiting` / `doing` / `done`. When the owner presses a choice the screen writes `answer` on the document and you are told (`[APP CHANGES]`). Read it, act, and move the item on. That is the loop a plugin is for: do not make a screen the owner can only look at.
 - What the IDE already shows, leave out: the plugin's name, its version, a back button, full screen. Start with the work.
 - Put Crewly's own bar away with `crewly.shell.setChrome('hidden')` once `crewly.ready` resolves (the starter does): inside the IDE it only repeats the name and shows the owner's email. A small handle brings it back.
