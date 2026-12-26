@@ -13,7 +13,7 @@ import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import path from 'path';
 import { existsSync } from 'fs';
-import { isOwnSource, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
+import { isOwnSource, makerTeamOf, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
 import { treeHash } from '../../../../config/plugins/tree-hash.js';
 import { CREWLY_APPS_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest, MarketplaceOperationResult } from '../../types/marketplace.types.js';
@@ -87,6 +87,8 @@ export interface PluginApiDeps {
   install(item: PluginRegistryItem, options: InstallPluginOptions): Promise<PluginInstallResult>;
   uninstall(id: string, options: UninstallPluginOptions): Promise<MarketplaceOperationResult>;
   sidecarDeps(): SidecarDeps;
+  /** The team that made an own plugin (see own-plugins.service), when one is recorded. */
+  makerTeam?(id: string): string | undefined;
   now?(): number;
   idFactory?(): string;
 }
@@ -169,8 +171,15 @@ export class PluginApiService {
       throw new PluginApiError('version_moved', 409, `The registry now has version ${item.version}, not ${body.version}. Reload the page and review it first.`);
     }
     if (body.ownerTeam !== undefined && typeof body.ownerTeam !== 'string') throw new PluginApiError('bad_owner', 400, 'ownerTeam must be a team id or name.');
-    const ownerTeam = body.ownerTeam as string | undefined;
-    return this.startJob(id, 'install', () => this.deps.install(item, ownerTeam ? { ownerTeam } : {}));
+    const picked = body.ownerTeam as string | undefined;
+    // Nobody picked a team and none is recorded yet: what the owner changes goes to the team that made the plugin.
+    const had = (await this.deps.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin')?.ownerTeam;
+    const ownerTeam = picked || (had ? undefined : this.deps.makerTeam?.(id));
+    return this.startJob(id, 'install', async () => {
+      const result = await this.deps.install(item, ownerTeam ? { ownerTeam } : {});
+      if (picked) await this.markOwnerChosen(id);
+      return result;
+    });
   }
 
   /**
@@ -220,10 +229,42 @@ export class PluginApiService {
       if (!record.pluginAppId) throw new PluginApiError('no_board', 409, 'This plugin has no published board yet, so there is nothing to hand over.');
       const owner = await resolveSidecarOwner(this.deps.sidecarDeps(), record.pluginAppId, team);
       applySidecarOwner(record, owner);
+      record.ownerChosen = true;
       const saved = await saveSidecarFields({ loadManifest: this.deps.loadManifest, saveManifest: this.deps.saveManifest }, record);
       if (!saved) throw new PluginApiError('not_found', 404, `Plugin ${id} was removed while the owner was being set.`);
     });
     return (await this.get(id)).plugin;
+  }
+
+  /**
+   * Hands an installed own plugin's screen to the team that made it, unless
+   * the owner picked a team themselves. Run when the team offers the plugin:
+   * a screen that went to another team (no team was named at install) is put right.
+   *
+   * @param id - Plugin id
+   * @returns True when the team was changed
+   */
+  async adoptMaker(id: string): Promise<boolean> {
+    const maker = this.deps.makerTeam?.(id);
+    if (!maker) return false;
+    return withPluginLock(id, async () => {
+      const record = (await this.deps.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin');
+      if (!record?.pluginAppId || record.ownerChosen || record.ownerTeam === maker) return false;
+      const owner = await resolveSidecarOwner(this.deps.sidecarDeps(), record.pluginAppId, maker);
+      if (owner.ownerTeam !== maker) return false;
+      applySidecarOwner(record, owner);
+      return Boolean(await saveSidecarFields({ loadManifest: this.deps.loadManifest, saveManifest: this.deps.saveManifest }, record));
+    });
+  }
+
+  /** Records that the owner picked the team, so it is not moved later. */
+  private async markOwnerChosen(id: string): Promise<void> {
+    await withPluginLock(id, async () => {
+      const record = (await this.deps.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin');
+      if (!record || record.ownerChosen) return;
+      record.ownerChosen = true;
+      await saveSidecarFields({ loadManifest: this.deps.loadManifest, saveManifest: this.deps.saveManifest }, record);
+    });
   }
 
   private startJob(pluginId: string, kind: 'install' | 'uninstall', run: () => Promise<MarketplaceOperationResult>): PluginJobView {
@@ -496,6 +537,7 @@ export function getSharedPluginApiService(): PluginApiService {
       return uninstallPlugin(id, await createDefaultDeps(), options);
     },
     sidecarDeps: () => getSidecarDeps(),
+    makerTeam: (id) => makerTeamOf(id),
   });
   return shared;
 }

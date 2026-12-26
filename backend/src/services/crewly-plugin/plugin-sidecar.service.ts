@@ -341,7 +341,7 @@ export function withPluginLock<T>(pluginId: string, fn: () => Promise<T>): Promi
 }
 
 /** Fields of a record this module owns; everything else is left as the installer wrote it. */
-const SIDECAR_FIELDS = ['pluginAppId', 'publishPending', 'publishError', 'ownerTeam', 'ownerNotice', 'nobodyHandlesChanges', 'ownerPending'] as const;
+const SIDECAR_FIELDS = ['pluginAppId', 'publishPending', 'publishError', 'ownerTeam', 'ownerChosen', 'ownerNotice', 'nobodyHandlesChanges', 'ownerPending'] as const;
 
 /**
  * Writes only the sidecar fields of `source` onto the freshly read record of the same plugin.

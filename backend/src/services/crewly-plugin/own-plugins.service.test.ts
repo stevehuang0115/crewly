@@ -3,7 +3,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { addOwnPlugin, isOwnSource, listOwnPlugins, ownPluginsDir, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
+import { addOwnPlugin, isOwnSource, listOwnPlugins, makerTeamOf, ownPluginsDir, readOwnFile, recordMaker, withOwnPlugins } from './own-plugins.service.js';
 import { PluginApiService, type PluginApiDeps } from './plugin-api.service.js';
 
 const EXAMPLE = path.resolve(__dirname, '../../../../config/plugins/video-studio');
@@ -96,5 +96,15 @@ describe('own plugins', () => {
 		const copy = path.join(work, 'copy');
 		cpSync(EXAMPLE, copy, { recursive: true });
 		expect(addOwnPlugin(copy)).toMatchObject({ ok: true });
+	});
+
+	it('remembers which team made a plugin, and the record is never listed as a plugin', () => {
+		addOwnPlugin(make());
+		expect(makerTeamOf('flopost-orders')).toBeUndefined();
+		recordMaker('flopost-orders', 'team-1');
+		recordMaker('other-one', 'team-2');
+		expect(makerTeamOf('flopost-orders')).toBe('team-1');
+		expect(makerTeamOf('other-one')).toBe('team-2');
+		expect(listOwnPlugins().map((i) => i.id)).toEqual(['flopost-orders']);
 	});
 });

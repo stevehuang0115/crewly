@@ -10,7 +10,7 @@
  * @module services/crewly-plugin/own-plugins.service
  */
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import path from 'path';
 import { CREWLY_PLUGIN_CONSTANTS } from '../../constants.js';
 import { pluginItemOf } from '../../../../config/plugins/plugin-registry.js';
@@ -98,6 +98,43 @@ export function listOwnPlugins(): PluginRegistryItem[] {
 export function withOwnPlugins(registry: PluginRegistryResult): PluginRegistryResult {
 	const taken = new Set(registry.items.map((i) => i.id));
 	return { ...registry, items: [...listOwnPlugins().filter((i) => !taken.has(i.id)), ...registry.items] };
+}
+
+/** Which team made each own plugin. Its name is no plugin id, so it is never listed as one. */
+const MAKERS_FILE = '.makers.json';
+
+/** @returns Plugin id to the team that offered it; empty when nothing is recorded or the file cannot be read */
+function readMakers(): Record<string, string> {
+	try {
+		const all = JSON.parse(readFileSync(path.join(ownPluginsDir(), MAKERS_FILE), 'utf-8')) as unknown;
+		return all && typeof all === 'object' && !Array.isArray(all) ? (all as Record<string, string>) : {};
+	} catch {
+		return {};
+	}
+}
+
+/**
+ * Remember which team made an own plugin: what the owner changes on its
+ * screen goes to that team, not to whichever team comes first.
+ *
+ * @param id - Plugin id
+ * @param team - The team's id
+ */
+export function recordMaker(id: string, team: string): void {
+	if (!ID_PATTERN.test(id) || !team) return;
+	mkdirSync(ownPluginsDir(), { recursive: true });
+	writeFileSync(path.join(ownPluginsDir(), MAKERS_FILE), `${JSON.stringify({ ...readMakers(), [id]: team }, null, 2)}\n`);
+}
+
+/**
+ * The team that made an own plugin.
+ *
+ * @param id - Plugin id
+ * @returns The team's id, or undefined when nobody is recorded
+ */
+export function makerTeamOf(id: string): string | undefined {
+	const team = readMakers()[id];
+	return typeof team === 'string' && team ? team : undefined;
 }
 
 /**

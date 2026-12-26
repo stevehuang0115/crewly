@@ -26,6 +26,17 @@ async function loadTeams(): Promise<StoredTeam[]> {
 }
 
 /**
+ * The team an agent works in.
+ *
+ * @param session - The agent's session name
+ * @returns The team's id (its name when it has none), or null when no live team has that agent
+ */
+export async function teamOfSession(session: string): Promise<string | null> {
+  const team = (await loadTeams()).find((t) => !t.archived && ((t.members ?? []) as Array<{ sessionName?: string }>).some((m) => m.sessionName === session));
+  return team ? (team.id ?? team.name ?? null) : null;
+}
+
+/**
  * The default sidecar dependencies.
  *
  * `fallbackTeam` is the id of the first team that is not archived and has a leader, or
