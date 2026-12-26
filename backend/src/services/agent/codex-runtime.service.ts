@@ -40,23 +40,26 @@ export const CODEX_KNOWN_PROMPTS: readonly KnownRuntimePrompt[] = [
 	 * 3. Skip until next version" (0.160 drops the "!": "Update available ·
 	 * 0.160.0 → 0.160.1"). The pre-selected answer would run an
 	 * install in the middle of an agent start, so pick "Skip" (Down, Enter);
-	 * upgrades stay the owner's call. Only while option 1 is highlighted.
+	 * upgrades stay the owner's call. Enter only once "Skip" is highlighted.
 	 */
 	{
 		id: 'codex.update_available',
-		match: [/Updateavailable/i, /›1\.Updatenow/i, /Skipuntilnextversion/i],
+		match: [/Updateavailable/i, /1\.Updatenow/i, /Skipuntilnextversion/i],
 		keys: ['Down', 'Enter'],
+		highlight: { initial: /^1\.Updatenow/i, wanted: /^2\.Skip(?!until)/i },
 	},
 	/**
 	 * Model migration notice ("Codex just got an upgrade. Introducing
 	 * gpt-6-sol … Try new model / Use existing model"). Keep the model the
 	 * owner configured (Down, Enter) rather than silently switching models
-	 * — and cost — for them. Only while "Try new model" is highlighted.
+	 * — and cost — for them. Enter only once "Use existing model" is
+	 * highlighted.
 	 */
 	{
 		id: 'codex.model_migration',
-		match: [/Codexjustgotanupgrade/i, /›(?:1\.)?Trynewmodel/i, /Useexistingmodel/i],
+		match: [/Codexjustgotanupgrade/i, /Trynewmodel/i, /Useexistingmodel/i],
 		keys: ['Down', 'Enter'],
+		highlight: { initial: /^(?:1\.)?Trynewmodel/i, wanted: /^(?:2\.)?Useexistingmodel/i },
 	},
 ];
 
