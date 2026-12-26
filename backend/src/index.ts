@@ -245,7 +245,7 @@ import { toShellPath } from './utils/shell-path.utils.js';
 import { isBackendEntryScript } from './utils/main-module.utils.js';
 import { createFollowThrough, settleFollowThrough, idlePendingWorkCheck, releaseWorkForStop, restoreStoppedOwingWork, owedWorkReminder, OWED_REMINDER_MARKER } from './services/agent/follow-through.wiring.js';
 import { isSessionPaused } from './services/team/team-pause.registry.js';
-import { findPackageRoot } from './utils/package-root.js';
+import { findPackageRoot, rememberPackageRoot } from './utils/package-root.js';
 import { getLocalApiBaseUrl, setLocalApiPort } from './utils/local-api-url.utils.js';
 import { assertBuildProvenance } from './utils/build-provenance.js';
 import { isNativeBindingFatalError } from './utils/native-binding.utils.js';
@@ -320,6 +320,8 @@ import { LimitsBudgetsStore } from './services/limits/limits-budgets.store.js';
 // ESM __dirname equivalent using import.meta.url
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+// Modules compiled as ES modules have no `__dirname` of their own: they ask for this root.
+rememberPackageRoot(__dirname);
 
 /**
  * Safely parses an integer from a string with validation and fallback.
