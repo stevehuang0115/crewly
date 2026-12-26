@@ -126,4 +126,41 @@ describe('recurring change hand-off (crewly#1137)', () => {
 			expect(scheduleOfDecision(otherCard({ question: 'Make the tech brief shorter?', options: [{ key: 'a', label: 'Yes' }] }), [job])?.triggerId).toBe('cad-2');
 		});
 	});
+
+	describe('permission cards and filler words (CREW-1981)', () => {
+		// Synthetic text shaped like the misrouted cards: a browser approval (D-689) and an app access request (D-709).
+		const jobs: RecurringSchedule[] = [
+			{ triggerId: 'r-1', label: 'daily-report-draft-v1 Draft the nightly report entry for the owner review', owner: 'vera' },
+			{ triggerId: 'r-2', label: 'claim-check Check whether the runner can claim work items after the next release', owner: 'vera' },
+		];
+		const browser = decision({ id: 'D-689', kind: 'browser_action', asker: 'owen', requestedBy: 'owen', question: 'Run a script on the report page after typing a draft for the owner review?', options: [{ key: 'a', label: 'Let it' }, { key: 'b', label: 'No' }] });
+		const app = decision({ id: 'D-709', kind: 'app_collaborator', asker: 'pia', requestedBy: 'pia', question: 'Let the video team work in the app "orders"? Pia asked.', options: [{ key: 'a', label: 'Allow', detail: "they can read and write this app's data after the next release, claim items and check them" }, { key: 'b', label: 'Do not allow' }] });
+
+		it.each([browser, app, decision({ sensitive: 'publish' })])('$id $kind$sensitive is never handed off, whatever its words', async (card) => {
+			const assign = jest.fn().mockResolvedValue(true);
+			expect(await handOffRecurringChange(card, { listSchedules: () => [...jobs, BRIEF], assign })).toBeNull();
+			expect(assign).not.toHaveBeenCalled();
+		});
+
+		it('function words alone never match a job, even without the kind check', () => {
+			const filler = decision({ asker: 'pia', requestedBy: 'pia', question: 'Can the team work on this after the next one, and whether you want it?', options: [{ key: 'a', label: 'Yes' }] });
+			expect(scheduleOfDecision(filler, jobs)).toBeNull();
+			expect(scheduleOfDecision({ ...app, kind: undefined, options: [{ key: 'a', label: 'Allow' }] }, jobs)).toBeNull();
+			expect(subjectTermsOf('The team can work with this 可以 这个')).toEqual(new Set(['team']));
+		});
+
+		it("another team's job needs most of its name, not just three shared words", async () => {
+			const job: RecurringSchedule = { triggerId: 'x-1', label: 'invoice ledger export reconcile archive mismatch summary', owner: 'vera' };
+			const card = decision({ question: 'Should the invoice ledger export skip drafts?', options: [{ key: 'a', label: 'Yes' }] });
+			const run = (teams: Record<string, string>) => handOffRecurringChange(card, { listSchedules: () => [job], teamOf: async (s) => teams[s], assign: async () => true });
+			expect(await run({ atlas: 't1', vera: 't1' })).toContain('vera');
+			expect(await run({ atlas: 't1', vera: 't2' })).toBeNull();
+			expect(await run({})).toBeNull();
+		});
+
+		it("another team's job is still reached when the card names it", async () => {
+			const assign = jest.fn().mockResolvedValue(true);
+			expect(await handOffRecurringChange(decision(), { listSchedules: () => [BRIEF], teamOf: async (s) => s, assign })).toContain('ella');
+		});
+	});
 });

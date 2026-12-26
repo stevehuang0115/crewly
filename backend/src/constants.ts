@@ -11906,6 +11906,10 @@ export const RECURRING_CHANGE_HANDOFF_CONSTANTS = {
 	GENERIC_CADENCE_PATTERN: /每天早上|每天晚上|每天|每日|每周|每週|每月|每晚|每早|早上|早晨|上午|下午|晚上|今天|明天|昨天|今晚|明早|周一|周二|周三|周四|周五|周六|周日|星期[一二三四五六日天]/gu,
 	/** Latin words of the same kind (lower-case) */
 	GENERIC_CADENCE_WORDS: ['daily', 'weekly', 'monthly', 'nightly', 'hourly', 'every', 'each', 'day', 'week', 'month', 'morning', 'evening', 'night', 'today', 'tomorrow', 'yesterday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'],
+	/** English function and filler words (3+ letters): any two texts share them, so they are never a subject (CREW-1981) */
+	STOP_WORDS: ['the', 'and', 'for', 'but', 'not', 'nor', 'are', 'was', 'were', 'been', 'being', 'can', 'could', 'will', 'would', 'shall', 'should', 'may', 'might', 'must', 'has', 'have', 'had', 'does', 'did', 'done', 'with', 'from', 'into', 'onto', 'over', 'under', 'about', 'after', 'before', 'between', 'until', 'while', 'then', 'than', 'that', 'this', 'these', 'those', 'there', 'here', 'what', 'which', 'who', 'whom', 'whose', 'when', 'where', 'why', 'how', 'whether', 'you', 'your', 'our', 'their', 'they', 'them', 'his', 'her', 'its', 'she', 'him', 'all', 'any', 'some', 'one', 'two', 'other', 'another', 'only', 'also', 'just', 'still', 'now', 'next', 'last', 'first', 'more', 'most', 'same', 'such', 'own', 'out', 'off', 'per', 'via', 'yes', 'let', 'get', 'got', 'make', 'made', 'use', 'used', 'want', 'wants', 'need', 'needs', 'ask', 'asked', 'work', 'works', 'new', 'run', 'runs'],
+	/** Chinese function words, as the bigrams {@link termsOf} produces */
+	CJK_STOP_TERMS: ['这个', '那个', '一个', '一下', '一起', '可以', '是否', '要不', '不要', '需要', '我们', '你们', '他们', '什么', '怎么', '还是', '或者', '现在', '然后', '如果', '因为', '所以', '已经', '没有', '不是', '就是', '这样', '这些', '的话', '时候'],
 	/** `WorkItem.metadata` marker on the hand-off WorkItem */
 	METADATA_KEY: 'recurringChangeHandoff',
 	/** Option labels / answers that decline a change (nothing to hand off) */
