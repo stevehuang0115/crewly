@@ -14,6 +14,7 @@
  */
 
 import { WAITING_SYNC_CONSTANTS } from '../../constants.js';
+import { ownerWords } from '../../utils/owner-words.utils.js';
 import type { TicketListItem } from '../v3/ticket-intake.service.js';
 
 /** One ticket in 待验收 as the machine uploads it (text only). */
@@ -160,6 +161,23 @@ function cut(text: string, max: number): string {
 }
 
 /**
+ * The title of a waiting item: the owner's words, never the lines Crewly adds
+ * to the agent's copy of a message (`[Slack File: …]`, `[Hint: …]`). A ticket
+ * opened by a file alone is titled by the file's name.
+ *
+ * @param row - Board row
+ * @returns The title
+ */
+export function waitingTitle(row: Pick<TicketListItem, 'id' | 'tkt' | 'title' | 'description' | 'latestAsk'>): string {
+  const ask = ownerWords(row.latestAsk?.text ?? '').trim();
+  if (ask) return ask;
+  const title = ownerWords(row.title ?? '').trim();
+  // A title made before file lines were kept out of titles may be its label alone ("[Message]").
+  if (title && !/^\[[^\]\n]{1,24}\]$/.test(title)) return title;
+  return ownerWords(row.description ?? '').split('\n')[0]?.trim() || title || row.tkt || row.id;
+}
+
+/**
  * Shape one board row in 待验收 for Cloud. Ticket mechanics stay internal
  * (the portal shows the title, the agent's words and who said them).
  *
@@ -170,14 +188,15 @@ function cut(text: string, max: number): string {
 export function toWaitingIngestItem(row: TicketListItem, nameOf?: (session: string) => string | undefined): WaitingIngestItem {
   const agentSession = row.reply?.by ?? row.assignee ?? undefined;
   const agentName = agentSession ? nameOf?.(agentSession) : undefined;
-  const excerpt = (row.reply?.excerpt ?? row.description ?? '').trim();
+  // The agent's own words; without them, what the owner asked (their words, not the lines added for the agent).
+  const excerpt = (row.reply?.excerpt ?? ownerWords(row.description ?? '')).trim();
   const ref = row.origin?.threadRef;
   const threadRef = ref && ref.length <= WAITING_SYNC_CONSTANTS.MAX_THREAD_REF_CHARS && /^(?:slack|chatv2):[^:\s]+:[^:\s]+$/.test(ref) ? ref : undefined;
   return {
     ticketId: row.id,
     ...(row.tkt ? { tkt: row.tkt } : {}),
     // The thread went on after the ticket was opened: the answer is named after what it answers.
-    title: cut(row.latestAsk?.text.trim() || row.title.trim() || row.tkt || row.id, WAITING_SYNC_CONSTANTS.MAX_TITLE_CHARS),
+    title: cut(waitingTitle(row), WAITING_SYNC_CONSTANTS.MAX_TITLE_CHARS),
     ...(excerpt ? { excerpt: cut(excerpt, WAITING_SYNC_CONSTANTS.MAX_EXCERPT_CHARS) } : {}),
     ...(agentSession ? { agentSession } : {}),
     ...(agentName ? { agentName } : {}),
