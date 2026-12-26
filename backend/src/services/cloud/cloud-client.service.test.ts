@@ -207,6 +207,14 @@ describe('CloudClientService', () => {
       expect(listener).toHaveBeenCalledTimes(1);
     });
 
+    it('runs a listener after a restored connection too (a restart, a Google sign-in)', async () => {
+      const listener = jest.fn();
+      service.onConnected(listener);
+      service.connectLocal(CLOUD_URL, TOKEN, 'pro');
+      await new Promise((r) => setImmediate(r));
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
     it('a throwing or rejecting listener never fails the connect', async () => {
       service.onConnected(() => {
         throw new Error('boom');
