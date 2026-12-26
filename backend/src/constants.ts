@@ -12875,4 +12875,27 @@ export const IDE_LOCAL_CONSTANTS = {
 	UI_PREFS_MAX_BYTES: 64 * 1024,
 	/** Allowed top-level preference keys, as on the Cloud. */
 	UI_PREFS_KEY_PATTERN: /^[a-z][a-zA-Z0-9.]{0,63}$/,
+	/** How far the IDE has read each conversation, relative to {@link HOME_DIR}. */
+	READS_FILE: 'conversation-reads.json',
+	/** Messages older than this are not loaded into the local conversation store (days). */
+	CONVERSATION_WINDOW_DAYS: 90,
+	/** Most messages the local conversation store holds; the oldest are dropped. */
+	MAX_CONVERSATION_MESSAGES: 50_000,
+	/** Rows read from the chat database per step when loading the store. */
+	CONVERSATION_LOAD_PAGE: 500,
+	/** Default and largest timeline page, as on the Cloud. */
+	PAGE_DEFAULT: 50,
+	PAGE_MAX: 200,
+	/** Length of an agent's last-message preview, as on the Cloud. */
+	PREVIEW_CHARS: 140,
+	/** Longest message text kept; longer is cut and flagged `truncated`, as on the Cloud. */
+	MAX_TEXT_CHARS: 64 * 1024,
+	/** Longest message the owner can send from the IDE, as on the Cloud. */
+	TALK_MAX_TEXT_CHARS: 8000,
+	/** Events in one `/conversations/stream` answer, as on the Cloud. */
+	STREAM_PAGE: 200,
+	/** `/conversations/stream` polls held open at once; more are answered 429, as on the Cloud. */
+	MAX_HELD_STREAMS: 4,
+	/** Deletions and inbox changes remembered for `/conversations/stream`. */
+	MAX_STREAM_EVENTS: 2000,
 } as const;

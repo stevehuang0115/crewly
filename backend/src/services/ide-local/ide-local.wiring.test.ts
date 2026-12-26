@@ -1,4 +1,4 @@
-import { toLocalInstanceView } from './ide-local.wiring.js';
+import { toLocalInstanceView, toLocalRoster } from './ide-local.wiring.js';
 
 describe('toLocalInstanceView', () => {
   const machine = { instanceId: 'dev-1', queueId: 'dev-1', deviceName: 'My Mac', createdAt: '2026-01-01T00:00:00.000Z' };
@@ -41,5 +41,28 @@ describe('toLocalInstanceView', () => {
     expect(view.createdAt).toBe(now);
     expect(view).not.toHaveProperty('awakeAgents');
     expect(view).not.toHaveProperty('capabilities');
+  });
+});
+
+describe('toLocalRoster', () => {
+  it('lists every agent the registration names, with who is running', () => {
+    const roster = toLocalRoster({
+      deviceName: 'Studio',
+      relayQueueId: 'q',
+      teams: [{ teamId: 't1', name: 'Web', agents: ['dev-ella', 'crewly-orc@dev-1'] }],
+      rooms: [{ channelId: 'C1', agents: ['qa-sam'] }],
+      roster: [{ agentSession: 'dev-ella', displayName: 'Ella' }],
+      awakeAgents: ['dev-ella'],
+      crewlyVersion: '1.2.3',
+    });
+    expect(roster).toEqual({
+      deviceName: 'Studio',
+      agents: [{ agentSession: 'dev-ella', displayName: 'Ella' }, { agentSession: 'dev-ella' }, { agentSession: 'crewly-orc@dev-1' }, { agentSession: 'qa-sam' }],
+      awake: ['dev-ella'],
+    });
+  });
+
+  it('leaves awake out when the computer did not report it', () => {
+    expect(toLocalRoster({ deviceName: 'Studio', relayQueueId: 'q', teams: [], crewlyVersion: '1' })).toEqual({ deviceName: 'Studio', agents: [] });
   });
 });

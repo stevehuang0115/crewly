@@ -15,6 +15,7 @@ import type { SlackInstanceRegistryPayload } from '../../types/slack.types.js';
 import { LocalSessionService } from './local-session.service.js';
 import { RelayLoopbackService } from './relay-loopback.service.js';
 import { UiPrefsStore } from './ui-prefs.store.js';
+import { ConversationsLocalService, type ConversationsLocalDeps, type LocalRoster } from './conversations-local.service.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('IdeLocal');
 
@@ -29,6 +30,8 @@ let services: IdeLocalServices | null = null;
 let apiRelay: MobileApiRelayService | null = null;
 let chatRelay: ChatV2RelayAdapter | null = null;
 let chatOptions: Omit<ChatV2RelayAdapterOptions, 'cloudSync'> | null = null;
+let conversations: ConversationsLocalService | null = null;
+let conversationDeps: IdeLocalConversationDeps | null = null;
 
 /**
  * This computer's identity as the IDE sees a machine.
@@ -117,6 +120,7 @@ export function startIdeLocalApiRelay(webPort: number): void {
   apiRelay.start();
   logger.info('Local IDE relay: REST passthrough started');
   startChatRelayIfReady();
+  void startConversationsIfReady();
 }
 
 /**
@@ -138,6 +142,64 @@ function startChatRelayIfReady(): void {
   logger.info('Local IDE relay: chat adapter started');
 }
 
+/** What the conversations need from the running backend. */
+export type IdeLocalConversationDeps = Pick<ConversationsLocalDeps, 'chat' | 'rows' | 'deliver'>;
+
+/**
+ * This computer's agents, from the registration it would send the Cloud.
+ *
+ * @param payload - The registration
+ * @returns Device name, every agent, and who is running
+ */
+export function toLocalRoster(payload: SlackInstanceRegistryPayload): LocalRoster {
+  const agents: LocalRoster['agents'] = [...(payload.roster ?? []).map((r) => ({ agentSession: r.agentSession, displayName: r.displayName }))];
+  for (const team of payload.teams) for (const agentSession of team.agents ?? []) agents.push({ agentSession });
+  for (const room of payload.rooms ?? []) for (const agentSession of room.agents ?? []) agents.push({ agentSession });
+  return { deviceName: payload.deviceName, agents, ...(payload.awakeAgents ? { awake: payload.awakeAgents } : {}) };
+}
+
+/**
+ * Serve the IDE's conversations from this computer's chat database. Does
+ * nothing until the local IDE is on ({@link startIdeLocalApiRelay}). Idempotent.
+ *
+ * @param deps - The chat service, its upload reads, and how a message reaches its agent
+ */
+export function startIdeLocalConversations(deps: IdeLocalConversationDeps): void {
+  conversationDeps = deps;
+  void startConversationsIfReady();
+}
+
+async function startConversationsIfReady(): Promise<void> {
+  if (conversations || !apiRelay || !conversationDeps) return;
+  const deps = conversationDeps;
+  conversationDeps = null;
+  try {
+    const machine = await localMachine();
+    const service = new ConversationsLocalService({
+      ...deps,
+      home: getCrewlyHomePath(),
+      instanceId: machine.instanceId,
+      roster: async () => {
+        const { ensureSlackInstanceRegistry } = await import('../slack/slack-initializer.js');
+        return toLocalRoster(await (await ensureSlackInstanceRegistry()).buildPayload());
+      },
+    });
+    service.start();
+    conversations = service;
+  } catch (error) {
+    logger.warn('Local IDE conversations not started', { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/**
+ * The IDE's conversations, once loaded.
+ *
+ * @returns The service, or null before the chat service is up
+ */
+export function getIdeLocalConversations(): ConversationsLocalService | null {
+  return conversations;
+}
+
 /** Stop the relay handlers and forget the services (shutdown, tests). */
 export function resetIdeLocal(): void {
   apiRelay?.stop();
@@ -145,5 +207,8 @@ export function resetIdeLocal(): void {
   apiRelay = null;
   chatRelay = null;
   chatOptions = null;
+  conversations?.stop();
+  conversations = null;
+  conversationDeps = null;
   services = null;
 }

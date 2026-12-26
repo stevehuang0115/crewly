@@ -131,7 +131,8 @@ import { IDE_LOCAL_CONSTANTS } from './constants.js';
 import { createCloudCompatRouter } from './controllers/ide-local/cloud-compat.routes.js';
 import { addCloudCompatStubs } from './controllers/ide-local/cloud-compat.stubs.js';
 import { createIdeStaticMiddleware, resolveIdeDir } from './services/ide-local/ide-static.js';
-import { getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay } from './services/ide-local/ide-local.wiring.js';
+import { getIdeLocalConversations, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
+import { conversationRoutes } from './controllers/ide-local/cloud-compat.conversations.routes.js';
 import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, ROOM_RESPONDER_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
@@ -2252,7 +2253,7 @@ void (async () => {
 					instance: localInstanceView,
 					ownerGate: [apiTokenMiddleware, createCallerIdentityMiddleware(peerProcesses), requireOwner],
 					peers: peerProcesses,
-					extend: [addCloudCompatStubs],
+					extend: [conversationRoutes(getIdeLocalConversations), addCloudCompatStubs],
 				}),
 			);
 			this.logger.info('Local IDE enabled', { dir: ideDir, api: IDE_LOCAL_CONSTANTS.PREFIX });
@@ -3703,6 +3704,20 @@ void (async () => {
 								void import('./services/limits/limits.wiring.js').then((m) => m.clearLimitsCache());
 								return budgets;
 							},
+						},
+					});
+					// Its conversations: the rows this computer would upload, and a
+					// message from the IDE handed over as a Cloud Talk message is.
+					startIdeLocalConversations({
+						chat: chatService,
+						rows: chatService.getCloudOutbox(),
+						deliver: async (channel, message) => {
+							const [{ intakeChatV2OwnerMessage }, { getTicketIntakeService }] = await Promise.all([
+								import('./services/v3/ticket-channel-hooks.js'),
+								import('./services/v3/ticket-intake.service.js'),
+							]);
+							const toDispatch = await intakeChatV2OwnerMessage(getTicketIntakeService(), channel, message, CLOUD_TALK_CONSTANTS.INTAKE_ORIGIN);
+							await chatDispatcher.dispatchMessage(channel, toDispatch);
 						},
 					});
 				} catch (ideErr) {
