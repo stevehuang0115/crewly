@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { findRunningPackageRoot } from '../../utils/package-root.js';
+import { runningPackageRoot } from '../../utils/package-root.js';
 import { toShellPath, windowsPathsToShell } from '../../utils/shell-path.utils.js';
 import { resolveAgentShell } from '../../utils/agent-shell.utils.js';
 import { getHarnessCredentialsStore, harnessEnvForAgents } from '../harness/harness-credentials.store.js';
@@ -845,7 +845,7 @@ export class AgentRegistrationService {
 	 */
 	private findProjectRoot(): string {
 		try {
-			return findRunningPackageRoot();
+			return runningPackageRoot();
 		} catch {
 			return process.cwd();
 		}

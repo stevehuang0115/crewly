@@ -16,7 +16,7 @@
  * @module services/skill/skill-catalog.service
  */
 
-import { findRunningPackageRoot } from '../../utils/package-root.js';
+import { runningPackageRoot } from '../../utils/package-root.js';
 import { windowsPathsToShell } from '../../utils/shell-path.utils.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -187,7 +187,7 @@ export class SkillCatalogService {
    */
   private resolveInstallDir(): string {
     try {
-      return findRunningPackageRoot();
+      return runningPackageRoot();
     } catch {
       return process.cwd();
     }

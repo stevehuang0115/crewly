@@ -15,7 +15,7 @@ import path from 'path';
 import { CREWLY_PLUGIN_CONSTANTS } from '../../constants.js';
 import { pluginItemOf } from '../../../../config/plugins/plugin-registry.js';
 import { isTreeHashExcluded } from '../../../../config/plugins/tree-hash.js';
-import { findRunningPackageRoot } from '../../utils/package-root.js';
+import { runningPackageRoot } from '../../utils/package-root.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { LoggerService } from '../core/logger.service.js';
 import type { PluginRegistryItem } from './plugin-manifest.types.js';
@@ -60,7 +60,7 @@ export async function readOwnFile(ref: string): Promise<Buffer> {
  * @returns The entry, or why there is none
  */
 function describe(dir: string, id: string): ReturnType<typeof pluginItemOf> {
-	const root = findRunningPackageRoot();
+	const root = runningPackageRoot();
 	const shipped = (skill: string): boolean => ID_PATTERN.test(skill) && SHIPPED_SKILL_REL_DIRS.some((d) => existsSync(path.join(root, d, skill)));
 	try {
 		return pluginItemOf(dir, id, `${OWN_SOURCE_PREFIX}${id}`, { skillExists: (s) => ID_PATTERN.test(s) && existsSync(path.join(root, 'config/skills/agent/marketplace', s)), shippedSkillExists: shipped }, validator);

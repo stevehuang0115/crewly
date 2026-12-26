@@ -18,7 +18,7 @@ import path from 'path';
 import { homedir, tmpdir } from 'os';
 import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'fs/promises';
 import { existsSync } from 'fs';
-import { findRunningPackageRoot } from '../../utils/package-root.js';
+import { runningPackageRoot } from '../../utils/package-root.js';
 import { CREWLY_PLUGIN_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import { isTreeHashExcluded, treeHash, treeHashFromEntries } from '../../../../config/plugins/tree-hash.js';
 import type {
@@ -721,7 +721,7 @@ async function uninstallPluginLocked(
 export function shippedSkillExistsInPackage(id: string): boolean {
   try {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) return false;
-    const root = findRunningPackageRoot();
+    const root = runningPackageRoot();
     return CREWLY_PLUGIN_CONSTANTS.SHIPPED_SKILL_REL_DIRS.some((d: string) => existsSync(path.join(root, d, id)));
   } catch {
     return false;

@@ -40,38 +40,61 @@ export function findPackageRoot(startDir: string): string {
 	}
 }
 
+/** The root the running program named for itself at start (see {@link rememberPackageRoot}). */
+let rememberedRoot: string | null = null;
+
 /**
- * The package root of the running Crewly, safe to call from any module.
+ * Called once by the program's entry file, which can name its own folder:
+ * every other module then gets the same root from {@link runningPackageRoot}.
  *
- * The compiled backend is ESM, where `__dirname` does not exist (a bare
- * reference throws ReferenceError); ts-jest runs the same code as CommonJS and
- * cannot compile `import.meta`. So the search starts from what exists in both:
- * `__dirname` if defined, the real path of the entry script (always inside the
- * package, also through a global `bin` symlink), then the working directory.
- *
- * @returns Absolute path of the package root
- * @throws Error when none of the starting points is inside a Crewly package
+ * @param startDir - The entry file's folder
+ * @returns The root, or null when that folder is not inside a Crewly package
  */
-export function findRunningPackageRoot(): string {
+export function rememberPackageRoot(startDir: string): string | null {
+	try {
+		rememberedRoot = findPackageRoot(startDir);
+	} catch {
+		rememberedRoot = null;
+	}
+	return rememberedRoot;
+}
+
+/**
+ * The Crewly package root for a module that cannot name its own folder.
+ *
+ * A compiled Crewly module is an ES module and has no `__dirname`; reading it
+ * throws `__dirname is not defined` (1.48.82: no own plugin could be offered).
+ * This tries, in order: the root the entry file remembered, the folder of the running program (`process.argv[1]`,
+ * which is inside the installed package for the backend and the CLI), then
+ * the working directory.
+ *
+ * @returns The absolute path of the package root
+ * @throws Error when neither place is inside a Crewly package
+ *
+ * @example
+ * ```typescript
+ * path.join(runningPackageRoot(), 'config/skills/agent/core');
+ * ```
+ */
+export function runningPackageRoot(): string {
+	if (rememberedRoot) return rememberedRoot;
 	const starts: string[] = [];
-	if (typeof __dirname !== 'undefined') starts.push(__dirname);
-	const entry = process.argv[1];
-	if (entry) {
+	const program = process.argv[1];
+	if (program) {
 		try {
-			starts.push(path.dirname(realpathSync(entry)));
+			starts.push(path.dirname(realpathSync(program)));
 		} catch {
-			starts.push(path.dirname(path.resolve(entry)));
+			starts.push(path.dirname(path.resolve(program)));
 		}
 	}
 	starts.push(process.cwd());
-
-	let failure: unknown;
+	let last: unknown;
 	for (const start of starts) {
 		try {
 			return findPackageRoot(start);
 		} catch (error) {
-			failure = error;
+			last = error;
 		}
 	}
-	throw failure;
+	throw last instanceof Error ? last : new Error('Crewly package root not found');
 }

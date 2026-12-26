@@ -39,7 +39,7 @@ jest.mock('./marketplace.service.js', () => {
 // Mock the package root so ensureCommonLibs copies from our temp fixtures
 const findPackageRootSpy = jest.fn(() => tempDir);
 jest.mock('../../utils/package-root.js', () => ({
-  findRunningPackageRoot: () => findPackageRootSpy(),
+  runningPackageRoot: () => findPackageRootSpy(),
 }));
 
 // Mock skill service and catalog service used by refreshSkillRegistrations
