@@ -12,7 +12,7 @@ import * as fs from 'fs/promises';
 import type { ISessionBackend, SessionOptions } from './session-backend.interface.js';
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import { RuntimeType, RUNTIME_TYPES, ORC_CONVERSATION_CONSTANTS } from '../../constants.js';
-import { rememberLastConversation } from '../agent/runtime-session-recovery.js';
+import { forgetLastConversation, rememberLastConversation } from '../agent/runtime-session-recovery.js';
 import { isAntigravityStreamTransportEnabled } from '../agent/antigravity-stream-runtime.service.js';
 import { atomicWriteJson, safeReadJson } from '../../utils/file-io.utils.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
@@ -297,6 +297,17 @@ export class SessionStatePersistence {
 				error: err instanceof Error ? err.message : String(err),
 			});
 		});
+	}
+
+	/**
+	 * Drop a session's conversation for good: the stored id and the one
+	 * remembered from its last stop, so no later start resumes it.
+	 *
+	 * @param name - Session name
+	 */
+	forgetConversation(name: string): void {
+		this.clearSessionId(name);
+		forgetLastConversation(this.lastConversationsFile(), name);
 	}
 
 	/**

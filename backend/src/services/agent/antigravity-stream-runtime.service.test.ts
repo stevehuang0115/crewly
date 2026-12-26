@@ -761,7 +761,7 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     second.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-rec-1' }) + '\n');
     await new Promise((r) => setTimeout(r, 20));
 
-    expect(onRecycled).toHaveBeenCalledWith('agy-sam');
+    expect(onRecycled).toHaveBeenCalledWith('agy-sam', { freshConversation: false });
     expect(svc.isReady()).toBe(true);
 
     // Next turn succeeds and reports live working evidence for runtime fallback
@@ -774,6 +774,90 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     );
     expect((await okTurn).text).toBe('All good.');
     expect(reportRuntimeWorking).toHaveBeenCalledWith('agy-sam');
+    svc.shutdown();
+  });
+
+  it('abandons a conversation after two inactivity stalls and spawns a fresh one (CREW-1983)', async () => {
+    const fakes = [createFakeChild(6001), createFakeChild(6002), createFakeChild(6003), createFakeChild(6004), createFakeChild(6005)];
+    let spawns = 0;
+    const spawnMock = jest.fn(() => fakes[spawns++].proc);
+    const onRecycled = jest.fn();
+    const onConversationDropped = jest.fn();
+    const svc = makeService(spawnMock, { turnInactivityTimeoutMs: 30 });
+    const initPromise = svc.initializeStream({
+      sessionName: 'agy-wren',
+      role: 'developer',
+      projectPath: '/project',
+      resumeSessionId: 'conv-wedged',
+      onRecycled,
+      onConversationDropped,
+    });
+    await new Promise((r) => setImmediate(r));
+    fakes[0].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-wedged' }) + '\n');
+    await initPromise;
+
+    await expect(svc.handleMessage('verify')).rejects.toThrow(/no activity/);
+    await new Promise((r) => setImmediate(r));
+    expect(spawnMock.mock.calls[1]).toEqual(expect.arrayContaining([expect.arrayContaining(['--conversation=conv-wedged'])]));
+    fakes[1].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-wedged' }) + '\n');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onConversationDropped).not.toHaveBeenCalled();
+    expect(onRecycled).toHaveBeenLastCalledWith('agy-wren', { freshConversation: false });
+
+    // Second stall, this time after some progress: still counts
+    const second = svc.handleMessage('verify again');
+    fakes[1].emitStdout(JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool', state: 'DONE' } }) + '\n');
+    await expect(second).rejects.toThrow(/no activity/);
+    await new Promise((r) => setImmediate(r));
+
+    expect(onConversationDropped).toHaveBeenCalledWith('conv-wedged', { repeat: 1 });
+    const args = (spawnMock.mock.calls[2] as unknown as [string, string[]])[1];
+    expect(args.some((a) => a.startsWith('--conversation'))).toBe(false);
+    fakes[2].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-new' }) + '\n');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(onRecycled).toHaveBeenLastCalledWith('agy-wren', { freshConversation: true });
+
+    // The fresh conversation hangs too: dropped again, reported as a repeat
+    await expect(svc.handleMessage('third')).rejects.toThrow(/no activity/);
+    await new Promise((r) => setImmediate(r));
+    fakes[3].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-new' }) + '\n');
+    await new Promise((r) => setTimeout(r, 10));
+    const running = svc.handleMessage('fourth');
+    const queued = svc.handleMessage('queued behind it');
+    const settled = Promise.allSettled([running, queued]);
+    expect((await settled).map((o) => o.status)).toEqual(['rejected', 'rejected']);
+    expect(onConversationDropped).toHaveBeenLastCalledWith('conv-new', { repeat: 2 });
+    svc.shutdown();
+  });
+
+  it('resets the stall count when a turn completes', async () => {
+    const fakes = [createFakeChild(6101), createFakeChild(6102), createFakeChild(6103)];
+    let spawns = 0;
+    const spawnMock = jest.fn(() => fakes[spawns++].proc);
+    const onConversationDropped = jest.fn();
+    const svc = makeService(spawnMock, { turnInactivityTimeoutMs: 30 });
+    const initPromise = svc.initializeStream({
+      sessionName: 'agy-wren',
+      role: 'developer',
+      projectPath: '/project',
+      onConversationDropped,
+    });
+    const init = JSON.stringify({ event: 'init', conversation_id: 'conv-ok' }) + '\n';
+    await new Promise((r) => setImmediate(r));
+    fakes[0].emitStdout(init);
+    await initPromise;
+
+    await expect(svc.handleMessage('one')).rejects.toThrow(/no activity/);
+    await new Promise((r) => setImmediate(r));
+    fakes[1].emitStdout(init);
+    await new Promise((r) => setTimeout(r, 10));
+    const ok = svc.handleMessage('two');
+    fakes[1].emitStdout(
+      JSON.stringify({ event: 'result', result: { conversation_id: 'conv-ok', status: 'SUCCESS', response: 'ok' } }) + '\n',
+    );
+    await ok;
+    await expect(svc.handleMessage('three')).rejects.toThrow(/no activity/);
+    expect(onConversationDropped).not.toHaveBeenCalled();
     svc.shutdown();
   });
 });

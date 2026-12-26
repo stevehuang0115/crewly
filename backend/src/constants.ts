@@ -5400,6 +5400,11 @@ export const ANTIGRAVITY_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'h
  * `GEMINI_API_KEY` in the environment).
  */
 export const ANTIGRAVITY_CONSTANTS = {
+	/** Inactivity recycles of one conversation, with no completed turn between, before it is abandoned */
+	MAX_CONVERSATION_STALLS: 2,
+	/** Put in front of the role prompt when a wedged conversation is replaced */
+	WEDGED_CONVERSATION_NOTE:
+		'Your previous conversation kept hanging and was dropped, so this is a fresh one. Check your active WorkItems and tickets and continue the unfinished work from there.',
 	/** Binary name on PATH (the installer puts it in ~/.local/bin) */
 	BINARY: 'agy',
 	/**

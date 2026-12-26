@@ -82,7 +82,7 @@ import { delay } from '../../utils/async.utils.js';
 import { buildRuntimeModelFlags, isSafeSkillRuntimeFlag } from '../../utils/runtime-model-flags.utils.js';
 import { buildRemoteMcpLaunchFlags } from '../connector/remote-mcp-launch.service.js';
 import { claudeUnpinnedModel, effectiveMemberModelId, fallbackRuntimeModelId } from '../../utils/member-default-model.utils.js';
-import { canMemberDelegate, getLeadSubordinates } from '../../utils/team.utils.js';
+import { canMemberDelegate, findLeadSessionFor, getLeadSubordinates } from '../../utils/team.utils.js';
 import { stripToolCallMarkup } from '../../utils/tool-call-markup.utils.js';
 import { stripNotifyMarkup } from '../../utils/notify-markup.utils.js';
 import { appendIncompleteNotice } from '../../utils/incomplete-turn.utils.js';
@@ -2776,6 +2776,27 @@ export class AgentRegistrationService {
 	 * Load registration prompt from config files (with caching to prevent file I/O contention)
 	 */
 	/**
+	 * Tell an agent's lead (else the orchestrator) that replacing its hung
+	 * conversation did not help (CREW-1983). Queued when delivery fails.
+	 *
+	 * @param sessionName - The agent that keeps stalling
+	 */
+	private async tellLeadAgentKeepsStalling(sessionName: string): Promise<void> {
+		try {
+			const lead = findLeadSessionFor(await this.storageService.getTeams(), sessionName) ?? ORCHESTRATOR_SESSION_NAME;
+			if (lead === sessionName) return;
+			const text = `[SYSTEM] ${sessionName} is still hanging: Antigravity turns time out even in a fresh conversation. It needs a look (model, login, or a file it reads).`;
+			const result = await this.sendMessageToAgent(lead, text);
+			if (!result.success) SubAgentMessageQueue.getInstance().enqueue(lead, text);
+		} catch (error) {
+			this.logger.warn('Could not tell the lead about a stalling Antigravity agent', {
+				sessionName,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+
+	/**
 	 * The `{{MEMBER_SKILLS_JSON}}` value for a session: the member's declared
 	 * skills, else its reported capabilities, else `[]`. Storage failures
 	 * degrade to `[]` so registration never blocks on it.
@@ -4730,7 +4751,35 @@ Loop until done, blocked, or explicitly reassigned:
 								// Persistence unavailable
 							}
 						},
-						onRecycled: (recycledSession) => {
+						onConversationDropped: (_conversationId, { repeat }) => {
+							// The fresh conversation hung as well: a new one will not fix it.
+							if (repeat === 2) void this.tellLeadAgentKeepsStalling(sessionName);
+							try {
+								getSessionStatePersistence().forgetConversation(sessionName);
+							} catch {
+								// Persistence unavailable
+							}
+						},
+						onRecycled: (recycledSession, info) => {
+							// A replaced conversation knows nothing: send the role prompt
+							// ahead of whatever is queued.
+							const primed = info?.freshConversation
+								? this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType)
+										.then((prompt) => {
+											agyRuntime.handleMessage(`${ANTIGRAVITY_CONSTANTS.WEDGED_CONVERSATION_NOTE}\n\n${prompt}`).catch((err) => {
+												this.logger.warn('Kickoff of the replacement Antigravity conversation failed', {
+													sessionName: recycledSession,
+													error: err instanceof Error ? err.message : String(err),
+												});
+											});
+										})
+										.catch((err) => {
+											this.logger.warn('Failed to load the role prompt for the replacement Antigravity conversation', {
+												sessionName: recycledSession,
+												error: err instanceof Error ? err.message : String(err),
+											});
+										})
+								: Promise.resolve();
 							// Flush any messages that InProcessTurnFailure enqueued while the
 							// crashed `agy` subprocess was restarting — otherwise they sit in
 							// SubAgentMessageQueue until the user sends a follow-up.
@@ -4738,11 +4787,13 @@ Loop until done, blocked, or explicitly reassigned:
 								const queue = SubAgentMessageQueue.getInstance();
 								if (!queue.hasPending(recycledSession)) return;
 								if (!this.inProcessRuntimes.get(recycledSession)?.isReady()) return;
-								void queue
-									.flush(
-										recycledSession,
-										(data) => this.sendMessageToAgent(recycledSession, data),
-										SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY,
+								void primed
+									.then(() =>
+										queue.flush(
+											recycledSession,
+											(data) => this.sendMessageToAgent(recycledSession, data),
+											SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY,
+										),
 									)
 									.catch((err) => {
 										this.logger.warn('Failed to flush queued messages after Antigravity recycle', {
