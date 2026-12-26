@@ -62,6 +62,9 @@ describe('createProductionBoardSources: teams', () => {
 		expect(await status(() => null)).toEqual({ finn: 'inactive', nora: 'active', zoe: 'inactive', sam: 'suspended' });
 		expect(await status()).toEqual({ finn: 'inactive', nora: 'active', zoe: 'inactive', sam: 'suspended' });
 		expect(await status(() => { throw new Error('boom'); })).toMatchObject({ finn: 'inactive' });
+		// The orchestrator's row follows the same rule
+		const orc = async (on: boolean | null): Promise<string | undefined> => (await createProductionBoardSources({ storage, sessionRunning: () => on }).teams())[0].members[0].agentStatus;
+		expect([await orc(true), await orc(false), await orc(null)]).toEqual(['active', 'inactive', 'active']);
 	});
 
 	it('liveAgentStatus keeps a start in progress and a known status of a running agent', () => {

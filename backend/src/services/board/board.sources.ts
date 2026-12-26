@@ -128,7 +128,7 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 						name: CLOUD_TALK_CONSTANTS.ORCHESTRATOR_DISPLAY_NAME,
 						role: 'orchestrator',
 						runtime: process.env.DEFAULT_RUNTIME || 'claude-code',
-						agentStatus: 'active',
+						agentStatus: liveAgentStatus('active', running(ORCHESTRATOR_SESSION_NAME)) as 'active',
 						workingStatus: 'idle',
 					},
 				],
