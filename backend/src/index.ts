@@ -133,6 +133,9 @@ import { addCloudCompatStubs } from './controllers/ide-local/cloud-compat.stubs.
 import { createIdeStaticMiddleware, resolveIdeDir } from './services/ide-local/ide-static.js';
 import { getIdeLocalConversations, getIdeLocalWaiting, startIdeLocalWaiting, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
 import { conversationRoutes } from './controllers/ide-local/cloud-compat.conversations.routes.js';
+import { canvasRoutes } from './controllers/ide-local/cloud-compat.canvas.routes.js';
+import { getBoardService } from './services/board/board.service.js';
+import { getBoardActivity } from './services/board/board-activity.tracker.js';
 import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, ROOM_RESPONDER_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
@@ -2253,7 +2256,15 @@ void (async () => {
 					instance: localInstanceView,
 					ownerGate: [apiTokenMiddleware, createCallerIdentityMiddleware(peerProcesses), requireOwner],
 					peers: peerProcesses,
-					extend: [conversationRoutes(getIdeLocalConversations, getIdeLocalWaiting), addCloudCompatStubs],
+					extend: [
+						conversationRoutes(getIdeLocalConversations, getIdeLocalWaiting),
+						canvasRoutes({
+							board: getBoardService,
+							steps: (session, limit) => getBoardActivity().steps.recent(session, limit),
+							conversations: getIdeLocalConversations,
+						}),
+						addCloudCompatStubs,
+					],
 				}),
 			);
 			this.logger.info('Local IDE enabled', { dir: ideDir, api: IDE_LOCAL_CONSTANTS.PREFIX });
