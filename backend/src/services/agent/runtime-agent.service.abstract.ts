@@ -761,7 +761,7 @@ export abstract class RuntimeAgentService {
 	 * @param screen - Captured screen text
 	 * @returns True while such a menu is showing
 	 */
-	isKnownMenuOpen(screen: string): boolean {
+	private isMenuOpen(screen: string): boolean {
 		const menus = this.getKnownPrompts().filter((p) => p.highlight);
 		return matchKnownPrompt(menus, stripAnsiCodes(screen ?? '')) !== undefined;
 	}
@@ -816,7 +816,7 @@ export abstract class RuntimeAgentService {
 				const readyPatterns = this.getRuntimeReadyPatterns();
 
 				// Check if any ready pattern is found in the output
-				const hasReadySignal = !this.isKnownMenuOpen(output) && readyPatterns.some((pattern) => output.includes(pattern));
+				const hasReadySignal = !this.isMenuOpen(output) && readyPatterns.some((pattern) => output.includes(pattern));
 				// A resumed conversation fills the pane with its old transcript and
 				// pushes the start-up banner (the usual ready text) off screen, while
 				// the runtime already sits at its input prompt (CREW-1391). The
@@ -913,7 +913,7 @@ export abstract class RuntimeAgentService {
 		const clean = stripAnsiCodes(screen);
 		// A menu nobody answered yet paints the prompt glyph too: typing into
 		// it would confirm whatever is highlighted.
-		if (this.isKnownMenuOpen(clean)) return false;
+		if (this.isMenuOpen(clean)) return false;
 		const lines = clean.split('\n').filter((line) => line.trim().length > 0);
 		if (lines.length === 0) return false;
 

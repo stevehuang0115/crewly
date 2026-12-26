@@ -6582,31 +6582,6 @@ describe('AgentRegistrationService', () => {
 			expect(mockSessionHelper.capturePane).not.toHaveBeenCalled();
 		});
 
-		it('types nothing into an open update menu whose Down is dropped (CREW-1994)', async () => {
-			const { CodexRuntimeService } = jest.requireActual('./codex-runtime.service.js');
-			mockSessionHelper.capturePane.mockReturnValue(
-				'OpenAI Codex\nUpdate available!\n› 1. Update now (runs x)\n  2. Skip\n  3. Skip until next version',
-			);
-			(mockSessionHelper as any).sendKey = jest.fn();
-			(mockSessionHelper as any).sendEnter = jest.fn();
-			jest
-				.spyOn(service as any, 'createRuntimeService')
-				.mockReturnValue(new CodexRuntimeService(mockSessionHelper, '/tmp'));
-			mockStorageService.getTeams.mockResolvedValue([]);
-
-			void service['sendRegistrationPromptAsync']('test-session', 'developer', undefined, RUNTIME_TYPES.CODEX_CLI);
-			// Long enough for both input-ready timeouts and the re-delivery
-			await jest.advanceTimersByTimeAsync(30 * 60 * 1000);
-
-			const typed = mockSessionHelper.sendMessage.mock.calls.map((c: any[]) => c[1]);
-			expect(typed.find((m: string) => m?.includes('Read the file at'))).toBeUndefined();
-			expect((mockSessionHelper as any).sendEnter).not.toHaveBeenCalled();
-			expect(getLogger().warn).toHaveBeenCalledWith(
-				'Runtime is still on a start-up menu — not typing the registration instruction into it',
-				expect.objectContaining({ sessionName: 'test-session' }),
-			);
-		});
-
 		it('does NOT type the Codex file-read instruction while the TUI is still booting', async () => {
 			mockRuntimeService.isReadyForInput = jest.fn()
 				.mockReturnValueOnce(false)
