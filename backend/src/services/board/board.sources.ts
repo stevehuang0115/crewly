@@ -76,6 +76,28 @@ export interface ProductionBoardSourcesDeps {
 	storage: StorageService;
 	/** Version of this Crewly (default: the version-check service) */
 	version?: () => Promise<string>;
+	/** Whether an agent's session is running right now; null when that cannot be told (the stored status is then shown) */
+	sessionRunning?: (session: string) => boolean | null;
+}
+
+/**
+ * A member's status as the board shows it. The stored status is only what was
+ * last written down: an agent whose session is running is not "stopped"
+ * because its record still says inactive, and one without a session is not
+ * running because its record says active (2026-12-26: an idle agent with a
+ * live session showed as Stopped).
+ *
+ * @param stored - Status in the team's record
+ * @param running - Whether its session is running; null when unknown
+ * @returns The status to show
+ *
+ * @example
+ * liveAgentStatus('inactive', true); // 'active'
+ */
+export function liveAgentStatus(stored: string | undefined, running: boolean | null): string | undefined {
+	if (running === null || stored === 'suspended') return stored;
+	if (running) return !stored || stored === 'inactive' ? 'active' : stored;
+	return stored === 'starting' ? stored : 'inactive';
 }
 
 /**
@@ -85,6 +107,13 @@ export interface ProductionBoardSourcesDeps {
  * @returns Sources
  */
 export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): BoardSources {
+	const running = (session: string): boolean | null => {
+		try {
+			return deps.sessionRunning?.(session) ?? null;
+		} catch {
+			return null;
+		}
+	};
 	const teams = async (): Promise<BoardTeamInfo[]> => {
 		const stored = await deps.storage.getTeams();
 		const projectList = await deps.storage.getProjects().catch(() => []);
@@ -109,14 +138,15 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 			if (team.archived) continue;
 			const members = (team.members ?? [])
 				.filter((m) => m?.id && String(m.role) !== 'orchestrator')
-				.map((m) => ({
+				.map((m) => ({ m, session: resolveMemberSessionName(team.name, m) }))
+				.map(({ m, session }) => ({
 					id: m.id,
-					session: resolveMemberSessionName(team.name, m),
+					session,
 					name: m.name,
 					role: String(m.role),
 					runtime: m.runtimeType,
 					...(m.modelId ? { model: m.modelId } : {}),
-					agentStatus: m.agentStatus,
+					agentStatus: liveAgentStatus(m.agentStatus, running(session)) as typeof m.agentStatus,
 					workingStatus: m.workingStatus,
 					...(m.parentMemberId ? { parentMemberId: m.parentMemberId } : {}),
 				}));

@@ -7496,7 +7496,15 @@ void (async () => {
 			// Project roots turn file paths into repo-relative ones
 			getBoardActivity().setRootsResolver((session) => this.boardProjectRoots(session));
 			const service = new BoardService({
-				sources: createProductionBoardSources({ storage: this.storageService }),
+				sources: createProductionBoardSources({
+					storage: this.storageService,
+					// An agent is running when it has a session (or an in-process runtime), whatever its record says
+					sessionRunning: (session) => {
+						const backend = getSessionBackendSync();
+						if (!backend) return null;
+						return backend.sessionExists(session) || this.apiController.agentRegistrationService.isInProcessRuntimeActive(session);
+					},
+				}),
 				cloud: { getToken: () => cloud.getToken(), getCloudUrl: () => cloud.getCloudUrl(), tryRefreshToken: () => cloud.tryRefreshToken() },
 			});
 			setBoardService(service);

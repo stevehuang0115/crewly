@@ -1,4 +1,4 @@
-import { createProductionBoardSources } from './board.sources.js';
+import { createProductionBoardSources, liveAgentStatus } from './board.sources.js';
 import type { StorageService } from '../core/storage.service.js';
 
 const member = (id: string, role: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -38,5 +38,36 @@ describe('createProductionBoardSources: teams', () => {
 		expect(web.leaders).toEqual([web.members[0].session]);
 		expect(web.members[0]).not.toHaveProperty('parentMemberId');
 		expect(web.members[1]).toMatchObject({ id: 'dan', parentMemberId: 'lea' });
+	});
+
+	it('shows a member by whether its session is running, not by what its record last said', async () => {
+		const storage = {
+			getTeams: async () => [
+				{
+					id: 't-web',
+					name: 'Web',
+					members: [member('finn', 'developer', { agentStatus: 'inactive' }), member('nora', 'developer', { agentStatus: 'active' }), member('zoe', 'developer', { agentStatus: 'inactive' }), member('sam', 'developer', { agentStatus: 'suspended' })],
+				},
+			],
+			getProjects: async () => [],
+		} as unknown as StorageService;
+		const live = new Set(['eng-finn', 'eng-sam']);
+		const status = async (sessionRunning?: (s: string) => boolean | null): Promise<Record<string, string | undefined>> => {
+			const teams = await createProductionBoardSources({ storage, ...(sessionRunning ? { sessionRunning } : {}) }).teams();
+			return Object.fromEntries(teams[1].members.map((m) => [m.id, m.agentStatus]));
+		};
+		// Idle with a live session is active (the board says "idle"); no session is inactive ("stopped")
+		expect(await status((s) => live.has(s))).toEqual({ finn: 'active', nora: 'inactive', zoe: 'inactive', sam: 'suspended' });
+		// When sessions cannot be read, the record is all there is
+		expect(await status(() => null)).toEqual({ finn: 'inactive', nora: 'active', zoe: 'inactive', sam: 'suspended' });
+		expect(await status()).toEqual({ finn: 'inactive', nora: 'active', zoe: 'inactive', sam: 'suspended' });
+		expect(await status(() => { throw new Error('boom'); })).toMatchObject({ finn: 'inactive' });
+	});
+
+	it('liveAgentStatus keeps a start in progress and a known status of a running agent', () => {
+		expect(liveAgentStatus('starting', false)).toBe('starting');
+		expect(liveAgentStatus('started', true)).toBe('started');
+		expect(liveAgentStatus(undefined, true)).toBe('active');
+		expect(liveAgentStatus(undefined, false)).toBe('inactive');
 	});
 });
