@@ -15,6 +15,7 @@ import type { SlackInstanceRegistryPayload } from '../../types/slack.types.js';
 import { LocalSessionService } from './local-session.service.js';
 import { RelayLoopbackService } from './relay-loopback.service.js';
 import { UiPrefsStore } from './ui-prefs.store.js';
+import { WaitingLocalService, type WaitingLocalDeps } from './waiting-local.service.js';
 import { ConversationsLocalService, type ConversationsLocalDeps, type LocalRoster } from './conversations-local.service.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('IdeLocal');
@@ -32,6 +33,8 @@ let chatRelay: ChatV2RelayAdapter | null = null;
 let chatOptions: Omit<ChatV2RelayAdapterOptions, 'cloudSync'> | null = null;
 let conversations: ConversationsLocalService | null = null;
 let conversationDeps: IdeLocalConversationDeps | null = null;
+let waiting: WaitingLocalService | null = null;
+let waitingDeps: IdeLocalWaitingDeps | null = null;
 
 /**
  * This computer's identity as the IDE sees a machine.
@@ -186,9 +189,52 @@ async function startConversationsIfReady(): Promise<void> {
     });
     service.start();
     conversations = service;
+    await startWaitingIfReady();
   } catch (error) {
     logger.warn('Local IDE conversations not started', { error: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/** What "waiting on you" needs from the running backend. */
+export type IdeLocalWaitingDeps = Pick<WaitingLocalDeps, 'listWaiting' | 'agentNames' | 'review' | 'onTicketChange'>;
+
+/**
+ * Serve the IDE's "waiting on you" from this computer's tickets. Starts once
+ * the conversations are up (its changes travel on their stream). Idempotent.
+ *
+ * @param deps - The tickets in review, and the review service that answers them
+ */
+export function startIdeLocalWaiting(deps: IdeLocalWaitingDeps): void {
+  waitingDeps = deps;
+  void startWaitingIfReady();
+}
+
+async function startWaitingIfReady(): Promise<void> {
+  if (waiting || !conversations || !waitingDeps) return;
+  const deps = waitingDeps;
+  waitingDeps = null;
+  try {
+    const machine = await localMachine();
+    const service = new WaitingLocalService({
+      ...deps,
+      instanceId: machine.instanceId,
+      deviceName: async () => (await localMachine()).deviceName,
+      store: conversations.store,
+    });
+    service.start();
+    waiting = service;
+  } catch (error) {
+    logger.warn('Local IDE "waiting on you" not started', { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/**
+ * The IDE's "waiting on you", once up.
+ *
+ * @returns The service, or null before then
+ */
+export function getIdeLocalWaiting(): WaitingLocalService | null {
+  return waiting;
 }
 
 /**
@@ -210,5 +256,8 @@ export function resetIdeLocal(): void {
   conversations?.stop();
   conversations = null;
   conversationDeps = null;
+  waiting?.stop();
+  waiting = null;
+  waitingDeps = null;
   services = null;
 }

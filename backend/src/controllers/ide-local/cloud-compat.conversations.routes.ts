@@ -11,6 +11,8 @@ import { IDE_LOCAL_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../../services/core/logger.service.js';
 import { CONVERSATION_SOURCES } from '../../services/cloud/conversation-ingest.contract.js';
 import { LocalTalkError, validateTalkSend, type ConversationsLocalService } from '../../services/ide-local/conversations-local.service.js';
+import { LocalWaitingError, validateWaitingAction, type WaitingLocalService } from '../../services/ide-local/waiting-local.service.js';
+import type { WaitingActionKind } from '../../services/cloud/waiting-items.contract.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('CloudCompatConversations');
 
@@ -32,7 +34,7 @@ function parseSources(raw: string | undefined): string[] | undefined {
 }
 
 function sendError(err: unknown, res: Response): void {
-  if (err instanceof LocalTalkError) {
+  if (err instanceof LocalTalkError || err instanceof LocalWaitingError) {
     res.status(err.status).json({ success: false, error: err.message, code: err.code });
     return;
   }
@@ -44,21 +46,63 @@ function sendError(err: unknown, res: Response): void {
  * Build the conversation routes for the `/cloud-compat` router.
  *
  * @param conversations - The service, or null while the chat service is not up yet
+ * @param waiting - The "waiting on you" service, or null while it is not up yet
  * @returns A function that adds the routes
  *
  * @example
- * createCloudCompatRouter({ ...deps, extend: [conversationRoutes(() => getIdeLocalConversations())] });
+ * createCloudCompatRouter({ ...deps, extend: [conversationRoutes(getIdeLocalConversations, getIdeLocalWaiting)] });
  */
-export function conversationRoutes(conversations: () => ConversationsLocalService | null): (router: Router, auth: RequestHandler) => void {
+export function conversationRoutes(
+  conversations: () => ConversationsLocalService | null,
+  waiting: () => WaitingLocalService | null = () => null,
+): (router: Router, auth: RequestHandler) => void {
   return (router, auth) => {
+    const notReady = (res: Response): void => {
+      res.setHeader('Retry-After', '2');
+      res.status(503).json({ success: false, error: 'Conversations are still starting on this computer', code: 'not_ready' });
+    };
+    /** Run a handler with the waiting service, or answer that it is not ready yet. */
+    const withWaiting =
+      (handler: (service: WaitingLocalService, req: Request, res: Response) => Promise<void>): RequestHandler =>
+      (req, res) => {
+        const service = waiting();
+        if (!service) {
+          notReady(res);
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        handler(service, req, res).catch((err) => {
+          if (!res.headersSent) sendError(err, res);
+        });
+      };
+
+    router.get(
+      `${BASE}/waiting`,
+      auth,
+      withWaiting(async (service, _req, res) => {
+        res.json({ success: true, data: await service.list() });
+      }),
+    );
+
+    const act = (kind: WaitingActionKind): RequestHandler =>
+      withWaiting(async (service, req, res) => {
+        const body = validateWaitingAction(kind, req.body);
+        if (!body.ok) {
+          res.status(400).json({ success: false, error: body.error, code: 'invalid_request' });
+          return;
+        }
+        res.status(202).json({ success: true, data: await service.act(req.params['itemId'] ?? '', body) });
+      });
+    router.post(`${BASE}/waiting/:itemId/accept`, auth, act('accept'));
+    router.post(`${BASE}/waiting/:itemId/send-back`, auth, act('send_back'));
+
     /** Run a handler with the service, or answer that it is not ready yet. */
     const withService =
       (handler: (service: ConversationsLocalService, req: Request, res: Response) => Promise<void> | void): RequestHandler =>
       (req, res) => {
         const service = conversations();
         if (!service) {
-          res.setHeader('Retry-After', '2');
-          res.status(503).json({ success: false, error: 'Conversations are still starting on this computer', code: 'not_ready' });
+          notReady(res);
           return;
         }
         res.setHeader('Cache-Control', 'no-store');

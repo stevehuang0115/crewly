@@ -131,7 +131,7 @@ import { IDE_LOCAL_CONSTANTS } from './constants.js';
 import { createCloudCompatRouter } from './controllers/ide-local/cloud-compat.routes.js';
 import { addCloudCompatStubs } from './controllers/ide-local/cloud-compat.stubs.js';
 import { createIdeStaticMiddleware, resolveIdeDir } from './services/ide-local/ide-static.js';
-import { getIdeLocalConversations, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
+import { getIdeLocalConversations, getIdeLocalWaiting, startIdeLocalWaiting, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
 import { conversationRoutes } from './controllers/ide-local/cloud-compat.conversations.routes.js';
 import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, ROOM_RESPONDER_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
@@ -2253,7 +2253,7 @@ void (async () => {
 					instance: localInstanceView,
 					ownerGate: [apiTokenMiddleware, createCallerIdentityMiddleware(peerProcesses), requireOwner],
 					peers: peerProcesses,
-					extend: [conversationRoutes(getIdeLocalConversations), addCloudCompatStubs],
+					extend: [conversationRoutes(getIdeLocalConversations, getIdeLocalWaiting), addCloudCompatStubs],
 				}),
 			);
 			this.logger.info('Local IDE enabled', { dir: ideDir, api: IDE_LOCAL_CONSTANTS.PREFIX });
@@ -7380,24 +7380,38 @@ void (async () => {
 				import('./services/talk/talk-transcribe.service.js'),
 				import('./services/v3/ticket-intake.service.js'),
 			]);
+			const listWaiting = async (): Promise<import('./services/v3/ticket-intake.service.js').TicketListItem[]> => {
+				const intake = getTicketIntakeService();
+				// Never upload an empty set just because tickets are not wired yet.
+				if (!intake) throw new Error('ticket service is not ready');
+				// Only tickets that can be in 待验收 need their WorkItems looked up
+				// (this runs every 30 s; done / cancelled / no-review tickets never are).
+				// Nor is work listed that the owner already went past by talking on.
+				const all = await RequestService.getInstance().listAll();
+				const { lastSpokenIn, movedOnFrom } = await import('./services/cloud/waiting-moved-on.js');
+				const spoken = lastSpokenIn(all);
+				const candidates = all.filter(
+					(r) => typeof r.ticketNumber === 'number' && r.requiresConfirmation && r.status !== 'done' && r.status !== 'cancelled' && !movedOnFrom(r, spoken),
+				);
+				const rows = await Promise.all(candidates.map((r) => intake.toListItem(r)));
+				return rows.filter((row) => row.column === 'to_review');
+			};
+			const agentNames = async (): Promise<Map<string, string>> =>
+				new Map(
+					buildAgentRoster(await this.storageService.getTeams())
+						.filter((a) => a.displayName)
+						.map((a) => [a.agentSession, a.displayName as string]),
+				);
+			// The IDE on this computer reads the same list, with no Cloud.
+			startIdeLocalWaiting({
+				listWaiting,
+				agentNames,
+				review: () => getTicketReviewService(),
+				onTicketChange: (listener) => RequestService.getInstance().onChange(() => listener()),
+			});
 			const cloud = CloudClientService.getInstance();
 			const service = new WaitingItemsSyncService({
-				listWaiting: async () => {
-					const intake = getTicketIntakeService();
-					// Never upload an empty set just because tickets are not wired yet.
-					if (!intake) throw new Error('ticket service is not ready');
-					// Only tickets that can be in 待验收 need their WorkItems looked up
-					// (this runs every 30 s; done / cancelled / no-review tickets never are).
-					// Nor is work listed that the owner already went past by talking on.
-					const all = await RequestService.getInstance().listAll();
-					const { lastSpokenIn, movedOnFrom } = await import('./services/cloud/waiting-moved-on.js');
-					const spoken = lastSpokenIn(all);
-					const candidates = all.filter(
-						(r) => typeof r.ticketNumber === 'number' && r.requiresConfirmation && r.status !== 'done' && r.status !== 'cancelled' && !movedOnFrom(r, spoken),
-					);
-					const rows = await Promise.all(candidates.map((r) => intake.toListItem(r)));
-					return rows.filter((row) => row.column === 'to_review');
-				},
+				listWaiting,
 				cloud: {
 					getToken: () => cloud.getToken(),
 					getCloudUrl: () => cloud.getCloudUrl(),
@@ -7408,12 +7422,7 @@ void (async () => {
 					return { instanceId: id.deviceId, deviceName: id.deviceName };
 				},
 				crewlyVersion: async () => VersionCheckService.getInstance().getLocalVersion(),
-				agentNames: async () =>
-					new Map(
-						buildAgentRoster(await this.storageService.getTeams())
-							.filter((a) => a.displayName)
-							.map((a) => [a.agentSession, a.displayName as string]),
-					),
+				agentNames,
 				capabilities: () => [...cloudTalkCapabilities(), ...waitingActionCapabilities(), ...canvasCapabilities(), ...talkTranscribeCapabilities(), ...driveCapabilities(), ...teamMoveCapabilities()],
 				onTicketChange: (listener) => RequestService.getInstance().onChange(() => listener()),
 			});

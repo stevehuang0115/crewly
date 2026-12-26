@@ -8,6 +8,8 @@ import { openChatDatabase } from '../../services/chat-v2/sqlite/chat-db.js';
 import { loadChatV2Config } from '../../services/chat-v2/config.js';
 import type { ComponentLogger } from '../../services/core/logger.service.js';
 import { ConversationsLocalService } from '../../services/ide-local/conversations-local.service.js';
+import { WaitingLocalService } from '../../services/ide-local/waiting-local.service.js';
+import type { TicketListItem } from '../../services/v3/ticket-intake.service.js';
 import { conversationRoutes } from './cloud-compat.conversations.routes.js';
 
 const quiet = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } as unknown as ComponentLogger;
@@ -18,10 +20,13 @@ describe('cloud-compat conversation routes', () => {
   let service: ConversationsLocalService | null;
   let ready: ConversationsLocalService;
   let deliver: jest.Mock;
+  let waiting: WaitingLocalService | null = null;
+  let rows: TicketListItem[] = [];
+  const review = { verify: jest.fn(), reject: jest.fn() };
   const app = express();
   app.use(express.json());
   const router = express.Router();
-  conversationRoutes(() => service)(router, (req, res, next) => {
+  conversationRoutes(() => service, () => waiting)(router, (req, res, next) => {
     if (req.headers.authorization === 'Bearer ok') next();
     else res.status(401).json({ success: false, code: 'unauthenticated' });
   });
@@ -47,6 +52,13 @@ describe('cloud-compat conversation routes', () => {
     });
     ready.start();
     service = ready;
+    rows = [{ id: 'req-1', tkt: 'TKT-7', title: 'Ship it', column: 'to_review', assignee: 'dev-ella', submittedAt: '2026-12-26T10:00:00.000Z', updatedAt: '2026-12-26T10:00:00.000Z', autoAcceptAt: null, rejectCount: 0 } as unknown as TicketListItem];
+    review.verify.mockReset().mockImplementation(async () => {
+      rows = [];
+      return { ok: true, ticket: {} };
+    });
+    review.reject.mockReset().mockResolvedValue({ ok: false, reason: 'open_work' });
+    waiting = new WaitingLocalService({ instanceId: 'inst', deviceName: async () => 'My Mac', listWaiting: async () => rows, review: () => review as never, store: ready.store, logger: quiet });
   });
   afterEach(() => {
     ready.stop();
@@ -122,6 +134,38 @@ describe('cloud-compat conversation routes', () => {
     expect(woken.body.data.events).toHaveLength(1);
     expect(woken.body.data.events[0]).toMatchObject({ type: 'message', clientMessageId: 'c-2', message: { text: 'wake up' } });
     expect(woken.body.data.cseq).toBe(woken.body.data.events[0].cseq);
+  });
+
+  it('lists what is waiting, sends back (refused) and accepts, with the outcome on the stream', async () => {
+    expect((await request(app).get(`${C}/waiting`)).status).toBe(401);
+    const list = await get('/waiting');
+    expect(list.body.success).toBe(true);
+    expect(list.body.data).toHaveLength(1);
+    expect(list.body.data[0]).toMatchObject({ id: 'req-1', ticketId: 'req-1', tkt: 'TKT-7', title: 'Ship it', agentKey: 'inst:dev-ella', actionable: true, stale: false, action: null });
+    const cursor = (await get('/stream')).body.data.cseq as number;
+
+    const noReason = await post('/waiting/req-1/send-back', {});
+    expect(noReason.status).toBe(400);
+    expect(noReason.body).toEqual({ success: false, error: 'reason is required', code: 'invalid_request' });
+    const back = await post('/waiting/req-1/send-back', { reason: 'not yet' });
+    expect(back.status).toBe(202);
+    expect(back.body.data.action).toMatchObject({ kind: 'send_back', state: 'failed', error: expect.stringContaining('still running on My Mac') });
+    expect(back.body.data.item.action).toEqual(back.body.data.action);
+
+    const accepted = await post('/waiting/req-1/accept', { clientActionId: 'a-1' });
+    expect(accepted.status).toBe(202);
+    expect(accepted.body.data.action).toMatchObject({ kind: 'accept', state: 'sent', clientActionId: 'a-1' });
+    await new Promise((r) => setImmediate(r));
+    const events = (await get(`/stream?since=${cursor}`)).body.data.events as Array<{ type: string; op: string; reason?: string }>;
+    expect(events.map((e) => [e.type, e.op, e.reason])).toEqual([
+      ['waiting', 'upsert', undefined],
+      ['waiting', 'remove', 'resolved'],
+    ]);
+    const gone = await post('/waiting/req-1/accept', {});
+    expect(gone.status).toBe(404);
+    expect(gone.body).toMatchObject({ success: false, code: 'item_not_found' });
+    waiting = null;
+    expect((await get('/waiting')).status).toBe(503);
   });
 
   it('answers 429 when too many polls are held', async () => {
