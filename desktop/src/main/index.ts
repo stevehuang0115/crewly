@@ -9,12 +9,19 @@
  * tool, signing in to a subscription or entering an API key all happen in
  * the dashboard.
  *
+ * On macOS there is no background service: the app starts Crewly itself and
+ * stops it when the app quits (closing the window only hides it). A Crewly
+ * that already runs on the port is opened as it is and left running. Two
+ * variables move the app for a test or a second copy: `CREWLY_DESKTOP_PORT`
+ * (the port) and `CREWLY_DESKTOP_HOME` (the folder used as the home folder).
+ *
  * @module desktop/main
  */
 
 import { BrowserWindow, Menu, type Tray, app, clipboard, ipcMain, nativeTheme, shell } from 'electron';
 import * as fs from 'fs';
 import * as path from 'path';
+import { ownBackendPid, stopOwnBackend } from './mac-backend';
 import { RUNTIME, StartupError, type Step, crewlyCli, ensureCrewly, runtimePaths, stopCrewly, tailFile } from './runtime';
 import { stringsFor } from './strings';
 import { createTray } from './tray';
@@ -32,14 +39,23 @@ interface SplashState {
 // starts inherits that as its working directory. A folder that is some
 // process's working directory cannot be deleted, so the uninstaller would
 // leave it behind. Work from the user's home folder instead.
+const mac = process.platform === 'darwin';
+// macOS only: another folder to use as the home folder (the build's own test, a second copy next to the real one).
+const homeOverride = mac && process.env.CREWLY_DESKTOP_HOME ? path.resolve(process.env.CREWLY_DESKTOP_HOME) : null;
+const home = homeOverride ?? app.getPath('home');
+if (homeOverride) {
+	fs.mkdirSync(homeOverride, { recursive: true });
+	// Its own window settings and its own "already open" lock, apart from the real app's.
+	app.setPath('userData', path.join(homeOverride, 'Library', 'Application Support', 'crewly'));
+}
 try {
-	process.chdir(app.getPath('home'));
+	process.chdir(home);
 } catch {
 	// Keep the folder Windows chose.
 }
 
-const localAppData = process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local');
-const paths = runtimePaths(process.resourcesPath, localAppData, app.getPath('home'));
+const localAppData = mac ? path.join(home, 'Library', 'Application Support') : process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+const paths = runtimePaths(process.resourcesPath, localAppData, home);
 const splashFile = path.join(__dirname, '..', '..', 'static', 'splash.html');
 const iconFile = path.join(__dirname, '..', '..', 'build', 'icon.png');
 
@@ -48,6 +64,8 @@ let tray: Tray | null = null;
 let quitting = false;
 let starting = false;
 let toldAboutTray = false;
+/** macOS: the Crewly the app started has been stopped, so the quit may go on. */
+let backendStopped = false;
 let state: SplashState = { step: 'check', firstRun: !fs.existsSync(paths.stamp) };
 
 /** Append a line to the app's own log. */
@@ -100,7 +118,7 @@ function failureDetails(error: unknown): string {
 
 /** Install or start Crewly as needed, then show the dashboard. */
 async function startup(): Promise<void> {
-	if (starting || !window) return;
+	if (starting || quitting || !window) return;
 	starting = true;
 	const firstRun = !fs.existsSync(paths.stamp);
 	try {
@@ -170,6 +188,10 @@ function createWindow(): void {
 		if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
 	});
 	// Crewly went away under the page (an update, a restart): wait for it on the splash screen.
+	window.webContents.on('did-finish-load', () => {
+		const url = window?.webContents.getURL() ?? '';
+		if (isDashboard(url)) log(`dashboard loaded (${url})`);
+	});
 	window.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
 		if (!isMainFrame || !isDashboard(url)) return;
 		log(`dashboard failed to load (${code} ${description})`);
@@ -180,7 +202,8 @@ function createWindow(): void {
 		if (quitting) return;
 		event.preventDefault();
 		window?.hide();
-		if (!toldAboutTray && tray) {
+		// Balloons are a Windows thing; on macOS the app stays in the Dock and the menu bar.
+		if (!toldAboutTray && tray && !mac) {
 			toldAboutTray = true;
 			tray.displayBalloon({ title: 'Crewly', content: stringsFor(app.getLocale()).stillRunning, iconType: 'info' });
 		}
@@ -195,12 +218,16 @@ if (!app.requestSingleInstanceLock()) {
 } else {
 	app.setAppUserModelId('com.crewly.desktop');
 	app.on('second-instance', showWindow);
+	// macOS: a click on the Dock icon brings the hidden window back.
+	app.on('activate', showWindow);
 
 	app.whenReady().then(() => {
 		const texts = stringsFor(app.getLocale());
 		log(`started ${app.getVersion()} (${process.platform} ${process.arch}), runtime at ${paths.rt}`);
 		Menu.setApplicationMenu(
 			Menu.buildFromTemplate([
+				// macOS: the menu named after the app, with About and Quit.
+				...(mac ? [{ role: 'appMenu' as const }] : []),
 				{ role: 'editMenu' },
 				{ role: 'viewMenu' },
 				{ role: 'windowMenu' },
@@ -250,7 +277,23 @@ if (!app.requestSingleInstanceLock()) {
 
 	// The tray keeps the app alive with the window hidden.
 	app.on('window-all-closed', () => undefined);
-	app.on('before-quit', () => {
+	app.on('before-quit', (event) => {
 		quitting = true;
+		// macOS: the Crewly this app started stops with the app. One that was
+		// started another way is not ours (no pid on record) and keeps running.
+		if (!mac || backendStopped || ownBackendPid(paths) === null) return;
+		event.preventDefault();
+		log('quit: stopping the Crewly this app started');
+		void stopOwnBackend(paths)
+			.catch((error: unknown) => log(`quit: stop failed: ${error instanceof Error ? error.message : String(error)}`))
+			.then(() => {
+				backendStopped = true;
+				log('quit: Crewly stopped');
+				app.quit();
+			});
 	});
+	// A plain `kill` (or a logout that signals the app) quits the same way, so Crewly is stopped too.
+	if (mac) {
+		for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(name, () => app.quit());
+	}
 }
