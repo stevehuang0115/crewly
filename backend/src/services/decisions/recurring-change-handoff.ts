@@ -33,6 +33,8 @@ export interface RecurringSchedule {
 export interface HandoffDeps {
 	/** Active recurring schedules on this instance */
 	listSchedules: () => RecurringSchedule[];
+	/** Team of an agent session; when given, another team's schedule needs a full-strength match */
+	teamOf?: (session: string) => Promise<string | undefined>;
 	/** Give the owner agent the approved change; false when it could not */
 	assign: (schedule: RecurringSchedule, brief: string, decision: OwnerDecision) => Promise<boolean>;
 }
@@ -57,14 +59,15 @@ export function termsOf(text: string): Set<string> {
 
 /**
  * Terms that say what a text is about: {@link termsOf} without the when-words
- * (every morning, daily, Monday...) that unrelated jobs share.
+ * (every morning, daily, Monday...) and function words that unrelated jobs
+ * share.
  *
  * @param text - Any text
  * @returns Lower-cased distinct subject terms
  */
 export function subjectTermsOf(text: string): Set<string> {
 	const out = termsOf(text.replace(C.GENERIC_CADENCE_PATTERN, ' '));
-	for (const w of C.GENERIC_CADENCE_WORDS) out.delete(w);
+	for (const w of [...C.GENERIC_CADENCE_WORDS, ...C.STOP_WORDS, ...C.CJK_STOP_TERMS]) out.delete(w);
 	return out;
 }
 
@@ -117,9 +120,15 @@ export function isApprovedChange(d: OwnerDecision): boolean {
  *
  * @param d - Decision
  * @param schedules - Recurring schedules
+ * @param otherTeam - Whether a schedule owner is outside the asker's team; such
+ *   a schedule must meet the coverage bar, however many terms are shared
  * @returns The best match, or null
  */
-export function scheduleOfDecision(d: OwnerDecision, schedules: readonly RecurringSchedule[]): RecurringSchedule | null {
+export function scheduleOfDecision(
+	d: OwnerDecision,
+	schedules: readonly RecurringSchedule[],
+	otherTeam: (owner: string) => boolean = () => false,
+): RecurringSchedule | null {
 	// The card says what it is about; the owner's free-text answer (often a long
 	// voice transcript) says what they want, and its common words match any job.
 	const text = [d.question, ...d.options.map((o) => `${o.label} ${o.detail ?? ''}`)].join(' ');
@@ -131,7 +140,8 @@ export function scheduleOfDecision(d: OwnerDecision, schedules: readonly Recurri
 		if (terms.size === 0) continue;
 		const shared = [...terms].filter((t) => have.has(t)).length;
 		const coverage = shared / terms.size;
-		if (shared < C.MIN_SHARED_TERMS || (coverage < C.MIN_COVERAGE && shared < C.SURE_SHARED_TERMS)) continue;
+		const sure = shared >= C.SURE_SHARED_TERMS && !otherTeam(s.owner);
+		if (shared < C.MIN_SHARED_TERMS || (coverage < C.MIN_COVERAGE && !sure)) continue;
 		if (!best || coverage > best.coverage) best = { s, coverage };
 	}
 	return best?.s ?? null;
@@ -157,14 +167,25 @@ export function handoffBrief(d: OwnerDecision, s: RecurringSchedule): string {
  * After an answer: hand the approved change to the agent that runs the
  * recurring job it concerns. Never throws.
  *
+ * Only a question an agent asked can be a change to a job. A card Crewly raised
+ * itself (`kind`) or one gating a single action (`sensitive`) is permission for
+ * that one thing and is never handed to anyone else (CREW-1981).
+ *
  * @param d - The answered decision
  * @param deps - Collaborators
  * @returns A line for the asker ("handed to X"), or null when nothing was handed off
  */
 export async function handOffRecurringChange(d: OwnerDecision, deps: HandoffDeps): Promise<string | null> {
 	try {
-		if (!isApprovedChange(d)) return null;
-		const s = scheduleOfDecision(d, deps.listSchedules());
+		if (d.kind || d.sensitive || !isApprovedChange(d)) return null;
+		const schedules = deps.listSchedules();
+		const teams = new Map<string, string | undefined>();
+		if (deps.teamOf) {
+			for (const session of new Set([d.asker, ...schedules.map((x) => x.owner)])) teams.set(session, await deps.teamOf(session));
+		}
+		const askerTeam = teams.get(d.asker);
+		const otherTeam = (owner: string): boolean => Boolean(deps.teamOf) && (!askerTeam || teams.get(owner) !== askerTeam);
+		const s = scheduleOfDecision(d, schedules, otherTeam);
 		if (!s) return null;
 		if (!(await deps.assign(s, handoffBrief(d, s), d))) return null;
 		return `That change belongs to "${s.label}", which ${s.owner} runs. Crewly handed it to ${s.owner} as a WorkItem — you do not need to do it yourself.`;
