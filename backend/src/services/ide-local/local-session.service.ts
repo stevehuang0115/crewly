@@ -61,6 +61,37 @@ export interface LocalSessionDeps {
   now?: () => number;
   /** The OS account's name */
   username?: () => string;
+  /** The owner's Crewly Cloud account, when this computer is signed in to it (read from what it already holds, no request) */
+  account?: () => { name?: string; email?: string } | null;
+}
+
+/**
+ * The owner's name and email as the Crewly Cloud token this computer holds
+ * says them. Nothing is checked: the token is this computer's own, and the
+ * name is only shown.
+ *
+ * @param token - The Cloud access token, or null when not signed in
+ * @returns The account, or null when the token names nobody
+ *
+ * @example
+ * cloudAccountOf(cloud.getToken()); // { name: 'Steve', email: 'steve@example.com' }
+ */
+export function cloudAccountOf(token: string | null | undefined): { name?: string; email?: string } | null {
+  if (!token) return null;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const claims = JSON.parse(Buffer.from(parts[1] as string, 'base64url').toString('utf8')) as { name?: unknown; email?: unknown };
+    const text = (v: unknown, max: number): string | undefined => {
+      const t = typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, ' ').trim() : '';
+      return t && t.length <= max ? t : undefined;
+    };
+    const name = text(claims.name, 80);
+    const email = text(claims.email, 254);
+    return name || email ? { ...(name ? { name } : {}), ...(email && /^[^@\s]+@[^@\s]+$/.test(email) ? { email } : {}) } : null;
+  } catch {
+    return null;
+  }
 }
 
 function b64url(input: string | Buffer): string {
@@ -153,10 +184,17 @@ export class LocalSessionService {
       /* no OS account name (some containers) */
     }
     const host = (identity.deviceName || 'localhost').replace(/[^A-Za-z0-9.-]/g, '-');
+    // Signed in to Crewly Cloud: the owner is who that account says, not the OS account's short name.
+    let account: { name?: string; email?: string } | null = null;
+    try {
+      account = this.deps.account?.() ?? null;
+    } catch {
+      /* the OS name stands */
+    }
     return {
       id: `${IDE_LOCAL_CONSTANTS.USER_ID_PREFIX}${identity.deviceId}`,
-      email: `${name}@${host}`,
-      displayName: name,
+      email: account?.email ?? `${name}@${host}`,
+      displayName: account?.name ?? account?.email?.split('@')[0] ?? name,
       plan: IDE_LOCAL_CONSTANTS.PLAN,
       createdAt: identity.createdAt ?? '',
       avatarVersion: null,

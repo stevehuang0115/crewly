@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { IDE_LOCAL_CONSTANTS } from '../../constants.js';
-import { LocalSessionService, loadOrCreateSessionSecret, signHs256 } from './local-session.service.js';
+import { LocalSessionService, cloudAccountOf, loadOrCreateSessionSecret, signHs256 } from './local-session.service.js';
 
 describe('LocalSessionService', () => {
   let home: string;
@@ -77,6 +77,28 @@ describe('LocalSessionService', () => {
     expect(plain?.refreshToken).toBeUndefined();
     const rotated = await service.refresh(pair.refreshToken, true);
     expect(service.verify(rotated?.refreshToken, 'refresh')?.sub).toBe('local-dev-1');
+  });
+
+  it("names the owner by their Crewly Cloud account when this computer is signed in, by the OS account otherwise", async () => {
+    const jwt = (claims: Record<string, unknown>): string => `${Buffer.from('{"alg":"HS256"}').toString('base64url')}.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.sig`;
+    let token: string | null = null;
+    const svc = new LocalSessionService({ home, identity, now: () => now, username: () => 'sam', account: () => cloudAccountOf(token) });
+    const local = await svc.user();
+    expect(local.displayName).toBe('sam');
+
+    token = jwt({ sub: 'g-1', name: 'Sam Rivera', email: 'sam@example.com', plan: 'pro' });
+    const signedIn = await svc.user();
+    expect(signedIn).toMatchObject({ displayName: 'Sam Rivera', email: 'sam@example.com', id: local.id, plan: local.plan });
+
+    token = jwt({ sub: 'g-1', name: '', email: 'sam.r@example.com' });
+    expect((await svc.user()).displayName).toBe('sam.r');
+
+    for (const bad of ['not-a-token', 'a.b.c', jwt({ sub: 'g-1' }), jwt({ name: 42, email: 'nope' })]) {
+      token = bad;
+      expect(await svc.user()).toMatchObject({ displayName: 'sam', email: local.email });
+    }
+    const broken = new LocalSessionService({ home, identity, now: () => now, username: () => 'sam', account: () => { throw new Error('boom'); } });
+    expect((await broken.user()).displayName).toBe('sam');
   });
 
   it('does not refresh a token minted for another computer', async () => {

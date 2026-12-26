@@ -12,7 +12,8 @@ import { DeviceIdentityService } from '../cloud/device-identity.service.js';
 import { MobileApiRelayService } from '../cloud/mobile-api-relay.service.js';
 import { ChatV2RelayAdapter, type ChatV2RelayAdapterOptions } from '../chat-v2/chat-v2.relay-adapter.service.js';
 import type { SlackInstanceRegistryPayload } from '../../types/slack.types.js';
-import { LocalSessionService } from './local-session.service.js';
+import { LocalSessionService, cloudAccountOf } from './local-session.service.js';
+import { CloudClientService } from '../cloud/cloud-client.service.js';
 import { RelayLoopbackService } from './relay-loopback.service.js';
 import { UiPrefsStore } from './ui-prefs.store.js';
 import { WaitingLocalService, type WaitingLocalDeps } from './waiting-local.service.js';
@@ -28,6 +29,7 @@ import { buildAgentRoster } from '../cloud/agent-roster.utils.js';
 import { getApiToken } from '../core/api-token.service.js';
 import { internalCredentialHeaders } from '../core/owner-auth.service.js';
 import { getSessionBackendSync } from '../session/session-backend.factory.js';
+import { localAgentSession } from './conversation-local.store.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('IdeLocal');
 
@@ -71,6 +73,7 @@ export function getIdeLocalServices(): IdeLocalServices {
       sessions: new LocalSessionService({
         home,
         identity: async () => DeviceIdentityService.getInstance().getOrCreateIdentity(),
+        account: () => cloudAccountOf(CloudClientService.getInstance().getToken()),
       }),
       relay: new RelayLoopbackService({ machine: localMachine }),
       prefs: new UiPrefsStore(home),
@@ -164,14 +167,39 @@ export type IdeLocalConversationDeps = Pick<ConversationsLocalDeps, 'chat' | 'ro
 /**
  * This computer's agents, from the registration it would send the Cloud.
  *
+ * Who is running is asked of the sessions themselves when that can be done:
+ * the registration only knows it on a computer whose Slack runs through the
+ * Cloud, and the menu must agree with the board, which asks the sessions too.
+ *
  * @param payload - The registration
+ * @param running - Whether a session is running; null when that cannot be told
  * @returns Device name, every agent, and who is running
  */
-export function toLocalRoster(payload: SlackInstanceRegistryPayload): LocalRoster {
+export function toLocalRoster(payload: SlackInstanceRegistryPayload, running?: (session: string) => boolean | null): LocalRoster {
   const agents: LocalRoster['agents'] = [...(payload.roster ?? []).map((r) => ({ agentSession: r.agentSession, displayName: r.displayName }))];
   for (const team of payload.teams) for (const agentSession of team.agents ?? []) agents.push({ agentSession });
   for (const room of payload.rooms ?? []) for (const agentSession of room.agents ?? []) agents.push({ agentSession });
-  return { deviceName: payload.deviceName, agents, ...(payload.awakeAgents ? { awake: payload.awakeAgents } : {}) };
+  let awake = payload.awakeAgents;
+  if (running) {
+    const asked = [...new Set(agents.map((a) => a.agentSession))].map((s) => ({ s, on: running(localAgentSession(s)) }));
+    if (asked.length > 0 && asked.every((a) => a.on !== null)) awake = asked.filter((a) => a.on).map((a) => a.s);
+  }
+  return { deviceName: payload.deviceName, agents, ...(awake ? { awake } : {}) };
+}
+
+/**
+ * Whether an agent's session is running on this computer right now.
+ *
+ * @param session - Session name
+ * @returns True or false; null before sessions can be asked
+ */
+export function localSessionRunning(session: string): boolean | null {
+  try {
+    const backend = getSessionBackendSync();
+    return backend ? backend.sessionExists(session) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -197,7 +225,7 @@ async function startConversationsIfReady(): Promise<void> {
       instanceId: machine.instanceId,
       roster: async () => {
         const { ensureSlackInstanceRegistry } = await import('../slack/slack-initializer.js');
-        return toLocalRoster(await (await ensureSlackInstanceRegistry()).buildPayload());
+        return toLocalRoster(await (await ensureSlackInstanceRegistry()).buildPayload(), localSessionRunning);
       },
     });
     service.start();

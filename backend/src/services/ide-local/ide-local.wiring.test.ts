@@ -62,6 +62,20 @@ describe('toLocalRoster', () => {
     });
   });
 
+  it('asks the sessions who is running when it can, whatever the registration says', () => {
+    const payload = {
+      deviceName: 'Studio',
+      relayQueueId: 'q',
+      teams: [{ teamId: 't1', name: 'Web', agents: ['dev-ella', 'crewly-orc@dev-1', 'qa-sam'] }],
+      awakeAgents: [] as string[],
+      crewlyVersion: '1.2.3',
+    };
+    const live = new Set(['dev-ella', 'crewly-orc']);
+    expect(toLocalRoster(payload, (s) => live.has(s)).awake).toEqual(['dev-ella', 'crewly-orc@dev-1']);
+    // Sessions cannot be asked yet: what the registration says stands
+    expect(toLocalRoster({ ...payload, awakeAgents: ['qa-sam'] }, () => null).awake).toEqual(['qa-sam']);
+  });
+
   it('leaves awake out when the computer did not report it', () => {
     expect(toLocalRoster({ deviceName: 'Studio', relayQueueId: 'q', teams: [], crewlyVersion: '1' })).toEqual({ deviceName: 'Studio', agents: [] });
   });
