@@ -270,6 +270,7 @@ import { SlackInboundBackfillService } from './services/slack/slack-inbound-back
 import { createSlackHistoryReader } from './services/slack/slack-history-reader.js';
 import { LogRotationService } from './services/session/log-rotation.service.js';
 import { WorktreeJanitorService } from './services/worktree/worktree-janitor.service.js';
+import { CleanupService } from './services/cleanup/cleanup.service.js';
 import { AuditorSchedulerService } from './services/agent/auditor-scheduler.service.js';
 import { setAuditorSchedulerService } from './controllers/auditor/auditor.controller.js';
 import { AddonLoaderService } from './services/addon/addon-loader.service.js';
@@ -5526,6 +5527,11 @@ void (async () => {
 			// CREWLY_WORKTREE_JANITOR=0.
 			try {
 				WorktreeJanitorService.getInstance().setLowDiskNotifier(slackOwnerAlertNotifier);
+				// What each pass freed goes into the owner's cleanup record; expired
+				// trash is emptied and "without asking" rules are applied there.
+				WorktreeJanitorService.getInstance().setPassListener((summary) =>
+					CleanupService.getInstance().afterPass({ freed: { ...summary.freed }, lowDisk: summary.lowDisk }),
+				);
 				// A runaway file in an agent's dir: the agent is told through normal delivery.
 				WorktreeJanitorService.getInstance().setAgentNotifier(async (session, message) => {
 					const r = await this.apiController.agentRegistrationService.sendMessageToAgent(session, message);

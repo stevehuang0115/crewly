@@ -60,6 +60,7 @@ import { createBundleRouter } from '../controllers/bundle/bundle.routes.js';
 import { createReconcilerRouter } from '../controllers/reconciler/reconciler.routes.js';
 import { createSubagentsRouter } from '../controllers/subagents/subagents.routes.js';
 import { createWorktreeJanitorRouter } from '../controllers/worktree-janitor/worktree-janitor.routes.js';
+import { createCleanupRouter } from '../controllers/cleanup/cleanup.routes.js';
 import { createTeamHealthRouter } from '../controllers/team-health/team-health.routes.js';
 import { createUsageLedgerRouter } from '../controllers/usage-ledger/usage-ledger.routes.js';
 import { registerUsageBreakdownRoutes } from '../controllers/usage/usage-breakdown.controller.js';
@@ -315,6 +316,8 @@ export function createApiRoutes(apiController: ApiController): Router {
 
   // Worktree janitor: dry-run listing (GET /worktrees) and manual pass (POST /run)
   router.use('/worktree-janitor', createWorktreeJanitorRouter());
+  // The owner's storage page: what was cleaned, what could be, the trash, the rules
+  router.use('/cleanup', createCleanupRouter());
 
   // Team-Health-Watchdog (THW) — Layer 4 liveness aggregator routes
   router.use('/team-health', createTeamHealthRouter());
