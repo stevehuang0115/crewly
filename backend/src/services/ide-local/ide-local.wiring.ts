@@ -18,6 +18,8 @@ import { UiPrefsStore } from './ui-prefs.store.js';
 import { WaitingLocalService, type WaitingLocalDeps } from './waiting-local.service.js';
 import { ConversationsLocalService, type ConversationsLocalDeps, type LocalRoster } from './conversations-local.service.js';
 import { CanvasLocalActions } from './canvas-local.actions.js';
+import { PluginScreenLocalService } from './plugin-screen-local.service.js';
+import { runningPackageRoot } from '../../utils/package-root.js';
 import { API_SECURITY_CONSTANTS } from '../../constants.js';
 import type { Team } from '../../types/index.js';
 import { isBoardPushDisabled } from '../board/board-push.service.js';
@@ -45,6 +47,7 @@ let conversationDeps: IdeLocalConversationDeps | null = null;
 let waiting: WaitingLocalService | null = null;
 let waitingDeps: IdeLocalWaitingDeps | null = null;
 let canvasActions: CanvasLocalActions | null = null;
+let pluginScreens: PluginScreenLocalService | null = null;
 
 /**
  * This computer's identity as the IDE sees a machine.
@@ -309,8 +312,31 @@ export function getIdeLocalCanvasActions(): CanvasLocalActions | null {
   return canvasActions;
 }
 
+/**
+ * Plugins' own screens for the IDE on this computer, built on first use: the
+ * installed plugins' files, and app data through this computer's Apps client.
+ *
+ * @returns The screens
+ */
+export function getIdeLocalPluginScreens(): PluginScreenLocalService {
+  pluginScreens ??= new PluginScreenLocalService({
+    installed: async () => (await (await import('../marketplace/marketplace.service.js')).loadManifest()).items,
+    apps: async (method, path, opts) => {
+      // The Apps client names this computer by its instance; that registry is built on first use.
+      await (await import('../slack/slack-initializer.js')).ensureSlackInstanceRegistry();
+      return (await import('../apps/apps.wiring.js')).getAppsParts().client.request<unknown>(method, path, opts ?? {});
+    },
+    ownerWrote: (appId, write) => {
+      void import('../apps/apps.wiring.js').then((m) => m.noteLocalOwnerAppWrite(appId, write)).catch(() => undefined);
+    },
+    packageRoot: runningPackageRoot,
+  });
+  return pluginScreens;
+}
+
 /** Stop the relay handlers and forget the services (shutdown, tests). */
 export function resetIdeLocal(): void {
+  pluginScreens = null;
   canvasActions?.stopAll();
   canvasActions = null;
   apiRelay?.stop();

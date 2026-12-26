@@ -1,4 +1,4 @@
-import { getIdeLocalCanvasActions, resetIdeLocal, startIdeLocalCanvasActions, toLocalInstanceView, toLocalRoster } from './ide-local.wiring.js';
+import { getIdeLocalCanvasActions, getIdeLocalPluginScreens, resetIdeLocal, startIdeLocalCanvasActions, toLocalInstanceView, toLocalRoster } from './ide-local.wiring.js';
 
 describe('toLocalInstanceView', () => {
   const machine = { instanceId: 'dev-1', queueId: 'dev-1', deviceName: 'My Mac', createdAt: '2026-01-01T00:00:00.000Z' };
@@ -89,5 +89,20 @@ describe('startIdeLocalCanvasActions', () => {
     process.env['CREWLY_BOARD_PUSH'] = '0';
     startIdeLocalCanvasActions({ webPort: 1, teams: async () => [] });
     expect(getIdeLocalCanvasActions()).toBeNull();
+  });
+});
+
+describe('getIdeLocalPluginScreens', () => {
+  afterEach(() => resetIdeLocal());
+
+  it('is one set of screens until the services are forgotten', () => {
+    const first = getIdeLocalPluginScreens();
+    expect(getIdeLocalPluginScreens()).toBe(first);
+    resetIdeLocal();
+    expect(getIdeLocalPluginScreens()).not.toBe(first);
+  });
+
+  it('does not open a screen for an app no installed plugin has', async () => {
+    await expect(getIdeLocalPluginScreens().openScreen('not-an-app')).rejects.toMatchObject({ status: 400, code: 'validation' });
   });
 });
