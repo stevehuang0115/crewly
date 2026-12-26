@@ -15,7 +15,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import os from 'os';
-import { promises as fs } from 'fs';
+import { promises as fs, readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 
 import {
@@ -130,7 +130,9 @@ import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
 import { IDE_LOCAL_CONSTANTS } from './constants.js';
 import { createCloudCompatRouter } from './controllers/ide-local/cloud-compat.routes.js';
 import { addCloudCompatStubs } from './controllers/ide-local/cloud-compat.stubs.js';
-import { createIdeStaticMiddleware, resolveIdeDir } from './services/ide-local/ide-static.js';
+import { createIdeStaticMiddleware } from './services/ide-local/ide-static.js';
+import { IdeBundleService, getIdeBundle, setIdeBundle } from './services/ide-local/ide-bundle.service.js';
+import { createIdeStatusRouter } from './controllers/ide-local/ide-status.routes.js';
 import { getIdeLocalConversations, getIdeLocalWaiting, startIdeLocalWaiting, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
 import { conversationRoutes } from './controllers/ide-local/cloud-compat.conversations.routes.js';
 import { canvasRoutes } from './controllers/ide-local/cloud-compat.canvas.routes.js';
@@ -2239,6 +2241,9 @@ void (async () => {
 		// The dashboard's owner session + CSRF token (GET /api/auth/session).
 		this.app.use('/api', createOwnerSessionRouter(peerProcesses));
 
+		// Whether this computer has the IDE, and where it opens.
+		this.app.use('/api', createIdeStatusRouter(getIdeBundle));
+
 		// API routes
 		this.app.use('/api', createApiRoutes(this.apiController));
 
@@ -2246,28 +2251,51 @@ void (async () => {
 		// installed, what it asks the Cloud for is answered here with the Cloud's
 		// paths and shapes. Signing in needs the owner session; everything else
 		// the token that hands out.
-		const ideDir = this.config.headless ? null : resolveIdeDir(findPackageRoot(__dirname));
-		if (ideDir) {
-			startIdeLocalApiRelay(this.config.webPort);
-			this.app.use(
-				IDE_LOCAL_CONSTANTS.PREFIX,
-				createCloudCompatRouter({
-					...getIdeLocalServices(),
-					instance: localInstanceView,
-					ownerGate: [apiTokenMiddleware, createCallerIdentityMiddleware(peerProcesses), requireOwner],
-					peers: peerProcesses,
-					extend: [
-						conversationRoutes(getIdeLocalConversations, getIdeLocalWaiting),
-						canvasRoutes({
-							board: getBoardService,
-							steps: (session, limit) => getBoardActivity().steps.recent(session, limit),
-							conversations: getIdeLocalConversations,
-						}),
-						addCloudCompatStubs,
-					],
-				}),
-			);
-			this.logger.info('Local IDE enabled', { dir: ideDir, api: IDE_LOCAL_CONSTANTS.PREFIX });
+		//
+		// The IDE's files may arrive after startup (downloaded on first run), so
+		// whether there is an IDE is asked on every request: with none, these
+		// paths behave as they always have.
+		if (!this.config.headless) {
+			const packageRoot = findPackageRoot(__dirname);
+			let crewlyVersion = '0.0.0';
+			try {
+				crewlyVersion = String((JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as { version?: unknown }).version ?? crewlyVersion);
+			} catch {
+				// An unreadable package.json only means a build asking for a minimum Crewly is not installed.
+			}
+			const ideBundle = new IdeBundleService({ home: getCrewlyHomePath(), packageRoot, crewlyVersion });
+			setIdeBundle(ideBundle);
+			const enableIde = (): void => startIdeLocalApiRelay(this.config.webPort);
+			const compat = createCloudCompatRouter({
+				...getIdeLocalServices(),
+				instance: localInstanceView,
+				ownerGate: [apiTokenMiddleware, createCallerIdentityMiddleware(peerProcesses), requireOwner],
+				peers: peerProcesses,
+				extend: [
+					conversationRoutes(getIdeLocalConversations, getIdeLocalWaiting),
+					canvasRoutes({
+						board: getBoardService,
+						steps: (session, limit) => getBoardActivity().steps.recent(session, limit),
+						conversations: getIdeLocalConversations,
+					}),
+					addCloudCompatStubs,
+				],
+			});
+			this.app.use(IDE_LOCAL_CONSTANTS.PREFIX, (req, res, next) => {
+				if (!ideBundle.current()) {
+					next();
+					return;
+				}
+				enableIde();
+				compat(req, res, next);
+			});
+			ideBundle.onAvailable(enableIde);
+			const ide = ideBundle.current();
+			if (ide) {
+				enableIde();
+				this.logger.info('Local IDE enabled', { dir: ide.dir, version: ide.version, from: ide.from, api: IDE_LOCAL_CONSTANTS.PREFIX });
+			}
+			ideBundle.start();
 		}
 
 		// Health check (enhanced with mode and agent info).
@@ -2412,7 +2440,7 @@ void (async () => {
 			this.app.use(createOwnerSessionPageMiddleware(peerProcesses));
 			this.app.use(express.static(frontendPath));
 			// The IDE's pages and files (never `/`), after the dashboard's own files.
-			if (ideDir) this.app.use(createIdeStaticMiddleware(ideDir));
+			this.app.use(createIdeStaticMiddleware(() => getIdeBundle()?.current()?.dir ?? null));
 
 			// Serve frontend for all other routes (SPA)
 			// Skip /api/ and /health paths so addon-registered API routes are reachable

@@ -12898,4 +12898,41 @@ export const IDE_LOCAL_CONSTANTS = {
 	MAX_HELD_STREAMS: 4,
 	/** Deletions and inbox changes remembered for `/conversations/stream`. */
 	MAX_STREAM_EVENTS: 2000,
+	/** Where the IDE's pages start. */
+	HOME_URL: '/portal/next/home',
+	/** Paths that mean "the IDE": answered with a redirect to {@link HOME_URL} when an IDE is installed. */
+	HOME_ALIASES: ['/portal', '/portal/home'] as readonly string[],
+	/** Folder of downloaded IDE versions, under CREWLY_HOME (`<version>/` each, and the pointer file). */
+	BUNDLE_DIR: 'ide',
+	/** Which downloaded version is in use (written atomically). */
+	BUNDLE_POINTER_FILE: 'current.json',
+	/** The file every IDE build has; a folder without it is not an IDE. */
+	BUNDLE_REQUIRED_FILE: 'portal/next/home.html',
+	/** The build's own description (`{ name, version, builtAt }`). */
+	BUNDLE_INFO_FILE: 'ide.json',
+	/** `name` of the manifest. */
+	BUNDLE_NAME: 'crewly-ide',
+	/** Top folder of the tarball. */
+	BUNDLE_TOP_DIR: 'ide',
+	/** Where the site publishes the current IDE build. */
+	MANIFEST_URL: 'https://crewlyai.com/ide/manifest.json',
+	/** Overrides {@link MANIFEST_URL}. */
+	MANIFEST_URL_ENV: 'CREWLY_IDE_MANIFEST_URL',
+	/** `0` turns downloading the IDE off. */
+	UPDATE_ENV: 'CREWLY_IDE_UPDATE',
+	/** Largest tarball ever downloaded (bytes). */
+	BUNDLE_MAX_BYTES: 100 * 1024 * 1024,
+	/** Largest manifest read (bytes). */
+	MANIFEST_MAX_BYTES: 64 * 1024,
+	/** Largest unpacked build (bytes) and most entries. */
+	BUNDLE_MAX_UNPACKED_BYTES: 400 * 1024 * 1024,
+	BUNDLE_MAX_ENTRIES: 20000,
+	/** Time allowed for the manifest and for the tarball (ms). */
+	MANIFEST_TIMEOUT_MS: 15_000,
+	BUNDLE_TIMEOUT_MS: 5 * 60_000,
+	/** First check after the backend starts, then one a day (ms). */
+	UPDATE_START_DELAY_MS: 3_000,
+	UPDATE_INTERVAL_MS: 24 * 60 * 60_000,
+	/** How long the resolved IDE folder is remembered between requests (ms). */
+	RESOLVE_TTL_MS: 5_000,
 } as const;

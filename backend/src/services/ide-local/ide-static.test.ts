@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import express from 'express';
 import request from 'supertest';
-import { createIdeStaticMiddleware, ideContentSecurityPolicy, ideFileCandidates, isIdeOwnPath, resolveIdeDir } from './ide-static.js';
+import { createIdeStaticMiddleware, ideContentSecurityPolicy, ideFileCandidates, isIdeOwnPath } from './ide-static.js';
 
 describe('ide-static', () => {
   let dir: string;
@@ -55,12 +55,37 @@ describe('ide-static', () => {
     expect(isIdeOwnPath('/teams')).toBe(false);
   });
 
-  it('resolves the folder from the env override, the default, or nothing', () => {
-    expect(resolveIdeDir('/nowhere', { CREWLY_IDE_DIR: dir })).toBe(dir);
-    fs.mkdirSync(path.join(dir, 'ide'));
-    expect(resolveIdeDir(dir, {})).toBe(path.join(dir, 'ide'));
-    expect(resolveIdeDir('/nowhere', {})).toBeNull();
-    expect(resolveIdeDir('/nowhere', { CREWLY_IDE_DIR: path.join(dir, 'missing') })).toBeNull();
+  it('sends "the IDE" without a page to its home', async () => {
+    for (const url of ['/portal', '/portal/', '/portal/home', '/portal/home/']) {
+      const res = await request(app()).get(url);
+      expect(res.status).toBe(302);
+      expect(res.headers['location']).toBe('/portal/next/home');
+    }
+    expect((await request(app()).get('/portal/next/home')).status).toBe(200);
+  });
+
+  it('passes everything on while there is no IDE, and serves one that arrives later', async () => {
+    let current: string | null = null;
+    const a = express();
+    a.use(createIdeStaticMiddleware(() => current));
+    a.get('*', (_req, res) => res.send('dashboard'));
+    for (const url of ['/portal/next/home', '/portal', '/portal/home', '/_next/static/x.js', '/teams']) {
+      expect((await request(a).get(url)).text).toBe('dashboard');
+    }
+    current = dir;
+    const home = await request(a).get('/portal/next/home');
+    expect(home.status).toBe(200);
+    expect(home.text).toContain('IDE home');
+    expect((await request(a).get('/portal')).status).toBe(302);
+    // A newer version in another folder is served without a restart.
+    const next = fs.mkdtempSync(path.join(os.tmpdir(), 'ide-static-next-'));
+    fs.mkdirSync(path.join(next, 'portal/next'), { recursive: true });
+    fs.writeFileSync(path.join(next, 'portal/next/home.html'), '<html><body>IDE home 2</body></html>');
+    current = next;
+    expect((await request(a).get('/portal/next/home')).text).toContain('IDE home 2');
+    fs.rmSync(next, { recursive: true, force: true });
+    current = null;
+    expect((await request(a).get('/portal/next/home')).text).toBe('dashboard');
   });
 
   it('lists the hash of each inline script and allows no other inline script or eval', () => {

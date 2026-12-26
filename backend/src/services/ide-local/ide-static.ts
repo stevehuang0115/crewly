@@ -22,23 +22,6 @@ import { inlineScriptHashes } from '../core/dashboard-build.js';
 const NOT_IDE = ['/api', IDE_LOCAL_CONSTANTS.PREFIX, '/health', '/socket.io', '/ws', '/h5'] as const;
 
 /**
- * Where the IDE's build is, when there is one.
- *
- * @param packageRoot - Root of the installed package
- * @param env - Environment (`CREWLY_IDE_DIR` overrides the default folder)
- * @returns Absolute folder, or null when it does not exist
- */
-export function resolveIdeDir(packageRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
-  const configured = env[IDE_LOCAL_CONSTANTS.DIR_ENV];
-  const dir = path.resolve(configured && configured.length > 0 ? configured : path.join(packageRoot, IDE_LOCAL_CONSTANTS.DEFAULT_DIR));
-  try {
-    return fs.statSync(dir).isDirectory() ? dir : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * The files of the build a URL path may mean, most likely first.
  *
  * @param urlPath - Request path (not yet decoded)
@@ -112,14 +95,18 @@ interface CachedPolicy {
  * Middleware serving the IDE's files. Goes after the dashboard's own static
  * files (so a file both have stays the dashboard's) and before its catch-all.
  *
- * @param dir - The build folder (see {@link resolveIdeDir})
+ * The folder is asked for on every request, so an IDE that arrives after the
+ * backend started (downloaded on first run) or is replaced by a newer one is
+ * served without a restart. With no IDE the request is passed on untouched.
+ *
+ * @param dir - The build folder, or a function giving the one in use now (null: no IDE)
  * @returns Express middleware
  */
-export function createIdeStaticMiddleware(dir: string): RequestHandler {
-  const root = path.resolve(dir);
+export function createIdeStaticMiddleware(dir: string | (() => string | null)): RequestHandler {
+  const currentRoot = typeof dir === 'string' ? (): string | null => dir : dir;
   const policies = new Map<string, CachedPolicy>();
 
-  const statFile = async (rel: string): Promise<{ file: string; stat: fs.Stats } | null> => {
+  const statFile = async (root: string, rel: string): Promise<{ file: string; stat: fs.Stats } | null> => {
     const file = path.resolve(root, rel);
     if (file !== root && !file.startsWith(root + path.sep)) return null;
     try {
@@ -154,9 +141,21 @@ export function createIdeStaticMiddleware(dir: string): RequestHandler {
       next();
       return;
     }
+    const configured = currentRoot();
+    if (!configured) {
+      next();
+      return;
+    }
+    const root = path.resolve(configured);
+    // "The IDE" without a page is its home.
+    if (IDE_LOCAL_CONSTANTS.HOME_ALIASES.includes(urlPath.length > 1 ? urlPath.replace(/\/+$/, '') : urlPath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.redirect(302, IDE_LOCAL_CONSTANTS.HOME_URL);
+      return;
+    }
     void (async () => {
       for (const rel of ideFileCandidates(urlPath)) {
-        const found = await statFile(rel);
+        const found = await statFile(root, rel);
         if (!found) continue;
         if (rel.endsWith('.html')) {
           await sendPage(res, found, 200);
@@ -174,7 +173,7 @@ export function createIdeStaticMiddleware(dir: string): RequestHandler {
         return;
       }
       // Under the IDE's own prefixes a missing file is missing — not the dashboard's page.
-      const notFound = path.posix.extname(urlPath) ? null : await statFile('404.html');
+      const notFound = path.posix.extname(urlPath) ? null : await statFile(root, '404.html');
       if (notFound) await sendPage(res, notFound, 404);
       else res.status(404).type('text/plain').send('Not found');
     })().catch(next);
