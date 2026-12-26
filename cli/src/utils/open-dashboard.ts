@@ -51,3 +51,46 @@ export function shouldOpenDashboard(input: OpenDashboardInput): boolean {
 export function dashboardHint(port: number): string {
 	return `Crewly dashboard: http://localhost:${port}  (open it in your browser)`;
 }
+
+/** Where the backend says whether this computer has the new Crewly screens. */
+export const IDE_STATUS_PATH = '/api/ide/status';
+
+/** How long `crewly start` waits for that answer before opening the dashboard (ms). */
+export const IDE_STATUS_TIMEOUT_MS = 1500;
+
+/**
+ * Read a JSON answer from the local backend, giving up quickly.
+ *
+ * @param url - The address
+ * @returns The parsed answer, or null when there is none
+ */
+async function readJson(url: string): Promise<unknown> {
+	const res = await fetch(url, { signal: AbortSignal.timeout(IDE_STATUS_TIMEOUT_MS) });
+	return res.ok ? ((await res.json()) as unknown) : null;
+}
+
+/**
+ * The page `crewly start` opens: the new Crewly screens when this computer
+ * has them at this moment, otherwise the dashboard as always. Never throws
+ * and never waits long: without a clear answer it is the dashboard.
+ *
+ * @param port - Web port
+ * @param read - Reads the backend's answer (tests)
+ * @returns The URL to open
+ *
+ * @example
+ * await open(await resolveOpenUrl(8787));
+ */
+export async function resolveOpenUrl(port: number, read: (url: string) => Promise<unknown> = readJson): Promise<string> {
+	const base = `http://localhost:${port}`;
+	try {
+		const body = await read(`${base}${IDE_STATUS_PATH}`);
+		if (!body || typeof body !== 'object') return base;
+		const { available, url } = body as { available?: unknown; url?: unknown };
+		// A path on this backend only.
+		if (available === true && typeof url === 'string' && /^\/[A-Za-z0-9/_-]*$/.test(url) && !url.startsWith('//')) return `${base}${url}`;
+	} catch {
+		// No answer: the dashboard.
+	}
+	return base;
+}
