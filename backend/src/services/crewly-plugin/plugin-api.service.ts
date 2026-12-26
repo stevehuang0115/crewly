@@ -13,7 +13,7 @@ import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import path from 'path';
 import { existsSync } from 'fs';
-import { isOwnSource, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
+import { isOwnSource, ownPluginTeam, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
 import { treeHash } from '../../../../config/plugins/tree-hash.js';
 import { CREWLY_APPS_CONSTANTS, MARKETPLACE_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest, MarketplaceOperationResult } from '../../types/marketplace.types.js';
@@ -347,6 +347,7 @@ export class PluginApiService {
       license: item?.license ?? shown?.license ?? null,
       official: !!item && !isOwnSource(item.source),
       own: !!item && isOwnSource(item.source),
+      offeredByTeam: item && isOwnSource(item.source) ? ownPluginTeam(item.id) ?? null : null,
       openUrl: record?.pluginAppId ? `${CREWLY_APPS_CONSTANTS.APPS_ORIGIN}/${record.pluginAppId}` : null,
       manifestError: shown ? null : manifestsUnknown ? 'Crewly could not read this plugin.' : item ? 'Crewly could not download or read the plugin file from the registry.' : record ? 'The installed copy of this plugin could not be read.' : null,
     };

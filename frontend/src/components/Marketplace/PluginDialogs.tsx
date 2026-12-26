@@ -65,8 +65,10 @@ const noop = (): void => undefined;
  * @returns The dialog
  */
 export const InstallPluginDialog: React.FC<InstallPluginDialogProps> = ({ detail, teams, busy, onCancel, onConfirm }) => {
-  const [team, setTeam] = useState(teams.defaultTeam ?? '');
-  useEffect(() => setTeam(teams.defaultTeam ?? ''), [teams.defaultTeam]);
+  // The team that made the plugin, when it is still there; else the usual default.
+  const preselected = findHandler(teams.teams, detail.offeredByTeam)?.id ?? teams.defaultTeam ?? '';
+  const [team, setTeam] = useState(preselected);
+  useEffect(() => setTeam(preselected), [preselected]);
   const title = detail.manifest?.ui?.title ?? 'a page';
   const needs = describeRequirements(detail);
   const picked = findHandler(teams.teams, team);

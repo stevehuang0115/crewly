@@ -3,7 +3,14 @@ import request from 'supertest';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
+jest.mock('../../services/crewly-plugin/own-plugins.service.js', () => ({
+	addOwnPlugin: () => ({ ok: true, item: { id: 'orders', name: 'Orders', version: '1.0.0' } }),
+	recordOwnPluginTeam: jest.fn(),
+}));
 jest.mock('../../middleware/caller-identity.middleware.js', () => ({
+	getCallerIdentity: (req: any) => ({ kind: req.headers['x-test-caller'] }),
+	isOwnerCaller: (req: any) => req.headers['x-test-caller'] === 'owner',
+	callerAgentSession: (req: any) => (req.headers['x-test-caller'] === 'agent' ? 'pia' : undefined),
 	// Stand-in for the real identity check: the header says who is calling.
 	ownerOnly: (agentBody: Record<string, unknown>) => (req: any, res: any, next: any) => {
 		const who = req.headers['x-test-caller'];
@@ -13,6 +20,7 @@ jest.mock('../../middleware/caller-identity.middleware.js', () => ({
 	},
 }));
 
+import { recordOwnPluginTeam } from '../../services/crewly-plugin/own-plugins.service.js';
 import { createCrewlyPluginRouter } from './crewly-plugin.routes.js';
 import { PluginSettingsService } from '../../services/crewly-plugin/plugin-settings.service.js';
 
@@ -54,6 +62,15 @@ describe('crewly-plugin routes', () => {
 		expect((await svc.getPrompt('video-studio', 'storyboard')).override).toBeUndefined();
 		// Reads stay open to agents.
 		expect((await request(app).get(url + '/settings').set('x-test-caller', 'agent')).status).toBe(200);
+	});
+	it('POST /own records the offering agent\'s team, from the session and not the body', async () => {
+		const own = express();
+		own.use(express.json());
+		own.use('/p', createCrewlyPluginRouter(svc, undefined, async (session) => (session === 'pia' ? 't-flopost' : undefined)));
+		expect((await request(own).post('/p/own').set('x-test-caller', 'owner').send({ dir: '/d', ownerTeam: 'x' })).status).toBe(201);
+		expect(recordOwnPluginTeam).not.toHaveBeenCalled();
+		expect((await request(own).post('/p/own').set('x-test-caller', 'agent').send({ dir: '/d', ownerTeam: 'x' })).status).toBe(201);
+		expect(recordOwnPluginTeam).toHaveBeenCalledWith('orders', 't-flopost');
 	});
 	it('refuses a traversal id with 400', async () => {
 		expect((await request(app).get('/api/crewly-plugins/..%2Fx/settings')).status).toBe(400);

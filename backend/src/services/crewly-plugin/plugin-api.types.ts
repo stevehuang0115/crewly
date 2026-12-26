@@ -98,6 +98,8 @@ export interface PluginView {
   official: boolean;
   /** Made by the owner's own agents and kept on this machine (`own-plugins.service`). */
   own: boolean;
+  /** Team that offered an own plugin; its page goes to that team unless the owner picks another. */
+  offeredByTeam: string | null;
   /** Address of the published board, once it exists; null before. */
   openUrl: string | null;
   /** Why the manifest could not be read (shown next to "unknown"); null when it was read. */

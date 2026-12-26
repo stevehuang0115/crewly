@@ -10,7 +10,7 @@
  * @module services/crewly-plugin/own-plugins.service
  */
 
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import path from 'path';
 import { CREWLY_PLUGIN_CONSTANTS } from '../../constants.js';
 import { pluginItemOf } from '../../../../config/plugins/plugin-registry.js';
@@ -98,6 +98,34 @@ export function listOwnPlugins(): PluginRegistryItem[] {
 export function withOwnPlugins(registry: PluginRegistryResult): PluginRegistryResult {
 	const taken = new Set(registry.items.map((i) => i.id));
 	return { ...registry, items: [...listOwnPlugins().filter((i) => !taken.has(i.id)), ...registry.items] };
+}
+
+/** The file beside an own plugin's folder that names the team which offered it. */
+const teamFile = (id: string): string => path.join(ownPluginsDir(), `${id}.owner.json`);
+
+/**
+ * Remember which team offered an own plugin, so its page belongs to that team.
+ *
+ * @param id - Id of a listed own plugin
+ * @param teamId - The offering team
+ */
+export function recordOwnPluginTeam(id: string, teamId: string): void {
+	if (!ID_PATTERN.test(id)) return;
+	writeFileSync(teamFile(id), `${JSON.stringify({ team: teamId })}\n`);
+}
+
+/**
+ * @param id - Plugin id
+ * @returns The team that offered it, or undefined when none is recorded
+ */
+export function ownPluginTeam(id: string): string | undefined {
+	if (!ID_PATTERN.test(id)) return undefined;
+	try {
+		const { team } = JSON.parse(readFileSync(teamFile(id), 'utf-8')) as { team?: unknown };
+		return typeof team === 'string' && team ? team : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /**

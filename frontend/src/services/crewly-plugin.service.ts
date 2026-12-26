@@ -102,6 +102,8 @@ export interface PluginManifestView {
 
 /** One plugin's page. */
 export interface PluginDetail extends PluginLibraryEntry {
+  /** Team that offered an own plugin; preselected in the install dialog. */
+  offeredByTeam?: string;
   manifest: PluginManifestView | null;
   manifestError?: string;
   permissions?: PluginPermissionsView;
@@ -124,6 +126,7 @@ export interface PluginDetail extends PluginLibraryEntry {
 
 /** Wire shape of one plugin (see plugin-api.types.ts). */
 export interface PluginWireView {
+  offeredByTeam?: string | null;
   id: string;
   name: string;
   description: string;
@@ -297,6 +300,7 @@ export function toDetail(p: PluginWireView, signedIn: boolean): PluginDetail {
     permissionsUnknown: p.permissions === null,
     requirementsUnknown: p.requirements === null,
     permissionsAdded: p.permissionsAdded,
+    ...(p.offeredByTeam ? { offeredByTeam: p.offeredByTeam } : {}),
     requiresSkills: (p.requiresSkills ?? []).map((r) => ({ id: r.id, name: r.name ?? humanizeId(r.id), ...(r.description ? { description: r.description } : {}) })),
     requiresTools: (p.requirements ?? []).map((r) => ({ name: r.name, status: r.status })),
     skills: p.skills.map((s) => ({

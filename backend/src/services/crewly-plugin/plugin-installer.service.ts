@@ -29,7 +29,7 @@ import type {
 } from '../../types/marketplace.types.js';
 import type { PluginManifest, PluginRegistryItem } from './plugin-manifest.types.js';
 import type { PluginSettingsManifest } from './plugin-settings.types.js';
-import { isOwnSource, readOwnFile } from './own-plugins.service.js';
+import { isOwnSource, ownPluginTeam, readOwnFile } from './own-plugins.service.js';
 import { permissionGrowth } from './plugin-permissions.js';
 import { bundledSkillFolders, checkPluginChecksum, validatePluginManifest } from './plugin-manifest.validator.js';
 import { describeScanFailure, scanSidecarCollections } from './plugin-collection-scan.js';
@@ -443,7 +443,8 @@ export async function installPlugin(
         installPath: finalDir,
         checksum: item.assets.checksum,
         pluginAppId: current?.pluginAppId,
-        ownerTeam: options.ownerTeam ?? current?.ownerTeam,
+        // An own plugin's page belongs to the team that offered it, not to the fallback team.
+        ownerTeam: options.ownerTeam ?? current?.ownerTeam ?? (isOwnSource(item.source) ? ownPluginTeam(item.id) : undefined),
         ownerPending: current?.ownerPending,
         nobodyHandlesChanges: current?.nobodyHandlesChanges,
         ownerNotice: current?.ownerNotice,
