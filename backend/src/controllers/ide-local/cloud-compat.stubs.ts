@@ -25,9 +25,6 @@ export interface CloudCompatStub {
  * Every stubbed read, in the Cloud's own shapes.
  */
 export const CLOUD_COMPAT_STUBS: readonly CloudCompatStub[] = [
-  // Slack agent apps: fetched together with the instances on every page.
-  { path: '/api/cloud/slack/agents', data: [] },
-  { path: '/api/cloud/slack/workspaces', data: [] },
   // Apps published to the account (Toolbox, the menu's app list).
   { path: '/api/apps/v1/portal/apps', data: { apps: [] } },
   { path: '/api/apps/v1/portal/apps/usage', data: { apps: [] } },
@@ -35,7 +32,6 @@ export const CLOUD_COMPAT_STUBS: readonly CloudCompatStub[] = [
   { path: '/api/apps/v1/portal/templates', data: { templates: [] } },
   // Account-level features that only exist with a Cloud account.
   { path: '/api/cloud/ops/me', data: { admin: false } },
-  { path: '/api/cloud/google/workspace/connections', data: { accounts: [] } },
   { path: '/api/cloud/connections', data: { connections: [] } },
   { path: '/api/cloud/links', data: { links: [] } },
   { path: '/api/cloud/meetings', data: { meetings: [] } },

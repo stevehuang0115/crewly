@@ -28,6 +28,10 @@ import { createSecretsProvider, createStopAgent } from '../board/canvas/canvas-w
 import { buildAgentRoster } from '../cloud/agent-roster.utils.js';
 import { getApiToken } from '../core/api-token.service.js';
 import { internalCredentialHeaders } from '../core/owner-auth.service.js';
+import type { ConnectionRouteDeps } from '../../controllers/ide-local/cloud-compat.connections.routes.js';
+import { GoogleWorkspaceTokenService } from '../google/google-workspace-token.service.js';
+import { getSlackCloudConfigService } from '../slack/slack-cloud-config.service.js';
+import { getSlackService } from '../slack/slack.service.js';
 import { getSessionBackendSync } from '../session/session-backend.factory.js';
 import { localAgentSession } from './conversation-local.store.js';
 
@@ -159,6 +163,29 @@ function startChatRelayIfReady(): void {
   chatRelay = new ChatV2RelayAdapter({ ...chatOptions, cloudSync: getIdeLocalServices().relay as unknown as ChatV2RelayAdapterOptions['cloudSync'] });
   chatRelay.start();
   logger.info('Local IDE relay: chat adapter started');
+}
+
+/**
+ * Slack and Google as this computer has them, for the IDE's Connections page.
+ *
+ * @returns What the connections routes read
+ */
+export function localConnections(): ConnectionRouteDeps {
+  return {
+    slack: () => {
+      const config = getSlackCloudConfigService()?.getConfig();
+      if (config) {
+        const { slackTeamId, slackTeamName, botUserId } = config.workspace;
+        return {
+          workspace: { slackTeamId, slackTeamName, botUserId },
+          agents: config.agents.map((a) => ({ agentSession: a.agentSession, displayName: a.displayName, ...(a.teamId ? { teamId: a.teamId } : {}) })),
+        };
+      }
+      // Slack through this computer's own app: connected, with no workspace record to name.
+      return getSlackService().isConnected() ? { workspace: {}, agents: [] } : null;
+    },
+    google: async () => (await GoogleWorkspaceTokenService.getInstance().status()).connections,
+  };
 }
 
 /** What the conversations need from the running backend. */

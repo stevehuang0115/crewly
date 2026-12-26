@@ -12837,6 +12837,13 @@ export const AGENT_AVATAR_CONSTANTS = {
 export const IDE_LOCAL_CONSTANTS = {
 	/** Where the Cloud's API paths are answered on this backend. */
 	PREFIX: '/cloud-compat',
+	/** Connections this computer reports to the IDE (Slack, Google). */
+	CONNECTIONS: {
+		/** A read of the Google accounts is good for this long (ms), so a page that reloads does not ask the Cloud again. */
+		GOOGLE_TTL_MS: 60_000,
+		/** Where a connection that needs a Crewly Cloud account is made. */
+		CLOUD_PAGE: 'https://crewlyai.com/portal',
+	},
 	/** A plugin's screen shown by this backend (under {@link PREFIX}). */
 	PLUGIN_SCREEN: {
 		/** Path of the screens, under the prefix: `<PATH>/<appId>/<key>/…`. */
