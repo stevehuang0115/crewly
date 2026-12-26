@@ -881,7 +881,12 @@ function noteBrowserSessionAction(
  * @param res - Express response
  */
 export async function navigate(req: Request, res: Response): Promise<void> {
-	await sendToolCommand(req, res, 'navigate', { url: req.body.url });
+	// `discardChanges` lets the page leave unsaved input behind; without it a page
+	// that asks before leaving stays put and the call fails with that reason.
+	await sendToolCommand(req, res, 'navigate', {
+		url: req.body.url,
+		...(req.body.discardChanges === true ? { discardChanges: true } : {}),
+	});
 }
 
 /**

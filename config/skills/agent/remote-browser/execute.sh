@@ -100,6 +100,10 @@ FOREGROUND="false" # --active: only meaningful with bind-tab
 BROWSER=""       # --browser <name|id>: which connected Chrome to use
 AS_DEFAULT="false" # --default: with use-browser, set this machine's default
 CLEAR_PIN="false"  # --clear: with use-browser, forget the choice
+ON_DIALOG=""     # --on-dialog accept|dismiss: answer to a confirm()/prompt() this action opens
+PROMPT_TEXT=""   # --prompt-text <text>: what to enter in a prompt() when accepting
+HAS_PROMPT_TEXT="false"
+DISCARD_CHANGES="false" # --discard-changes: leave a page that has unsaved input
 GOAL=""          # --goal <text>: what the agent is trying to accomplish
                  # (shown in the Chrome takeover banner). Overrides any
                  # inherited CREWLY_AGENT_GOAL for this call.
@@ -164,6 +168,19 @@ while [[ $# -gt 0 ]]; do
       CLEAR_PIN="true"
       shift
       ;;
+    --on-dialog)
+      ON_DIALOG="$2"
+      shift 2
+      ;;
+    --prompt-text)
+      PROMPT_TEXT="$2"
+      HAS_PROMPT_TEXT="true"
+      shift 2
+      ;;
+    --discard-changes)
+      DISCARD_CHANGES="true"
+      shift
+      ;;
     --no-bind)
       NO_BIND="true"
       shift
@@ -184,6 +201,11 @@ while [[ $# -gt 0 ]]; do
       echo "  --browser <name|id>  Which connected Chrome to use, when several"
       echo "                 are connected (see --action instances). Remember"
       echo "                 it with: --action use-browser --browser <name|id>"
+      echo ""
+      echo "  --on-dialog accept|dismiss  Answer to a confirm()/prompt() the action"
+      echo "                 opens (default dismiss). --prompt-text <text> fills a prompt."
+      echo "  --discard-changes  Leave a page that asks 'leave site? changes may not"
+      echo "                 be saved' (default: stay, and the call says so)."
       echo ""
       echo "Actions: instances, use-browser, status, navigate, screenshot, read-text, click, fill, type,"
       echo "         scroll, hover, press-key, get-element, wait-for-selector,"
@@ -569,6 +591,26 @@ case "$ACTION" in
     fi
     ;;
 esac
+
+# ---- Page dialogs ---------------------------------------------------------
+#
+# How a native dialog this action meets is answered (extension 0.4.34+; an
+# older extension ignores these). Default: an alert is closed, a confirm or
+# prompt is cancelled, and a page that asks before leaving stays put.
+if [ -n "$ON_DIALOG" ] || [ "$DISCARD_CHANGES" = "true" ] || [ "$HAS_PROMPT_TEXT" = "true" ]; then
+  case "$ON_DIALOG" in
+    ""|accept|dismiss) ;;
+    *) error_exit "--on-dialog takes accept or dismiss" ;;
+  esac
+  if [ "$METHOD" != "GET" ]; then
+    [ -n "$BODY" ] || BODY="{}"
+    BODY=$(printf '%s' "$BODY" | jq -c \
+      --arg d "$ON_DIALOG" --arg t "$PROMPT_TEXT" --arg ht "$HAS_PROMPT_TEXT" --arg dc "$DISCARD_CHANGES" \
+      '. + (if $d != "" then {onDialog: $d} else {} end)
+         + (if $ht == "true" then {promptText: $t} else {} end)
+         + (if $dc == "true" then {discardChanges: true} else {} end)')
+  fi
+fi
 
 # ---- Named browser -------------------------------------------------------
 #
