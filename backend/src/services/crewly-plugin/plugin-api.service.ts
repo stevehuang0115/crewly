@@ -338,6 +338,21 @@ export class PluginApiService {
     }
   }
 
+  /**
+   * Put the owner team's name beside its reference, so a screen can say who
+   * handles changes without showing an id. A team that cannot be read or is
+   * gone leaves the name empty; the reference stays.
+   *
+   * @param view - The screen block, or null
+   * @returns The same block with `ownerTeamName`
+   */
+  private async withTeamName(view: PluginSidecarView | null): Promise<PluginSidecarView | null> {
+    if (!view || !view.ownerTeam) return view;
+    const teams = await Promise.resolve().then(() => this.deps.sidecarDeps().listTeams()).catch(() => []);
+    const team = teams.find((t) => t.id === view.ownerTeam || t.name === view.ownerTeam);
+    return { ...view, ownerTeamName: team?.name ?? null };
+  }
+
   private async buildView(id: string, item: PluginRegistryItem | undefined, installed: InstalledItemsManifest, manifestsUnknown = false): Promise<PluginView> {
     const record = installed.items.find((r) => r.id === id && r.type === 'plugin');
     const readInstalled = record && !manifestsUnknown ? await this.deps.readInstalledManifest(record.installPath).catch(() => null) : null;
@@ -383,7 +398,7 @@ export class PluginApiService {
       skills,
       requiresSkills,
       icon: typeof shown?.ui?.icon === 'string' ? shown.ui.icon : null,
-      sidecar: sidecarView(record, shown, item),
+      sidecar: await this.withTeamName(sidecarView(record, shown, item)),
       inRegistry: !!item,
       license: item?.license ?? shown?.license ?? null,
       official: !!item && !isOwnSource(item.source),

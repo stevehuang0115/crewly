@@ -54,6 +54,8 @@ export interface PluginSidecarView {
   publishPending: boolean;
   publishError: string | null;
   ownerTeam: string | null;
+  /** That team's name, when it is still there. */
+  ownerTeamName?: string | null;
   ownerNotice: string | null;
   nobodyHandlesChanges: boolean;
 }

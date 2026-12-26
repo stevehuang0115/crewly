@@ -56,6 +56,7 @@ The kit is `config/plugin-kit/` in the Crewly package: `crewly-kit.css`, `crewly
 - `CrewlyKit.draw(root, view)` draws the common parts from plain data: numbers that filter, cards with buttons for what waits for the owner, rows with a step and a progress bar, an empty state. The top of `crewly-kit.js` lists every field.
 - The starter is a **work queue**: one document per piece of work in the collection `items`, `state` = `waiting` / `doing` / `done`. When the owner presses a choice the screen writes `answer` on the document and you are told (`[APP CHANGES]`). Read it, act, and move the item on. That is the loop a plugin is for: do not make a screen the owner can only look at.
 - What the IDE already shows, leave out: the plugin's name, its version, a back button, full screen. Start with the work.
+- Put Crewly's own bar away with `crewly.shell.setChrome('hidden')` once `crewly.ready` resolves (the starter does): inside the IDE it only repeats the name and shows the owner's email. A small handle brings it back.
 - Say what waits for the owner in a sentence they can answer ("Review scored 76, under the 80 line. Ship this cut, or one more round?"), and give the answer as buttons.
 - Write who did what and when on each item, and keep an honest empty state (who fills this, and when it was last filled).
 - Phone: the kit stacks and enlarges buttons below 640 px. Check your own additions at 390 px wide.

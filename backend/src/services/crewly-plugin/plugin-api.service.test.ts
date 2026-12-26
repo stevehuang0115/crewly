@@ -313,6 +313,14 @@ describe('the team that made an own plugin', () => {
     expect(kept.deps.install).toHaveBeenCalledWith(expect.anything(), {});
   });
 
+  it('says the owner team by name, and keeps the reference when the team is gone', async () => {
+    const named = () => ({ listTeams: async () => [{ id: 'team-1', name: 'Flopost' }] }) as never;
+    const here = make({ sidecarDeps: named }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'team-1' } as never)]);
+    expect((await here.svc.list()).plugins[0].sidecar).toMatchObject({ ownerTeam: 'team-1', ownerTeamName: 'Flopost' });
+    const gone = make({ sidecarDeps: named }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'team-9' } as never)]);
+    expect((await gone.svc.list()).plugins[0].sidecar).toMatchObject({ ownerTeam: 'team-9', ownerTeamName: null });
+  });
+
   it('is handed a screen that went to another team, unless the owner picked that team', async () => {
     const wrong = make({ makerTeam: () => 'flopost', sidecarDeps: () => sidecar(['flopost', 'first-team']) }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'first-team' } as never)]);
     await expect(wrong.svc.adoptMaker('clip-board')).resolves.toBe(true);

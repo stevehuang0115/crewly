@@ -64,7 +64,12 @@ function load() {
 function fail(err) {
   CrewlyKit.draw(app, { empty: { title: 'This screen could not load its data', note: String((err && err.message) || err) } });
 }
-crewly.ready.then(function () { crewly.db.subscribe('items', load); return load(); }).catch(fail);
+crewly.ready.then(function () {
+  // The IDE already shows this plugin's name and the way back, so Crewly's own bar is put away (a small handle brings it back).
+  if (crewly.shell && crewly.shell.setChrome) crewly.shell.setChrome('hidden').catch(function () {});
+  crewly.db.subscribe('items', load);
+  return load();
+}).catch(fail);
 </script>
 </body>
 </html>
