@@ -118,6 +118,32 @@ export function defaultRunToolCheck(command: string, env: NodeJS.ProcessEnv = pr
   });
 }
 
+/**
+ * True when a new version of a plugin asks for nothing the installed one was
+ * not already given: no new skill, role, site, host, path, secret or system
+ * access, no spending, no new takeover of other skills. The screen's own data
+ * collections may change: they live inside the plugin's own screen.
+ *
+ * @param old - The installed manifest
+ * @param next - The offered manifest
+ * @returns Whether the update can go in without asking the owner again
+ */
+export function asksNothingMore(old: PluginManifest, next: PluginManifest): boolean {
+  const within = (a: string[] | undefined, b: string[] | undefined) => (a ?? []).every((x) => (b ?? []).includes(x));
+  const o = old.permissions ?? {};
+  const n = next.permissions ?? {};
+  return within(next.skills?.map((k) => k.id), old.skills?.map((k) => k.id))
+    && ((o.agentRoles ?? []).includes('*') || within(n.agentRoles, o.agentRoles))
+    && within(n.browser?.sites, o.browser?.sites)
+    && within(n.network, o.network)
+    && within(n.filesystem?.read, o.filesystem?.read)
+    && within(n.filesystem?.write, o.filesystem?.write)
+    && within(n.secrets, o.secrets)
+    && within(n.system, o.system)
+    && (!n.spendsMoney || o.spendsMoney === true)
+    && JSON.stringify(next.migrates ?? null) === JSON.stringify(old.migrates ?? null);
+}
+
 /** Plugin API logic; one instance per process. */
 export class PluginApiService {
   private readonly jobs = new Map<string, JobRecord>();
@@ -258,6 +284,33 @@ export class PluginApiService {
       applySidecarOwner(record, owner);
       return Boolean(await saveSidecarFields({ loadManifest: this.deps.loadManifest, saveManifest: this.deps.saveManifest }, record));
     });
+  }
+
+  /**
+   * Puts a new version of an installed own plugin to use when the team that
+   * made and handles it offers it again and it asks for nothing more than the
+   * owner already allowed. Anything else stays the owner's to install.
+   *
+   * @param id - Plugin id
+   * @param team - The offering team
+   * @param wasMaker - True when this team was already recorded as its maker before this offer
+   * @returns `updated` (the update started), `same` (that version is in use), `not_installed`, or `needs_owner`
+   */
+  async updateFromMaker(id: string, team: string, wasMaker: boolean): Promise<'updated' | 'same' | 'not_installed' | 'needs_owner'> {
+    const record = (await this.deps.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin');
+    if (!record) return 'not_installed';
+    const item = (await this.deps.fetchRegistry()).items.find((i) => i.id === id);
+    if (!item) return 'needs_owner';
+    if (item.version === record.version) return 'same';
+    if (!wasMaker || record.ownerTeam !== team) return 'needs_owner';
+    const [old, next] = await Promise.all([this.deps.readInstalledManifest(record.installPath).catch(() => null), this.latestManifest(item)]);
+    if (!old || !next || !asksNothingMore(old, next)) return 'needs_owner';
+    this.startJob(id, 'install', async () => {
+      const result = await this.deps.install(item, {});
+      if (result.success && !(result as PluginInstallResult).skipped) await this.tellOwnerTeam(id, item, true).catch(() => undefined);
+      return result;
+    });
+    return 'updated';
   }
 
   /** Records that the owner picked the team, so it is not moved later. */

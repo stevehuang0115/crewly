@@ -1,7 +1,7 @@
 ---
 name: Offer Plugin
 description: "Put a Crewly plugin you made (skills, settings, its own screen) into the owner's Toolbox so they can install it. For the owner's own plugins: nothing is made public."
-version: 1.1.0
+version: 1.2.0
 category: development
 skillType: claude-skill
 assignableRoles:
@@ -25,6 +25,8 @@ execution:
 # Offer Plugin
 
 When the owner asks for a plugin, build it in your project and run this. It is checked, copied to `~/.crewly/own-plugins/<id>/` and listed in the owner's Toolbox under Plugins, marked as made by their own team. **The owner installs it**; you cannot, so tell them where to find it.
+
+**Updates.** When your team made the plugin, handles its screen, and the owner already installed it, offering a new version puts it to use at once **if it asks for nothing more** than the installed one: no new skill, role, site, host, path, secret or system access, no spending. New data collections for your own screen (`permissions.ui.appData`) are fine. The answer says which happened (`update: "updated"` or `"needs_owner"`). When it went in by itself, tell the owner what changed; when it needs the owner, tell them to update it in the Toolbox and say what new thing it asks for.
 
 ## Plugin or app?
 
