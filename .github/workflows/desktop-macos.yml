@@ -116,7 +116,7 @@ jobs:
           [ "$ok" = 1 ] || { echo "Crewly did not become healthy"; exit 1; }
           # The process that listens is the Node.js we ship, not one of the runner.
           LISTENER="$(lsof -nP -ti tcp:8787 -sTCP:LISTEN | head -1)"
-          lsof -a -p "$LISTENER" -d txt -Fn | grep -F "$SUPPORT/rt/node/bin/node" || { echo "port 8787 is not served by the shipped Node.js"; lsof -a -p "$LISTENER" -d txt -Fn | head -5; exit 1; }
+          lsof -a -p "$LISTENER" -d txt -Fn | grep -iF "$SUPPORT/rt/node/bin/node" || { echo "port 8787 is not served by the shipped Node.js"; lsof -a -p "$LISTENER" -d txt -Fn | head -5; exit 1; }
           for i in $(seq 1 24); do grep -q 'dashboard loaded' "$SUPPORT/desktop.log" && break; sleep 5; done
           grep 'dashboard loaded' "$SUPPORT/desktop.log" || { echo "the app did not show the dashboard"; exit 1; }
           cat "$SUPPORT/rt/installed.json"
