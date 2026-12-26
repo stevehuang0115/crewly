@@ -1,16 +1,17 @@
 {
   "name": "crewly",
   "version": "0.0.0",
-  "description": "Crewly for Windows: one installer with everything Crewly needs, a window and a tray icon",
+  "description": "Crewly for Windows and macOS: one download with everything Crewly needs, a window and a tray icon",
   "main": "dist/main/index.js",
   "author": "Crewly",
   "license": "MIT",
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test dist/main/runtime.test.js",
+    "test": "npm run build && node --test dist/main/runtime.test.js dist/main/mac-backend.test.js",
     "start": "npm run build && electron dist/main/index.js",
-    "dist": "npm run build && electron-builder --win nsis --x64 --publish never"
+    "dist": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "npm run build && electron-builder --mac dmg zip --publish never"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
