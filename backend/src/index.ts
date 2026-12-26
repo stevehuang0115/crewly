@@ -3084,7 +3084,12 @@ void (async () => {
 					const session = browserSessions.getSession(agentSession);
 					if (!session) return null;
 					if (session.control === 'owner') return 'owner has control';
-					if (session.pending) return 'action held for the owner';
+					if (session.pending) {
+						// Waiting for the owner is not idling: once they answer, the
+						// agent gets the full window, not a tab that closes at once.
+						browserBridge.touchBinding(agentSession);
+						return 'action held for the owner';
+					}
 					if (browserSessions.isWatched(agentSession)) return 'owner is watching';
 					return null;
 				});
