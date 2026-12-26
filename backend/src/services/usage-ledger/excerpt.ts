@@ -5,6 +5,8 @@
  * @module services/usage-ledger/excerpt
  */
 
+import { dispatchedOwnerWords } from '../../utils/owner-words.utils.js';
+
 /** Longest excerpt kept in a fact. */
 export const EXCERPT_MAX = 280;
 /** Longest title kept in a fact. */
@@ -48,5 +50,6 @@ export function cut(text: string, max: number): string {
  * @returns Title (may be empty)
  */
 export function titleFromSummary(summary: string): string {
-	return cut(cleanText(summary).replace(/^[A-Z]+-\d+:\s*/, ''), TITLE_MAX);
+	// A summary made from the copy of a message an agent was handed names the owner's words, never the background around them.
+	return cut(dispatchedOwnerWords(cleanText(summary)).replace(/\s+/g, ' ').replace(/^[A-Z]+-\d+:\s*/, ''), TITLE_MAX);
 }

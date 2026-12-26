@@ -17,6 +17,7 @@
 
 import { BOARD_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import { scrubText } from './board-redact.js';
+import { dispatchedOwnerWords } from '../../utils/owner-words.utils.js';
 import { getAgentInteractions, type AgentInteractionRecorder } from './board-interactions.js';
 import { capLinks, messagingLinks, structuralLinks } from './board-links.js';
 import { resultOf, summarizeResults } from './board-outcome-phrases.js';
@@ -182,6 +183,12 @@ export function startOfLocalDay(now: number): number {
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 const msOf = (s: string | undefined): number => (s ? Date.parse(s) : NaN);
+/**
+ * A title as the board shows it: the owner's words when it was made from the
+ * copy of a message an agent was handed (never the background delivered with
+ * it), scrubbed. Empty when no words can be told apart.
+ */
+const shownTitle = (title: string): string => scrubText(dispatchedOwnerWords(title).replace(/\s+/g, ' '));
 
 /** Hours/minutes in words for stuck reasons. */
 function age(ms: number): string {
@@ -424,7 +431,7 @@ export class BoardSnapshotBuilder {
 			...(m.model ? { model: scrubText(m.model, 60) } : {}),
 			state,
 			...(activity ? { activity } : {}),
-			...(task && !stopped ? { task: { ...(task.id ? { id: task.id } : {}), title: scrubText(task.title), since: task.since } } : {}),
+			...(task && !stopped && shownTitle(task.title) ? { task: { ...(task.id ? { id: task.id } : {}), title: shownTitle(task.title), since: task.since } } : {}),
 			...(live.lastAction ? { lastAction: live.lastAction } : {}),
 			...(usage ? { todayUsd: round4(usage.todayUsd), todayTokens: Math.round(usage.todayTokens) } : {}),
 			...(capabilities ? { capabilities } : {}),
@@ -481,7 +488,8 @@ export class BoardSnapshotBuilder {
 			if (BOOKKEEPING_TITLE.test(w.title.trim())) continue;
 			const at = msOf(w.completedAt ?? w.statusChangedAt);
 			if (!Number.isFinite(at) || at < dayStart) continue;
-			const title = scrubText(w.title);
+			const title = shownTitle(w.title);
+			if (!title) continue;
 			items.push({
 				title,
 				result: resultOf(title),
@@ -542,7 +550,7 @@ export class BoardSnapshotBuilder {
 		const add = (id: string, title: string, target: string | undefined, since: number, on: BoardStuckItem['on'], reason: string, teamId?: string): void => {
 			out.push({
 				id,
-				title: scrubText(title),
+				title: shownTitle(title) || 'Untitled work',
 				...(teamName(teamId, target) ? { team: teamName(teamId, target) } : {}),
 				...(agentName(target) ? { agent: agentName(target) } : {}),
 				since: iso(Number.isFinite(since) ? since : now),

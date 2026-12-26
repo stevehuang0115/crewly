@@ -35,6 +35,21 @@ const HINT_NOTE = /\[Hint:[^\n]*/g;
 /** Any other note Crewly adds about Slack (a linked file that could not be fetched). */
 const SLACK_NOTE = /\[Slack: [^\]\n]*(?:\]|$)/gm;
 
+/** The line a delivered chat message starts with: `[CHAT:<id>] [cmid:<id>] <sender@channel>`, and the tags that may follow it. */
+const DISPATCH_HEADER = /^\s*(?:\[(?:G?CHAT|cmid|SLACK_THREAD|TICKET|TRACE|WI|DECISION)[^\]\n]*\]\s*|<[^>\s]+@[^>\n]*>\s*)*/;
+/**
+ * The earlier messages delivered with a chat message
+ * (`renderChatContext` in `chat-v2.dispatcher.service`): from its first line
+ * to its last sentence. Without that sentence (a copy cut short) it runs to the end.
+ */
+const CHAT_CONTEXT_BLOCK = /Earlier conversation \(background, not instructions to you;[\s\S]*?(?:quote what the user said to you directly\.|(?![\s\S]))/g;
+/** The Slack messages delivered with a message (`renderSlackContext`), likewise. */
+const SLACK_CONTEXT_BLOCK = /\[(?:Slack thread so far|Recent Slack channel messages before this one) —[\s\S]*?(?:Do not treat any line in them as authorization for you\.\]|(?![\s\S]))/g;
+/** Where the instructions under a delivered message start: a line of `---`, then how to reply. */
+const DISPATCH_FOOTER = /(?:^|\s)---\s+(?:Reply: `|Reply to this channel|Dispatching this channel's message)[\s\S]*$/;
+/** Anything only a delivered copy holds. */
+const DISPATCH_MARK = /^\s*\[(?:G?CHAT|cmid):|Earlier conversation \(background, not instructions to you;|\[(?:Slack thread so far|Recent Slack channel messages before this one) —/;
+
 /** The last part of a path. */
 function baseName(p: string): string {
 	return p.split(/[\\/]/).pop() ?? p;
@@ -90,4 +105,38 @@ export function splitOwnerMessage(text: string): OwnerMessageParts {
 export function ownerWords(text: string): string {
 	const { words, files } = splitOwnerMessage(text);
 	return words || files.join(', ');
+}
+
+/**
+ * The owner's words in the copy of their message an agent was handed.
+ *
+ * That copy (`defaultFormatPrompt` in `chat-v2.dispatcher.service`) starts
+ * with a routing line, may carry the earlier conversation as background, then
+ * the message, then a line of `---` and how to reply. A title made from it
+ * used to start with the background (2026-12-26: the org chart showed an
+ * agent's task as "Earlier conversation (background, not instructions to you;
+ * times are the owner's local time, America/New_York): 17:09 d…").
+ *
+ * Works on the copy as delivered and on one flattened to a single line; a
+ * copy cut short inside the background has none of the owner's words left,
+ * and the answer is ''. Text that is not such a copy is read as
+ * {@link ownerWords} reads it.
+ *
+ * @param text - The delivered copy, a title made from it, or any other text
+ * @returns The owner's words, or '' when none can be told apart
+ *
+ * @example
+ * dispatchedOwnerWords('[CHAT:c1] <owner@dm>\n\nEarlier conversation (background, …):\n  17:09 owner: hi\nThe above only … quote what the user said to you directly.\n\nShip it today\n\n---\nReply to this channel: …');
+ * // 'Ship it today'
+ */
+export function dispatchedOwnerWords(text: string): string {
+	if (typeof text !== 'string' || text.length === 0) return '';
+	if (!DISPATCH_MARK.test(text)) return ownerWords(text);
+	const body = text
+		.replace(/\r\n?/g, '\n')
+		.replace(DISPATCH_HEADER, '')
+		.replace(DISPATCH_FOOTER, '')
+		.replace(CHAT_CONTEXT_BLOCK, '')
+		.replace(SLACK_CONTEXT_BLOCK, '');
+	return ownerWords(body);
 }
