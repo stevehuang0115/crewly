@@ -331,6 +331,7 @@
   var HOST_VARS = { bg: '--ck-bg', surface: '--ck-surface', surface2: '--ck-surface-2', border: '--ck-border', text: '--ck-text', text2: '--ck-text-2', text3: '--ck-text-3', primary: '--ck-primary', onPrimary: '--ck-on-primary', link: '--ck-link', wait: '--ck-wait', done: '--ck-done', bad: '--ck-bad' };
   var hosted = null;
   var bound = false;
+  var watching = false;
   var fills = false;
   var lastHeight;
 
@@ -358,22 +359,36 @@
 
   /** Tell the IDE how tall the screen is; a two-pane screen asks for the pane instead. */
   function report() {
-    if (!hosted || !window.crewly || !window.crewly.shell || typeof window.crewly.shell.setHeight !== 'function') return;
+    // The IDE can say what it looks like while this script still runs in the head: no body yet, nothing to measure.
+    if (!hosted || !document.body || !window.crewly || !window.crewly.shell || typeof window.crewly.shell.setHeight !== 'function') return;
     var h = fills ? null : Math.ceil(document.body.getBoundingClientRect().height);
     if (h === lastHeight) return;
     lastHeight = h;
     Promise.resolve(window.crewly.shell.setHeight(h)).catch(function () {});
   }
 
+  /** Follow the screen's height once the page has a body. */
+  function watch() {
+    if (watching || !document.body || typeof ResizeObserver !== 'function') return;
+    watching = true;
+    new ResizeObserver(report).observe(document.body);
+  }
+
   /** Start listening to the IDE once Crewly's own script is there (it may load after the kit). */
   function bind() {
+    watch();
     if (bound || !window.crewly || !window.crewly.shell || typeof window.crewly.shell.onHost !== 'function') return;
     bound = true;
     window.crewly.shell.onHost(applyHost);
-    if (typeof ResizeObserver === 'function' && document.body) new ResizeObserver(report).observe(document.body);
   }
-  bind();
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
 
+  // Before anything that talks to the IDE: whatever happens there, a screen can still draw.
   window.CrewlyKit = { draw: draw, el: el, host: function () { return hosted; } };
+  bind();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () {
+      bind();
+      report();
+    });
+  }
 })();
