@@ -599,6 +599,10 @@ async function sendToolCommand(
 		}
 	}
 	if (agentSession) {
+		// The agent is using its tab: keep the idle clock from closing it. Commands
+		// that go out over the relay never reached the bridge's own clock, so a tab
+		// was closed 30 minutes after it was opened, in the middle of the work.
+		bridge.touchBinding(agentSession);
 		// Judge the action where the tab really is: ask the browser for the
 		// tab's current URL (writing tools only). The last navigate misses a
 		// page the agent clicked its way to, or a tab the owner opened.
