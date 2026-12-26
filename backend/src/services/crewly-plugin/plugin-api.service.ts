@@ -89,6 +89,8 @@ export interface PluginApiDeps {
   sidecarDeps(): SidecarDeps;
   /** The team that made an own plugin (see own-plugins.service), when one is recorded. */
   makerTeam?(id: string): string | undefined;
+  /** Tell a team something (through its lead). Absent in tests that do not care. */
+  tellTeam?(team: string, text: string): Promise<boolean>;
   now?(): number;
   idFactory?(): string;
 }
@@ -178,6 +180,7 @@ export class PluginApiService {
     return this.startJob(id, 'install', async () => {
       const result = await this.deps.install(item, ownerTeam ? { ownerTeam } : {});
       if (picked) await this.markOwnerChosen(id);
+      if (result.success && !(result as PluginInstallResult).skipped) await this.tellOwnerTeam(id, item, !!had).catch(() => undefined);
       return result;
     });
   }
@@ -336,6 +339,28 @@ export class PluginApiService {
     } catch {
       return this.buildView(id, item, installed, true);
     }
+  }
+
+  /**
+   * Tell the team that handles a plugin's screen that the owner now has it,
+   * so they fill it and look at it before the owner finds it empty. Nothing is
+   * said for a plugin with no screen or no team.
+   *
+   * @param id - Plugin id
+   * @param item - Its registry entry
+   * @param update - True when it was installed before
+   */
+  private async tellOwnerTeam(id: string, item: PluginRegistryItem, update: boolean): Promise<void> {
+    if (!this.deps.tellTeam) return;
+    const record = (await this.deps.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin');
+    if (!record?.ownerTeam || !record.pluginAppId) return;
+    const text = [
+      `[PLUGIN ${update ? 'UPDATED' : 'INSTALLED'}] The owner ${update ? 'updated' : 'installed'} the plugin "${item.name}" (${id}) to ${item.version}.`,
+      `Its screen is the app ${record.pluginAppId} (${CREWLY_APPS_CONSTANTS.APPS_ORIGIN}/${record.pluginAppId}) and your team handles it: what the owner presses or writes there reaches you as [APP CHANGES].`,
+      'Now: 1) fill its data with the app-data skill so the owner never opens an empty screen, 2) read the data back and check each item says what waits for the owner, 3) keep it fresh on a schedule, not by hand.',
+      'Do not ask the owner to allow this: the screen is already yours.',
+    ].join('\n');
+    await this.deps.tellTeam(record.ownerTeam, text);
   }
 
   /**
@@ -553,6 +578,7 @@ export function getSharedPluginApiService(): PluginApiService {
     },
     sidecarDeps: () => getSidecarDeps(),
     makerTeam: (id) => makerTeamOf(id),
+    tellTeam: async (team, text) => (await import('./plugin-sidecar.wiring.js')).tellTeam(team, text),
   });
   return shared;
 }

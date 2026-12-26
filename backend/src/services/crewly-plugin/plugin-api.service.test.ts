@@ -313,6 +313,21 @@ describe('the team that made an own plugin', () => {
     expect(kept.deps.install).toHaveBeenCalledWith(expect.anything(), {});
   });
 
+  it('tells the team that handles the screen when the owner installs it, and nobody when there is no screen', async () => {
+    const tellTeam = jest.fn(async () => true);
+    const withScreen = make({ tellTeam }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'flopost' } as never)]);
+    await withScreen.svc.startInstall('clip-board', { version: '1.1.0' });
+    await new Promise((r) => setImmediate(r));
+    expect(tellTeam).toHaveBeenCalledWith('flopost', expect.stringContaining('[PLUGIN UPDATED]'));
+    expect((tellTeam.mock.calls[0] as unknown[])[1]).toContain('app1');
+
+    const none = jest.fn(async () => true);
+    const bare = make({ tellTeam: none }, [rec({ id: 'clip-board', type: 'plugin' } as never)]);
+    await bare.svc.startInstall('clip-board', { version: '1.1.0' });
+    await new Promise((r) => setImmediate(r));
+    expect(none).not.toHaveBeenCalled();
+  });
+
   it('says the owner team by name, and keeps the reference when the team is gone', async () => {
     const named = () => ({ listTeams: async () => [{ id: 'team-1', name: 'Flopost' }] }) as never;
     const here = make({ sidecarDeps: named }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'team-1' } as never)]);
