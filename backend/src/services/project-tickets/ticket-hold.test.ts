@@ -172,3 +172,46 @@ describe('decision cards', () => {
     expect(decisionHoldRefusal('Merge PR #1?', [])).toBeNull();
   });
 });
+
+describe('delivery instructions are not owner stops (CREW-1982)', () => {
+  const line = (message: string, actor = 'team-lead-1'): string => `2026-10-07T03:48:00.000Z · ${actor} · ${message}`;
+  const read = (message: string, actor?: string) => readTicketHold(ticket({ log: [line(message, actor)] }));
+
+  it.each([
+    'Lead brief; the same text is queued to the worker. OUTCOME: one PR, do not merge. EVAL: replay the text of D-12.',
+    'Lead brief. GOAL: fix the loop. EXPECTED OUTCOME: one PR against main (do not merge).',
+    'Deliver a PR, do not merge or deploy; the lead reviews.',
+    'One draft PR, do not merge or publish.',
+    'Scope: push, don\'t merge.',
+    'Branch off main, do not merge or release.',
+  ])('does not hold: %s', (message) => {
+    expect(read(message)).toBeNull();
+  });
+
+  it.each([
+    ['the owner wrote it', 'one PR, do not merge', 'owner'],
+    ['quotes the owner', 'Owner answered D-7: one PR, do not merge.', undefined],
+    ['names the owner in the sentence', 'Steve wants one PR, do not merge.', undefined],
+    ['names a PR', 'one PR, do not merge #12', undefined],
+    ['has a condition', 'one PR, do not merge until the launch', undefined],
+    ['bare stop', 'do not merge', undefined],
+    ['also says HOLD', 'HOLD: one PR, do not merge.', undefined],
+    ['a second stop', 'one PR, do not merge. Do not merge #12 either.', undefined],
+    ['Chinese stop', 'one PR, do not merge. 先不合并', undefined],
+  ])('still holds: %s', (_why, message, actor) => {
+    expect(read(message as string, actor as string | undefined)).toMatchObject({ source: 'log' });
+  });
+
+  it('keeps the field and label holds beside a delivery instruction', () => {
+    const log = [line('one PR, do not merge.')];
+    expect(readTicketHold(ticket({ hold: 'wait', log }))).toMatchObject({ source: 'field' });
+    expect(readTicketHold(ticket({ labels: ['hold'], log }))).toMatchObject({ source: 'label' });
+  });
+
+  it('names the line, its author and its source in the refusal', () => {
+    const hold = read('Owner said no')!;
+    const refusal = decisionHoldRefusal('Merge it?', [{ ticketId: 'ABC-1', title: 't', hold, matchedOn: ['PR #12'] }]);
+    expect(refusal).toContain('"Owner said no"');
+    expect(refusal).toContain('Log line of 2026-10-07T03:48:00.000Z by team-lead-1');
+  });
+});
