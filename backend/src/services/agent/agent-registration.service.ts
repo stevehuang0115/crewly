@@ -2773,9 +2773,6 @@ export class AgentRegistrationService {
 	}
 
 	/**
-	 * Load registration prompt from config files (with caching to prevent file I/O contention)
-	 */
-	/**
 	 * Tell an agent's lead (else the orchestrator) that replacing its hung
 	 * conversation did not help (CREW-1983). Queued when delivery fails.
 	 *
@@ -2813,6 +2810,9 @@ export class AgentRegistrationService {
 		}
 	}
 
+	/**
+	 * Load registration prompt from config files (with caching to prevent file I/O contention)
+	 */
 	private async loadRegistrationPrompt(
 		role: string,
 		sessionName: string,
@@ -4760,26 +4760,20 @@ Loop until done, blocked, or explicitly reassigned:
 								// Persistence unavailable
 							}
 						},
-						onRecycled: (recycledSession, info) => {
-							// A replaced conversation knows nothing: send the role prompt
-							// ahead of whatever is queued.
-							const primed = info?.freshConversation
-								? this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType)
-										.then((prompt) => {
-											agyRuntime.handleMessage(`${ANTIGRAVITY_CONSTANTS.WEDGED_CONVERSATION_NOTE}\n\n${prompt}`).catch((err) => {
-												this.logger.warn('Kickoff of the replacement Antigravity conversation failed', {
-													sessionName: recycledSession,
-													error: err instanceof Error ? err.message : String(err),
-												});
-											});
-										})
-										.catch((err) => {
-											this.logger.warn('Failed to load the role prompt for the replacement Antigravity conversation', {
-												sessionName: recycledSession,
-												error: err instanceof Error ? err.message : String(err),
-											});
-										})
-								: Promise.resolve();
+						loadFreshKickoff: async () => {
+							// A replaced conversation knows nothing: tell it who it is.
+							try {
+								const prompt = await this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType);
+								return `${ANTIGRAVITY_CONSTANTS.WEDGED_CONVERSATION_NOTE}\n\n${prompt}`;
+							} catch (err) {
+								this.logger.warn('Failed to load the role prompt for the replacement Antigravity conversation', {
+									sessionName,
+									error: err instanceof Error ? err.message : String(err),
+								});
+								return ANTIGRAVITY_CONSTANTS.WEDGED_CONVERSATION_NOTE;
+							}
+						},
+						onRecycled: (recycledSession) => {
 							// Flush any messages that InProcessTurnFailure enqueued while the
 							// crashed `agy` subprocess was restarting — otherwise they sit in
 							// SubAgentMessageQueue until the user sends a follow-up.
@@ -4787,13 +4781,11 @@ Loop until done, blocked, or explicitly reassigned:
 								const queue = SubAgentMessageQueue.getInstance();
 								if (!queue.hasPending(recycledSession)) return;
 								if (!this.inProcessRuntimes.get(recycledSession)?.isReady()) return;
-								void primed
-									.then(() =>
-										queue.flush(
-											recycledSession,
-											(data) => this.sendMessageToAgent(recycledSession, data),
-											SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY,
-										),
+								void queue
+									.flush(
+										recycledSession,
+										(data) => this.sendMessageToAgent(recycledSession, data),
+										SUB_AGENT_QUEUE_CONSTANTS.FLUSH_INTER_MESSAGE_DELAY,
 									)
 									.catch((err) => {
 										this.logger.warn('Failed to flush queued messages after Antigravity recycle', {

@@ -761,7 +761,7 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     second.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-rec-1' }) + '\n');
     await new Promise((r) => setTimeout(r, 20));
 
-    expect(onRecycled).toHaveBeenCalledWith('agy-sam', { freshConversation: false });
+    expect(onRecycled).toHaveBeenCalledWith('agy-sam');
     expect(svc.isReady()).toBe(true);
 
     // Next turn succeeds and reports live working evidence for runtime fallback
@@ -783,6 +783,7 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     const spawnMock = jest.fn(() => fakes[spawns++].proc);
     const onRecycled = jest.fn();
     const onConversationDropped = jest.fn();
+    const loadFreshKickoff = jest.fn(async () => 'KICKOFF role prompt');
     const svc = makeService(spawnMock, { turnInactivityTimeoutMs: 30 });
     const initPromise = svc.initializeStream({
       sessionName: 'agy-wren',
@@ -791,6 +792,7 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
       resumeSessionId: 'conv-wedged',
       onRecycled,
       onConversationDropped,
+      loadFreshKickoff,
     });
     await new Promise((r) => setImmediate(r));
     fakes[0].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-wedged' }) + '\n');
@@ -802,31 +804,113 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     fakes[1].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-wedged' }) + '\n');
     await new Promise((r) => setTimeout(r, 10));
     expect(onConversationDropped).not.toHaveBeenCalled();
-    expect(onRecycled).toHaveBeenLastCalledWith('agy-wren', { freshConversation: false });
+    expect(onRecycled).toHaveBeenLastCalledWith('agy-wren');
+    expect(loadFreshKickoff).not.toHaveBeenCalled();
 
-    // Second stall, this time after some progress: still counts
-    const second = svc.handleMessage('verify again');
+    // Second stall, this time after some progress: still counts. The turn in
+    // flight and the one queued behind it wait for the fresh conversation.
+    const outcomes: string[] = [];
+    const inFlight = svc.handleMessage('MSG-A').then((r) => outcomes.push(r.text));
+    const waiting = svc.handleMessage('MSG-B').then((r) => outcomes.push(r.text));
     fakes[1].emitStdout(JSON.stringify({ event: 'step_update', step_update: { step_type: 'tool', state: 'DONE' } }) + '\n');
-    await expect(second).rejects.toThrow(/no activity/);
-    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setTimeout(r, 40));
 
     expect(onConversationDropped).toHaveBeenCalledWith('conv-wedged', { repeat: 1 });
     const args = (spawnMock.mock.calls[2] as unknown as [string, string[]])[1];
     expect(args.some((a) => a.startsWith('--conversation'))).toBe(false);
+    expect(outcomes).toEqual([]);
+    onRecycled.mockClear();
     fakes[2].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-new' }) + '\n');
-    await new Promise((r) => setTimeout(r, 10));
-    expect(onRecycled).toHaveBeenLastCalledWith('agy-wren', { freshConversation: true });
-
-    // The fresh conversation hangs too: dropped again, reported as a repeat
-    await expect(svc.handleMessage('third')).rejects.toThrow(/no activity/);
     await new Promise((r) => setImmediate(r));
-    fakes[3].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-new' }) + '\n');
+
+    const sent = (): string => fakes[2].stdinChunks.join('');
+    const count = (text: string): number => sent().split(text).length - 1;
+    const answer = async (response: string): Promise<void> => {
+      fakes[2].emitStdout(
+        JSON.stringify({ event: 'result', result: { conversation_id: 'conv-new', status: 'SUCCESS', response } }) + '\n',
+      );
+      await new Promise((r) => setImmediate(r));
+    };
+    // The kickoff is written first, before the queue flush that onRecycled starts
+    expect([count('KICKOFF'), count('MSG-A'), count('MSG-B')]).toEqual([1, 0, 0]);
+    expect(onRecycled).toHaveBeenCalledTimes(1);
+    await answer('primed');
+    expect([count('MSG-A'), count('MSG-B')]).toEqual([1, 0]);
+    await answer('did A');
+    await answer('did B');
+    await Promise.all([inFlight, waiting]);
+    expect(outcomes).toEqual(['did A', 'did B']);
+    expect([count('KICKOFF'), count('MSG-A'), count('MSG-B')]).toEqual([1, 1, 1]);
+    expect(spawns).toBe(3);
+    svc.shutdown();
+  });
+
+  it('fails carried messages once, in order, when the fresh conversation stalls on them too', async () => {
+    const fakes = [createFakeChild(6101), createFakeChild(6102), createFakeChild(6103), createFakeChild(6104), createFakeChild(6105), createFakeChild(6106)];
+    let spawns = 0;
+    const spawnMock = jest.fn(() => fakes[spawns++].proc);
+    const onConversationDropped = jest.fn();
+    const svc = makeService(spawnMock, { turnInactivityTimeoutMs: 30 });
+    const init = (fake: number, id: string): void =>
+      fakes[fake].emitStdout(JSON.stringify({ event: 'init', conversation_id: id }) + '\n');
+    const initPromise = svc.initializeStream({ sessionName: 'agy-wren', role: 'developer', projectPath: '/project', onConversationDropped });
+    await new Promise((r) => setImmediate(r));
+    init(0, 'conv-wedged');
+    await initPromise;
+
+    await expect(svc.handleMessage('one')).rejects.toThrow(/no activity/);
+    await new Promise((r) => setImmediate(r));
+    init(1, 'conv-wedged');
     await new Promise((r) => setTimeout(r, 10));
-    const running = svc.handleMessage('fourth');
-    const queued = svc.handleMessage('queued behind it');
-    const settled = Promise.allSettled([running, queued]);
-    expect((await settled).map((o) => o.status)).toEqual(['rejected', 'rejected']);
+
+    const failed: string[] = [];
+    const a = svc.handleMessage('MSG-A').catch(() => failed.push('A'));
+    const b = svc.handleMessage('MSG-B').catch(() => failed.push('B'));
+    await new Promise((r) => setTimeout(r, 40));
+    init(2, 'conv-new');
+    await Promise.all([a, b]);
+    expect(failed).toEqual(['A', 'B']);
+
+    // Nothing is sent again, and the second abandoned conversation is a repeat
+    while (spawns < 4) await new Promise((r) => setTimeout(r, 1));
+    await new Promise((r) => setImmediate(r));
+    init(3, 'conv-new');
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fakes[3].stdinChunks).toEqual([]);
+    // A new message that stalls here is the second stall in a row, so conv-new
+    // is dropped too and the message moves on once
+    const three = svc.handleMessage('three');
+    while (spawns < 5) await new Promise((r) => setTimeout(r, 1));
+    await new Promise((r) => setImmediate(r));
     expect(onConversationDropped).toHaveBeenLastCalledWith('conv-new', { repeat: 2 });
+    init(4, 'conv-third');
+    await new Promise((r) => setImmediate(r));
+    fakes[4].emitStdout(
+      JSON.stringify({ event: 'result', result: { conversation_id: 'conv-third', status: 'SUCCESS', response: 'did three' } }) + '\n',
+    );
+    await expect(three).resolves.toMatchObject({ text: 'did three' });
+    svc.shutdown();
+  });
+
+  it('fails the carried messages when the replacement process cannot start', async () => {
+    const fakes = [createFakeChild(6201), createFakeChild(6202)];
+    let spawns = 0;
+    const spawnMock = jest.fn(() => {
+      if (spawns >= fakes.length) throw new Error('spawn boom');
+      return fakes[spawns++].proc;
+    });
+    const svc = makeService(spawnMock, { turnInactivityTimeoutMs: 30 });
+    const initPromise = svc.initializeStream({ sessionName: 'agy-wren', role: 'developer', projectPath: '/project' });
+    await new Promise((r) => setImmediate(r));
+    fakes[0].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-wedged' }) + '\n');
+    await initPromise;
+    await expect(svc.handleMessage('one')).rejects.toThrow(/no activity/);
+    await new Promise((r) => setImmediate(r));
+    fakes[1].emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-wedged' }) + '\n');
+    await new Promise((r) => setTimeout(r, 10));
+
+    await expect(svc.handleMessage('two')).rejects.toThrow(/recycle failed/);
+    expect(svc.isBusy()).toBe(false);
     svc.shutdown();
   });
 
