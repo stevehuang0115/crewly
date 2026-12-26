@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { runningPackageRoot } from '../../utils/package-root.js';
 import { toShellPath, windowsPathsToShell } from '../../utils/shell-path.utils.js';
 import { resolveAgentShell } from '../../utils/agent-shell.utils.js';
 import { getHarnessCredentialsStore, harnessEnvForAgents } from '../harness/harness-credentials.store.js';
@@ -843,27 +844,11 @@ export class AgentRegistrationService {
 	 * Find the project root by looking for package.json
 	 */
 	private findProjectRoot(): string {
-		// Resolve from the compiled dist/ location to the package root (#209)
-		// dist/backend/src/services/agent/ → root (5 levels up)
-		// This works for both local dev and npm global installs
 		try {
-			// Use __dirname equivalent: path.dirname(fileURLToPath(import.meta.url))
-			// But since Jest doesn't support import.meta, we use the module path directly
-			const candidates = [
-				// From source: backend/src/services/agent/ → root
-				path.resolve(__dirname, '..', '..', '..', '..'),
-				// From compiled dist: dist/backend/src/services/agent/ → root
-				path.resolve(__dirname, '..', '..', '..', '..', '..'),
-			];
-			for (const candidate of candidates) {
-				if (existsSync(path.join(candidate, 'config', 'skills'))) {
-					return candidate;
-				}
-			}
+			return runningPackageRoot();
 		} catch {
-			// Path resolution failed — fall back
+			return process.cwd();
 		}
-		return process.cwd();
 	}
 
 	/**
