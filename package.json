@@ -34,6 +34,7 @@
   ],
   "scripts": {
     "build": "npm run build:backend && npm run build:frontend && npm run build:cli",
+    "check:esm": "node dist/backend/backend/src/scripts/check-esm-package-root.js",
     "build:server": "npm run build:backend && npm run build:cli",
     "build:backend": "tsc -p backend/tsconfig.json && node dist/backend/backend/src/scripts/stamp-build.js",
     "build:frontend": "cd frontend && npm run build",

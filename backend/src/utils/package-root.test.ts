@@ -1,6 +1,6 @@
 import path from 'path';
 import fs from 'fs';
-import { findPackageRoot } from './package-root.js';
+import { findPackageRoot, findRunningPackageRoot } from './package-root.js';
 
 describe('findPackageRoot', () => {
 	it('should find the package root from the utils directory', () => {
@@ -29,4 +29,10 @@ describe('findPackageRoot', () => {
 			'Could not find Crewly package root'
 		);
 	});
+});
+
+describe('findRunningPackageRoot', () => {
+  it('returns the Crewly package root', () => {
+    expect(findRunningPackageRoot()).toBe(findPackageRoot(__dirname));
+  });
 });

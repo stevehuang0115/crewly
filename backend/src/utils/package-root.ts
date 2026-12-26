@@ -1,5 +1,5 @@
 import path from 'path';
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, existsSync, realpathSync } from 'fs';
 
 /**
  * Finds the Crewly package root by walking up from the given directory,
@@ -38,4 +38,40 @@ export function findPackageRoot(startDir: string): string {
 		}
 		current = parent;
 	}
+}
+
+/**
+ * The package root of the running Crewly, safe to call from any module.
+ *
+ * The compiled backend is ESM, where `__dirname` does not exist (a bare
+ * reference throws ReferenceError); ts-jest runs the same code as CommonJS and
+ * cannot compile `import.meta`. So the search starts from what exists in both:
+ * `__dirname` if defined, the real path of the entry script (always inside the
+ * package, also through a global `bin` symlink), then the working directory.
+ *
+ * @returns Absolute path of the package root
+ * @throws Error when none of the starting points is inside a Crewly package
+ */
+export function findRunningPackageRoot(): string {
+	const starts: string[] = [];
+	if (typeof __dirname !== 'undefined') starts.push(__dirname);
+	const entry = process.argv[1];
+	if (entry) {
+		try {
+			starts.push(path.dirname(realpathSync(entry)));
+		} catch {
+			starts.push(path.dirname(path.resolve(entry)));
+		}
+	}
+	starts.push(process.cwd());
+
+	let failure: unknown;
+	for (const start of starts) {
+		try {
+			return findPackageRoot(start);
+		} catch (error) {
+			failure = error;
+		}
+	}
+	throw failure;
 }

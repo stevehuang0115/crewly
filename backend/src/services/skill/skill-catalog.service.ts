@@ -16,6 +16,7 @@
  * @module services/skill/skill-catalog.service
  */
 
+import { findRunningPackageRoot } from '../../utils/package-root.js';
 import { windowsPathsToShell } from '../../utils/shell-path.utils.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -180,21 +181,16 @@ export class SkillCatalogService {
   }
 
   /**
-   * #222: Resolve the Crewly install directory from __dirname or CWD.
+   * #222: Resolve the Crewly install directory, falling back to CWD.
    *
    * @returns Absolute path to the Crewly install directory
    */
   private resolveInstallDir(): string {
-    const candidates = [
-      path.resolve(__dirname, '..', '..', '..'),          // from src/services/skill/
-      path.resolve(__dirname, '..', '..', '..', '..'),    // from dist/src/services/skill/
-    ];
-    for (const candidate of candidates) {
-      if (existsSync(path.join(candidate, 'config', 'skills'))) {
-        return candidate;
-      }
+    try {
+      return findRunningPackageRoot();
+    } catch {
+      return process.cwd();
     }
-    return process.cwd();
   }
 
   /**

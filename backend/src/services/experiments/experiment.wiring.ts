@@ -12,7 +12,7 @@ import { existsSync, promises as fs } from 'fs';
 import path from 'path';
 import { EXPERIMENT_CONSTANTS } from '../../constants.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
-import { findPackageRoot } from '../../utils/package-root.js';
+import { findRunningPackageRoot } from '../../utils/package-root.js';
 import { PredictionCalibrationService } from '../ai/self-improvement/prediction-calibration.service.js';
 import { WikiIngestService } from '../wiki/wiki-ingest.service.js';
 import { parseTicketNumber } from '../../types/v2/ticket.types.js';
@@ -163,11 +163,7 @@ export function createExperimentDeps(
  * @returns Absolute path
  */
 function packageRoot(): string {
-  try {
-    return findPackageRoot(__dirname);
-  } catch {
-    return findPackageRoot(process.cwd());
-  }
+  return findRunningPackageRoot();
 }
 
 /**
