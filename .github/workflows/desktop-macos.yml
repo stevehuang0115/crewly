@@ -1,0 +1,207 @@
+# Crewly for macOS: build Crewly.app (Node.js, jq and Crewly with its native
+# modules inside) as a disk image, one per CPU type, open it on a runner with
+# a clean PATH, and check that Crewly starts on the shipped Node.js, the
+# dashboard loads, quitting the app stops Crewly, and a Crewly that already
+# runs is opened and left alone.
+# The disk image is kept as a workflow artifact; on a release tag it is also
+# attached to the GitHub release, after every check passed.
+#
+# The app is not signed with an Apple Developer ID and not notarized (there is
+# no developer account yet): it is signed ad hoc, and a downloaded copy needs
+# "Open Anyway" on first open. The README says how.
+name: macOS desktop app
+
+on:
+  workflow_dispatch:
+  # A release tag: build, test, then attach the disk images to that GitHub release
+  # (Crewly-arm64.dmg and Crewly-x64.dmg are what the README links to).
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/desktop-macos.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-latest      # Apple Silicon
+          - arch: x64
+            runner: macos-15-intel    # Intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: write   # attach the disk image to the release (tag runs only)
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build Crewly and pack it
+        run: |
+          set -euo pipefail
+          [ "$(uname -m | sed 's/x86_64/x64/')" = "$ARCH" ] || { echo "this runner is $(uname -m), not $ARCH"; exit 1; }
+          npm ci 2>&1 | tail -10
+          npm run build 2>&1 | tail -20
+          npm pack 2>&1 | tail -3
+          echo "CREWLY_TGZ=$(ls "$PWD"/crewly-*.tgz | head -1)" >> "$GITHUB_ENV"
+          echo "CREWLY_VERSION=$(node -p "require('./package.json').version")" >> "$GITHUB_ENV"
+
+      - name: Build the seed (Node.js, jq, Crewly with its native modules)
+        run: bash desktop/scripts/build-seed.sh --arch "$ARCH" --tarball "$CREWLY_TGZ"
+
+      - name: Build the app and its disk image
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          npm ci 2>&1 | tail -5
+          npm version "$CREWLY_VERSION" --no-git-tag-version --allow-same-version >/dev/null
+          npm test
+          npx electron-builder --mac dmg zip "--$ARCH" --publish never
+          ls -lh release/*.dmg release/*.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Crewly-${{ matrix.arch }}-dmg
+          path: desktop/release/Crewly-*-${{ matrix.arch }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Copy the app out of the disk image and check its signature
+        run: |
+          set -euo pipefail
+          DMG="$(ls desktop/release/Crewly-*-"$ARCH".dmg | head -1)"
+          MOUNT="$RUNNER_TEMP/crewly-dmg"
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT"
+          mkdir -p "$RUNNER_TEMP/app"
+          ditto "$MOUNT/Crewly.app" "$RUNNER_TEMP/app/Crewly.app"
+          hdiutil detach "$MOUNT"
+          APP="$RUNNER_TEMP/app/Crewly.app"
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          codesign --verify --deep --strict "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E 'Identifier|Signature|TeamIdentifier'
+          cat "$APP/Contents/Resources/seed/manifest.json"
+          file "$APP/Contents/MacOS/Crewly"
+
+      # From here on PATH holds macOS only: no Node.js or Homebrew from the runner image.
+      - name: Open the app and wait for Crewly (clean PATH)
+        run: |
+          set -uo pipefail
+          SUPPORT="$HOME/Library/Application Support/Crewly"
+          env -i HOME="$HOME" USER="$USER" TMPDIR="${TMPDIR:-/tmp}" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            CREWLY_DESKTOP_SCREENSHOT="$RUNNER_TEMP/first-screen.png" \
+            "$APP/Contents/MacOS/Crewly" > "$RUNNER_TEMP/app.out" 2>&1 &
+          echo "APP_PID=$!" >> "$GITHUB_ENV"
+          ok=0
+          for i in $(seq 1 120); do
+            sleep 5
+            if curl -fsS -m 4 http://127.0.0.1:8787/api/health > "$RUNNER_TEMP/health.json" 2>/dev/null; then echo "healthy after $((i * 5))s: $(head -c 200 "$RUNNER_TEMP/health.json")"; ok=1; break; fi
+          done
+          [ "$ok" = 1 ] || { echo "Crewly did not become healthy"; exit 1; }
+          # The process that listens is the Node.js we ship, not one of the runner.
+          LISTENER="$(lsof -nP -ti tcp:8787 -sTCP:LISTEN | head -1)"
+          lsof -a -p "$LISTENER" -d txt -Fn | grep -F "$SUPPORT/rt/node/bin/node" || { echo "port 8787 is not served by the shipped Node.js"; lsof -a -p "$LISTENER" -d txt -Fn | head -5; exit 1; }
+          for i in $(seq 1 24); do grep -q 'dashboard loaded' "$SUPPORT/desktop.log" && break; sleep 5; done
+          grep 'dashboard loaded' "$SUPPORT/desktop.log" || { echo "the app did not show the dashboard"; exit 1; }
+          cat "$SUPPORT/rt/installed.json"
+          # The app registers nothing with launchd.
+          if ls "$HOME/Library/LaunchAgents" 2>/dev/null | grep -i crewly; then echo "the app installed a launchd item"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: first-screen-${{ matrix.arch }}
+          path: ${{ runner.temp }}/first-screen.png
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: The runtime is self-contained
+        run: |
+          set -euo pipefail
+          RT="$HOME/Library/Application Support/Crewly/rt"
+          env -i HOME="$HOME" PATH="$RT/npm/bin:$RT/node/bin:$RT/bin:/usr/bin:/bin" /bin/bash -c 'set -e; echo "node $(node --version) at $(command -v node)"; jq --version; crewly --version'
+          cd "$RT/npm/lib/node_modules/crewly"
+          env -i HOME="$HOME" PATH=/usr/bin:/bin "$RT/node/bin/node" -e "const D = require('better-sqlite3'); new D(':memory:').prepare('select 1').get(); require('node-pty'); console.log('native modules load')"
+
+      - name: Quitting the app stops the Crewly it started
+        run: |
+          set -uo pipefail
+          # The app keeps running for a while after the screenshot; ask it to quit the way a logout does.
+          sleep 15
+          kill -TERM "$APP_PID"
+          free=0
+          for i in $(seq 1 30); do
+            sleep 3
+            if ! lsof -nP -ti tcp:8787 -sTCP:LISTEN >/dev/null 2>&1; then free=1; break; fi
+          done
+          [ "$free" = 1 ] || { echo "Crewly still listens after the app quit"; exit 1; }
+          for i in $(seq 1 10); do kill -0 "$APP_PID" 2>/dev/null || break; sleep 2; done
+          if kill -0 "$APP_PID" 2>/dev/null; then echo "the app still runs"; exit 1; fi
+          if pgrep -f "Application Support/Crewly/rt/" >/dev/null; then echo "a process of the runtime is left:"; pgrep -fl "Application Support/Crewly/rt/"; exit 1; fi
+          echo "the app and its Crewly are gone"
+
+      - name: A Crewly that already runs is opened and left running
+        run: |
+          set -uo pipefail
+          RT="$HOME/Library/Application Support/Crewly/rt"
+          SUPPORT="$HOME/Library/Application Support/Crewly"
+          # Stands for a Crewly the owner installed with npm and started in a terminal.
+          env -i HOME="$HOME" PATH="$RT/npm/bin:$RT/node/bin:$RT/bin:/usr/bin:/bin:/usr/sbin:/sbin" crewly start --no-browser > "$RUNNER_TEMP/other.out" 2>&1 &
+          OTHER=$!
+          for i in $(seq 1 60); do sleep 3; curl -fsS -m 4 http://127.0.0.1:8787/api/health >/dev/null 2>&1 && break; done
+          BEFORE="$(lsof -nP -ti tcp:8787 -sTCP:LISTEN | head -1)"
+          [ -n "$BEFORE" ] || { echo "the other Crewly did not start"; tail -20 "$RUNNER_TEMP/other.out"; exit 1; }
+          : > "$SUPPORT/desktop.log"
+          env -i HOME="$HOME" USER="$USER" TMPDIR="${TMPDIR:-/tmp}" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$APP/Contents/MacOS/Crewly" > "$RUNNER_TEMP/app2.out" 2>&1 &
+          APP2=$!
+          for i in $(seq 1 24); do grep -q 'dashboard loaded' "$SUPPORT/desktop.log" && break; sleep 5; done
+          cat "$SUPPORT/desktop.log"
+          grep -q 'a Crewly installed another way is already running' "$SUPPORT/desktop.log" || { echo "the app did not recognise the running Crewly"; exit 1; }
+          [ ! -e "$RT/backend.json" ] || { echo "the app started a second Crewly"; exit 1; }
+          kill -TERM "$APP2"
+          for i in $(seq 1 15); do kill -0 "$APP2" 2>/dev/null || break; sleep 2; done
+          AFTER="$(lsof -nP -ti tcp:8787 -sTCP:LISTEN | head -1)"
+          [ "$BEFORE" = "$AFTER" ] || { echo "the other Crewly was replaced or stopped (listener $BEFORE -> ${AFTER:-none})"; exit 1; }
+          curl -fsS -m 4 http://127.0.0.1:8787/api/health >/dev/null || { echo "the other Crewly no longer answers"; exit 1; }
+          echo "the other Crewly (pid $BEFORE) still answers after the app quit"
+          kill -TERM "$OTHER"
+          for i in $(seq 1 30); do kill -0 "$OTHER" 2>/dev/null || break; sleep 2; done
+
+      - name: Logs
+        if: always()
+        run: |
+          SUPPORT="$HOME/Library/Application Support/Crewly"
+          echo '===== app output'; tail -40 "$RUNNER_TEMP/app.out" 2>/dev/null
+          for f in "$SUPPORT/desktop.log" "$SUPPORT/backend.log"; do echo "===== $f"; tail -80 "$f" 2>/dev/null || echo '(missing)'; done
+          echo '===== processes'; ps -axo pid,ppid,command | grep -i -E 'crewly|rt/node' | grep -v grep | cut -c1-300
+          echo '===== port 8787'; lsof -nP -i tcp:8787 -sTCP:LISTEN || echo '(free)'
+
+      - name: Attach the disk image to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          VERSIONED="$(ls desktop/release/Crewly-*-"$ARCH".dmg | head -1)"
+          STABLE="$RUNNER_TEMP/Crewly-$ARCH.dmg"
+          cp "$VERSIONED" "$STABLE"
+          echo "SHA-256 of Crewly-$ARCH.dmg: $(shasum -a 256 "$STABLE" | cut -d' ' -f1)"
+          # The Windows workflow may create the release at the same moment; whoever is second just uploads.
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Crewly ${TAG#v}" --generate-notes || gh release view "$TAG" >/dev/null
+          gh release upload "$TAG" "$STABLE" "$VERSIONED" --clobber
+          echo "attached to $TAG"

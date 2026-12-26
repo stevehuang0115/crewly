@@ -20,6 +20,20 @@
  * After the first start Crewly updates itself inside `rt\npm` as usual; the
  * seed only replaces it when the installer carries a newer version.
  *
+ * On macOS (`Crewly.app`) the seed holds Node.js, jq and Crewly as `.tar`
+ * archives for one CPU type, unpacked into
+ * `~/Library/Application Support/Crewly/rt`:
+ *
+ * ```
+ * rt/node/bin/node        Node.js (with npm)
+ * rt/bin/jq               jq
+ * rt/npm/                 npm prefix: Crewly in lib/node_modules, commands in bin
+ * ```
+ *
+ * There Crewly is not registered as a background service: the app starts it
+ * as its own child and stops it on quit (see `mac-backend.ts`). macOS has
+ * bash and git commands of its own, so no shell is shipped.
+ *
  * @module desktop/main/runtime
  */
 
@@ -29,13 +43,37 @@ import * as http from 'http';
 import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
+import { ownBackendPid, startOwnBackend, stopOwnBackend } from './mac-backend';
+
+/** The platforms the desktop app is built for. */
+export type DesktopPlatform = 'win32' | 'darwin';
+
+/** Port Crewly listens on unless told otherwise. */
+export const DEFAULT_PORT = 8787;
+
+/**
+ * The port the app uses.
+ *
+ * `CREWLY_DESKTOP_PORT` moves it on macOS, where the app starts Crewly
+ * itself (used by the build's own test, and to run next to another Crewly).
+ * On Windows the background service decides the port, so it is always 8787.
+ *
+ * @param env - Environment to read
+ * @param platform - Platform the app runs on
+ * @returns The port
+ */
+export function desktopPort(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): number {
+	if (platform !== 'darwin') return DEFAULT_PORT;
+	const asked = Number(env.CREWLY_DESKTOP_PORT);
+	return Number.isInteger(asked) && asked >= 1024 && asked <= 65535 ? asked : DEFAULT_PORT;
+}
 
 /** Names, paths and timings of the desktop runtime. */
 export const RUNTIME = {
 	/** Port Crewly listens on */
-	PORT: 8787,
+	PORT: desktopPort(),
 	/** Address the window loads */
-	URL: 'http://localhost:8787',
+	URL: `http://localhost:${desktopPort()}`,
 	/** Health endpoint polled while Crewly starts */
 	HEALTH_PATH: '/api/health',
 	/** Folder under %LOCALAPPDATA% that holds the unpacked runtime */
@@ -54,6 +92,14 @@ export const RUNTIME = {
 	SERVICE_LOG_FILE: 'service.log',
 	/** Crewly's CLI entry inside its package */
 	CLI_ENTRY: path.join('node_modules', 'crewly', 'dist', 'cli', 'cli', 'src', 'index.js'),
+	/** Crewly's CLI entry inside its package folder */
+	CLI_IN_PACKAGE: path.join('dist', 'cli', 'cli', 'src', 'index.js'),
+	/** macOS: log of the Crewly the app started, next to the app's own log */
+	BACKEND_LOG_FILE: 'backend.log',
+	/** macOS: record of the Crewly the app started, inside the runtime folder */
+	BACKEND_PID_FILE: 'backend.json',
+	/** macOS: how long a quit waits for Crewly before asking again, then forcing (ms) */
+	QUIT_GRACE_MS: 20_000,
 	/** How long Crewly may take to answer after a start (ms) */
 	START_TIMEOUT_MS: 240_000,
 	/** How long a running Crewly may take to stop (ms) */
@@ -66,7 +112,7 @@ export const RUNTIME = {
 	CLI_TIMEOUT_MS: 180_000,
 } as const;
 
-/** The parts of the runtime, in the order they are unpacked. */
+/** The parts of the runtime, in the order they are unpacked (a seed without Git, as on macOS, skips it). */
 export const COMPONENTS = ['node', 'git', 'jq', 'crewly'] as const;
 
 /** One part of the runtime. */
@@ -78,8 +124,8 @@ export type Versions = Partial<Record<Component, string>>;
 /** How many files and folders each archive holds (for the progress bar). */
 export type EntryCounts = Partial<Record<Component, number>>;
 
-/** `manifest.json` of the seed: the versions, plus the entry counts. */
-export type Manifest = Versions & { entries?: EntryCounts };
+/** `manifest.json` of the seed: the versions, the entry counts, and on macOS the CPU type it was built for. */
+export type Manifest = Versions & { entries?: EntryCounts; arch?: string };
 
 /**
  * How far the unpacking is, over all parts being unpacked.
@@ -104,6 +150,10 @@ export function unpackProgress(parts: readonly Component[], totals: EntryCounts,
 
 /** Where everything lives on this PC. */
 export interface RuntimePaths {
+	/** Platform these paths are for */
+	platform: DesktopPlatform;
+	/** The user's home folder */
+	home: string;
 	/** Seed folder inside the installed app */
 	seed: string;
 	/** Unpacked runtime */
@@ -114,8 +164,12 @@ export interface RuntimePaths {
 	bashExe: string;
 	bin: string;
 	npm: string;
+	/** Crewly's package folder inside the npm prefix */
+	pkg: string;
 	cli: string;
 	stamp: string;
+	/** macOS: record of the Crewly this app started */
+	backendPid: string;
 	/** `~/.crewly` */
 	crewlyHome: string;
 	serviceEnv: string;
@@ -128,16 +182,46 @@ export interface RuntimePaths {
  * Work out every path from three roots.
  *
  * @param resourcesPath - The installed app's `resources` folder
- * @param localAppData - `%LOCALAPPDATA%`
+ * @param localAppData - `%LOCALAPPDATA%`; on macOS `~/Library/Application Support`
  * @param home - The user's home folder
+ * @param platform - Platform to lay the paths out for
  * @returns All runtime paths
  */
-export function runtimePaths(resourcesPath: string, localAppData: string, home: string = os.homedir()): RuntimePaths {
+export function runtimePaths(resourcesPath: string, localAppData: string, home: string = os.homedir(), platform: string = process.platform): RuntimePaths {
 	const appDir = path.join(localAppData, RUNTIME.APP_DIR);
 	const rt = path.join(appDir, RUNTIME.RT_DIR);
-	const crewlyHome = process.env.CREWLY_HOME || path.join(home, '.crewly');
 	const npm = path.join(rt, 'npm');
+	if (platform === 'darwin') {
+		// A Unix npm prefix keeps packages in lib/node_modules and commands in bin.
+		const pkg = path.join(npm, 'lib', 'node_modules', 'crewly');
+		// The Crewly the app starts gets `home` as its HOME, so its data is always <home>/.crewly.
+		const crewlyHome = path.join(home, '.crewly');
+		return {
+			platform: 'darwin',
+			home,
+			seed: path.join(resourcesPath, 'seed'),
+			rt,
+			node: path.join(rt, 'node'),
+			nodeExe: path.join(rt, 'node', 'bin', 'node'),
+			git: '',
+			bashExe: '/bin/bash',
+			bin: path.join(rt, 'bin'),
+			npm,
+			pkg,
+			cli: path.join(pkg, RUNTIME.CLI_IN_PACKAGE),
+			stamp: path.join(rt, RUNTIME.STAMP_FILE),
+			backendPid: path.join(rt, RUNTIME.BACKEND_PID_FILE),
+			crewlyHome,
+			serviceEnv: path.join(crewlyHome, RUNTIME.SERVICE_ENV_FILE),
+			// What the error screen shows and "Open the log folder" opens: the output of the Crewly the app started.
+			serviceLog: path.join(appDir, RUNTIME.BACKEND_LOG_FILE),
+			desktopLog: path.join(appDir, 'desktop.log'),
+		};
+	}
+	const crewlyHome = process.env.CREWLY_HOME || path.join(home, '.crewly');
 	return {
+		platform: 'win32',
+		home,
 		seed: path.join(resourcesPath, 'seed'),
 		rt,
 		node: path.join(rt, 'node'),
@@ -146,8 +230,10 @@ export function runtimePaths(resourcesPath: string, localAppData: string, home: 
 		bashExe: path.join(rt, 'git', 'bin', 'bash.exe'),
 		bin: path.join(rt, 'bin'),
 		npm,
+		pkg: path.join(npm, 'node_modules', 'crewly'),
 		cli: path.join(npm, RUNTIME.CLI_ENTRY),
 		stamp: path.join(rt, RUNTIME.STAMP_FILE),
+		backendPid: path.join(rt, RUNTIME.BACKEND_PID_FILE),
 		crewlyHome,
 		serviceEnv: path.join(crewlyHome, RUNTIME.SERVICE_ENV_FILE),
 		serviceLog: path.join(crewlyHome, 'logs', RUNTIME.SERVICE_LOG_FILE),
@@ -244,6 +330,7 @@ export function mergeServiceEnv(existing: string, entries: Record<string, string
  * @returns The child environment
  */
 export function cliEnv(p: RuntimePaths, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	if (p.platform === 'darwin') return macEnv(p, base);
 	const entries = serviceEnvEntries(p);
 	const env: NodeJS.ProcessEnv = { ...base };
 	const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'Path';
@@ -254,8 +341,43 @@ export function cliEnv(p: RuntimePaths, base: NodeJS.ProcessEnv = process.env): 
 	return env;
 }
 
+/** Folders macOS always has, used when the app was started without a PATH. */
+const MAC_SYSTEM_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+
+/**
+ * The environment of the Crewly the app starts on macOS, and of every CLI call.
+ *
+ * The shipped Node.js, npm prefix and jq come first on PATH, so Crewly runs
+ * on them even when the Mac has a Node.js of its own. An app opened from
+ * Finder gets only the system folders on PATH, so the usual places for
+ * agent tools the owner installed (`~/.local/bin`, Homebrew) are added at
+ * the end.
+ *
+ * @param p - Runtime paths (macOS)
+ * @param base - Environment to extend
+ * @returns The child environment
+ */
+export function macEnv(p: RuntimePaths, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+	const ours = [path.join(p.npm, 'bin'), path.join(p.node, 'bin'), p.bin];
+	const given = (base.PATH ?? '').split(':').filter((dir) => dir !== '');
+	const extra = [path.join(p.home, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
+	const all: string[] = [];
+	for (const dir of [...ours, ...(given.length > 0 ? given : MAC_SYSTEM_PATH), ...MAC_SYSTEM_PATH, ...extra]) {
+		if (!all.includes(dir)) all.push(dir);
+	}
+	return {
+		...base,
+		PATH: all.join(':'),
+		HOME: p.home,
+		// Agent CLIs (`npm install -g …`) and Crewly's own updates go into the runtime, not into a system folder.
+		NPM_CONFIG_PREFIX: p.npm,
+		// Electron's own switches must not reach the Node.js we start.
+		ELECTRON_RUN_AS_NODE: undefined,
+	};
+}
+
 /** Read a JSON file, or `{}` when it is missing or broken. */
-function readJson<T extends object>(file: string): T {
+export function readJson<T extends object>(file: string): T {
 	try {
 		return JSON.parse(fs.readFileSync(file, 'utf-8')) as T;
 	} catch {
@@ -270,7 +392,7 @@ function readJson<T extends object>(file: string): T {
  * @returns The version, or null when Crewly is not there
  */
 export function installedCrewlyVersion(p: RuntimePaths): string | null {
-	const pkg = readJson<{ version?: string }>(path.join(p.npm, 'node_modules', 'crewly', 'package.json'));
+	const pkg = readJson<{ version?: string }>(path.join(p.pkg, 'package.json'));
 	return pkg.version && fs.existsSync(p.cli) ? pkg.version : null;
 }
 
@@ -401,10 +523,23 @@ export function runCounting(file: string, args: readonly string[], timeoutMs: nu
 }
 
 /**
- * Unpack a zip archive into an empty folder, with Windows' own `tar.exe`
- * (Windows 10 1803 and later) and PowerShell as the fallback.
+ * File name of a part inside the seed folder.
  *
- * @param archive - The .zip file
+ * @param part - The part
+ * @param platform - Platform of the seed
+ * @returns e.g. `node.zip`, `jq.exe` (Windows); `node.tar`, `jq` (macOS)
+ */
+export function seedFile(part: Component, platform: DesktopPlatform): string {
+	if (part === 'jq') return platform === 'darwin' ? 'jq' : 'jq.exe';
+	return `${part}.${platform === 'darwin' ? 'tar' : 'zip'}`;
+}
+
+/**
+ * Unpack a zip archive into an empty folder, with Windows' own `tar.exe`
+ * (Windows 10 1803 and later) and PowerShell as the fallback. On macOS the
+ * archive is a .tar and the system's `tar` unpacks it.
+ *
+ * @param archive - The .zip file (.tar on macOS)
  * @param dest - Folder to create and fill
  * @param onEntries - Called with the number of entries unpacked so far
  * @returns Null on success, else what went wrong
@@ -412,6 +547,11 @@ export function runCounting(file: string, args: readonly string[], timeoutMs: nu
 export async function unpackZip(archive: string, dest: string, onEntries?: (count: number) => void): Promise<string | null> {
 	fs.rmSync(dest, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 	fs.mkdirSync(dest, { recursive: true });
+	if (process.platform !== 'win32') {
+		// macOS: a .tar (it keeps the run permission and the links npm relies on), with the system's tar.
+		const result = await runCounting('/usr/bin/tar', ['-xvf', archive, '-C', dest], RUNTIME.UNPACK_TIMEOUT_MS, onEntries);
+		return result.ok ? null : result.output.trim().slice(-600);
+	}
 	const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
 	const tar = path.join(systemRoot, 'System32', 'tar.exe');
 	let failure = 'tar.exe is not on this PC';
@@ -493,10 +633,17 @@ export async function crewlyCli(p: RuntimePaths, args: readonly string[]): Promi
 /**
  * Stop a running Crewly and wait for the port to be free.
  *
+ * On macOS only the Crewly this app started is stopped; one that runs on its
+ * own (an npm install, a launchd service) is never touched.
+ *
  * @param p - Runtime paths
  * @returns Whether the port is free
  */
 export async function stopCrewly(p: RuntimePaths): Promise<boolean> {
+	if (p.platform === 'darwin') {
+		await stopOwnBackend(p);
+		return ownBackendPid(p) === null;
+	}
 	if (!(await portBusy())) return true;
 	if (fs.existsSync(p.nodeExe) && fs.existsSync(p.cli)) await crewlyCli(p, ['stop']);
 	return waitFor(async () => !(await portBusy()), RUNTIME.STOP_TIMEOUT_MS);
@@ -517,6 +664,11 @@ export async function stopCrewly(p: RuntimePaths): Promise<boolean> {
  * @param p - Runtime paths
  * @param report - Called at each step, and while unpacking with how far it
  *   is (0 to 1, or null when not known), for the splash screen and the log
+ * On macOS there is no background service: the app starts Crewly as its own
+ * child and stops it on quit ({@link startOwnBackend}). Any Crewly that
+ * already answers and is not that child (an npm install, a launchd service)
+ * is left alone and the window just opens it.
+ *
  * @returns Nothing; throws {@link StartupError} with the failing step
  */
 export async function ensureCrewly(p: RuntimePaths, report: (step: Step, detail?: string, progress?: number | null) => void): Promise<void> {
@@ -524,13 +676,20 @@ export async function ensureCrewly(p: RuntimePaths, report: (step: Step, detail?
 	const manifest = readJson<Manifest>(path.join(p.seed, RUNTIME.MANIFEST_FILE));
 	const stamp = readJson<Versions>(p.stamp);
 	const ours = fs.existsSync(p.stamp);
-	if (!ours && (await healthy())) {
+	const mac = p.platform === 'darwin';
+	const ownPid = mac ? ownBackendPid(p) : null;
+	if (mac ? ownPid === null && (await healthy()) : !ours && (await healthy())) {
 		report('ready', 'a Crewly installed another way is already running');
 		return;
 	}
 	const todo = componentsToUnpack(manifest, stamp, installedCrewlyVersion(p));
 	if (todo.length > 0) {
-		if (await portBusy()) {
+		if (mac) {
+			if (ownPid !== null) {
+				report('stop');
+				await stopOwnBackend(p);
+			}
+		} else if (await portBusy()) {
 			report('stop');
 			if (!(await stopCrewly(p))) throw new StartupError('stop', `Port ${RUNTIME.PORT} is still in use, so the files cannot be replaced.`);
 		}
@@ -553,13 +712,15 @@ export async function ensureCrewly(p: RuntimePaths, report: (step: Step, detail?
 				if (part === 'jq') {
 					try {
 						fs.mkdirSync(p.bin, { recursive: true });
-						fs.copyFileSync(path.join(p.seed, 'jq.exe'), path.join(p.bin, 'jq.exe'));
+						const jq = seedFile('jq', p.platform);
+						fs.copyFileSync(path.join(p.seed, jq), path.join(p.bin, jq));
+						if (mac) fs.chmodSync(path.join(p.bin, jq), 0o755);
 						failure = null;
 					} catch (error) {
 						failure = error instanceof Error ? error.message : String(error);
 					}
 				} else {
-					failure = await replaceFolder(path.join(p.seed, `${part}.zip`), part === 'crewly' ? p.npm : part === 'node' ? p.node : p.git, (count) => {
+					failure = await replaceFolder(path.join(p.seed, seedFile(part, p.platform)), part === 'crewly' ? p.npm : part === 'node' ? p.node : p.git, (count) => {
 						done[part] = count;
 						tell();
 					});
@@ -575,6 +736,13 @@ export async function ensureCrewly(p: RuntimePaths, report: (step: Step, detail?
 	}
 	for (const file of [p.nodeExe, p.bashExe, p.cli]) {
 		if (!fs.existsSync(file)) throw new StartupError('check', `A file Crewly needs is missing: ${file}`);
+	}
+	if (mac) {
+		report('start');
+		const failure = await startOwnBackend(p);
+		if (failure) throw new StartupError('start', failure);
+		report('ready');
+		return;
 	}
 
 	report('service');

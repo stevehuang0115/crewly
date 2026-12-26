@@ -75,12 +75,41 @@ const zh: Strings = {
 	stillRunning: 'Crewly 仍在后台运行。可以通过托盘图标打开或停止它。',
 };
 
+/** Texts replaced on one platform. */
+type MacTexts = Partial<Omit<Strings, 'steps'>> & { steps: Partial<Strings['steps']> };
+
+/** What reads differently on macOS: nothing but Node.js and Crewly is set up, and quitting the app stops Crewly. */
+const macEn: MacTexts = {
+	steps: {
+		stop: 'Stopping Crewly…',
+		unpack: 'Setting up Node.js and Crewly…',
+	},
+	firstRunNote: 'The first start sets up everything Crewly needs. It usually takes under a minute. Later starts take seconds.',
+	trayQuit: 'Quit Crewly',
+	stillRunning: 'Crewly keeps running while the app is open. Quit the app to stop it.',
+};
+
+const macZh: MacTexts = {
+	steps: {
+		stop: '正在停止 Crewly…',
+		unpack: '正在准备 Node.js 和 Crewly…',
+	},
+	firstRunNote: '第一次启动要准备好 Crewly 需要的全部组件，通常不到一分钟。之后启动只需几秒。',
+	trayQuit: '退出 Crewly',
+	stillRunning: '应用开着时 Crewly 一直运行。退出应用即可停止它。',
+};
+
 /**
- * Pick the texts for a locale.
+ * Pick the texts for a locale and platform.
  *
  * @param locale - e.g. `zh-CN`, `en-US`
- * @returns Chinese for any `zh` locale, else English
+ * @param platform - Platform the app runs on
+ * @returns Chinese for any `zh` locale, else English; with the macOS wording on macOS
  */
-export function stringsFor(locale: string): Strings {
-	return locale.toLowerCase().startsWith('zh') ? zh : en;
+export function stringsFor(locale: string, platform: string = process.platform): Strings {
+	const chinese = locale.toLowerCase().startsWith('zh');
+	const base = chinese ? zh : en;
+	if (platform !== 'darwin') return base;
+	const mac = chinese ? macZh : macEn;
+	return { ...base, ...mac, steps: { ...base.steps, ...mac.steps } };
 }

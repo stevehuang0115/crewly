@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import * as path from 'path';
 import { RUNTIME, cliEnv, compareVersions, componentsToUnpack, mergeServiceEnv, runCounting, runtimePaths, serviceEnvEntries, unpackProgress } from './runtime';
 
-const p = runtimePaths(path.join('C:', 'app', 'resources'), path.join('C:', 'Users', 'me', 'AppData', 'Local'), path.join('C:', 'Users', 'me'));
+// The Windows layout, whatever system the tests run on (the macOS one is in mac-backend.test.ts).
+const p = runtimePaths(path.join('C:', 'app', 'resources'), path.join('C:', 'Users', 'me', 'AppData', 'Local'), path.join('C:', 'Users', 'me'), 'win32');
 
 test('compareVersions orders by major, minor, patch', () => {
 	assert.ok(compareVersions('1.48.1', '1.48.2') < 0);

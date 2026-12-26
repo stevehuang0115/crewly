@@ -11,6 +11,9 @@ files:
 # What Crewly needs to run, built by scripts/build-seed.ps1: Node.js, Git for
 # Windows (Git Bash), jq and the Crewly package itself, each as one archive.
 # The app unpacks them into %LOCALAPPDATA%\Crewly\rt on first start.
+# On macOS scripts/build-seed.sh builds it for one CPU type (Node.js, jq and
+# Crewly with its native modules), unpacked into
+# ~/Library/Application Support/Crewly/rt.
 extraResources:
   - from: seed
     to: seed
@@ -21,6 +24,26 @@ win:
         - x64
   icon: build/icon.png
   artifactName: Crewly-Setup-${version}.${ext}
+# macOS: no Apple developer account yet, so the app is not signed with a
+# Developer ID and not notarized. It is signed ad hoc (scripts/adhoc-sign.js),
+# which an Apple Silicon Mac needs to run it at all; the first open still goes
+# through Gatekeeper's "Open Anyway". The CPU type comes from the command line
+# (--arm64 or --x64) and has to match the seed.
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.productivity
+  icon: build/icon.icns
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  minimumSystemVersion: "11.0"
+  artifactName: Crewly-${version}-${arch}.${ext}
+dmg:
+  sign: false
+  writeUpdateInfo: false
+afterPack: scripts/adhoc-sign.js
 nsis:
   oneClick: true
   perMachine: false
