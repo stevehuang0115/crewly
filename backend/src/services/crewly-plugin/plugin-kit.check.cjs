@@ -75,6 +75,42 @@ function page() {
     kit.draw(root, view('t2', 'Draft for another thread'));
     assert.equal(root.querySelector('textarea').value, 'Draft for another thread');
   }
+  // Inside the IDE: the kit takes the IDE's look and colours (only plain colours), and says how tall the screen is.
+  {
+    const dom = new JSDOM('<!DOCTYPE html><head><style>:root{--ck-text:#111}</style></head><body><div id="app"></div></body>', { runScripts: 'outside-only' });
+    const heights = [];
+    let tell;
+    dom.window.crewly = { shell: { onHost: (fn) => { tell = fn; }, setHeight: (h) => { heights.push(h); return Promise.resolve({ applied: true }); } } };
+    dom.window.eval(SRC);
+    const kit = dom.window.CrewlyKit;
+    const root = dom.window.document.getElementById('app');
+    assert.equal(kit.host(), null);
+    kit.draw(root, { sections: [{ title: 'Doing', rows: [{ title: 'Ep 22' }] }] });
+    assert.deepEqual(heights, []); // opened by itself: nobody to tell
+    tell({ theme: 'light', tokens: { surface: '#ffffff', text: 'rgb(20 27 58)', link: 'url(https://evil.example)', primary: 'red;} body{display:none' } });
+    const html = dom.window.document.documentElement;
+    assert.equal(html.getAttribute('data-ck-theme'), 'light');
+    assert.equal(html.hasAttribute('data-ck-host'), true);
+    const sheet = dom.window.document.getElementById('ck-host-colours');
+    assert.equal(sheet.textContent, ':root[data-ck-host]{--ck-surface:#ffffff;--ck-text:rgb(20 27 58)}');
+    assert.equal(dom.window.document.head.firstChild, sheet); // first, so the plugin's own colours still win
+    assert.equal(heights.length, 1);
+    assert.equal(typeof heights[0], 'number');
+    // One thing open beside the list: the screen takes the pane and scrolls its own halves.
+    kit.draw(root, { sections: [{ rows: [{ title: 'A' }] }], detail: { title: 'A' } });
+    assert.equal(heights[heights.length - 1], null);
+    tell({ theme: 'pink' });
+    assert.equal(html.getAttribute('data-ck-theme'), 'light');
+    tell({ theme: 'dark', tokens: {} });
+    assert.equal(html.getAttribute('data-ck-theme'), 'dark');
+  }
+  // The look itself: light and dark both, no colour fixed to a dark ground.
+  {
+    const css = readFileSync(path.resolve(__dirname, '../../../../config/plugin-kit/crewly-kit.css'), 'utf8');
+    assert.match(css, /:root\[data-ck-theme="dark"\]/);
+    assert.match(css, /:root\[data-ck-host\] body \{ background: transparent; min-height: 0; \}/);
+    assert.doesNotMatch(css, /rgba\(255, 255, 255/);
+  }
   process.stdout.write('kit ok\n');
 })().catch((error) => {
   process.stderr.write(`${error && error.stack ? error.stack : error}\n`);

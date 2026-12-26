@@ -336,6 +336,41 @@ describe('the team that made an own plugin', () => {
     expect((await gone.svc.list()).plugins[0].sidecar).toMatchObject({ ownerTeam: 'team-9', ownerTeamName: null });
   });
 
+  it('puts the making team\'s new version to use by itself only when it asks for nothing more', async () => {
+    const installed = () => [rec({ id: 'clip-board', type: 'plugin', version: '1.0.0', pluginAppId: 'app1', ownerTeam: 'flopost' } as never)];
+    const oldManifest = (extra: Record<string, unknown> = {}) => async () => JSON.parse(manifestJson('1.0.0', { permissions: { network: ['a.com'], ui: { appData: ['board'] } }, ...extra }));
+    const offer = (permissions: Record<string, unknown>, extra: Record<string, unknown> = {}) => async () => Buffer.from(manifestJson('1.1.0', { permissions, ...extra }));
+
+    // Only the screen's own data grows: goes in, and the team is told.
+    const tellTeam = jest.fn(async () => true);
+    const ok = make({ tellTeam, readInstalledManifest: oldManifest(), fetchFile: offer({ network: ['a.com'], ui: { appData: ['board', 'answers'] } }) }, installed());
+    await expect(ok.svc.updateFromMaker('clip-board', 'flopost', true)).resolves.toBe('updated');
+    await new Promise((r) => setImmediate(r));
+    expect(ok.deps.install).toHaveBeenCalledWith(expect.anything(), {});
+    expect(tellTeam).toHaveBeenCalledWith('flopost', expect.stringContaining('[PLUGIN UPDATED]'));
+
+    // A new host, a new skill, spending, another team, a team that was not its maker before: the owner decides.
+    const asks = [
+      make({ readInstalledManifest: oldManifest(), fetchFile: offer({ network: ['a.com', 'b.com'] }) }, installed()),
+      make({ readInstalledManifest: oldManifest(), fetchFile: offer({ network: ['a.com'] }, { skills: [{ id: 'a' }, { id: 'b' }, { id: 'c' }] }) }, installed()),
+      make({ readInstalledManifest: oldManifest(), fetchFile: offer({ network: ['a.com'], spendsMoney: true }) }, installed()),
+      make({ readInstalledManifest: async () => null, fetchFile: offer({}) }, installed()),
+    ];
+    for (const m of asks) {
+      await expect(m.svc.updateFromMaker('clip-board', 'flopost', true)).resolves.toBe('needs_owner');
+      expect(m.deps.install).not.toHaveBeenCalled();
+    }
+    const other = make({ readInstalledManifest: oldManifest(), fetchFile: offer({}) }, installed());
+    await expect(other.svc.updateFromMaker('clip-board', 'ops', true)).resolves.toBe('needs_owner');
+    await expect(other.svc.updateFromMaker('clip-board', 'flopost', false)).resolves.toBe('needs_owner');
+    expect(other.deps.install).not.toHaveBeenCalled();
+
+    // Never a first install, and nothing to do for the version already in use.
+    await expect(make({ fetchFile: offer({}) }).svc.updateFromMaker('clip-board', 'flopost', true)).resolves.toBe('not_installed');
+    const same = make({}, [rec({ id: 'clip-board', type: 'plugin', version: '1.1.0', ownerTeam: 'flopost' } as never)]);
+    await expect(same.svc.updateFromMaker('clip-board', 'flopost', true)).resolves.toBe('same');
+  });
+
   it('is handed a screen that went to another team, unless the owner picked that team', async () => {
     const wrong = make({ makerTeam: () => 'flopost', sidecarDeps: () => sidecar(['flopost', 'first-team']) }, [rec({ id: 'clip-board', type: 'plugin', pluginAppId: 'app1', ownerTeam: 'first-team' } as never)]);
     await expect(wrong.svc.adoptMaker('clip-board')).resolves.toBe(true);

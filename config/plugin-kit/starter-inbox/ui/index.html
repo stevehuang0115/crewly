@@ -66,7 +66,6 @@ function fail(err) {
   CrewlyKit.draw(app, { empty: { title: 'This screen could not load its data', note: String((err && err.message) || err) } });
 }
 crewly.ready.then(function () {
-  if (crewly.shell && crewly.shell.setChrome) crewly.shell.setChrome('hidden').catch(function () {});
   crewly.db.subscribe('threads', load);
   return load();
 }).catch(fail);
