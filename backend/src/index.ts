@@ -129,6 +129,7 @@ import { parseInboundOrigin } from './services/orc/orc-reply-route.service.js';
 import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
 import { IDE_LOCAL_CONSTANTS } from './constants.js';
 import { createCloudCompatRouter } from './controllers/ide-local/cloud-compat.routes.js';
+import { addCloudCompatStubs } from './controllers/ide-local/cloud-compat.stubs.js';
 import { createIdeStaticMiddleware, resolveIdeDir } from './services/ide-local/ide-static.js';
 import { getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay } from './services/ide-local/ide-local.wiring.js';
 import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, ROOM_RESPONDER_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
@@ -2251,6 +2252,7 @@ void (async () => {
 					instance: localInstanceView,
 					ownerGate: [apiTokenMiddleware, createCallerIdentityMiddleware(peerProcesses), requireOwner],
 					peers: peerProcesses,
+					extend: [addCloudCompatStubs],
 				}),
 			);
 			this.logger.info('Local IDE enabled', { dir: ideDir, api: IDE_LOCAL_CONSTANTS.PREFIX });
