@@ -15,7 +15,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 import os from 'os';
-import { promises as fs } from 'fs';
+import { promises as fs, readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 
 import {
@@ -127,6 +127,17 @@ import { getOwnerMessageWatchdog } from './services/messaging/owner-message-watc
 import { getOwnerThreadSentinel, reportOwnerThreadBlocking } from './services/messaging/owner-thread-sentinel.service.js';
 import { parseInboundOrigin } from './services/orc/orc-reply-route.service.js';
 import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
+import { IDE_LOCAL_CONSTANTS } from './constants.js';
+import { createCloudCompatRouter } from './controllers/ide-local/cloud-compat.routes.js';
+import { addCloudCompatStubs } from './controllers/ide-local/cloud-compat.stubs.js';
+import { createIdeStaticMiddleware } from './services/ide-local/ide-static.js';
+import { IdeBundleService, getIdeBundle, setIdeBundle } from './services/ide-local/ide-bundle.service.js';
+import { createIdeStatusRouter } from './controllers/ide-local/ide-status.routes.js';
+import { getIdeLocalConversations, getIdeLocalWaiting, startIdeLocalWaiting, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
+import { conversationRoutes } from './controllers/ide-local/cloud-compat.conversations.routes.js';
+import { canvasRoutes } from './controllers/ide-local/cloud-compat.canvas.routes.js';
+import { getBoardService } from './services/board/board.service.js';
+import { getBoardActivity } from './services/board/board-activity.tracker.js';
 import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, ROOM_RESPONDER_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
 import { InputBlockedRetryService } from './services/messaging/input-blocked-retry.service.js';
 import { driveCapabilities } from './services/drive/drive-agent.service.js';
@@ -193,7 +204,7 @@ import { agentHeartbeatMiddleware } from './middleware/agent-heartbeat.middlewar
 import { recordTerminalWrites } from './services/board/board-interaction-hooks.js';
 import { resolveMemberSessionName } from './utils/member-session-name.utils.js';
 import { agentOriginMiddleware, liveSessionPids } from './middleware/agent-origin.middleware.js';
-import { callerAgentSession, createCallerIdentityMiddleware } from './middleware/caller-identity.middleware.js';
+import { callerAgentSession, createCallerIdentityMiddleware, requireOwner } from './middleware/caller-identity.middleware.js';
 import { initSkillUsageService } from './services/skill/skill-usage.service.js';
 import { bodyParserExcept } from './middleware/body-parser-except.js';
 import { PeerProcessService } from './services/core/peer-process.service.js';
@@ -2230,8 +2241,62 @@ void (async () => {
 		// The dashboard's owner session + CSRF token (GET /api/auth/session).
 		this.app.use('/api', createOwnerSessionRouter(peerProcesses));
 
+		// Whether this computer has the IDE, and where it opens.
+		this.app.use('/api', createIdeStatusRouter(getIdeBundle));
+
 		// API routes
 		this.app.use('/api', createApiRoutes(this.apiController));
+
+		// The IDE on this computer (no Crewly Cloud): when its static build is
+		// installed, what it asks the Cloud for is answered here with the Cloud's
+		// paths and shapes. Signing in needs the owner session; everything else
+		// the token that hands out.
+		//
+		// The IDE's files may arrive after startup (downloaded on first run), so
+		// whether there is an IDE is asked on every request: with none, these
+		// paths behave as they always have.
+		if (!this.config.headless) {
+			const packageRoot = findPackageRoot(__dirname);
+			let crewlyVersion = '0.0.0';
+			try {
+				crewlyVersion = String((JSON.parse(readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as { version?: unknown }).version ?? crewlyVersion);
+			} catch {
+				// An unreadable package.json only means a build asking for a minimum Crewly is not installed.
+			}
+			const ideBundle = new IdeBundleService({ home: getCrewlyHomePath(), packageRoot, crewlyVersion });
+			setIdeBundle(ideBundle);
+			const enableIde = (): void => startIdeLocalApiRelay(this.config.webPort);
+			const compat = createCloudCompatRouter({
+				...getIdeLocalServices(),
+				instance: localInstanceView,
+				ownerGate: [apiTokenMiddleware, createCallerIdentityMiddleware(peerProcesses), requireOwner],
+				peers: peerProcesses,
+				extend: [
+					conversationRoutes(getIdeLocalConversations, getIdeLocalWaiting),
+					canvasRoutes({
+						board: getBoardService,
+						steps: (session, limit) => getBoardActivity().steps.recent(session, limit),
+						conversations: getIdeLocalConversations,
+					}),
+					addCloudCompatStubs,
+				],
+			});
+			this.app.use(IDE_LOCAL_CONSTANTS.PREFIX, (req, res, next) => {
+				if (!ideBundle.current()) {
+					next();
+					return;
+				}
+				enableIde();
+				compat(req, res, next);
+			});
+			ideBundle.onAvailable(enableIde);
+			const ide = ideBundle.current();
+			if (ide) {
+				enableIde();
+				this.logger.info('Local IDE enabled', { dir: ide.dir, version: ide.version, from: ide.from, api: IDE_LOCAL_CONSTANTS.PREFIX });
+			}
+			ideBundle.start();
+		}
 
 		// Health check (enhanced with mode and agent info).
 		// #825: non-loopback callers need the API token (or CREWLY_PUBLIC_HEALTH=1);
@@ -2374,6 +2439,8 @@ void (async () => {
 			// A page load from the owner's browser gets the owner session cookie (#999).
 			this.app.use(createOwnerSessionPageMiddleware(peerProcesses));
 			this.app.use(express.static(frontendPath));
+			// The IDE's pages and files (never `/`), after the dashboard's own files.
+			this.app.use(createIdeStaticMiddleware(() => getIdeBundle()?.current()?.dir ?? null));
 
 			// Serve frontend for all other routes (SPA)
 			// Skip /api/ and /health paths so addon-registered API routes are reachable
@@ -3658,6 +3725,45 @@ void (async () => {
 				// `wiki-queue-add` skill explicitly. No keyword routing, no
 				// blanket "every chat → log.md." See WikiQueueService for the
 				// queue + the orchestrator system prompt for the agent rule.
+
+				// The IDE on this computer: the same chat bridge as the Cloud
+				// Portal's below, on the in-process relay (no Cloud involved).
+				try {
+					const { createOssAgentDirectoryProvider, createOssAgentPresenceProvider } = await import('./services/chat-v2/chat-v2.providers.js');
+					startIdeLocalChatRelay({
+						service: chatService,
+						gateway: chatGateway,
+						dispatcher: chatDispatcher,
+						directory: createOssAgentDirectoryProvider(this.storageService),
+						presence: createOssAgentPresenceProvider(this.storageService),
+						limits: {
+							view: async () => (await import('./services/limits/limits.wiring.js')).limitsView(),
+							setBudget: (target, monthlyUsd) => {
+								const budgets = new LimitsBudgetsStore(getCrewlyHomePath()).set(target, monthlyUsd);
+								void import('./services/limits/limits.wiring.js').then((m) => m.clearLimitsCache());
+								return budgets;
+							},
+						},
+					});
+					// Its conversations: the rows this computer would upload, and a
+					// message from the IDE handed over as a Cloud Talk message is.
+					startIdeLocalConversations({
+						chat: chatService,
+						rows: chatService.getCloudOutbox(),
+						deliver: async (channel, message) => {
+							const [{ intakeChatV2OwnerMessage }, { getTicketIntakeService }] = await Promise.all([
+								import('./services/v3/ticket-channel-hooks.js'),
+								import('./services/v3/ticket-intake.service.js'),
+							]);
+							const toDispatch = await intakeChatV2OwnerMessage(getTicketIntakeService(), channel, message, CLOUD_TALK_CONSTANTS.INTAKE_ORIGIN);
+							await chatDispatcher.dispatchMessage(channel, toDispatch);
+						},
+					});
+				} catch (ideErr) {
+					this.logger.warn('Local IDE chat relay wiring skipped', {
+						error: ideErr instanceof Error ? ideErr.message : String(ideErr),
+					});
+				}
 
 				// Cloud Portal relay bridge — gives the Crewly Portal at
 				// crewlyai.com the same /agents experience by tunnelling chat-v2
@@ -7313,24 +7419,38 @@ void (async () => {
 				import('./services/talk/talk-transcribe.service.js'),
 				import('./services/v3/ticket-intake.service.js'),
 			]);
+			const listWaiting = async (): Promise<import('./services/v3/ticket-intake.service.js').TicketListItem[]> => {
+				const intake = getTicketIntakeService();
+				// Never upload an empty set just because tickets are not wired yet.
+				if (!intake) throw new Error('ticket service is not ready');
+				// Only tickets that can be in 待验收 need their WorkItems looked up
+				// (this runs every 30 s; done / cancelled / no-review tickets never are).
+				// Nor is work listed that the owner already went past by talking on.
+				const all = await RequestService.getInstance().listAll();
+				const { lastSpokenIn, movedOnFrom } = await import('./services/cloud/waiting-moved-on.js');
+				const spoken = lastSpokenIn(all);
+				const candidates = all.filter(
+					(r) => typeof r.ticketNumber === 'number' && r.requiresConfirmation && r.status !== 'done' && r.status !== 'cancelled' && !movedOnFrom(r, spoken),
+				);
+				const rows = await Promise.all(candidates.map((r) => intake.toListItem(r)));
+				return rows.filter((row) => row.column === 'to_review');
+			};
+			const agentNames = async (): Promise<Map<string, string>> =>
+				new Map(
+					buildAgentRoster(await this.storageService.getTeams())
+						.filter((a) => a.displayName)
+						.map((a) => [a.agentSession, a.displayName as string]),
+				);
+			// The IDE on this computer reads the same list, with no Cloud.
+			startIdeLocalWaiting({
+				listWaiting,
+				agentNames,
+				review: () => getTicketReviewService(),
+				onTicketChange: (listener) => RequestService.getInstance().onChange(() => listener()),
+			});
 			const cloud = CloudClientService.getInstance();
 			const service = new WaitingItemsSyncService({
-				listWaiting: async () => {
-					const intake = getTicketIntakeService();
-					// Never upload an empty set just because tickets are not wired yet.
-					if (!intake) throw new Error('ticket service is not ready');
-					// Only tickets that can be in 待验收 need their WorkItems looked up
-					// (this runs every 30 s; done / cancelled / no-review tickets never are).
-					// Nor is work listed that the owner already went past by talking on.
-					const all = await RequestService.getInstance().listAll();
-					const { lastSpokenIn, movedOnFrom } = await import('./services/cloud/waiting-moved-on.js');
-					const spoken = lastSpokenIn(all);
-					const candidates = all.filter(
-						(r) => typeof r.ticketNumber === 'number' && r.requiresConfirmation && r.status !== 'done' && r.status !== 'cancelled' && !movedOnFrom(r, spoken),
-					);
-					const rows = await Promise.all(candidates.map((r) => intake.toListItem(r)));
-					return rows.filter((row) => row.column === 'to_review');
-				},
+				listWaiting,
 				cloud: {
 					getToken: () => cloud.getToken(),
 					getCloudUrl: () => cloud.getCloudUrl(),
@@ -7341,12 +7461,7 @@ void (async () => {
 					return { instanceId: id.deviceId, deviceName: id.deviceName };
 				},
 				crewlyVersion: async () => VersionCheckService.getInstance().getLocalVersion(),
-				agentNames: async () =>
-					new Map(
-						buildAgentRoster(await this.storageService.getTeams())
-							.filter((a) => a.displayName)
-							.map((a) => [a.agentSession, a.displayName as string]),
-					),
+				agentNames,
 				capabilities: () => [...cloudTalkCapabilities(), ...waitingActionCapabilities(), ...canvasCapabilities(), ...talkTranscribeCapabilities(), ...driveCapabilities(), ...teamMoveCapabilities()],
 				onTicketChange: (listener) => RequestService.getInstance().onChange(() => listener()),
 			});

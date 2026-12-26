@@ -23,6 +23,7 @@ import { UpdateAvailableChip } from '../System/UpdateAvailableChip';
 import { AuthStatusIndicator } from '../Auth/AuthStatusIndicator';
 import { usePinnedFavorites } from '../../hooks/usePinnedFavorites';
 import { useCrewlyVersion } from '../../hooks/useCrewlyVersion';
+import { TryNewCrewlyLink } from './TryNewCrewlyLink';
 import { NAV_GROUPS, isNavActive, type NavItem } from './nav-items';
 import { NAV_BADGE_LABEL, NavBadge, useNavBadgeCounts } from './NavBadges';
 import { PinnedFavoritesSection } from './PinnedFavorites';
@@ -116,6 +117,8 @@ export const Navigation: React.FC = () => {
 							{version && updateAvailable && (
 								<UpdateAvailableChip latestVersion={latestVersion} className="mt-1" />
 							)}
+							{/* Only when this computer has the new screens */}
+							<TryNewCrewlyLink className="mt-1" />
 						</div>
 					)}
 				</div>
