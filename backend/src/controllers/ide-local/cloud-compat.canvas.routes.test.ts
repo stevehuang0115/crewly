@@ -3,6 +3,7 @@ import request from 'supertest';
 import type { BoardSnapshot } from '../../services/board/board.types.js';
 import type { StepEvent } from '../../services/board/canvas/canvas.types.js';
 import { LocalTalkError } from '../../services/ide-local/conversations-local.service.js';
+import { LocalCanvasActionError } from '../../services/ide-local/canvas-local.actions.js';
 import { canvasRoutes, type CanvasRouteDeps } from './cloud-compat.canvas.routes.js';
 
 const snapshot = {
@@ -24,7 +25,16 @@ describe('cloud-compat canvas routes', () => {
   let talking: boolean;
   const send = jest.fn();
   const timeline = jest.fn(() => [{ at: '2026-12-26T11:00:00.000Z', type: 'working' }]);
+  let acting: boolean;
+  const actions = {
+    stop: jest.fn(),
+    terminalOpen: jest.fn(),
+    terminalClose: jest.fn(),
+    terminalRead: jest.fn(),
+    terminalIsOpen: jest.fn(() => false),
+  };
   const deps: CanvasRouteDeps = {
+    actions: () => (acting ? actions : null),
     board: () => (up ? { getSnapshot: async () => snapshot, timeline: timeline as never } : null),
     steps: (session) => (session === 'dev-ella' ? steps : []),
     conversations: () => (talking ? { send } : null),
@@ -44,6 +54,11 @@ describe('cloud-compat canvas routes', () => {
   beforeEach(() => {
     up = true;
     talking = true;
+    acting = false;
+    actions.stop.mockReset().mockResolvedValue({ requested: true, delivered: true });
+    actions.terminalOpen.mockReset().mockResolvedValue({ open: true, expiresAt: '2026-12-26T12:02:00.000Z', delivered: true });
+    actions.terminalClose.mockReset().mockReturnValue({ open: false });
+    actions.terminalRead.mockReset().mockReturnValue({ open: true, seq: 3, lines: ['$ ls'] });
     send.mockReset().mockResolvedValue({ status: 'sent', message: {} });
     timeline.mockClear();
   });
@@ -113,6 +128,51 @@ describe('cloud-compat canvas routes', () => {
     const broken = await post('/api/cloud/canvas/agents/inst/dev-ella/message', { text: 'x' });
     expect(broken.status).toBe(500);
     expect(broken.headers['content-type']).toContain('application/json');
+  });
+
+  it('stops an agent and drives its terminal on this computer', async () => {
+    acting = true;
+    const base = '/api/cloud/canvas/agents/inst/dev-ella';
+    expect((await post(`${base}/stop`)).body).toEqual({ success: true, data: { requested: true, delivered: true } });
+    expect(actions.stop).toHaveBeenCalledWith('dev-ella');
+    expect((await post(`${base}/terminal/open`)).body.data).toEqual({ open: true, expiresAt: '2026-12-26T12:02:00.000Z', delivered: true });
+    const read = await get(`${base}/terminal?since=2`);
+    expect(read.headers['cache-control']).toBe('no-store');
+    expect(read.body.data).toEqual({ open: true, seq: 3, lines: ['$ ls'] });
+    expect(actions.terminalRead).toHaveBeenCalledWith('dev-ella', 2);
+    await get(`${base}/terminal?since=abc`);
+    expect(actions.terminalRead).toHaveBeenLastCalledWith('dev-ella', undefined);
+    expect((await post(`${base}/terminal/close`)).body.data).toEqual({ open: false });
+    // The orchestrator is named per computer in the IDE.
+    await post('/api/cloud/canvas/agents/inst/crewly-orc@inst/stop');
+    expect(actions.stop).toHaveBeenLastCalledWith('crewly-orc');
+  });
+
+  it('answers a refusal of an action in the Cloud\'s shape, and refuses every action for another machine or without the token', async () => {
+    acting = true;
+    actions.stop.mockRejectedValue(new LocalCanvasActionError(403, 'not_allowed', 'The orchestrator is stopped on the machine itself'));
+    const res = await post('/api/cloud/canvas/agents/inst/dev-ella/stop');
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ success: false, code: 'not_allowed', error: 'The orchestrator is stopped on the machine itself' });
+    expect((await post('/api/cloud/canvas/agents/other/dev-ella/terminal/open')).status).toBe(404);
+    expect(actions.terminalOpen).not.toHaveBeenCalled();
+    expect((await request(app).post('/cloud-compat/api/cloud/canvas/agents/inst/dev-ella/stop')).status).toBe(401);
+    expect((await request(app).get('/cloud-compat/api/cloud/canvas/agents/inst/dev-ella/terminal')).status).toBe(401);
+  });
+
+  it('says a computer that does not run the actions cannot do them', async () => {
+    for (const path of ['stop', 'terminal/open', 'terminal/close']) {
+      const res = await post(`/api/cloud/canvas/agents/inst/dev-ella/${path}`);
+      expect(res.status).toBe(409);
+      expect(res.body.code).toBe('machine_unsupported');
+    }
+    expect((await get('/api/cloud/canvas/agents/inst/dev-ella/terminal')).status).toBe(409);
+  });
+
+  it('has no headless browser picture', async () => {
+    const res = await get('/api/cloud/canvas/agents/inst/dev-ella/browser/frame');
+    expect(res.status).toBe(204);
+    expect(res.text).toBe('');
   });
 
   it('reads an agent\'s activity timeline', async () => {

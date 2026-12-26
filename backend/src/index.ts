@@ -133,7 +133,7 @@ import { addCloudCompatStubs } from './controllers/ide-local/cloud-compat.stubs.
 import { createIdeStaticMiddleware } from './services/ide-local/ide-static.js';
 import { IdeBundleService, getIdeBundle, setIdeBundle } from './services/ide-local/ide-bundle.service.js';
 import { createIdeStatusRouter } from './controllers/ide-local/ide-status.routes.js';
-import { getIdeLocalConversations, getIdeLocalWaiting, startIdeLocalWaiting, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
+import { getIdeLocalCanvasActions, startIdeLocalCanvasActions, getIdeLocalConversations, getIdeLocalWaiting, startIdeLocalWaiting, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
 import { conversationRoutes } from './controllers/ide-local/cloud-compat.conversations.routes.js';
 import { canvasRoutes } from './controllers/ide-local/cloud-compat.canvas.routes.js';
 import { getBoardService } from './services/board/board.service.js';
@@ -2265,7 +2265,10 @@ void (async () => {
 			}
 			const ideBundle = new IdeBundleService({ home: getCrewlyHomePath(), packageRoot, crewlyVersion });
 			setIdeBundle(ideBundle);
-			const enableIde = (): void => startIdeLocalApiRelay(this.config.webPort);
+			const enableIde = (): void => {
+				startIdeLocalApiRelay(this.config.webPort);
+				startIdeLocalCanvasActions({ webPort: this.config.webPort, teams: () => this.storageService.getTeams() });
+			};
 			const compat = createCloudCompatRouter({
 				...getIdeLocalServices(),
 				instance: localInstanceView,
@@ -2277,6 +2280,7 @@ void (async () => {
 						board: getBoardService,
 						steps: (session, limit) => getBoardActivity().steps.recent(session, limit),
 						conversations: getIdeLocalConversations,
+						actions: getIdeLocalCanvasActions,
 					}),
 					addCloudCompatStubs,
 				],

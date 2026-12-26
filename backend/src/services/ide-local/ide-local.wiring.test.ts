@@ -1,4 +1,4 @@
-import { toLocalInstanceView, toLocalRoster } from './ide-local.wiring.js';
+import { getIdeLocalCanvasActions, resetIdeLocal, startIdeLocalCanvasActions, toLocalInstanceView, toLocalRoster } from './ide-local.wiring.js';
 
 describe('toLocalInstanceView', () => {
   const machine = { instanceId: 'dev-1', queueId: 'dev-1', deviceName: 'My Mac', createdAt: '2026-01-01T00:00:00.000Z' };
@@ -64,5 +64,30 @@ describe('toLocalRoster', () => {
 
   it('leaves awake out when the computer did not report it', () => {
     expect(toLocalRoster({ deviceName: 'Studio', relayQueueId: 'q', teams: [], crewlyVersion: '1' })).toEqual({ deviceName: 'Studio', agents: [] });
+  });
+});
+
+describe('startIdeLocalCanvasActions', () => {
+  const saved = process.env['CREWLY_BOARD_PUSH'];
+  afterEach(() => {
+    resetIdeLocal();
+    if (saved === undefined) delete process.env['CREWLY_BOARD_PUSH'];
+    else process.env['CREWLY_BOARD_PUSH'] = saved;
+  });
+
+  it('starts the actions once', () => {
+    delete process.env['CREWLY_BOARD_PUSH'];
+    expect(getIdeLocalCanvasActions()).toBeNull();
+    startIdeLocalCanvasActions({ webPort: 1, teams: async () => [] });
+    const first = getIdeLocalCanvasActions();
+    expect(first).not.toBeNull();
+    startIdeLocalCanvasActions({ webPort: 1, teams: async () => [] });
+    expect(getIdeLocalCanvasActions()).toBe(first);
+  });
+
+  it('stays off under the board kill switch, as the Cloud path does', () => {
+    process.env['CREWLY_BOARD_PUSH'] = '0';
+    startIdeLocalCanvasActions({ webPort: 1, teams: async () => [] });
+    expect(getIdeLocalCanvasActions()).toBeNull();
   });
 });

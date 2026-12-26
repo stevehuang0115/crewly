@@ -27,12 +27,24 @@ const snapshot = (over: Partial<BoardSnapshot> = {}): BoardSnapshot =>
   }) as unknown as BoardSnapshot;
 
 describe('toLocalCanvasAgent', () => {
-  it('adds steps and what the owner can do, with no terminal or stop on the local IDE', () => {
+  it('adds steps and what the owner can do, with no terminal or stop when this computer cannot run them', () => {
     const a = toLocalCanvasAgent(agent({ capabilities: { hasBrowser: false, hasTerminal: true, canMessage: true, canStop: true } }), [step({ status: 'running' })]);
     expect(a.steps).toEqual([step({ status: 'running' })]);
     expect(a.capabilities).toEqual({ hasBrowser: false, hasTerminal: false, canMessage: true, canStop: false });
     expect(a.terminalOpen).toBe(false);
     expect(a).not.toHaveProperty('browser');
+  });
+
+  it('offers stop and the terminal when this computer runs them and the agent\'s row says so', () => {
+    const actions = { terminalIsOpen: (session: string) => session === 'dev-ella' };
+    const a = toLocalCanvasAgent(agent({ capabilities: { hasBrowser: false, hasTerminal: true, canMessage: true, canStop: true } }), [], actions);
+    expect(a.capabilities).toEqual({ hasBrowser: false, hasTerminal: true, canMessage: true, canStop: true });
+    expect(a.terminalOpen).toBe(true);
+    const stopped = toLocalCanvasAgent(agent({ session: 'dev-sam', capabilities: { hasBrowser: false, hasTerminal: false, canMessage: true, canStop: false } }), [], actions);
+    expect(stopped.capabilities).toMatchObject({ hasTerminal: false, canStop: false });
+    expect(stopped.terminalOpen).toBe(false);
+    // A row that does not say what the agent can do is not guessed at.
+    expect(toLocalCanvasAgent(agent(), [], actions).capabilities).toMatchObject({ hasTerminal: false, canStop: false });
   });
 
   it('shows a running step as finished under an agent that is not working', () => {

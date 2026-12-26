@@ -17,6 +17,15 @@ import { RelayLoopbackService } from './relay-loopback.service.js';
 import { UiPrefsStore } from './ui-prefs.store.js';
 import { WaitingLocalService, type WaitingLocalDeps } from './waiting-local.service.js';
 import { ConversationsLocalService, type ConversationsLocalDeps, type LocalRoster } from './conversations-local.service.js';
+import { CanvasLocalActions } from './canvas-local.actions.js';
+import { API_SECURITY_CONSTANTS } from '../../constants.js';
+import type { Team } from '../../types/index.js';
+import { isBoardPushDisabled } from '../board/board-push.service.js';
+import { createSecretsProvider, createStopAgent } from '../board/canvas/canvas-wiring.js';
+import { buildAgentRoster } from '../cloud/agent-roster.utils.js';
+import { getApiToken } from '../core/api-token.service.js';
+import { internalCredentialHeaders } from '../core/owner-auth.service.js';
+import { getSessionBackendSync } from '../session/session-backend.factory.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('IdeLocal');
 
@@ -35,6 +44,7 @@ let conversations: ConversationsLocalService | null = null;
 let conversationDeps: IdeLocalConversationDeps | null = null;
 let waiting: WaitingLocalService | null = null;
 let waitingDeps: IdeLocalWaitingDeps | null = null;
+let canvasActions: CanvasLocalActions | null = null;
 
 /**
  * This computer's identity as the IDE sees a machine.
@@ -246,8 +256,63 @@ export function getIdeLocalConversations(): ConversationsLocalService | null {
   return conversations;
 }
 
+/** What the org-chart actions need from the backend. */
+export interface IdeLocalCanvasActionDeps {
+  /** The port this backend listens on (the stop goes through its own API, as the Cloud's does) */
+  webPort: number;
+  /** The teams on this computer */
+  teams: () => Promise<Team[]>;
+}
+
+/**
+ * Let the IDE on this computer stop an agent and open its terminal, with the
+ * pieces the Cloud path runs (`createStopAgent`, the masked terminal stream).
+ * The board's kill switch (`CREWLY_BOARD_PUSH=0`) keeps them off here as it
+ * keeps them off for Cloud. Idempotent.
+ *
+ * @param deps - The port and the teams
+ */
+export function startIdeLocalCanvasActions(deps: IdeLocalCanvasActionDeps): void {
+  if (canvasActions || isBoardPushDisabled()) return;
+  canvasActions = new CanvasLocalActions({
+    agentExists: async (session) => buildAgentRoster(await deps.teams()).some((a) => a.agentSession === session),
+    stopAgent: createStopAgent({
+      webPort: deps.webPort,
+      teams: deps.teams,
+      headers: () => {
+        let token: string | null = null;
+        try {
+          token = getApiToken();
+        } catch {
+          token = null;
+        }
+        return { ...(token ? { [API_SECURITY_CONSTANTS.TOKEN_HEADER]: token } : {}), ...internalCredentialHeaders('relay') };
+      },
+    }),
+    capture: (session, lines) => getSessionBackendSync()?.captureOutput(session, lines) ?? null,
+    exists: (session) => getSessionBackendSync()?.sessionExists(session) === true,
+    secrets: createSecretsProvider(),
+    identity: async () => {
+      const m = await localMachine();
+      return { instanceId: m.instanceId, deviceName: m.deviceName };
+    },
+  });
+  logger.info('Org-chart actions are available to the IDE on this computer');
+}
+
+/**
+ * The org-chart actions, once started.
+ *
+ * @returns The actions, or null when this computer does not run them
+ */
+export function getIdeLocalCanvasActions(): CanvasLocalActions | null {
+  return canvasActions;
+}
+
 /** Stop the relay handlers and forget the services (shutdown, tests). */
 export function resetIdeLocal(): void {
+  canvasActions?.stopAll();
+  canvasActions = null;
   apiRelay?.stop();
   chatRelay?.stop();
   apiRelay = null;
