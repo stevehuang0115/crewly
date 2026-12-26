@@ -15,7 +15,7 @@ import type { Request, RequestHandler, Response, Router } from 'express';
 import { LoggerService } from '../../services/core/logger.service.js';
 import type { BoardSnapshot, BoardTimelineEvent } from '../../services/board/board.types.js';
 import type { StepEvent } from '../../services/board/canvas/canvas.types.js';
-import { canvasEtag, stepsSince, toLocalCanvasView, CANVAS_VIEW_STEPS } from '../../services/ide-local/canvas-local.view.js';
+import { canvasEtag, stepsSince, toLocalBoardView, toLocalCanvasView, CANVAS_VIEW_STEPS } from '../../services/ide-local/canvas-local.view.js';
 import { LocalTalkError, type ConversationsLocalService } from '../../services/ide-local/conversations-local.service.js';
 import { LocalCanvasActionError, type CanvasLocalActions } from '../../services/ide-local/canvas-local.actions.js';
 import { localAgentSession } from '../../services/ide-local/conversation-local.store.js';
@@ -115,6 +115,22 @@ export function canvasRoutes(deps: CanvasRouteDeps): (router: Router, auth: Requ
       wrap(async (req, res) => {
         const snapshot = await board(res).getSnapshot();
         const view = toLocalCanvasView(snapshot, (session) => deps.steps(session, CANVAS_VIEW_STEPS), now(), deps.actions?.() ?? null);
+        const etag = canvasEtag(view);
+        res.setHeader('ETag', etag);
+        res.setHeader('Cache-Control', 'no-cache');
+        if (one(req.headers['if-none-match']) === etag) {
+          res.status(304).end();
+          return undefined;
+        }
+        return view;
+      }),
+    );
+
+    router.get(
+      '/api/cloud/board',
+      auth,
+      wrap(async (req, res) => {
+        const view = toLocalBoardView(await board(res).getSnapshot(), now());
         const etag = canvasEtag(view);
         res.setHeader('ETag', etag);
         res.setHeader('Cache-Control', 'no-cache');

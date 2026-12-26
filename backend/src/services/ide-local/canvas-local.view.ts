@@ -138,6 +138,30 @@ export function toLocalCanvasView(
   };
 }
 
+/** `BoardView` (`GET /api/cloud/board`): the same view with the snapshot's own agent rows. */
+export type LocalBoardView = Omit<LocalCanvasView, 'teams'> & {
+  teams: Array<Record<string, unknown> & { instanceId: string; machineName: string; offline: false; agents: BoardAgent[] }>;
+};
+
+/**
+ * Build the board (`GET /api/cloud/board`) from this computer's snapshot: what
+ * the org chart shows, with each agent as the snapshot has it (no steps, no
+ * owner actions).
+ *
+ * @param snapshot - The board snapshot this computer would upload
+ * @param now - Current time (ms)
+ * @returns The board
+ */
+export function toLocalBoardView(snapshot: BoardSnapshot, now: number): LocalBoardView {
+  const view = toLocalCanvasView(snapshot, () => [], now);
+  const rows = new Map<string, BoardAgent>();
+  for (const t of snapshot.teams) for (const a of t.agents) rows.set(`${t.teamId}/${a.session}`, a);
+  return {
+    ...view,
+    teams: view.teams.map((t) => ({ ...t, agents: t.agents.map((a) => rows.get(`${String(t['teamId'])}/${a.session}`) ?? a) })),
+  };
+}
+
 /**
  * The view's ETag, as the Cloud computes it: the view without the times that
  * change on every read.
@@ -145,7 +169,7 @@ export function toLocalCanvasView(
  * @param view - The view
  * @returns A quoted ETag
  */
-export function canvasEtag(view: LocalCanvasView): string {
+export function canvasEtag(view: LocalCanvasView | LocalBoardView): string {
   const { generatedAt: _generatedAt, ...rest } = view;
   const stable = {
     ...rest,

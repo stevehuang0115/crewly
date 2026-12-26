@@ -89,6 +89,19 @@ describe('cloud-compat canvas routes', () => {
     expect(again.text).toBe('');
   });
 
+  it('serves the board: the same machines, teams and outcomes with the snapshot\'s own agent rows', async () => {
+    const res = await get('/api/cloud/board');
+    expect(res.status).toBe(200);
+    expect(res.body.data.machines[0]).toMatchObject({ instanceId: 'inst', online: true, supported: true });
+    expect(res.body.data.teams[0]).toMatchObject({ teamId: 't1', instanceId: 'inst', machineName: 'My Mac', offline: false });
+    expect(res.body.data.teams[0].agents).toEqual([{ session: 'dev-ella', name: 'Ella', role: 'developer', state: 'working' }]);
+    expect(res.body.data.outcomes.spend).toEqual({ todayUsd: 0, weekUsd: 0, todayTokens: 0, weekTokens: 0 });
+    const again = await get('/api/cloud/board').set('If-None-Match', res.headers['etag'] as string);
+    expect(again.status).toBe(304);
+    up = false;
+    expect((await get('/api/cloud/board')).status).toBe(503);
+  });
+
   it('says so while the board is still starting', async () => {
     up = false;
     const res = await get('/api/cloud/canvas');
