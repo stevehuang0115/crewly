@@ -66,11 +66,13 @@ The kit is `config/plugin-kit/` in the Crewly package: `crewly-kit.css`, `crewly
 - Nothing leaves on the owner's behalf from the screen itself. The screen writes the owner's decision to app data; **you** act on it (send the mail, update the CRM) and write back what happened.
 - The starter is a **work queue**: one document per piece of work in the collection `items`, `state` = `waiting` / `doing` / `done`. When the owner presses a choice the screen writes `answer` on the document and you are told (`[APP CHANGES]`). Read it, act, and move the item on. That is the loop a plugin is for: do not make a screen the owner can only look at.
 - What the IDE already shows, leave out: the plugin's name, its version, a back button, full screen. Start with the work.
-- Put Crewly's own bar away with `crewly.shell.setChrome('hidden')` once `crewly.ready` resolves (the starter does): inside the IDE it only repeats the name and shows the owner's email. A small handle brings it back.
+- Inside the IDE Crewly's own bar is not drawn at all: the IDE's page is the frame. Nothing to call.
 - Say what waits for the owner in a sentence they can answer ("Review scored 76, under the 80 line. Ship this cut, or one more round?"), and give the answer as buttons.
 - Write who did what and when on each item, and keep an honest empty state (who fills this, and when it was last filled).
 - Phone: the kit stacks and enlarges buttons below 640 px. Check your own additions at 390 px wide.
-- Your own look is allowed: override the `--ck-*` colours, add your own styles, or leave the kit out and the screen is all yours. Keep text readable on the IDE's dark ground either way.
+- The kit follows the IDE by itself: light or dark as the owner has it, the IDE's own colours, the IDE's surface as the ground, and the IDE's page does the scrolling (a screen with one thing open beside the list keeps the pane and scrolls its halves). **Never set a page background or fixed colours of your own on top of the kit**: a dark screen in a light IDE reads as a foreign page. Use the `--ck-*` variables for anything you add.
+- Without the kit you can still follow the IDE: `crewly.shell.onHost(fn)` hands you `{ theme: 'light' | 'dark', tokens }` when the screen is shown inside the IDE, and `crewly.shell.setHeight(px)` lets the IDE's page scroll your screen (`null` keeps the pane). A screen that does neither is shown as it is, in the pane.
+- Your own look is allowed: override the `--ck-*` colours, add your own styles, or leave the kit out and the screen is all yours. Keep text readable in light and in dark either way.
 
 Fill the data **before** you tell the owner it is ready, and keep it fresh on a schedule, not by hand.
 

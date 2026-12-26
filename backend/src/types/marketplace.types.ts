@@ -97,6 +97,8 @@ export interface InstalledItemRecord {
   plugin?: string;
   /** Crewly Apps id of a plugin's sidecar, once it is published. */
   pluginAppId?: string;
+  /** Which Crewly plugin kit was published beside the sidecar (unset when the screen does not link the kit). */
+  kitStamp?: string;
   /** True while a sidecar publish still has to be retried (offline or signed out). */
   publishPending?: boolean;
   /** Why the sidecar is not published (signed out, offline, or the Apps error); cleared on success. */

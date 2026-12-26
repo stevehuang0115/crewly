@@ -12,6 +12,7 @@
  */
 
 import path from 'path';
+import { createHash } from 'crypto';
 import { readFile, readdir } from 'fs/promises';
 import { CREWLY_PLUGIN_CONSTANTS } from '../../constants.js';
 import type { InstalledItemRecord, InstalledItemsManifest } from '../../types/marketplace.types.js';
@@ -63,7 +64,7 @@ export interface SidecarOwnerState {
 
 /** Result of one publish attempt. */
 export type SidecarOutcome =
-  | { status: 'published'; appId: string; owner: SidecarOwnerState }
+  | { status: 'published'; appId: string; owner: SidecarOwnerState; /** Which kit went up beside the screen, when the screen links it. */ kit?: string }
   | { status: 'pending'; reason: string; appId?: string }
   | { status: 'failed'; reason: string; appId?: string };
 
@@ -128,8 +129,9 @@ async function readBundle(installDir: string, manifest: PluginManifest) {
       ...(contentType ? { contentType } : {}),
     });
   }
-  files.push(...(await kitFilesFor(files)));
-  return { files, entry };
+  const kit = await kitFilesFor(files);
+  files.push(...kit);
+  return { files, entry, kit: kit.length > 0 ? kitStampOf(kit) : undefined };
 }
 
 /**
@@ -153,6 +155,18 @@ async function kitFilesFor(files: Array<{ path: string; contentBase64: string }>
     out.push({ path: rel, contentBase64: data.toString('base64'), ...(contentType ? { contentType } : {}) });
   }
   return out;
+}
+
+/**
+ * A short name for one state of the kit files: a screen published with an older kit goes up again.
+ *
+ * @param files - The kit files as published
+ * @returns The stamp
+ */
+function kitStampOf(files: Array<{ path: string; contentBase64: string }>): string {
+  const hash = createHash('sha256');
+  for (const f of files) hash.update(f.path).update('\0').update(f.contentBase64).update('\0');
+  return hash.digest('hex').slice(0, 16);
 }
 
 /**
@@ -238,8 +252,10 @@ export async function publishSidecar(
   const existing = ctx.existingAppId ?? undefined;
   if (!deps.isSignedIn()) return { status: 'pending', reason: SIDECAR.SIGNED_OUT_MESSAGE, appId: existing };
   let appId: string;
+  let kit: string | undefined;
   try {
     const bundle = await readBundle(installDir, manifest);
+    kit = bundle.kit;
     const publishWith = (appIdToUse: string | undefined) =>
       deps.apps.publish(
         {
@@ -266,7 +282,7 @@ export async function publishSidecar(
       ? { status: 'pending', reason, appId: existing }
       : { status: 'failed', reason, appId: existing };
   }
-  return { status: 'published', appId, owner: await resolveSidecarOwner(deps, appId, ctx.ownerTeam) };
+  return { status: 'published', appId, owner: await resolveSidecarOwner(deps, appId, ctx.ownerTeam), ...(kit ? { kit } : {}) };
 }
 
 /**
@@ -321,6 +337,7 @@ export function applySidecarOutcome(record: InstalledItemRecord, outcome: Sideca
     record.pluginAppId = outcome.appId;
     record.publishPending = undefined;
     record.publishError = undefined;
+    record.kitStamp = outcome.kit;
     applySidecarOwner(record, outcome.owner);
     return;
   }
@@ -369,7 +386,7 @@ export function withPluginLock<T>(pluginId: string, fn: () => Promise<T>): Promi
 }
 
 /** Fields of a record this module owns; everything else is left as the installer wrote it. */
-const SIDECAR_FIELDS = ['pluginAppId', 'publishPending', 'publishError', 'ownerTeam', 'ownerChosen', 'ownerNotice', 'nobodyHandlesChanges', 'ownerPending'] as const;
+const SIDECAR_FIELDS = ['pluginAppId', 'publishPending', 'publishError', 'kitStamp', 'ownerTeam', 'ownerChosen', 'ownerNotice', 'nobodyHandlesChanges', 'ownerPending'] as const;
 
 /**
  * Writes only the sidecar fields of `source` onto the freshly read record of the same plugin.
@@ -398,6 +415,25 @@ async function readPluginManifest(installPath: string): Promise<PluginManifest> 
 
 async function loadPluginRecord(store: SidecarStore, id: string): Promise<InstalledItemRecord | undefined> {
   return (await store.loadManifest()).items.find((r) => r.id === id && r.type === 'plugin');
+}
+
+/**
+ * A screen that links the kit was published with the kit of that day. When this Crewly carries
+ * a newer kit (an upgrade), the screen goes up again so every plugin gets the current look
+ * without anyone installing anything.
+ */
+async function markStaleKit(store: SidecarStore, id: string): Promise<void> {
+  const record = await loadPluginRecord(store, id);
+  if (!record || !record.pluginAppId || record.publishPending) return;
+  let now: string | undefined;
+  try {
+    now = (await readBundle(record.installPath, await readPluginManifest(record.installPath))).kit;
+  } catch {
+    return; // an unreadable plugin is the publish step's to report, when it has something to publish
+  }
+  if (!now || record.kitStamp === now) return;
+  record.publishPending = true;
+  await saveSidecarFields(store, record);
 }
 
 /** Publishes one waiting plugin; re-publishes when it was updated while publishing. */
@@ -470,6 +506,7 @@ async function syncOnce(deps: SidecarDeps, store: SidecarStore): Promise<Sidecar
   for (const id of ids) {
     await withPluginLock(id, async () => {
       // The record is read again inside the lock: an install that finished meanwhile is seen, not overwritten.
+      await markStaleKit(store, id);
       await syncPublish(deps, store, id, result);
       await syncOwner(deps, store, id, result);
     });

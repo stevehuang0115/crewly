@@ -252,6 +252,22 @@ describe('syncSidecars', () => {
     expect(calls.publish).toHaveLength(1);
   });
 
+  it('a screen published with an older kit goes up again by itself, once', async () => {
+    const { deps, calls } = makeDeps();
+    const rec = await pendingRecord({ publishPending: undefined, pluginAppId: 'app-9' });
+    await writeFile(path.join(rec.installPath, 'ui', 'index.html'), '<link rel="stylesheet" href="crewly-kit/crewly-kit.css">');
+    const s = store([rec]);
+
+    expect((await syncSidecars(deps, s.store)).published).toEqual(['video-studio']);
+    expect(calls.publish).toHaveLength(1);
+    expect(calls.publish[0].input.appId).toBe('app-9');
+    expect(calls.publish[0].input.files.map((f: { path: string }) => f.path)).toContain('crewly-kit/crewly-kit.css');
+    expect(s.state.items[0].kitStamp).toMatch(/^[0-9a-f]{16}$/);
+
+    expect((await syncSidecars(deps, s.store)).published).toEqual([]);
+    expect(calls.publish).toHaveLength(1);
+  });
+
   it('two triggers at the same moment share one run (one publish)', async () => {
     const { deps, calls } = makeDeps();
     const s = store([await pendingRecord()]);

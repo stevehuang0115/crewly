@@ -23,6 +23,11 @@
  *               reply: { id, label, draft, placeholder, hint, actions: [{ label, main, onSend(text) }] } }
  * With `detail` the screen is two panes; on a phone the open thing takes the screen, with a way back.
  * What the owner has typed and where they were survives a redraw.
+ *
+ * Inside the Crewly IDE the kit follows the IDE by itself: light or dark, the
+ * IDE's colours, the IDE's surface as the ground, and the IDE's page does the
+ * scrolling (a two-pane screen keeps the pane and scrolls its own halves).
+ * Nothing to call. `CrewlyKit.host()` says what the IDE handed over, or null.
  */
 (function () {
   'use strict';
@@ -313,7 +318,62 @@
       root.replaceChildren(page);
     }
     retype(root, kept);
+    fills = Boolean(view.detail);
+    bind();
+    report();
   }
 
-  window.CrewlyKit = { draw: draw, el: el };
+  // ---------------------------------------------------------------------
+  // Inside the IDE. The Crewly page around the screen says what it looks
+  // like (crewly.shell.onHost); the kit takes it over and reports how tall
+  // the screen is so the IDE's page can scroll it.
+  // ---------------------------------------------------------------------
+  var HOST_VARS = { bg: '--ck-bg', surface: '--ck-surface', surface2: '--ck-surface-2', border: '--ck-border', text: '--ck-text', text2: '--ck-text-2', text3: '--ck-text-3', primary: '--ck-primary', onPrimary: '--ck-on-primary', link: '--ck-link', wait: '--ck-wait', done: '--ck-done', bad: '--ck-bad' };
+  var hosted = null;
+  var bound = false;
+  var fills = false;
+  var lastHeight;
+
+  /** Take the IDE's look. Its colours go in a sheet placed first, so a plugin's own `--ck-*` still win. */
+  function applyHost(info) {
+    if (!info || (info.theme !== 'light' && info.theme !== 'dark')) return;
+    hosted = info;
+    var html = document.documentElement;
+    html.setAttribute('data-ck-theme', info.theme);
+    html.setAttribute('data-ck-host', '');
+    var rules = [];
+    Object.keys(HOST_VARS).forEach(function (k) {
+      var v = info.tokens && info.tokens[k];
+      if (typeof v === 'string' && /^(#[0-9a-f]{3,8}|rgba?\([0-9 .,%\/]+\))$/i.test(v)) rules.push(HOST_VARS[k] + ':' + v);
+    });
+    var sheet = document.getElementById('ck-host-colours');
+    if (!sheet) {
+      sheet = el('style', '', null, { id: 'ck-host-colours' });
+      var head = document.head || html;
+      head.insertBefore(sheet, head.firstChild);
+    }
+    sheet.textContent = ':root[data-ck-host]{' + rules.join(';') + '}';
+    report();
+  }
+
+  /** Tell the IDE how tall the screen is; a two-pane screen asks for the pane instead. */
+  function report() {
+    if (!hosted || !window.crewly || !window.crewly.shell || typeof window.crewly.shell.setHeight !== 'function') return;
+    var h = fills ? null : Math.ceil(document.body.getBoundingClientRect().height);
+    if (h === lastHeight) return;
+    lastHeight = h;
+    Promise.resolve(window.crewly.shell.setHeight(h)).catch(function () {});
+  }
+
+  /** Start listening to the IDE once Crewly's own script is there (it may load after the kit). */
+  function bind() {
+    if (bound || !window.crewly || !window.crewly.shell || typeof window.crewly.shell.onHost !== 'function') return;
+    bound = true;
+    window.crewly.shell.onHost(applyHost);
+    if (typeof ResizeObserver === 'function' && document.body) new ResizeObserver(report).observe(document.body);
+  }
+  bind();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+
+  window.CrewlyKit = { draw: draw, el: el, host: function () { return hosted; } };
 })();
