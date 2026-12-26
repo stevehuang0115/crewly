@@ -161,6 +161,12 @@ describe('browser-outbound-guard', () => {
 			expect(descriptorOf({ selector: 'a', ariaLabel: 'Send' })).toBe('a Send');
 			expect(isSubmitKey('Shift')).toBe(false);
 			expect(typedTextSubmits({ text: 'a\r' })).toBe(true);
+			// Only key-by-key typing presses Enter: text put in as a whole keeps its line breaks.
+			expect(typedTextSubmits({ value: 'line one\nline two' }, 'fill')).toBe(false);
+			expect(typedTextSubmits({ text: 'line one\nline two' }, 'insertText')).toBe(false);
+			expect(typedTextSubmits({ value: 'x', submit: true }, 'fill')).toBe(true);
+			expect(matchIrreversible('fill', { selector: 'div#textbox', value: 'About us\n\nMore' }, { url: 'https://studio.youtube.com/channel/x/editing/profile' })).toBeNull();
+			expect(matchIrreversible('type', { selector: 'div#textbox', text: 'hello\n' }, { url: 'https://example.com' })).toBe('submitting typed text');
 			expect(scriptActs('return 1')).toBe(false);
 			expect(scriptActs("fetch('/x')")).toBe(false);
 		});
