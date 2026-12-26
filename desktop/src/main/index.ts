@@ -19,6 +19,7 @@
  */
 
 import { BrowserWindow, Menu, type Tray, app, clipboard, ipcMain, nativeTheme, shell } from 'electron';
+import { startUrl } from './ide';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ownBackendPid, stopOwnBackend } from './mac-backend';
@@ -134,7 +135,8 @@ async function startup(): Promise<void> {
 			}
 			setState({ step, firstRun, progress });
 		});
-		await window.loadURL(RUNTIME.URL);
+		// The new Crewly when this computer has it, else the dashboard.
+		await window.loadURL(await startUrl(RUNTIME.URL));
 		void screenshotForTests();
 	} catch (error) {
 		log(`failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);

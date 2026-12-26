@@ -1,0 +1,64 @@
+/**
+ * Which page the window opens: the new Crewly (the IDE) when this computer's
+ * Crewly has it, else the dashboard it has always had.
+ *
+ * Crewly downloads the IDE a few seconds after it first starts, so on a first
+ * run the answer is "not yet" for a moment: the app asks again for a short
+ * while before it settles for the dashboard. A Crewly too old to know the
+ * question is not asked twice.
+ */
+
+/** How long the app waits for the IDE to arrive before it opens the dashboard. */
+export const IDE_WAIT_MS = 8_000;
+
+/** Pause between two asks. */
+export const IDE_ASK_EVERY_MS = 1_000;
+
+/** Longest a single ask may take. */
+export const IDE_ASK_TIMEOUT_MS = 2_000;
+
+/** What is needed from the outside (replaceable in tests). */
+export interface IdeAsk {
+	fetch: (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
+	sleep: (ms: number) => Promise<void>;
+	now: () => number;
+}
+
+const REAL: IdeAsk = {
+	fetch: (url, init) => fetch(url, init),
+	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+	now: () => Date.now(),
+};
+
+/** The IDE's path from Crewly's answer, when it has one that stays on this Crewly. */
+export function idePathOf(body: unknown): string | null {
+	const data = body && typeof body === 'object' && 'data' in body ? (body as { data: unknown }).data : body;
+	if (!data || typeof data !== 'object') return null;
+	const { available, url } = data as { available?: unknown; url?: unknown };
+	return available === true && typeof url === 'string' && /^\/(?!\/)[\w\-./]*$/.test(url) ? url : null;
+}
+
+/**
+ * The address the window should open.
+ *
+ * @param base - This computer's Crewly, e.g. `http://localhost:8787`
+ * @param waitMs - How long to wait for the IDE to arrive
+ * @param ask - Network, clock and sleep (tests replace them)
+ * @returns The IDE's address, or `base`
+ */
+export async function startUrl(base: string, waitMs: number = IDE_WAIT_MS, ask: IdeAsk = REAL): Promise<string> {
+	const until = ask.now() + waitMs;
+	for (;;) {
+		try {
+			const res = await ask.fetch(`${base}/api/ide/status`, { signal: AbortSignal.timeout(IDE_ASK_TIMEOUT_MS) });
+			// A Crewly from before the IDE: it will not have one later either.
+			if (!res.ok) return base;
+			const path = idePathOf(await res.json());
+			if (path) return `${base}${path}`;
+		} catch {
+			/* not answering this second: ask again */
+		}
+		if (ask.now() + IDE_ASK_EVERY_MS > until) return base;
+		await ask.sleep(IDE_ASK_EVERY_MS);
+	}
+}
