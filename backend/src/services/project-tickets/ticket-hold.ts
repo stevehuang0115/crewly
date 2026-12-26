@@ -11,8 +11,9 @@
  * - the `hold` frontmatter field (set through the ticket update path);
  * - a hold label ({@link TICKET_HOLD_CONSTANTS.LABELS});
  * - legacy Log lines: "HOLD: …", "on hold", "do not merge", "不要合并", "owner
- *   said no" — unless a later Log line lifts it ("hold lifted"). An agent's own
- *   delivery instruction ("one PR, do not merge") is not such a stop.
+ *   said no" — unless a later Log line lifts it ("hold lifted"). A lead's
+ *   delivery instruction in a plain brief ("OUTCOME: one PR, do not merge") is
+ *   not such a stop.
  *
  * Held work is matched by what it names: PR numbers, branches and worktrees
  * (a worktree named `wt-crew257` also names ticket CREW-257). On held work the
@@ -72,33 +73,41 @@ const HOLD_PHRASES =
 const LIFT_PHRASES = /\bhold (?:lifted|released|cleared|removed)\b|\bunhold\b|\boff hold\b|\blift(?:ed)? the hold\b|解除(?:暂停|搁置|hold)|取消暂停/iu;
 
 /**
- * A lead's or worker's delivery instruction: a deliverable ("one PR", "deliver
+ * A lead's delivery instruction: a deliverable ("one PR", "deliver
  * a PR", "push", "branch off main") directly followed by a bare "do not merge".
  * The prohibition must end the clause: "do not merge #12" or "… until X" does
  * not match, so it still holds.
  */
 const DELIVERY_INSTRUCTION =
   /\b(?:(?:one|a|open|deliver)\s+(?:(?:draft|open)\s+)?(?:PR|pull request)(?:\s+(?:against|to|on|from|off)\s+[\w./-]+)?|push|branch off [\w./-]+)\s*(?:[,;(]\s*(?:(?:and|but)\s+)?|\s+(?:and|but)\s+)(?:do not|don't|dont|never) (?:merge|ship|land)(?:(?:\s+(?:or|and)\s+|\s*\/\s*)(?:merge|ship|land|deploy|publish|release))*(?:\s+it)?(?=\s*(?:[).;,]|$))/gi;
-/** Words that tie a sentence to the owner: then it may be the owner's stop. */
-const OWNER_ATTRIBUTION = /\bowner\b|\bsteve\b|\bD-\d+\b|老板/i;
-/** Where one sentence ends and the next begins. */
-const SENTENCE_END = /[.!?](?=\s)|[。！？\n]/g;
+/** A brief's own label directly before the instruction. */
+const BRIEF_LABEL = /\b(?:OUTCOME|DELIVERABLE)\s*[:：]\s*(?:(?:deliver|open)\s+)?$/i;
+/** Signs that a Log line relays what a person said. */
+const RELAYED_SPEECH =
+  /\b(?:owner|user|customer|client|boss)s?\b|\b(?:he|she|they)\b|(?<![\w-])(?:said|says|want|wants|wanted|asks|asked|told|tells|replied|replies|wrote|writes)\b|\bper\b|\bslack\b|\bDM\b|\bchat\b|["“”「」『』]|老板|用户|客户|说|要求/i;
+/** A decision card id. */
+const CARD_ID = /\bD-\d+\b/i;
+/** Where a sentence ends. */
+const SENTENCE_END = /[.!?](?=\s)|[。！？\n]/;
 
 /**
- * The message without an agent's delivery instructions. The owner's own lines,
- * and sentences that mention the owner, are left as they are.
+ * The message without an agent's delivery instruction in a plain brief. It
+ * fails closed: the instruction must follow a brief label ("OUTCOME:"), and
+ * the whole line must show no relayed speech. A decision card id counts when it
+ * comes before the instruction or in its sentence (a brief may cite cards in
+ * its later test list). The owner's own lines are left as they are.
  *
  * @param message - Log message
  * @param actor - Who wrote the line
  * @returns The text the hold rules read
  */
 function withoutDeliveryInstructions(message: string, actor?: string): string {
-  if (actor === 'owner') return message;
-  const ends = [...message.matchAll(SENTENCE_END)].map((m) => m.index + 1);
+  if (actor === 'owner' || RELAYED_SPEECH.test(message)) return message;
   return message.replace(DELIVERY_INSTRUCTION, (match: string, offset: number) => {
-    const start = [...ends].reverse().find((e) => e <= offset) ?? 0;
-    const end = ends.find((e) => e >= offset + match.length) ?? message.length;
-    return OWNER_ATTRIBUTION.test(message.slice(start, end)) ? match : ' ';
+    const rest = message.slice(offset + match.length);
+    const end = rest.search(SENTENCE_END);
+    const upToHere = message.slice(0, offset + match.length) + (end < 0 ? rest : rest.slice(0, end));
+    return BRIEF_LABEL.test(message.slice(0, offset)) && !CARD_ID.test(upToHere) ? ' ' : match;
   });
 }
 
@@ -131,7 +140,7 @@ export function clipHoldReason(s: string): string {
  * @param message - Log message
  * @param actor - Who wrote the line, when known
  * @returns True for "HOLD: …", "on hold", "do not merge", "不要合并", … but not
- *   for an agent's delivery instruction ("one PR, do not merge")
+ *   for a brief's delivery instruction ("OUTCOME: one PR, do not merge")
  */
 export function isHoldLogMessage(message: string, actor?: string): boolean {
   if (LIFT_PHRASES.test(message)) return false;

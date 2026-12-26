@@ -180,30 +180,43 @@ describe('delivery instructions are not owner stops (CREW-1982)', () => {
   it.each([
     'Lead brief; the same text is queued to the worker. OUTCOME: one PR, do not merge. EVAL: replay the text of D-12.',
     'Lead brief. GOAL: fix the loop. EXPECTED OUTCOME: one PR against main (do not merge).',
-    'Deliver a PR, do not merge or deploy; the lead reviews.',
-    'One draft PR, do not merge or publish.',
-    'Scope: push, don\'t merge.',
-    'Branch off main, do not merge or release.',
+    'OUTCOME: one PR, do not merge.',
+    'Only agent-asked cards hand off. OUTCOME: one PR, do not merge. (1) Gate by kind.',
+    'OUTCOME: Deliver a PR, do not merge or deploy; the lead reviews.',
+    'DELIVERABLE: one draft PR, do not merge or publish.',
   ])('does not hold: %s', (message) => {
     expect(read(message)).toBeNull();
   });
 
   it.each([
-    ['the owner wrote it', 'one PR, do not merge', 'owner'],
-    ['quotes the owner', 'Owner answered D-7: one PR, do not merge.', undefined],
-    ['names the owner in the sentence', 'Steve wants one PR, do not merge.', undefined],
-    ['names a PR', 'one PR, do not merge #12', undefined],
-    ['has a condition', 'one PR, do not merge until the launch', undefined],
-    ['bare stop', 'do not merge', undefined],
-    ['also says HOLD', 'HOLD: one PR, do not merge.', undefined],
-    ['a second stop', 'one PR, do not merge. Do not merge #12 either.', undefined],
-    ['Chinese stop', 'one PR, do not merge. 先不合并', undefined],
-  ])('still holds: %s', (_why, message, actor) => {
-    expect(read(message as string, actor as string | undefined)).toMatchObject({ source: 'log' });
+    'The user wants one PR, do not merge.',
+    'He said: open a PR, do not merge.',
+    'Per Slack: one PR, do not merge',
+    '用户说 one PR, do not merge',
+    'Steve in Slack. One PR, do not merge.',
+    'The user wants this. OUTCOME: one PR, do not merge.',
+    'OUTCOME: one PR, do not merge. That is what they asked for.',
+    'From the DM. OUTCOME: one PR, do not merge.',
+    'D-7 came back. OUTCOME: one PR, do not merge.',
+    'OUTCOME: one PR, do not merge, as in D-7.',
+    '"OUTCOME: one PR, do not merge."',
+    'One PR, do not merge.',
+    'OUTCOME: one PR, do not merge #12',
+    'OUTCOME: one PR, do not merge until the launch',
+    'HOLD: OUTCOME: one PR, do not merge.',
+    'OUTCOME: one PR, do not merge. Do not merge #12 either.',
+    'OUTCOME: one PR, do not merge. 先不合并',
+    'do not merge',
+  ])('still holds: %s', (message) => {
+    expect(read(message)).toMatchObject({ source: 'log' });
+  });
+
+  it('still holds when the owner wrote the line', () => {
+    expect(read('OUTCOME: one PR, do not merge.', 'owner')).toMatchObject({ source: 'log' });
   });
 
   it('keeps the field and label holds beside a delivery instruction', () => {
-    const log = [line('one PR, do not merge.')];
+    const log = [line('OUTCOME: one PR, do not merge.')];
     expect(readTicketHold(ticket({ hold: 'wait', log }))).toMatchObject({ source: 'field' });
     expect(readTicketHold(ticket({ labels: ['hold'], log }))).toMatchObject({ source: 'label' });
   });
