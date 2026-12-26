@@ -6,6 +6,17 @@ import { detailFixture } from './plugin-fixtures';
 const teams = { teams: [{ id: 't1', name: 'Product' }], defaultTeam: 't1' };
 
 describe('PluginDialogs', () => {
+  it('preselects the team that made the plugin, and falls back to the default when it is gone', () => {
+    const two = { teams: [{ id: 't1', name: 'Marketing' }, { id: 't2', name: 'Flopost' }], defaultTeam: 't1' };
+    for (const [offeredByTeam, expected] of [['t2', 't2'], ['gone', 't1']]) {
+      const onConfirm = vi.fn();
+      const { unmount } = render(<InstallPluginDialog detail={{ ...detailFixture, offeredByTeam }} teams={two} busy={false} onCancel={vi.fn()} onConfirm={onConfirm} />);
+      fireEvent.click(screen.getByTestId('plugin-install-confirm'));
+      expect(onConfirm).toHaveBeenCalledWith(expected);
+      unmount();
+    }
+  });
+
   it('install: shows the money permission and confirms with the preselected team', () => {
     const onConfirm = vi.fn();
     render(<InstallPluginDialog detail={detailFixture} teams={teams} busy={false} onCancel={vi.fn()} onConfirm={onConfirm} />);

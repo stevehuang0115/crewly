@@ -3,7 +3,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
-import { addOwnPlugin, isOwnSource, listOwnPlugins, ownPluginsDir, readOwnFile, withOwnPlugins } from './own-plugins.service.js';
+import { addOwnPlugin, isOwnSource, listOwnPlugins, ownPluginsDir, ownPluginTeam, readOwnFile, recordOwnPluginTeam, withOwnPlugins } from './own-plugins.service.js';
 import { PluginApiService, type PluginApiDeps } from './plugin-api.service.js';
 
 const EXAMPLE = path.resolve(__dirname, '../../../../config/plugins/video-studio');
@@ -89,7 +89,18 @@ describe('own plugins', () => {
 			runToolCheck: async () => true,
 		} as unknown as PluginApiDeps);
 		const { plugins } = await api.list();
-		expect(plugins).toEqual([expect.objectContaining({ id: 'flopost-orders', own: true, official: false, permissions: { ui: { appData: ['orders'] } } })]);
+		expect(plugins).toEqual([expect.objectContaining({ id: 'flopost-orders', offeredByTeam: null, own: true, official: false, permissions: { ui: { appData: ['orders'] } } })]);
+	});
+
+	it('remembers the offering team across a re-offer, without listing the record as a plugin', () => {
+		const dir = make();
+		addOwnPlugin(dir);
+		expect(ownPluginTeam('flopost-orders')).toBeUndefined();
+		recordOwnPluginTeam('flopost-orders', 't-flopost');
+		addOwnPlugin(dir);
+		expect(ownPluginTeam('flopost-orders')).toBe('t-flopost');
+		expect(listOwnPlugins().map((i) => i.id)).toEqual(['flopost-orders']);
+		expect(ownPluginTeam('../x')).toBeUndefined();
 	});
 
 	it('takes the example plugin that agents are told to copy', () => {

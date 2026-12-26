@@ -23,9 +23,10 @@
  */
 
 import { Router, type Request, type Response } from 'express';
-import { getCallerIdentity, isOwnerCaller, ownerOnly } from '../../middleware/caller-identity.middleware.js';
+import { callerAgentSession, getCallerIdentity, isOwnerCaller, ownerOnly } from '../../middleware/caller-identity.middleware.js';
 import { PluginApiError, type PluginApiService, getSharedPluginApiService } from '../../services/crewly-plugin/plugin-api.service.js';
-import { addOwnPlugin } from '../../services/crewly-plugin/own-plugins.service.js';
+import { addOwnPlugin, recordOwnPluginTeam } from '../../services/crewly-plugin/own-plugins.service.js';
+import { StorageService } from '../../services/core/storage.service.js';
 import { PluginDataError, PluginSettingsService, getSharedPluginSettingsService } from '../../services/crewly-plugin/plugin-settings.service.js';
 
 const OWNER_ONLY = Object.freeze({
@@ -62,11 +63,14 @@ function handle(fn: (req: Request, res: Response) => Promise<unknown>) {
  * Creates the plugin settings router.
  *
  * @param service - Store to use; defaults to ~/.crewly/plugin-data
+ * @param teamOfSession - The team an agent session belongs to
  * @returns Express router
  */
 export function createCrewlyPluginRouter(
 	service: PluginSettingsService = getSharedPluginSettingsService(),
 	apiFactory: () => PluginApiService = getSharedPluginApiService,
+	teamOfSession: (session: string) => Promise<string | undefined> = async (session) =>
+		(await StorageService.getInstance().findMemberBySessionName(session))?.team.id,
 ): Router {
 	const router = Router();
 
@@ -83,6 +87,10 @@ export function createCrewlyPluginRouter(
 		}
 		const added = addOwnPlugin(req.body?.dir);
 		if (!added.ok) throw new PluginApiError('invalid_plugin', 400, added.reason);
+		// The offering team comes from the verified session, never from the body. The owner offering keeps what is recorded.
+		const session = callerAgentSession(req);
+		const team = session ? await teamOfSession(session).catch(() => undefined) : undefined;
+		if (team) recordOwnPluginTeam(added.item.id, team);
 		res.status(201).json({ success: true, data: { id: added.item.id, name: added.item.name, version: added.item.version, note: "Listed in the owner's Toolbox under Plugins. It is not in use until the owner installs it there." } });
 	}));
 

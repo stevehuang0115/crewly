@@ -13,6 +13,8 @@ import {
   type PluginInstallerDeps,
   type PluginSkillItem,
 } from './plugin-installer.service.js';
+import { ownPluginsDir, recordOwnPluginTeam } from './own-plugins.service.js';
+import { resolveSidecarOwner, type SidecarDeps } from './plugin-sidecar.service.js';
 
 /** Shipped skill files per id and version (what the CDN serves). */
 function shippedSkillFiles(id: string, version: string): Record<string, string> {
@@ -890,6 +892,34 @@ describe('installPlugin: sidecar publish (T4)', () => {
     expect(second.nobodyHandlesChanges).toBe(false);
     expect(seen).toEqual([{ existingAppId: undefined, ownerTeam: undefined }, { existingAppId: 'app-1', ownerTeam: 'Product' }]);
     expect(w.records.find((r) => r.type === 'plugin')).toMatchObject({ pluginAppId: 'app-1', ownerTeam: 'Product' });
+  });
+
+  it('gives an own plugin\'s page to the team that offered it, not the fallback team', async () => {
+    const w = await makeWorld([]);
+    const before = process.env.CREWLY_HOME;
+    process.env.CREWLY_HOME = w.home;
+    try {
+      await mkdir(ownPluginsDir(), { recursive: true });
+      recordOwnPluginTeam('video-studio', 'flopost');
+      const setOwner: Array<{ appId: string; spec: string }> = [];
+      const sidecarDeps = {
+        apps: { setOwner: async (appId: string, spec: string) => { setOwner.push({ appId, spec }); return {}; } },
+        listTeams: async () => [{ id: 'marketing', name: 'Marketing' }, { id: 'flopost', name: 'Flopost' }],
+        fallbackTeam: async () => 'marketing',
+      } as unknown as SidecarDeps;
+      w.deps.publishSidecar = async (_id, _m, _d, ctx) => ({ status: 'published', appId: 'app-1', owner: await resolveSidecarOwner(sidecarDeps, 'app-1', ctx.ownerTeam) });
+      const item = serve(w, sidecarEntries("crewly.db.list('clips')", ['clips']));
+      const fromRegistry = w.deps.fetchFile;
+      w.deps.fetchFile = (rel) => fromRegistry(rel.replace('own:video-studio/', 'config/plugins/video-studio/'));
+
+      await installPlugin({ ...item, source: 'own:video-studio' }, w.deps);
+
+      expect(setOwner).toEqual([{ appId: 'app-1', spec: 'team:flopost' }]);
+      expect(w.records.find((r) => r.type === 'plugin')).toMatchObject({ ownerTeam: 'flopost' });
+    } finally {
+      if (before === undefined) delete process.env.CREWLY_HOME;
+      else process.env.CREWLY_HOME = before;
+    }
   });
 
   it('a throwing publisher is recorded as pending with its message', async () => {
