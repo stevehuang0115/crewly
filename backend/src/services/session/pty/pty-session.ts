@@ -713,6 +713,29 @@ export class PtySession implements ISession {
 	}
 
 	/**
+	 * Whether the process check positively found nothing running inside the
+	 * shell. Stricter than `!isChildProcessAlive()`, which is also false when
+	 * the check itself fails: an error or timeout here is "unsure", not gone.
+	 *
+	 * @returns true only when the shell is known to have no child process
+	 */
+	isRuntimeConfirmedGone(): boolean {
+		if (this.killed) {
+			return false;
+		}
+
+		try {
+			const pid = this.ptyProcess.pid;
+			if (process.platform === 'win32') return !windowsRuntimeAlive(readWindowsProcessTableSync(), pid);
+			execSync(`pgrep -P ${pid}`, { stdio: 'pipe', timeout: 3000 });
+			return false;
+		} catch (error) {
+			// pgrep exits 1 for "no match"; anything else means it could not tell
+			return (error as { status?: number }).status === 1;
+		}
+	}
+
+	/**
 	 * Set up event handlers for the PTY process.
 	 */
 	private setupEventHandlers(): void {

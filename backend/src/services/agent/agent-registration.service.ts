@@ -4291,9 +4291,14 @@ Loop until done, blocked, or explicitly reassigned:
 			if (!sessionExists) {
 				// Session doesn't exist, go directly to creating a new session
 				this.logger.info('Session does not exist, will create new session', { sessionName });
-			} else if (forceRecreate) {
-				// Skip recovery, kill immediately (used during server startup for stale sessions)
-				this.logger.info('Session exists but forceRecreate is set, killing for clean restart', { sessionName });
+			} else if (forceRecreate || (!this.registrationFlows.has(sessionName) && this.isRuntimeGone(sessionName, sessionHelper))) {
+				// Skip recovery, kill immediately: stale sessions at server startup, and
+				// a bare shell left by an exited runtime, whose recent output would
+				// otherwise read as a mid-turn agent (CREW-1995).
+				this.logger.info('Session exists but forceRecreate is set or its runtime has exited, killing for clean restart', {
+					sessionName,
+					forceRecreate,
+				});
 				try {
 					// D2(a) (2026-09-21): the previous incarnation's RuntimeExitMonitor
 					// entry must go BEFORE the kill. It resolves the child by session
@@ -6166,6 +6171,26 @@ Loop until done, blocked, or explicitly reassigned:
 			return true;
 		}
 		return this.isAgentWorkingNow(sessionName, quietMs);
+	}
+
+	/**
+	 * Whether a terminal session is positively known to have lost its runtime.
+	 * In-process and stream runtimes have no terminal process and never read as
+	 * gone; neither does a backend that cannot check, or a check that fails.
+	 *
+	 * @param sessionName - The session
+	 * @param sessionHelper - Helper whose backend owns the session
+	 * @returns True only on a confirmed exit
+	 */
+	private isRuntimeGone(sessionName: string, sessionHelper: SessionCommandHelper): boolean {
+		if (this.inProcessRuntimes.has(sessionName)) return false;
+		try {
+			const backend =
+				typeof sessionHelper.getBackend === 'function' ? sessionHelper.getBackend() : getSessionBackendSync();
+			return backend?.isRuntimeConfirmedGone?.(sessionName) === true;
+		} catch {
+			return false;
+		}
 	}
 
 	/**

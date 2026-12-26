@@ -729,6 +729,28 @@ describe('PtySession integration', () => {
 		}, 500);
 	}, 15000);
 
+	describe('isRuntimeConfirmedGone', () => {
+		it('is true for a bare shell and false once something runs in it', async () => {
+			session = new PtySession('gone-check', TEST_CWD, createTestOptions());
+			await new Promise((r) => setTimeout(r, 1500));
+			expect(session.isRuntimeConfirmedGone()).toBe(true);
+
+			session.write('sleep 60 &\n');
+			await new Promise((r) => setTimeout(r, 500));
+			expect(session.isRuntimeConfirmedGone()).toBe(false);
+		}, 15000);
+
+		it('is false when the process check itself errors', () => {
+			session = new PtySession('gone-unsure', TEST_CWD, createTestOptions());
+			const real = (session as any).ptyProcess;
+			(session as any).ptyProcess = { pid: 'not-a-pid' };
+			const verdict = session.isRuntimeConfirmedGone();
+			(session as any).ptyProcess = real;
+
+			expect(verdict).toBe(false);
+		});
+	});
+
 	describe('isChildProcessAlive', () => {
 		it('should return true when shell has child processes', async () => {
 			// A fresh shell session should have at least a login shell child
