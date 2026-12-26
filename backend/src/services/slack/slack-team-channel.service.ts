@@ -711,6 +711,32 @@ export function teamChannelMembers(team: Team): TeamMember[] {
     .map((m) => (m.sessionName ? m : { ...m, sessionName: resolveMemberSessionName(team.name, m) }));
 }
 
+/** How long one read of every team serves the sub-team rule. */
+export const SUB_TEAM_READ_TTL_MS = 30_000;
+
+/**
+ * The agents of every team under a team, however deep: a team's channel
+ * holds its own people and those of the teams under it.
+ *
+ * @param team - The team
+ * @param teams - All teams
+ * @returns Their session names, nearest teams first, each once
+ */
+export function sessionsUnderTeam(team: Pick<Team, 'id'>, teams: readonly Team[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>([team.id]);
+  let level = [team.id];
+  while (level.length > 0) {
+    const next = teams.filter((t) => !!t.parentTeamId && level.includes(t.parentTeamId) && !seen.has(t.id) && !t.archived);
+    for (const t of next) {
+      seen.add(t.id);
+      for (const m of teamChannelMembers(t)) if (m.sessionName && !out.includes(m.sessionName)) out.push(m.sessionName);
+    }
+    level = next.map((t) => t.id);
+  }
+  return out;
+}
+
 /** Roster syncs in a row, each with every team read, after which a guest whose agent is in no team is dropped. */
 export const SLACK_TEAM_CHANNEL_GUEST_GONE_AFTER_MISSES = 3;
 
@@ -2000,6 +2026,8 @@ export class SlackTeamChannelService {
     await this.load();
     const m = mapping ?? this.findByTeamId(team.id);
     if (!m) return null;
+    const joined = await this.takeInSubTeams(team, m);
+    if (joined.changed) await this.save();
     if (await this.pruneGuests(team, m)) await this.save();
     const sessions = [...teamChannelMembers(team).map((x) => x.sessionName), ...(m.guestSessions ?? [])];
     if (sessions.length === 0) return { added: [], removed: [] };
@@ -2008,7 +2036,69 @@ export class SlackTeamChannelService {
       this.logger.info('Team channel roster synced', { teamId: team.id, ...diff });
     }
     await this.ensureIdentities(team, m);
+    if (joined.added.length > 0 && this.deps.identities) {
+      await this.deps.identities.load();
+      for (const session of joined.added) {
+        const record = this.deps.identities.get(session);
+        if (record?.status === 'installed' && record.botUserId && !record.invitedTo.includes(m.slackChannelId)) await this.inviteBot(m, session, record.botUserId);
+      }
+    }
     return diff;
+  }
+
+  /** The last read of every team for {@link takeInSubTeams}. */
+  private underRead: { at: number; read: { teams: Team[]; complete: boolean } } | null = null;
+
+  /**
+   * Put the people of the teams under a team on its channel's guest list,
+   * and take off those who were there for that reason and have left those
+   * teams. Nobody is taken off on a partial read of the teams.
+   *
+   * @param team - The channel's team
+   * @param m - Its mapping (mutated)
+   * @returns Whether the mapping changed, and who was added
+   */
+  private async takeInSubTeams(team: Team, m: SlackTeamChannelMapping): Promise<{ changed: boolean; added: string[] }> {
+    // Every status write of a team lands here: the teams are read at most once in a short while.
+    const fresh = this.underRead && Date.now() - this.underRead.at < SUB_TEAM_READ_TTL_MS ? this.underRead.read : await this.readTeamsForGuests();
+    if (fresh !== this.underRead?.read) this.underRead = { at: Date.now(), read: fresh };
+    const read = fresh;
+    const before = m.subTeamSessions ?? [];
+    if (read.teams.length === 0 && before.length === 0) return { changed: false, added: [] };
+    const own = new Set(teamChannelMembers(team).map((x) => x.sessionName));
+    const under = sessionsUnderTeam(team, read.teams).filter((s) => !own.has(s));
+    const guests = m.guestSessions ?? [];
+    const added = under.filter((s) => !guests.includes(s));
+    const left = read.complete ? before.filter((s) => !under.includes(s)) : [];
+    if (added.length === 0 && left.length === 0) return { changed: false, added: [] };
+    const nextGuests = [...guests.filter((s) => !left.includes(s)), ...added];
+    const nextUnder = [...before.filter((s) => !left.includes(s)), ...added];
+    if (nextGuests.length > 0) m.guestSessions = nextGuests;
+    else delete m.guestSessions;
+    if (nextUnder.length > 0) m.subTeamSessions = nextUnder;
+    else delete m.subTeamSessions;
+    this.logger.info('Team channel took in the teams under it', { teamId: team.id, added, left });
+    return { changed: true, added };
+  }
+
+  /**
+   * Bring the channels of the teams above a team up to date: their rosters
+   * hold this team's people.
+   *
+   * @param team - The team that was just saved
+   */
+  private async syncTeamsAbove(team: Team): Promise<void> {
+    if (!team.parentTeamId) return;
+    this.underRead = null;
+    const teams = await this.deps.storage.getTeams();
+    const seen = new Set<string>([team.id]);
+    let parent = teams.find((t) => t.id === team.parentTeamId);
+    while (parent && !seen.has(parent.id)) {
+      seen.add(parent.id);
+      const above = parent;
+      if (!above.archived && this.findByTeamId(above.id)) await this.syncTeamMembers(above);
+      parent = above.parentTeamId ? teams.find((t) => t.id === above.parentTeamId) : undefined;
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -2040,6 +2130,8 @@ export class SlackTeamChannelService {
         if (mapping) await this.unlinkTeam(team.id, { archiveSlackChannel: mapping.autoCreated === true });
         return;
       }
+      // A team's people also sit in the channels of the teams above it.
+      await this.syncTeamsAbove(team).catch((err) => this.logger.warn('Could not sync the channels above a team', { teamId: team.id, error: err instanceof Error ? err.message : String(err) }));
       if (mapping) {
         await this.syncTeamMembers(team, mapping);
         await this.syncChannelName(team, mapping);

@@ -6654,6 +6654,55 @@ describe('a team whose channel name already exists', () => {
     });
   });
 
+  describe('a team with teams under it', () => {
+    const sub = (over: Partial<Team> = {}): Team =>
+      team({ id: 'team-sub', name: 'Alpha Posts', parentTeamId: 'team-alpha', members: [member('Wren', 'developer', { sessionName: 'crewly-sub-wren' }), member('Otto', 'developer', { sessionName: 'crewly-sub-otto' })], ...over });
+    const lead = (): Team => team({ members: [member('Sam', 'developer')] });
+
+    it('holds the people of the teams under it, and lets go of one who leaves them', async () => {
+      storage.teams = [lead(), sub(), ...storage.teams.filter((t) => t.id !== 'team-alpha')];
+      const mapping = await service.ensureTeamChannel(lead());
+      const roster = () => [...(chat.members.get(mapping.chatChannelId) ?? [])].sort();
+
+      await service.syncTeamMembers(lead());
+      expect(roster()).toEqual(['crewly-alpha-sam', 'crewly-sub-otto', 'crewly-sub-wren']);
+      expect((await service.listMappings())[0].subTeamSessions).toEqual(['crewly-sub-wren', 'crewly-sub-otto']);
+
+      // Otto leaves the sub-team: a fresh service reads the teams again.
+      storage.teams = storage.teams.map((t) => (t.id === 'team-sub' ? sub({ members: [member('Wren', 'developer', { sessionName: 'crewly-sub-wren' })] }) : t));
+      service = makeService();
+      await service.syncTeamMembers(lead());
+      expect(roster()).toEqual(['crewly-alpha-sam', 'crewly-sub-wren']);
+    });
+
+    it('saving the team under it brings the channel above up to date', async () => {
+      storage.teams = [lead(), sub({ members: [] }), ...storage.teams.filter((t) => t.id !== 'team-alpha')];
+      await service.start();
+      const mapping = await service.ensureTeamChannel(lead());
+      const roster = () => [...(chat.members.get(mapping.chatChannelId) ?? [])].sort();
+      await service.syncTeamMembers(lead());
+      expect(roster()).toEqual(['crewly-alpha-sam']);
+
+      storage.teams = storage.teams.map((t) => (t.id === 'team-sub' ? sub() : t));
+      await storage.emit({ kind: 'team-saved', team: sub(), created: false });
+
+      expect(roster()).toEqual(['crewly-alpha-sam', 'crewly-sub-otto', 'crewly-sub-wren']);
+    });
+
+    it('keeps a guest the owner added when the teams under it change', async () => {
+      storage.teams = [lead(), sub(), ...storage.teams.filter((t) => t.id !== 'team-alpha')];
+      const mapping = await service.ensureTeamChannel(lead());
+      await service.addTeamChannelGuest('team-alpha', 'crewly-beta-kim');
+      await service.syncTeamMembers(lead());
+
+      storage.teams = storage.teams.filter((t) => t.id !== 'team-sub');
+      service = makeService();
+      await service.syncTeamMembers(lead());
+
+      expect([...(chat.members.get(mapping.chatChannelId) ?? [])].sort()).toEqual(['crewly-alpha-sam', 'crewly-beta-kim']);
+    });
+  });
+
   it('never archives the converted room in Slack when its team is archived or deleted', async () => {
     storage.teams = [team()];
     await service.start();

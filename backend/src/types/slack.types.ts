@@ -747,6 +747,12 @@ export interface SlackTeamChannelMapping {
    */
   guestMisses?: Record<string, number>;
   /**
+   * The guests that are here because their team sits under this one: a
+   * team's channel holds everyone of the teams under it. One of them that
+   * leaves those teams leaves the channel; a guest the owner added does not.
+   */
+  subTeamSessions?: string[];
+  /**
    * Ad-hoc channels only: agents the owner removed in Crewly. They are not
    * added back automatically (by a copy arriving through their own app, or
    * by the periodic Slack member read) — only an explicit add or an @-mention
