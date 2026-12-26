@@ -40,6 +40,17 @@ const VALID_SORTS: SortOption[] = ['popular', 'rating', 'newest'];
 const VALID_SUBMISSION_STATUSES: SubmissionStatus[] = ['pending', 'approved', 'rejected'];
 
 /**
+ * Whether this machine's plan may install premium items (Pro or higher).
+ *
+ * @returns true when the current cloud tier is at least Pro
+ */
+function canAccessPremiumItems(): boolean {
+  const currentTier = CloudClientService.getInstance().getTier();
+  return SkillTierService.getInstance()
+    .isTierSufficient(currentTier, CLOUD_CONSTANTS.TIERS.PRO as CloudTier);
+}
+
+/**
  * Checks if a premium marketplace item is accessible at the current tier.
  * Returns true if the item is not premium or the user has sufficient tier.
  * Sends a 403 response and returns false if blocked.
@@ -97,9 +108,7 @@ export const handleListItems = asyncHandler(async (req: Request, res: Response):
   });
 
   // Annotate items with tier accessibility — compute tier check once
-  const currentTier = CloudClientService.getInstance().getTier();
-  const canAccessPremium = SkillTierService.getInstance()
-    .isTierSufficient(currentTier, CLOUD_CONSTANTS.TIERS.PRO as CloudTier);
+  const canAccessPremium = canAccessPremiumItems();
   const annotated = items.map((item) => ({
     ...item,
     accessible: item.metadata?.premium !== true || canAccessPremium,
@@ -168,7 +177,15 @@ export const handleGetItem = asyncHandler(async (req: Request, res: Response): P
     res.status(404).json({ success: false, error: 'Item not found' });
     return;
   }
-  res.json({ success: true, data: { ...item, official: registryOfficial(item).official } });
+  res.json({
+    success: true,
+    data: {
+      ...item,
+      // Same flag as the list, so the detail page can show a locked item as locked.
+      accessible: item.metadata?.premium !== true || canAccessPremiumItems(),
+      official: registryOfficial(item).official,
+    },
+  });
 });
 
 /**

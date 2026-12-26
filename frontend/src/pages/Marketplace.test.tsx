@@ -54,7 +54,8 @@ vi.mock('../services/crewly-plugin.service', () => ({
   fetchPlugins: (...args: unknown[]) => mockFetchPlugins(...args),
 }));
 
-vi.mock('../services/marketplace.service', () => ({
+vi.mock('../services/marketplace.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/marketplace.service')>()),
   fetchMarketplaceItems: (...args: unknown[]) => mockFetchItems(...args),
   installMarketplaceItem: (...args: unknown[]) => mockInstall(...args),
   uninstallMarketplaceItem: (...args: unknown[]) => mockUninstall(...args),
@@ -868,6 +869,25 @@ describe('Marketplace Page', () => {
       });
     });
 
+    it('shows the server reason, not the axios text, when an install is refused', async () => {
+      mockFetchItems.mockResolvedValue([createMockItem({ id: 'item-1', installStatus: 'not_installed' })]);
+      mockInstall.mockRejectedValue(
+        Object.assign(new Error('Request failed with status code 403'), {
+          isAxiosError: true,
+          response: { status: 403, data: { success: false, error: '"Test Skill" is a premium item and requires a Pro or Enterprise subscription.' } },
+        }),
+      );
+
+      render(<TestWrapper><Marketplace /></TestWrapper>);
+      await waitFor(() => expect(screen.getByText('Install')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('Install'));
+
+      await waitFor(() => {
+        expect(screen.getByText(/requires a Pro or Enterprise subscription/)).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/status code 403/)).not.toBeInTheDocument();
+    });
+
     it('should show error toast when uninstall fails', async () => {
       mockFetchItems.mockResolvedValue([createMockItem({ id: 'item-2', installStatus: 'installed' })]);
       mockUninstall.mockRejectedValue(new Error('Uninstall error'));
@@ -1007,5 +1027,45 @@ describe('Marketplace Page', () => {
       );
       expect(await screen.findByText('No submissions yet.')).toBeInTheDocument();
     });
+  });
+});
+
+describe('Marketplace Page: locked paid items', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockFetchSubmissions.mockResolvedValue([]);
+  });
+
+  const renderBrowse = () => render(<TestWrapper><Marketplace /></TestWrapper>);
+
+  it('shows a disabled "Requires Pro" in place of Install when accessible is false', async () => {
+    mockFetchItems.mockResolvedValue([createMockItem({ installStatus: 'not_installed', accessible: false })]);
+    renderBrowse();
+    const locked = await screen.findByTestId('locked-btn');
+    expect(locked).toBeDisabled();
+    expect(locked).toHaveTextContent('Requires Pro');
+    expect(screen.queryByText('Install')).not.toBeInTheDocument();
+  });
+
+  it('keeps Install when accessible is true', async () => {
+    mockFetchItems.mockResolvedValue([createMockItem({ installStatus: 'not_installed', accessible: true })]);
+    renderBrowse();
+    expect(await screen.findByText('Install')).toBeInTheDocument();
+    expect(screen.queryByTestId('locked-btn')).not.toBeInTheDocument();
+  });
+
+  it('keeps Install when accessible is missing', async () => {
+    mockFetchItems.mockResolvedValue([createMockItem({ installStatus: 'not_installed' })]);
+    renderBrowse();
+    expect(await screen.findByText('Install')).toBeInTheDocument();
+    expect(screen.queryByTestId('locked-btn')).not.toBeInTheDocument();
+  });
+
+  it('keeps Installed and Uninstall for an installed item that is not accessible', async () => {
+    mockFetchItems.mockResolvedValue([createMockItem({ installStatus: 'installed', accessible: false })]);
+    renderBrowse();
+    expect(await screen.findByText('Uninstall')).toBeInTheDocument();
+    expect(screen.getByText('Installed')).toBeInTheDocument();
+    expect(screen.queryByTestId('locked-btn')).not.toBeInTheDocument();
   });
 });

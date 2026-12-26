@@ -35,7 +35,8 @@ const mockFetchItem = vi.fn();
 const mockInstall = vi.fn();
 const mockUninstall = vi.fn();
 
-vi.mock('../services/marketplace.service', () => ({
+vi.mock('../services/marketplace.service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/marketplace.service')>()),
   fetchMarketplaceItem: (...args: unknown[]) => mockFetchItem(...args),
   installMarketplaceItem: (...args: unknown[]) => mockInstall(...args),
   uninstallMarketplaceItem: (...args: unknown[]) => mockUninstall(...args),
@@ -226,6 +227,47 @@ describe('MarketplaceDetail Page', () => {
       await waitFor(() => {
         expect(screen.getByText('Failed to load item details')).toBeInTheDocument();
       });
+    });
+  });
+
+  describe('Locked paid items', () => {
+    it('shows a disabled "Requires Pro" and the included-with line when accessible is false', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ installStatus: 'not_installed', accessible: false }));
+      render(<TestWrapper />);
+      const locked = await screen.findByTestId('locked-btn');
+      expect(locked).toBeDisabled();
+      expect(locked).toHaveTextContent('Requires Pro');
+      expect(screen.getByTestId('item-locked-note')).toHaveTextContent('Included with Pro and Enterprise');
+      expect(screen.queryByTestId('install-btn')).not.toBeInTheDocument();
+    });
+
+    it.each([[true], [undefined]])('keeps Install when accessible is %s', async (accessible) => {
+      mockFetchItem.mockResolvedValue(createMockItem({ installStatus: 'not_installed', accessible }));
+      render(<TestWrapper />);
+      expect(await screen.findByTestId('install-btn')).toBeInTheDocument();
+      expect(screen.queryByTestId('locked-btn')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('item-locked-note')).not.toBeInTheDocument();
+    });
+
+    it('keeps Uninstall for an installed item that is not accessible', async () => {
+      mockFetchItem.mockResolvedValue(createMockItem({ installStatus: 'installed', accessible: false }));
+      render(<TestWrapper />);
+      expect(await screen.findByTestId('uninstall-btn')).toBeInTheDocument();
+      expect(screen.queryByTestId('locked-btn')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('item-locked-note')).not.toBeInTheDocument();
+    });
+
+    it('shows the server reason when an install is refused', async () => {
+      mockInstall.mockRejectedValue(
+        Object.assign(new Error('Request failed with status code 403'), {
+          isAxiosError: true,
+          response: { status: 403, data: { error: 'Needs a Pro plan.' } },
+        }),
+      );
+      render(<TestWrapper />);
+      fireEvent.click(await screen.findByTestId('install-btn'));
+      expect(await screen.findByText('Needs a Pro plan.')).toBeInTheDocument();
+      expect(screen.queryByText(/status code 403/)).not.toBeInTheDocument();
     });
   });
 
