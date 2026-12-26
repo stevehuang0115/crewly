@@ -5001,14 +5001,18 @@ describe('Teams Handlers', () => {
 
     /** Sentinel: the owner's dashboard (session cookie + CSRF, #999). */
     const OWNER = { owner: 'dashboard' } as const;
-    const call = async (headers: Record<string, string> | typeof OWNER, sessionName = ''): Promise<void> => {
+    const call = async (
+      headers: Record<string, string> | typeof OWNER,
+      sessionName = '',
+      body: Record<string, unknown> = {},
+    ): Promise<void> => {
       mockStorageService.getTeams.mockResolvedValue([dormantTeam(sessionName)]);
       // Minted by the module instance the controller below is loaded from
       // (the registry is reset between tests, and the signing key is per instance).
       const testing = await import('../../middleware/caller-identity.testing.js');
       mockRequest = {
         params: { teamId: 'team-775', memberId: 'member-775' },
-        body: {},
+        body,
         headers: headers === OWNER ? testing.ownerAuthHeaders() : headers,
       };
       const { startTeamMember } = await import('./team.controller.js');
@@ -5033,6 +5037,18 @@ describe('Teams Handlers', () => {
 
       expect(statuses()).not.toContain(400);
       expect(statuses()).not.toContain(403);
+    });
+
+    it('forgets the stored conversation before a freshSession start (CREW-1983)', async () => {
+      const forgetConversation = jest.fn();
+      const { getSessionStatePersistence } = require('../../services/session/index.js');
+      (getSessionStatePersistence as jest.Mock).mockReturnValue({ forgetConversation });
+
+      await call(OWNER, 'crewly-dormant-sleeper');
+      expect(forgetConversation).not.toHaveBeenCalled();
+
+      await call(OWNER, 'crewly-dormant-sleeper', { freshSession: true });
+      expect(forgetConversation).toHaveBeenCalledWith('crewly-dormant-sleeper');
     });
 
     it('still blocks the orchestrator skill (X-Agent-Session) with 403 when no owner approval exists', async () => {

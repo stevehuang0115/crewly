@@ -301,6 +301,16 @@ export interface AntigravityStreamLaunchConfig {
   onConversationId?: (conversationId: string) => void;
   /** Invoked after a crashed/wedged `agy` subprocess finishes recycling and is ready again */
   onRecycled?: (sessionName: string) => void;
+  /**
+   * First message of a conversation that replaces an abandoned one. It is
+   * sent ahead of the turns carried over from the old conversation.
+   */
+  loadFreshKickoff?: (sessionName: string) => Promise<string>;
+  /**
+   * Invoked when a conversation that kept stalling is abandoned, before the
+   * replacement process starts. The caller must forget the stored id.
+   */
+  onConversationDropped?: (conversationId: string, info: { repeat: number }) => void;
 }
 
 /** Injectable dependencies for testing {@link AntigravityStreamRuntimeService}. */
@@ -480,6 +490,12 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
   private conversationId: string | null = null;
   private storedConfig: AntigravityStreamLaunchConfig | null = null;
   private lastCumulativeUsage = { input: 0, output: 0, cached: 0 };
+  /** Inactivity recycles of one conversation since its last completed turn. */
+  private stalls: { conversationId: string; count: number } | null = null;
+  /** Set when a conversation was abandoned and the recycle has not reported it yet. */
+  private freshConversationPending = false;
+  /** Conversations dropped since the last completed turn. */
+  private drops = 0;
 
   private pendingInitResolve: (() => void) | null = null;
   private pendingInitReject: ((error: Error) => void) | null = null;
@@ -593,6 +609,9 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
     this.currentSessionName = config.sessionName;
     this.currentMemberId = config.memberId;
     this.conversationId = config.resumeSessionId ?? null;
+    this.stalls = null;
+    this.freshConversationPending = false;
+    this.drops = 0;
     this.storedConfig = { ...config };
     this.lastCumulativeUsage = { input: 0, output: 0, cached: 0 };
 
@@ -725,32 +744,9 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       if (head.dispatched) return;
       head.dispatched = true;
 
-      const session = this.currentSessionName ?? 'unknown';
-      const onTimeout = (reason: string) => {
-        const idx = this.pendingTurns.indexOf(head);
-        if (idx >= 0) this.pendingTurns.splice(idx, 1);
-        if (head.inactivityTimer) clearTimeout(head.inactivityTimer);
-        if (head.maxTimer) clearTimeout(head.maxTimer);
-        head.inactivityTimer = null;
-        head.maxTimer = null;
-        this.logBuffer.append(session, 'error', reason);
-        this.logger.error('Antigravity stream-json turn timeout — recycling process', {
-          sessionName: session,
-          reason,
-          conversationId: this.conversationId,
-        });
-        // Reject any remaining queued turns before recycling the child
-        this.rejectAllPendingTurns(new Error(reason));
-        void this.recycleChild();
-        head.reject(new Error(reason));
-      };
-
-      head.inactivityTimer = setTimeout(
-        () => onTimeout(`Antigravity stream-json turn had no activity for ${this.turnInactivityTimeoutMs}ms — recycling process.`),
-        this.turnInactivityTimeoutMs,
-      );
+      head.inactivityTimer = this.startInactivityTimer(head);
       head.maxTimer = setTimeout(
-        () => onTimeout(`Antigravity stream-json turn exceeded ${this.turnMaxDurationMs}ms hard limit — recycling process.`),
+        () => this.abortTurn(head, `Antigravity stream-json turn exceeded ${this.turnMaxDurationMs}ms hard limit — recycling process.`),
         this.turnMaxDurationMs,
       );
 
@@ -766,6 +762,102 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
         head.reject(writeErr instanceof Error ? writeErr : new Error(String(writeErr)));
       }
     }
+  }
+
+  /**
+   * Arm the inactivity watchdog of the turn in flight.
+   *
+   * @param turn - Turn being watched
+   * @returns The timer
+   */
+  private startInactivityTimer(turn: PendingTurn): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
+      const dropped = this.recordStall();
+      this.abortTurn(turn, `Antigravity stream-json turn had no activity for ${this.turnInactivityTimeoutMs}ms — recycling process.`, dropped);
+    }, this.turnInactivityTimeoutMs);
+  }
+
+  /**
+   * Recycle the process of a timed-out turn. It and those behind it are
+   * failed, in the order they arrived, unless their conversation was just
+   * abandoned: then they wait for the replacement (once per turn).
+   *
+   * @param turn - The turn that timed out
+   * @param reason - Why, for the log and the rejection
+   * @param conversationDropped - This timeout abandoned the conversation
+   */
+  private abortTurn(turn: PendingTurn, reason: string, conversationDropped = false): void {
+    if (turn.inactivityTimer) clearTimeout(turn.inactivityTimer);
+    if (turn.maxTimer) clearTimeout(turn.maxTimer);
+    turn.inactivityTimer = null;
+    turn.maxTimer = null;
+    const session = this.currentSessionName ?? 'unknown';
+    this.logBuffer.append(session, 'error', reason);
+    this.logger.error('Antigravity stream-json turn timeout — recycling process', {
+      sessionName: session,
+      reason,
+      conversationId: this.conversationId,
+    });
+    // A stall in the replacement conversation is an ordinary one, so a turn
+    // cannot be carried over twice: dropping takes two stalls in a row.
+    if (conversationDropped) {
+      this.pendingTurns.forEach((t) => this.resetForRedispatch(t));
+    } else {
+      // Rejection handlers run after recycleChild has marked the runtime not ready.
+      this.rejectAllPendingTurns(new Error(reason));
+    }
+    void this.recycleChild();
+  }
+
+  /**
+   * Put a turn back in the state it had before it was written to `agy`.
+   *
+   * @param turn - Turn to carry over to the replacement conversation
+   */
+  private resetForRedispatch(turn: PendingTurn): void {
+    if (turn.inactivityTimer) clearTimeout(turn.inactivityTimer);
+    if (turn.maxTimer) clearTimeout(turn.maxTimer);
+    turn.inactivityTimer = turn.maxTimer = null;
+    turn.dispatched = false;
+    turn.steps = 0;
+    turn.toolCalls = [];
+    turn.textChunks = [];
+    turn.stepInputTokens = turn.stepOutputTokens = turn.stepCachedTokens = 0;
+    turn.inFlightTools.clear();
+  }
+
+  /**
+   * Count an inactivity stall of the current conversation. Partial progress
+   * does not reset the count (a wedged conversation can run a tool call and
+   * then hang); only a completed turn does. At the limit the conversation is
+   * abandoned, so the recycle and later restarts start a new one (CREW-1983).
+   *
+   * @returns True when this stall abandoned the conversation
+   */
+  private recordStall(): boolean {
+    const id = this.conversationId;
+    if (!id) return false;
+    const count = this.stalls?.conversationId === id ? this.stalls.count + 1 : 1;
+    this.stalls = { conversationId: id, count };
+    if (count < ANTIGRAVITY_CONSTANTS.MAX_CONVERSATION_STALLS) return false;
+
+    this.stalls = null;
+    this.conversationId = null;
+    if (this.storedConfig) this.storedConfig = { ...this.storedConfig, resumeSessionId: undefined };
+    this.freshConversationPending = true;
+    const session = this.currentSessionName ?? 'unknown';
+    this.logBuffer.append(session, 'warn', `Antigravity conversation ${id} stalled ${count} times in a row — starting a fresh one.`);
+    this.logger.warn('Abandoning a wedged Antigravity conversation', { sessionName: session, conversationId: id, stalls: count });
+    try {
+      this.drops += 1;
+      this.storedConfig?.onConversationDropped?.(id, { repeat: this.drops });
+    } catch (error) {
+      this.logger.warn('Antigravity onConversationDropped callback failed', {
+        sessionName: session,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return true;
   }
 
   /**
@@ -1035,18 +1127,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       if (activeTurn.inactivityTimer) {
         clearTimeout(activeTurn.inactivityTimer);
       }
-      activeTurn.inactivityTimer = setTimeout(() => {
-        const idx = this.pendingTurns.indexOf(activeTurn);
-        if (idx >= 0) this.pendingTurns.splice(idx, 1);
-        if (activeTurn.maxTimer) clearTimeout(activeTurn.maxTimer);
-        activeTurn.inactivityTimer = null;
-        activeTurn.maxTimer = null;
-        const reason = `Antigravity stream-json turn had no activity for ${this.turnInactivityTimeoutMs}ms — recycling process.`;
-        if (this.currentSessionName) this.logBuffer.append(this.currentSessionName, 'error', reason);
-        this.rejectAllPendingTurns(new Error(reason));
-        void this.recycleChild();
-        activeTurn.reject(new Error(reason));
-      }, this.turnInactivityTimeoutMs);
+      activeTurn.inactivityTimer = this.startInactivityTimer(activeTurn);
 
       if (update.step_type === 'agent_response') {
         if (typeof update.text_delta === 'string' && update.text_delta.length > 0) {
@@ -1188,6 +1269,8 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
         reportRuntimeWorking(session);
       }
 
+      this.stalls = null;
+      this.drops = 0;
       turn.resolve(runResult);
       this.dispatchNextTurn();
     }
@@ -1299,9 +1382,25 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       // since the first one (specs/2026-12-16-autorun-precheck.md).
       await getAutorunGate().assertApproved(session, resumeConfig.projectPath || this.projectRoot);
       await this.spawnWithFallbacks(resumeConfig);
+      const kickoff = this.freshConversationPending ? await this.loadFreshKickoff(session) : null;
+      if (this.shuttingDown) return;
+      this.freshConversationPending = false;
       this.initialized = true;
       this.ready = true;
       recycled = true;
+      // Nothing else can get in between: the kickoff goes first, then the
+      // turns carried over from the abandoned conversation.
+      const carried = this.pendingTurns.splice(0);
+      if (kickoff) {
+        this.handleMessage(kickoff).catch((err) => {
+          this.logger.warn('Kickoff of the replacement Antigravity conversation failed', {
+            sessionName: session,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
+      }
+      this.pendingTurns.push(...carried);
+      this.dispatchNextTurn();
       this.logBuffer.append(session, 'info', 'Antigravity CLI [stream-json] recycled and ready');
       this.logger.info('Antigravity stream-json runtime recycled', {
         sessionName: session,
@@ -1314,6 +1413,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       this.stopHeartbeat();
       this.logBuffer.append(session, 'error', `Antigravity recycle failed: ${errMsg}`);
       this.logger.error('Antigravity stream-json recycle failed', { sessionName: session, error: errMsg });
+      this.rejectAllPendingTurns(new Error(`Antigravity recycle failed: ${errMsg}`));
     } finally {
       this.recycling = false;
       if (recycled && !this.shuttingDown && config.onRecycled) {
@@ -1326,6 +1426,18 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
           });
         }
       }
+    }
+  }
+
+  private async loadFreshKickoff(session: string): Promise<string | null> {
+    try {
+      return (await this.storedConfig?.loadFreshKickoff?.(session)) ?? null;
+    } catch (error) {
+      this.logger.warn('Failed to load the kickoff of the replacement Antigravity conversation', {
+        sessionName: session,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
     }
   }
 

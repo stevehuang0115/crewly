@@ -2555,6 +2555,13 @@ export async function startTeamMember(this: ApiContext, req: Request, res: Respo
       const sessions = await this.tmuxService.listSessions();
       const hasLiveSession = sessions.some(s => s.sessionName === member.sessionName);
       if (hasLiveSession) {
+        if (req.body?.freshSession === true) {
+          res.status(409).json({
+            success: false,
+            error: `Team member ${member.name} is running; stop it first, then start it with freshSession.`,
+          } as ApiResponse);
+          return;
+        }
         res.json({
           success: true,
           message: `Team member ${member.name} is already active`,
@@ -2566,6 +2573,12 @@ export async function startTeamMember(this: ApiContext, req: Request, res: Respo
         } as ApiResponse);
         return;
       }
+    }
+
+    // `freshSession: true` starts the member on a new conversation, for one
+    // whose stored conversation is wedged (CREW-1983).
+    if (req.body?.freshSession === true && member.sessionName) {
+      getSessionStatePersistence().forgetConversation(member.sessionName);
     }
 
     // Set target member to 'starting' for instant UI feedback

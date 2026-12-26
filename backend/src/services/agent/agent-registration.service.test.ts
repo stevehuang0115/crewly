@@ -4,6 +4,8 @@
  * Tests the multi-step agent initialization and registration process
  */
 
+import { ANTIGRAVITY_CONSTANTS } from '../../constants.js';
+import { SubAgentMessageQueue } from '../messaging/sub-agent-message-queue.service.js';
 import {
 	AgentRegistrationService,
 	validateAgentRole,
@@ -1218,6 +1220,56 @@ describe('AgentRegistrationService', () => {
 				await service.terminateAgentSession('agy-stream-session', 'developer');
 				expect(fakeStream.shutdown).toHaveBeenCalled();
 				expect(service.isInProcessRuntimeActive('agy-stream-session')).toBe(false);
+			});
+			it('primes a replacement conversation, flushes the queue on recycle, and tells the lead only on a repeat (CREW-1983)', async () => {
+				const session = 'agy-stream-session';
+				const fakeStream = {
+					runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI,
+					childPid: 8889,
+					initializeStream: jest.fn().mockResolvedValue(undefined),
+					isReady: jest.fn().mockReturnValue(true),
+					isBusy: jest.fn().mockReturnValue(false),
+					handleMessage: jest.fn().mockResolvedValue({ text: '', steps: 0, usage: { input: 0, output: 0 }, toolCalls: [], finishReason: 'stop' }),
+					shutdown: jest.fn(),
+				};
+				jest.spyOn(service as any, 'createAntigravityStreamRuntime').mockReturnValue(fakeStream);
+				jest.spyOn(service as any, 'provisionRuntimeConfigFile').mockResolvedValue(undefined);
+				jest.spyOn(service as any, 'registerMemberActive').mockResolvedValue(true);
+				jest.spyOn(service as any, 'loadRegistrationPrompt').mockResolvedValue('Role prompt');
+				jest.spyOn(service as any, 'writePromptFile').mockResolvedValue('/tmp/agy-stream-session-init.md');
+				await service.createAgentSession({
+					sessionName: session,
+					role: 'developer',
+					runtimeType: RUNTIME_TYPES.ANTIGRAVITY_CLI,
+					projectPath: '/test/project',
+				});
+				const cfg = fakeStream.initializeStream.mock.calls[0][0];
+
+				expect(await cfg.loadFreshKickoff(session)).toBe(`${ANTIGRAVITY_CONSTANTS.WEDGED_CONVERSATION_NOTE}\n\nRole prompt`);
+
+				const queue = SubAgentMessageQueue.getInstance();
+				const flush = jest.spyOn(queue, 'flush').mockResolvedValue(undefined as never);
+				jest.spyOn(queue, 'hasPending').mockReturnValue(true);
+				jest.useFakeTimers();
+				cfg.onRecycled(session);
+				expect(flush).not.toHaveBeenCalled();
+				jest.advanceTimersByTime(1_500);
+				jest.useRealTimers();
+				expect(flush).toHaveBeenCalledWith(session, expect.any(Function), expect.any(Number));
+
+				mockStorageService.getTeams.mockResolvedValue([
+					{ members: [{ sessionName: 'the-lead', role: 'team-leader', canDelegate: true }, { sessionName: session, role: 'developer' }] },
+				] as never);
+				const send = jest.spyOn(service, 'sendMessageToAgent').mockResolvedValue({ success: true });
+				cfg.onConversationDropped('conv-1', { repeat: 1 });
+				await new Promise((r) => setImmediate(r));
+				expect(send).not.toHaveBeenCalled();
+				cfg.onConversationDropped('conv-2', { repeat: 2 });
+				await new Promise((r) => setImmediate(r));
+				expect(send).toHaveBeenCalledWith('the-lead', expect.stringContaining('still hanging'));
+				send.mockRestore();
+				flush.mockRestore();
+				(queue.hasPending as jest.Mock).mockRestore();
 			});
 		});
 
