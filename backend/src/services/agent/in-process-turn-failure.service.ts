@@ -29,6 +29,7 @@
 import { createHash } from 'crypto';
 import { IN_PROCESS_TURN_FAILURE_CONSTANTS as C, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
+import { claimSavedForResume } from '../restart/interrupted-turns.js';
 
 /** Outcome of a re-delivery (the shape `sendMessageToAgent` returns). */
 export interface TurnRedeliveryResult {
@@ -159,6 +160,11 @@ export class InProcessTurnFailureService {
 	 */
 	onTurnFailed(sessionName: string, message: string, error: TurnError): void {
 		try {
+			// Cut off by a restart and saved by it: the next boot delivers that copy.
+			if (claimSavedForResume(sessionName, message)) {
+				this.logger.info('Turn cut off by the restart — already saved to be resumed', { sessionName });
+				return;
+			}
 			// Stopped on purpose (by the owner) or not running: not a model
 			// failure. The message waits for the agent's next start.
 			if (this.agentIsDown(sessionName)) {

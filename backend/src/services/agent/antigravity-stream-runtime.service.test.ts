@@ -1,4 +1,9 @@
 import { EventEmitter } from 'events';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { InProcessTurnFailureService } from './in-process-turn-failure.service.js';
+import { loadInterruptedTurns, saveInterruptedTurns } from '../restart/interrupted-turns.js';
 import { PassThrough } from 'stream';
 import type { ChildProcessWithoutNullStreams } from 'child_process';
 import {
@@ -326,6 +331,47 @@ describe('AntigravityStreamRuntimeService lifecycle & protocol', () => {
     await started;
 
     expect(processLedger.forget).toHaveBeenCalledWith(7777);
+  });
+
+  /** Real save-for-resume and failed-turn handling around a turn that the server exit cuts off. */
+  async function cutOff(session: string, drainSavedIt: boolean): Promise<{ saved: number; queued: number }> {
+    const dir = mkdtempSync(join(tmpdir(), 'crew-2018-'));
+    const file = join(dir, 'interrupted-turns.json');
+    const queueForAgent = jest.fn();
+    const fake = createFakeChild(7777);
+    const svc = makeService(jest.fn().mockReturnValue(fake.proc));
+    const failures = new InProcessTurnFailureService({
+      redeliver: jest.fn(),
+      report: jest.fn(),
+      isRunning: () => svc.isReady(),
+      queueForAgent,
+    });
+    const ready = svc.initializeStream({ sessionName: session, role: 'developer', projectPath: '/project/app' } as never);
+    await new Promise((resolve) => setImmediate(resolve));
+    fake.emitStdout(JSON.stringify({ event: 'init', conversation_id: 'conv-cut', init: {} }) + '\n');
+    await ready;
+
+    const message = `do the work (${session})`;
+    const turn = svc.handleMessage(message).catch((e: Error) => failures.onTurnFailed(session, message, e));
+    if (drainSavedIt) {
+      saveInterruptedTurns(file, [
+        { sessionName: session, runtime: 'in-process', since: Date.now(), messages: [{ text: message, preview: message, deliveredAt: Date.now() }] },
+      ] as never);
+    }
+    svc.prepareForServerExit();
+    fake.emitExit(143);
+    await turn;
+    const saved = loadInterruptedTurns(file).fresh.length;
+    rmSync(dir, { recursive: true, force: true });
+    return { saved, queued: queueForAgent.mock.calls.length };
+  }
+
+  it('keeps a turn the drain saved exactly once when the server exits (CREW-2018)', async () => {
+    expect(await cutOff('agy-cut-saved', true)).toEqual({ saved: 1, queued: 0 });
+  });
+
+  it('still keeps a turn the drain did not save (CREW-2018)', async () => {
+    expect(await cutOff('agy-cut-unsaved', false)).toEqual({ saved: 0, queued: 1 });
   });
 
   it('prepares OAuth mode without forcing gemini provider, and fails fast if gemini provider lacks a key', async () => {
