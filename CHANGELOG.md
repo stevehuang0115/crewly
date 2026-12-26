@@ -6,6 +6,7 @@ User-visible changes. Newest first.
 
 ### Fixed
 
+- A stream agent (`claude -p`, `agy`) left running by a restart is ended before its conversation is resumed, and a second verdict on a review item is refused with the recorded one (CREW-2018). Not covered on Windows.
 - **Claude Code agents in stream-json mode can claim tasks again.** They have no terminal session, so the liveness check read them as down: claims were refused with `agent_not_active`, and a stream-json orchestrator showed as offline.
 
 ### Changed
