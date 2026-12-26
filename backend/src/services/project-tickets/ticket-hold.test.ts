@@ -172,3 +172,59 @@ describe('decision cards', () => {
     expect(decisionHoldRefusal('Merge PR #1?', [])).toBeNull();
   });
 });
+
+describe('delivery instructions are not owner stops (CREW-1982)', () => {
+  const line = (message: string, actor = 'team-lead-1'): string => `2026-10-07T03:48:00.000Z · ${actor} · ${message}`;
+  const read = (message: string, actor?: string) => readTicketHold(ticket({ log: [line(message, actor)] }));
+
+  it.each([
+    'Lead brief; the same text is queued to the worker. OUTCOME: one PR, do not merge. EVAL: replay the text of D-12.',
+    'Lead brief. GOAL: fix the loop. EXPECTED OUTCOME: one PR against main (do not merge).',
+    'OUTCOME: one PR, do not merge.',
+    'Only agent-asked cards hand off. OUTCOME: one PR, do not merge. (1) Gate by kind.',
+    'OUTCOME: Deliver a PR, do not merge or deploy; the lead reviews.',
+    'DELIVERABLE: one draft PR, do not merge or publish.',
+  ])('does not hold: %s', (message) => {
+    expect(read(message)).toBeNull();
+  });
+
+  it.each([
+    'The user wants one PR, do not merge.',
+    'He said: open a PR, do not merge.',
+    'Per Slack: one PR, do not merge',
+    '用户说 one PR, do not merge',
+    'Steve in Slack. One PR, do not merge.',
+    'The user wants this. OUTCOME: one PR, do not merge.',
+    'OUTCOME: one PR, do not merge. That is what they asked for.',
+    'From the DM. OUTCOME: one PR, do not merge.',
+    'D-7 came back. OUTCOME: one PR, do not merge.',
+    'OUTCOME: one PR, do not merge, as in D-7.',
+    '"OUTCOME: one PR, do not merge."',
+    'One PR, do not merge.',
+    'OUTCOME: one PR, do not merge #12',
+    'OUTCOME: one PR, do not merge until the launch',
+    'HOLD: OUTCOME: one PR, do not merge.',
+    'OUTCOME: one PR, do not merge. Do not merge #12 either.',
+    'OUTCOME: one PR, do not merge. 先不合并',
+    'do not merge',
+  ])('still holds: %s', (message) => {
+    expect(read(message)).toMatchObject({ source: 'log' });
+  });
+
+  it('still holds when the owner wrote the line', () => {
+    expect(read('OUTCOME: one PR, do not merge.', 'owner')).toMatchObject({ source: 'log' });
+  });
+
+  it('keeps the field and label holds beside a delivery instruction', () => {
+    const log = [line('OUTCOME: one PR, do not merge.')];
+    expect(readTicketHold(ticket({ hold: 'wait', log }))).toMatchObject({ source: 'field' });
+    expect(readTicketHold(ticket({ labels: ['hold'], log }))).toMatchObject({ source: 'label' });
+  });
+
+  it('names the line, its author and its source in the refusal', () => {
+    const hold = read('Owner said no')!;
+    const refusal = decisionHoldRefusal('Merge it?', [{ ticketId: 'ABC-1', title: 't', hold, matchedOn: ['PR #12'] }]);
+    expect(refusal).toContain('"Owner said no"');
+    expect(refusal).toContain('Log line of 2026-10-07T03:48:00.000Z by team-lead-1');
+  });
+});

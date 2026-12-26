@@ -11,7 +11,9 @@
  * - the `hold` frontmatter field (set through the ticket update path);
  * - a hold label ({@link TICKET_HOLD_CONSTANTS.LABELS});
  * - legacy Log lines: "HOLD: …", "on hold", "do not merge", "不要合并", "owner
- *   said no" — unless a later Log line lifts it ("hold lifted").
+ *   said no" — unless a later Log line lifts it ("hold lifted"). A lead's
+ *   delivery instruction in a plain brief ("OUTCOME: one PR, do not merge") is
+ *   not such a stop.
  *
  * Held work is matched by what it names: PR numbers, branches and worktrees
  * (a worktree named `wt-crew257` also names ticket CREW-257). On held work the
@@ -33,6 +35,8 @@ export interface TicketHold {
   source: TicketHoldSource;
   /** The ticket this one is held through ("held by CREW-257: …"), when linked */
   heldBy?: string;
+  /** The Log line that set it (hold from the Log, or a label with such a line) */
+  logLine?: { at: string; author: string };
 }
 
 /** PR numbers, branches, worktrees and ticket ids a text names. */
@@ -69,6 +73,45 @@ const HOLD_PHRASES =
 const LIFT_PHRASES = /\bhold (?:lifted|released|cleared|removed)\b|\bunhold\b|\boff hold\b|\blift(?:ed)? the hold\b|解除(?:暂停|搁置|hold)|取消暂停/iu;
 
 /**
+ * A lead's delivery instruction: a deliverable ("one PR", "deliver
+ * a PR", "push", "branch off main") directly followed by a bare "do not merge".
+ * The prohibition must end the clause: "do not merge #12" or "… until X" does
+ * not match, so it still holds.
+ */
+const DELIVERY_INSTRUCTION =
+  /\b(?:(?:one|a|open|deliver)\s+(?:(?:draft|open)\s+)?(?:PR|pull request)(?:\s+(?:against|to|on|from|off)\s+[\w./-]+)?|push|branch off [\w./-]+)\s*(?:[,;(]\s*(?:(?:and|but)\s+)?|\s+(?:and|but)\s+)(?:do not|don't|dont|never) (?:merge|ship|land)(?:(?:\s+(?:or|and)\s+|\s*\/\s*)(?:merge|ship|land|deploy|publish|release))*(?:\s+it)?(?=\s*(?:[).;,]|$))/gi;
+/** A brief's own label directly before the instruction. */
+const BRIEF_LABEL = /\b(?:OUTCOME|DELIVERABLE)\s*[:：]\s*(?:(?:deliver|open)\s+)?$/i;
+/** Signs that a Log line relays what a person said. */
+const RELAYED_SPEECH =
+  /\b(?:owner|user|customer|client|boss)s?\b|\b(?:he|she|they)\b|(?<![\w-])(?:said|says|want|wants|wanted|asks|asked|told|tells|replied|replies|wrote|writes)\b|\bper\b|\bslack\b|\bDM\b|\bchat\b|["“”「」『』]|老板|用户|客户|说|要求/i;
+/** A decision card id. */
+const CARD_ID = /\bD-\d+\b/i;
+/** Where a sentence ends. */
+const SENTENCE_END = /[.!?](?=\s)|[。！？\n]/;
+
+/**
+ * The message without an agent's delivery instruction in a plain brief. It
+ * fails closed: the instruction must follow a brief label ("OUTCOME:"), and
+ * the whole line must show no relayed speech. A decision card id counts when it
+ * comes before the instruction or in its sentence (a brief may cite cards in
+ * its later test list). The owner's own lines are left as they are.
+ *
+ * @param message - Log message
+ * @param actor - Who wrote the line
+ * @returns The text the hold rules read
+ */
+function withoutDeliveryInstructions(message: string, actor?: string): string {
+  if (actor === 'owner' || RELAYED_SPEECH.test(message)) return message;
+  return message.replace(DELIVERY_INSTRUCTION, (match: string, offset: number) => {
+    const rest = message.slice(offset + match.length);
+    const end = rest.search(SENTENCE_END);
+    const upToHere = message.slice(0, offset + match.length) + (end < 0 ? rest : rest.slice(0, end));
+    return BRIEF_LABEL.test(message.slice(0, offset)) && !CARD_ID.test(upToHere) ? ' ' : match;
+  });
+}
+
+/**
  * The message part of a Log line (`<iso> · <actor> · <message>`).
  *
  * @param line - Log line (without `- `)
@@ -95,11 +138,14 @@ export function clipHoldReason(s: string): string {
  * Whether a Log message puts the ticket on hold.
  *
  * @param message - Log message
- * @returns True for "HOLD: …", "on hold", "do not merge", "不要合并", …
+ * @param actor - Who wrote the line, when known
+ * @returns True for "HOLD: …", "on hold", "do not merge", "不要合并", … but not
+ *   for a brief's delivery instruction ("OUTCOME: one PR, do not merge")
  */
-export function isHoldLogMessage(message: string): boolean {
+export function isHoldLogMessage(message: string, actor?: string): boolean {
   if (LIFT_PHRASES.test(message)) return false;
-  return HOLD_WORD.test(message) || HOLD_PHRASES.test(message);
+  const text = withoutDeliveryInstructions(message, actor);
+  return HOLD_WORD.test(text) || HOLD_PHRASES.test(text);
 }
 
 /**
@@ -141,16 +187,24 @@ export function readTicketHold(t: HoldTicketView): TicketHold | null {
   }
   // The latest hold / lift line in the Log decides.
   let fromLog: string | null = null;
+  let logLine: TicketHold['logLine'];
   for (const line of t.log ?? []) {
     const message = logMessage(line);
-    if (isLiftLogMessage(message)) fromLog = null;
-    else if (isHoldLogMessage(message)) fromLog = message;
+    const [at, author] = line.split(' · ');
+    if (isLiftLogMessage(message)) {
+      fromLog = null;
+      logLine = undefined;
+    } else if (isHoldLogMessage(message, author)) {
+      fromLog = message;
+      logLine = message === line ? undefined : { at, author };
+    }
   }
+  const by = logLine ? { logLine } : {};
   const labels = (t.labels ?? []).map((l) => l.toLowerCase());
   if (labels.some((l) => TICKET_HOLD_CONSTANTS.LABELS.includes(l))) {
-    return { reason: clipHoldReason(fromLog ?? `labelled ${labels.find((l) => TICKET_HOLD_CONSTANTS.LABELS.includes(l))}`), source: 'label' };
+    return { reason: clipHoldReason(fromLog ?? `labelled ${labels.find((l) => TICKET_HOLD_CONSTANTS.LABELS.includes(l))}`), source: 'label', ...by };
   }
-  return fromLog ? { reason: clipHoldReason(fromLog), source: 'log' } : null;
+  return fromLog ? { reason: clipHoldReason(fromLog), source: 'log', ...by } : null;
 }
 
 /**
@@ -315,6 +369,19 @@ export function isCloseOnlyAsk(text: string): boolean {
 }
 
 /**
+ * Where a hold was read from, for the refusal.
+ *
+ * @param hold - The hold
+ * @returns The source, with the Log line's time and author when there is one
+ */
+function holdSourceText(hold: TicketHold): string {
+  const line = hold.logLine ? `Log line of ${hold.logLine.at} by ${hold.logLine.author}` : '';
+  if (hold.source === 'field') return "the ticket's hold field";
+  if (hold.source === 'label') return line ? `the ticket's hold label; ${line}` : "the ticket's hold label";
+  return line || "the ticket's Log";
+}
+
+/**
  * Why a decision card about held work is refused, or null when it may go up.
  *
  * @param text - Question, option labels and details
@@ -327,6 +394,7 @@ export function decisionHoldRefusal(text: string, matches: readonly HeldTicketMa
   const root = m.hold.heldBy ?? m.ticketId;
   return (
     `${root} is on hold (${m.matchedOn.join(', ')}): "${m.hold.reason}". ` +
+    `Read from ${holdSourceText(m.hold)}${m.ticketId === root ? '' : ` on ${m.ticketId}`}. ` +
     `The only allowed action is to ${TICKET_HOLD_CONSTANTS.ALLOWED_ACTIONS}. Do not ask the owner to merge or continue it. ` +
     `If you need the owner, ask whether to close it (e.g. "Close PR …? You put it on hold on ${root}."), or lift the hold on ${root} first if the owner said so.`
   );
