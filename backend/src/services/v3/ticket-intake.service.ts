@@ -39,7 +39,7 @@ import { modifyJsonFile } from '../../utils/file-io.utils.js';
 import { TICKET_CONSTANTS } from '../../constants.js';
 import { isApproval } from '../open-items/open-items.service.js';
 import { askText, classifyOwnerMessage, weightedTextLength, type AskClassification } from './ticket-ask-classifier.js';
-import { ticketLastActivity, RESEND_OR_WHERE } from './ticket-hygiene.js';
+import { ticketLastActivity, latestAsk, RESEND_OR_WHERE } from './ticket-hygiene.js';
 import type { IntakeLogEvent, IntakeOutcomeRecorder } from './ticket-intake-log.js';
 import { redactSensitive } from '../wiki/wiki-redaction.js';
 import {
@@ -384,6 +384,8 @@ export interface TicketListItem {
   acceptance: TicketAcceptance[];
   /** Start of the latest agent answer */
   reply: TicketReply | null;
+  /** The owner's last words in its thread before that answer, when the thread went on after the ticket was opened */
+  latestAsk?: { text: string; at: string };
   rejectCount: number;
   submitCount: number;
   /** When it last went to 待验收 */
@@ -445,6 +447,7 @@ export function slimTicketListItem(item: TicketListItem): TicketListItemSlim {
       ...(typeof a.evidence === 'string' ? { evidence: cutText(a.evidence, L.ACCEPTANCE_CHARS) } : {}),
     })),
     reply: item.reply ? { ...item.reply, excerpt: cutText(item.reply.excerpt, L.REPLY_EXCERPT_CHARS) } : null,
+    ...(item.latestAsk ? { latestAsk: { ...item.latestAsk, text: cutText(item.latestAsk.text, L.DESCRIPTION_CHARS) } } : {}),
   };
 }
 
@@ -1435,6 +1438,7 @@ export class TicketIntakeService {
       }
     }
     const kind: TicketKind = r.kind ?? 'feature';
+    const asked = latestAsk(r);
     return {
       id: r.id,
       tkt: typeof r.ticketNumber === 'number' ? formatTicketNumber(r.ticketNumber) : null,
@@ -1448,6 +1452,7 @@ export class TicketIntakeService {
       priorityLabel: ticketPriorityLabel(r.priority),
       origin: r.origin ?? null,
       chatRef: r.chatRef ?? null,
+      ...(asked ? { latestAsk: asked } : {}),
       assignee: r.assignee ?? this.holderOf(r),
       workItemIds: r.workItemIds,
       tags: r.tags,

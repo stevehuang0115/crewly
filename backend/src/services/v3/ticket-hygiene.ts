@@ -366,3 +366,50 @@ export async function runTicketCleanup(
     failed,
   };
 }
+
+/** Follow-ups said within this long of each other are one ask (ms). */
+const LATEST_ASK_JOIN_MS = 10 * 60_000;
+
+/** Fewer letters and digits than this say too little to be an ask ("A", "可以"). */
+const LATEST_ASK_MIN_LETTERS = 6;
+
+/**
+ * What a ticket's latest answer is about, when its thread went on after it was
+ * opened: the owner's last follow-up before that answer (follow-ups a few
+ * minutes apart are one ask). A ticket keeps the title it was opened with, and
+ * an owner often asks the next thing in the same thread days later; whoever
+ * reads the answer needs the words it answers, not the first ones.
+ *
+ * @param ticket - The ticket (its discussion and latest answer)
+ * @returns The owner's words and when the last of them were said, or null when
+ *   the answer still answers the ticket's own text
+ *
+ * @example
+ * ```typescript
+ * latestAsk({ discussion: [{ at: '…T22:25Z', author: 'U1', text: '背景音乐不是很干净', ref: 'slackch-…' }], reply: { at: '…T22:32Z', … } });
+ * // { text: '背景音乐不是很干净', at: '…T22:25Z' }
+ * ```
+ */
+export function latestAsk(ticket: Pick<Request, 'discussion' | 'reply'>): { text: string; at: string } | null {
+  if (!ticket.reply) return null;
+  const until = Date.parse(ticket.reply.at);
+  const said = (ticket.discussion ?? []).filter(
+    (d) =>
+      d.author !== TICKET_CONSTANTS.STALE.NOTE_AUTHOR &&
+      d.author !== TICKET_CONSTANTS.REVIEW.AUTO_ACCEPT_NOTE_AUTHOR &&
+      !/^(?:stale|reject|auto-accept)-/.test(d.ref) &&
+      Date.parse(d.at) <= until,
+  );
+  const letters = (text: string): number => text.replace(/[^\p{L}\p{N}]+/gu, '').length;
+  let end = said.length - 1;
+  while (end >= 0 && letters(said[end].text) < LATEST_ASK_MIN_LETTERS) end -= 1;
+  if (end < 0) return null;
+  let start = end;
+  while (start > 0 && Date.parse(said[start].at) - Date.parse(said[start - 1].at) <= LATEST_ASK_JOIN_MS) start -= 1;
+  const text = said
+    .slice(start, end + 1)
+    .map((d) => d.text.trim())
+    .filter(Boolean)
+    .join('\n');
+  return { text, at: said[end].at };
+}

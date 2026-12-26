@@ -176,7 +176,8 @@ export function toWaitingIngestItem(row: TicketListItem, nameOf?: (session: stri
   return {
     ticketId: row.id,
     ...(row.tkt ? { tkt: row.tkt } : {}),
-    title: cut(row.title.trim() || row.tkt || row.id, WAITING_SYNC_CONSTANTS.MAX_TITLE_CHARS),
+    // The thread went on after the ticket was opened: the answer is named after what it answers.
+    title: cut(row.latestAsk?.text.trim() || row.title.trim() || row.tkt || row.id, WAITING_SYNC_CONSTANTS.MAX_TITLE_CHARS),
     ...(excerpt ? { excerpt: cut(excerpt, WAITING_SYNC_CONSTANTS.MAX_EXCERPT_CHARS) } : {}),
     ...(agentSession ? { agentSession } : {}),
     ...(agentName ? { agentName } : {}),
