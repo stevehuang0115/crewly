@@ -102,6 +102,12 @@ export interface BoardTicket {
 	kind?: string;
 	/** `done`, `to_review`, `blocked`, `in_progress`, ... */
 	column: string;
+	/**
+	 * In `to_review`, but not waiting for the owner: it asks for no
+	 * confirmation, or the owner went on talking in its conversation
+	 * (services/cloud/waiting-on-owner, the rule Home lists by).
+	 */
+	notWaiting?: boolean;
 	assignee?: string;
 	teamId?: string;
 	submittedAt?: string;
@@ -109,7 +115,7 @@ export interface BoardTicket {
 	updatedAt: string;
 }
 
-/** An open decision card. */
+/** An open decision card (one that still waits: parked ones are left out by the source). */
 export interface BoardDecision {
 	id: string;
 	kind: 'decision' | 'approval' | 'question';
@@ -514,7 +520,7 @@ export class BoardSnapshotBuilder {
 			});
 		}
 		for (const t of tickets) {
-			if (t.column !== 'to_review') continue;
+			if (t.column !== 'to_review' || t.notWaiting) continue;
 			out.push({
 				id: `review:${t.id}`,
 				kind: 'review',

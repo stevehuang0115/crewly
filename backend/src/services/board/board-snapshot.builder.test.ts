@@ -325,6 +325,16 @@ describe('BoardSnapshotBuilder: outcomes', () => {
 		expect(w.find((x) => x.id === 'decision:D-5')).toMatchObject({ kind: 'question', action: { label: 'Answer' } });
 	});
 
+	it('waiting on owner: a review ticket the owner is not waited on for is left out (the rule Home lists by)', async () => {
+		const { builder } = make({
+			tickets: async () => [
+				{ id: 'req-9', label: 'TKT-9', title: 'Pricing page copy', column: 'to_review', assignee: 'growth-nova-4', submittedAt: ago(HOUR), updatedAt: ago(HOUR) },
+				{ id: 'req-8', label: 'TKT-8', title: 'Old banner', column: 'to_review', notWaiting: true, assignee: 'growth-nova-4', submittedAt: ago(6 * 24 * HOUR), updatedAt: ago(HOUR) },
+			],
+		});
+		expect((await builder.build()).outcomes.waitingOnOwner.map((x) => x.id)).toEqual(['review:req-9']);
+	});
+
 	it('stuck: blocked, failed, long-queued, long-running and stalled background, with who it waits on', async () => {
 		const wi = (id: string, status: string, over: Record<string, unknown> = {}) => ({ id, title: `Item ${id}`, type: 'delegate', status, target: 'growth-vera-2', createdAt: ago(5 * HOUR), ...over });
 		const { builder } = make({
