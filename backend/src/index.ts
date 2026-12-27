@@ -130,6 +130,8 @@ import { parseSlackThreadKey } from './services/slack/slack-thread-key.js';
 import { IDE_LOCAL_CONSTANTS } from './constants.js';
 import { createCloudCompatRouter } from './controllers/ide-local/cloud-compat.routes.js';
 import { addCloudCompatStubs } from './controllers/ide-local/cloud-compat.stubs.js';
+import { appsRoutes } from './controllers/ide-local/cloud-compat.apps.routes.js';
+import { AppsCloudClient } from './services/apps/apps-cloud.client.js';
 import { createIdeStaticMiddleware } from './services/ide-local/ide-static.js';
 import { IdeBundleService, getIdeBundle, setIdeBundle } from './services/ide-local/ide-bundle.service.js';
 import { createIdeStatusRouter } from './controllers/ide-local/ide-status.routes.js';
@@ -2274,6 +2276,7 @@ void (async () => {
 				startIdeLocalCanvasActions({ webPort: this.config.webPort, teams: () => this.storageService.getTeams() });
 				void startIdeLocalLive(this.httpServer);
 			};
+			const ideAppsClient = new AppsCloudClient({ instanceId: async () => null });
 			const compat = createCloudCompatRouter({
 				...getIdeLocalServices(),
 				instance: localInstanceView,
@@ -2289,6 +2292,8 @@ void (async () => {
 					}),
 					pluginScreenRoutes(getIdeLocalPluginScreens),
 					connectionRoutes(localConnections()),
+					// The owner's own app list needs no instance id: the Cloud login alone.
+					appsRoutes(() => ideAppsClient),
 					addCloudCompatStubs,
 				],
 			});
