@@ -12837,6 +12837,17 @@ export const AGENT_AVATAR_CONSTANTS = {
 export const IDE_LOCAL_CONSTANTS = {
 	/** Where the Cloud's API paths are answered on this backend. */
 	PREFIX: '/cloud-compat',
+	/** The live channel of the browser view, served to the IDE by this backend. */
+	LIVE: {
+		/** WebSocket path under {@link PREFIX}: where the Cloud relay's socket is answered. */
+		PATH: '/relay',
+		/** A socket that has not registered by then is closed (ms). */
+		REGISTER_TIMEOUT_MS: 5_000,
+		/** Sockets open at once. */
+		MAX_SOCKETS: 16,
+		/** Largest message a viewer may send (bytes): taps, keys and short text. */
+		MAX_MESSAGE_BYTES: 65_536,
+	},
 	/** Connections this computer reports to the IDE (Slack, Google). */
 	CONNECTIONS: {
 		/** A read of the Google accounts is good for this long (ms), so a page that reloads does not ask the Cloud again. */

@@ -32,6 +32,9 @@ import type { ConnectionRouteDeps } from '../../controllers/ide-local/cloud-comp
 import { GoogleWorkspaceTokenService } from '../google/google-workspace-token.service.js';
 import { getSlackCloudConfigService } from '../slack/slack-cloud-config.service.js';
 import { getSlackService } from '../slack/slack.service.js';
+import type { Server as HttpServer } from 'node:http';
+import { getBrowserLive } from '../browser/browser-live.service.js';
+import { IdeRelayLocalGateway } from '../../websocket/ide-relay-local.gateway.js';
 import { getSessionBackendSync } from '../session/session-backend.factory.js';
 import { localAgentSession } from './conversation-local.store.js';
 
@@ -163,6 +166,28 @@ function startChatRelayIfReady(): void {
   chatRelay = new ChatV2RelayAdapter({ ...chatOptions, cloudSync: getIdeLocalServices().relay as unknown as ChatV2RelayAdapterOptions['cloudSync'] });
   chatRelay.start();
   logger.info('Local IDE relay: chat adapter started');
+}
+
+/**
+ * Answer the Cloud relay's socket on this backend, so the IDE's Browser page
+ * gets its live view (frames pushed, taps and keys back) without the Cloud.
+ * Idempotent.
+ *
+ * @param httpServer - The backend's HTTP server
+ */
+export async function startIdeLocalLive(httpServer: HttpServer): Promise<void> {
+  if (IdeRelayLocalGateway.current()) return;
+  try {
+    const machine = await localMachine();
+    if (IdeRelayLocalGateway.current()) return;
+    new IdeRelayLocalGateway({
+      deviceId: machine.instanceId,
+      verify: (token) => getIdeLocalServices().sessions.verify(token, 'access') !== null,
+      onLive: (viewerId, msg) => getBrowserLive().handle(viewerId, msg),
+    }).attach(httpServer);
+  } catch (error) {
+    logger.warn('Local IDE relay socket not started', { error: error instanceof Error ? error.message : String(error) });
+  }
 }
 
 /**

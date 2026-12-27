@@ -10,6 +10,7 @@
 
 import type { Request, Response } from 'express';
 import { BrowserBridgeService, type BrowserCommandResponse } from '../../services/browser/browser-bridge.service.js';
+import { IdeRelayLocalGateway } from '../../websocket/ide-relay-local.gateway.js';
 import { BrowserProxyService } from '../../services/browser/browser-proxy.service.js';
 import { BrowserTargetError, labelBrowser, matchBrowsers } from '../../services/browser/browser-target.js';
 import { CloudClientService } from '../../services/cloud/cloud-client.service.js';
@@ -1491,12 +1492,15 @@ export function stopBrowserSession(req: Request, res: Response): void {
  */
 export function getBrowserLiveEndpoint(_req: Request, res: Response): void {
 	const proxy = BrowserProxyService.getInstance();
+	// The IDE this backend serves reaches the live channel on this backend's
+	// own socket, whether or not the computer is on the Cloud relay.
+	const local = IdeRelayLocalGateway.current();
 	res.json({
 		success: true,
 		data: {
 			v: BROWSER_LIVE_CONSTANTS.VERSION,
-			deviceId: proxy.getDeviceId(),
-			relayConnected: proxy.isConnected(),
+			deviceId: proxy.getDeviceId() ?? local?.deviceId ?? null,
+			relayConnected: proxy.isConnected() || local !== null,
 		},
 	});
 }

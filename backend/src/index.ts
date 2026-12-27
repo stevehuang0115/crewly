@@ -133,11 +133,12 @@ import { addCloudCompatStubs } from './controllers/ide-local/cloud-compat.stubs.
 import { createIdeStaticMiddleware } from './services/ide-local/ide-static.js';
 import { IdeBundleService, getIdeBundle, setIdeBundle } from './services/ide-local/ide-bundle.service.js';
 import { createIdeStatusRouter } from './controllers/ide-local/ide-status.routes.js';
-import { localConnections, getIdeLocalPluginScreens, getIdeLocalCanvasActions, startIdeLocalCanvasActions, getIdeLocalConversations, getIdeLocalWaiting, startIdeLocalWaiting, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
+import { startIdeLocalLive, localConnections, getIdeLocalPluginScreens, getIdeLocalCanvasActions, startIdeLocalCanvasActions, getIdeLocalConversations, getIdeLocalWaiting, startIdeLocalWaiting, getIdeLocalServices, localInstanceView, startIdeLocalApiRelay, startIdeLocalChatRelay, startIdeLocalConversations } from './services/ide-local/ide-local.wiring.js';
 import { conversationRoutes } from './controllers/ide-local/cloud-compat.conversations.routes.js';
 import { canvasRoutes } from './controllers/ide-local/cloud-compat.canvas.routes.js';
 import { pluginScreenRoutes } from './controllers/ide-local/cloud-compat.plugin-screen.routes.js';
 import { connectionRoutes } from './controllers/ide-local/cloud-compat.connections.routes.js';
+import { IdeRelayLocalGateway } from './websocket/ide-relay-local.gateway.js';
 import { getBoardService } from './services/board/board.service.js';
 import { getBoardActivity } from './services/board/board-activity.tracker.js';
 import { DESKTOP_PERMISSION_CONSTANTS, OWNER_MESSAGE_ROUTING_CONSTANTS, ROOM_RESPONDER_CONSTANTS, SKILL_USAGE_CONSTANTS, LIVENESS_MONITOR_CONSTANTS, INPUT_CIRCUIT_CONSTANTS, INPUT_BLOCKED_RETRY_CONSTANTS, STARTUP_BLOCK_CONSTANTS } from './constants.js';
@@ -2270,6 +2271,7 @@ void (async () => {
 			const enableIde = (): void => {
 				startIdeLocalApiRelay(this.config.webPort);
 				startIdeLocalCanvasActions({ webPort: this.config.webPort, teams: () => this.storageService.getTeams() });
+				void startIdeLocalLive(this.httpServer);
 			};
 			const compat = createCloudCompatRouter({
 				...getIdeLocalServices(),
@@ -3148,7 +3150,11 @@ void (async () => {
 				const { driveOwnerInput, applyOwnerControl } = await import('./controllers/browser/browser.controller.js');
 				const { BrowserProxyService: LiveProxy } = await import('./services/browser/browser-proxy.service.js');
 				getBrowserLive().start({
-					send: (viewerId, payload) => LiveProxy.getInstance().sendToSession(viewerId, payload),
+					// A viewer is the Cloud portal (through the relay) or the IDE this backend serves (its own socket).
+					send: (viewerId, payload) => {
+						const local = IdeRelayLocalGateway.current();
+						return local?.has(viewerId) ? local.send(viewerId, payload) : LiveProxy.getInstance().sendToSession(viewerId, payload);
+					},
 					input: (sessionId, input) => driveOwnerInput(sessionId, input, { waitForFrame: false }),
 					control: applyOwnerControl,
 				});
