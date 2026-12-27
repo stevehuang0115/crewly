@@ -137,8 +137,6 @@ export interface ResumeSummary {
 	failed: number;
 }
 
-const SOURCE_VALUES: ReadonlySet<string> = new Set(Object.values(MESSAGE_SOURCES));
-
 /**
  * Default location of the interrupted-turns file.
  *
@@ -421,7 +419,7 @@ export function planCommitmentNotes(
 function isQueueEntry(entry: InterruptedTurnEntry): entry is InterruptedTurnEntry & { source: MessageSource; conversationId: string; originalContent: string } {
 	return (
 		typeof entry.source === 'string' &&
-		SOURCE_VALUES.has(entry.source) &&
+		(Object.values(MESSAGE_SOURCES) as string[]).includes(entry.source) &&
 		entry.source !== MESSAGE_SOURCES.SYSTEM_EVENT &&
 		typeof entry.conversationId === 'string' &&
 		entry.conversationId.length > 0 &&
