@@ -29,6 +29,7 @@ import {
   archiveTeam,
   setTeamLeadHandler
 } from './team.controller.js';
+import { createStartMemberBySession } from './member-start-by-session.controller.js';
 import { setTeamCharter } from './team-charter.controller.js';
 import { exportTeam, importTeam } from './team-export.controller.js';
 import { getTeamLeadShare, recordLeadSelfWork } from './team-lead-share.controller.js';
@@ -96,6 +97,8 @@ export function createTeamRouter(context: ApiContext): Router {
   router.delete('/:teamId/members/:memberId', invalidateCache(teamsCacheKeys), deleteTeamMember.bind(context));
 
   // Team member lifecycle
+  // The owner starts a stopped agent by its session name (the portal, over the relay).
+  router.post('/members/by-session/:sessionName/start', createStartMemberBySession().bind(context));
   router.post('/:teamId/members/:memberId/start', startTeamMember.bind(context));
   router.post('/:teamId/members/:memberId/stop', stopTeamMember.bind(context));
 

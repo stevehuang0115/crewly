@@ -157,6 +157,9 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // (Reading it is under GET /teams above.) Each entry pins the whole path: `PUT /teams/:id` (members, prompts, permission levels), start, stop and delete stay off the relay.
   { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/profile$/ },
   { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/lead$/ },
+  // The owner starts one stopped agent, named by its session. The route is owner-only on the machine and
+  // runs the ordinary member start. Starting or stopping a whole team, and stopping a member, stay off the relay.
+  { method: 'POST', prefix: '/teams/members/by-session/', pattern: /^\/teams\/members\/by-session\/[A-Za-z0-9._-]{1,128}\/start$/ },
   { method: 'POST', prefix: '/slack/cloud/agents/sync' },
   // Crewly channels (rooms of agents from any team, matched to Slack
   // channels): the portal's menu lists them beside the teams. The list only —

@@ -57,6 +57,10 @@ describe('isAllowedMobileApiCall', () => {
     expect(isAllowedMobileApiCall('GET', '/teams/5ad0642a-66dd/profile')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/teams/5ad0642a-66dd/profile')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/teams/5ad0642a-66dd/lead')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/teams/members/by-session/pa-aria-9/start')).toBe(true);
+    for (const path of ['/teams/members/by-session/pa-aria-9/stop', '/teams/members/by-session/a/b/start', '/teams/members/by-session//start', '/teams/members/by-session/pa-aria-9/start?x=1']) {
+      expect(isAllowedMobileApiCall('POST', path)).toBe(false);
+    }
     for (const path of ['/teams', '/teams/a', '/teams/a/stop', '/teams/a/start', '/teams/a/archive', '/teams/a/members', '/teams/a/members/b/profile', '/teams/a/profile/x', '/teams/a/profile?x=1']) {
       expect(isAllowedMobileApiCall('POST', path)).toBe(false);
     }
