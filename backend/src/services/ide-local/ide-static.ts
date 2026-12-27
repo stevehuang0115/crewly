@@ -153,6 +153,15 @@ export function createIdeStaticMiddleware(dir: string | (() => string | null)): 
       res.redirect(302, IDE_LOCAL_CONSTANTS.HOME_URL);
       return;
     }
+    // An address with a language in front (as on Crewly Cloud) is the same page here: this
+    // IDE has one address for every language, and the dashboard's page there is blank.
+    const bare = urlPath.replace(/^\/(?:en|zh|es)(?=\/portal(?:\/|$))/, '');
+    if (bare !== urlPath) {
+      const query = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+      res.setHeader('Cache-Control', 'no-cache');
+      res.redirect(302, `${bare}${query}`);
+      return;
+    }
     void (async () => {
       for (const rel of ideFileCandidates(urlPath)) {
         const found = await statFile(root, rel);
