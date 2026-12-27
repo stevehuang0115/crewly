@@ -56,6 +56,13 @@ export interface IdeStatus {
   available: boolean;
   version: string | null;
   url: string | null;
+  /**
+   * There is no IDE yet and one is on its way: the first download of a new
+   * install is waiting to start or running. `crewly start` waits a moment for
+   * it before opening a page. Never true when there is an IDE, or when
+   * downloads are off.
+   */
+  arriving: boolean;
 }
 
 /** What one update check did. */
@@ -252,6 +259,8 @@ export class IdeBundleService {
   private resolved: { at: number; source: IdeSource | null } | null = null;
   private inflight: Promise<IdeCheckResult> | null = null;
   private startTimer: NodeJS.Timeout | null = null;
+  /** The check after start has been planned and has not begun. */
+  private startPending = false;
   private dailyTimer: NodeJS.Timeout | null = null;
   private readonly listeners = new Set<() => void>();
 
@@ -283,7 +292,8 @@ export class IdeBundleService {
    */
   status(): IdeStatus {
     const source = this.current();
-    return source ? { available: true, version: source.version, url: C.HOME_URL } : { available: false, version: null, url: null };
+    if (source) return { available: true, version: source.version, url: C.HOME_URL, arriving: false };
+    return { available: false, version: null, url: null, arriving: this.startPending || this.inflight !== null };
   }
 
   /**
@@ -305,9 +315,12 @@ export class IdeBundleService {
     if (this.startTimer || this.dailyTimer) return;
     if (!ideUpdateEnabled(this.env, this.options.headless === true)) return;
     const run = (): void => {
+      this.startPending = false;
       void this.check();
     };
-    this.startTimer = setTimeout(run, C.UPDATE_START_DELAY_MS);
+    this.startPending = true;
+    // A new install has no IDE at all: fetch it at once, someone is about to open a page.
+    this.startTimer = setTimeout(() => run(), this.current() ? C.UPDATE_START_DELAY_MS : 0);
     this.startTimer.unref();
     this.dailyTimer = setInterval(run, C.UPDATE_INTERVAL_MS);
     this.dailyTimer.unref();
@@ -319,6 +332,7 @@ export class IdeBundleService {
     if (this.dailyTimer) clearInterval(this.dailyTimer);
     this.startTimer = null;
     this.dailyTimer = null;
+    this.startPending = false;
   }
 
   /**
