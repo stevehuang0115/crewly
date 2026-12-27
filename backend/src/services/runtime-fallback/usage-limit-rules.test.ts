@@ -94,6 +94,31 @@ describe('detectUsageLimit — Claude Code usage limits', () => {
 			});
 		});
 
+		// CREW-2021: newer CLI versions say "is too low" and use a short link.
+		const NEW_NOTICE = 'Credit balance is too low · Add funds: clau.de/add-funds';
+
+		it.each([
+			['bare', NEW_NOTICE],
+			['with the ⎿ prefix', `  ⎿ \u00a0${NEW_NOTICE}`],
+			['spaceless', '⎿Creditbalanceistoolow·Addfunds:clau.de/add-funds'],
+		])('reads the "is too low" notice (%s) as billing', (_label, output) => {
+			expect(detectUsageLimit(output, 'claude-code', NOW)).toMatchObject({
+				ruleId: 'claude.cli_credit_balance',
+				kind: 'billing',
+				resetAt: null,
+			});
+		});
+
+		it.each([
+			['a sentence', `The CLI printed "${NEW_NOTICE}" and stopped.`],
+			['a log line', `2026-12-27T00:02:00Z kickoff turn failed (non-fatal) | ${NEW_NOTICE}`],
+			['a comment', `// ${NEW_NOTICE}`],
+			['an inline-code quote', `\`${NEW_NOTICE}\``],
+			['a JSON string', `{"text":"${NEW_NOTICE}"}`],
+		])('does not match the "is too low" notice quoted in %s', (_label, output) => {
+			expect(detectUsageLimit(output, 'claude-code', NOW)).toBeNull();
+		});
+
 		it('ignores prose that quotes the notice mid-line without the marker', () => {
 			expect(
 				detectUsageLimit(`The agent saw: ${NOTICE} and then stopped`, 'claude-code', NOW),
