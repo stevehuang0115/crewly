@@ -104,3 +104,16 @@ export async function firstUrl(base: string, waitMs: number = IDE_WAIT_MS, ask: 
 	}
 	return startUrl(base, waitMs, ask);
 }
+
+/**
+ * For the installers' automated tests only: the page named by
+ * `CREWLY_DESKTOP_OPEN` (a path on this Crewly), so a test can take a picture
+ * of the IDE on a computer where setup is still owed.
+ *
+ * @param base - This computer's Crewly
+ * @param asked - The value of `CREWLY_DESKTOP_OPEN`
+ * @returns The address, or null when nothing safe was asked for
+ */
+export function testOpenUrl(base: string, asked: string | undefined): string | null {
+	return asked && /^\/(?!\/)[\w\-./]*$/.test(asked) ? `${base}${asked}` : null;
+}
