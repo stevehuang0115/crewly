@@ -12923,6 +12923,8 @@ export const IDE_LOCAL_CONSTANTS = {
 	REFRESH_EXPIRES_IN_S: 30 * 24 * 60 * 60,
 	/** Plan reported for the local owner. */
 	PLAN: 'local',
+	/** Most message ids one `/queue/poll` acknowledges (`?ack=`); the Cloud relay's own ceiling. */
+	MAX_ACKS_PER_POLL: 100,
 	/** Longest a `/queue/poll` is held open (ms); the Cloud relay's own ceiling. */
 	MAX_LONG_POLL_MS: 25_000,
 	/** Most undelivered messages kept for one browser queue; the oldest are dropped. */
