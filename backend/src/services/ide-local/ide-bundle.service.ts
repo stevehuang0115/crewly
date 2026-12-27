@@ -261,7 +261,7 @@ export class IdeBundleService {
   private startTimer: NodeJS.Timeout | null = null;
   /** The check after start has been planned and has not begun. */
   private startPending = false;
-  private dailyTimer: NodeJS.Timeout | null = null;
+  private checkTimer: NodeJS.Timeout | null = null;
   private readonly listeners = new Set<() => void>();
 
   constructor(private readonly options: IdeBundleOptions) {
@@ -308,11 +308,11 @@ export class IdeBundleService {
   }
 
   /**
-   * Check for a new version shortly after start and once a day. Does nothing
+   * Check for a new version shortly after start and once an hour. Does nothing
    * when downloads are off, on an API-only install, or under tests.
    */
   start(): void {
-    if (this.startTimer || this.dailyTimer) return;
+    if (this.startTimer || this.checkTimer) return;
     if (!ideUpdateEnabled(this.env, this.options.headless === true)) return;
     const run = (): void => {
       this.startPending = false;
@@ -322,16 +322,16 @@ export class IdeBundleService {
     // A new install has no IDE at all: fetch it at once, someone is about to open a page.
     this.startTimer = setTimeout(() => run(), this.current() ? C.UPDATE_START_DELAY_MS : 0);
     this.startTimer.unref();
-    this.dailyTimer = setInterval(run, C.UPDATE_INTERVAL_MS);
-    this.dailyTimer.unref();
+    this.checkTimer = setInterval(run, C.UPDATE_INTERVAL_MS);
+    this.checkTimer.unref();
   }
 
   /** Stop checking. */
   stop(): void {
     if (this.startTimer) clearTimeout(this.startTimer);
-    if (this.dailyTimer) clearInterval(this.dailyTimer);
+    if (this.checkTimer) clearInterval(this.checkTimer);
     this.startTimer = null;
-    this.dailyTimer = null;
+    this.checkTimer = null;
     this.startPending = false;
   }
 
