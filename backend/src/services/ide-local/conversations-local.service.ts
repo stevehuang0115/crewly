@@ -9,6 +9,7 @@
  */
 
 import * as path from 'path';
+import { ownerWords } from '../../utils/owner-words.utils.js';
 import { promises as fs } from 'fs';
 import { IDE_LOCAL_CONSTANTS, SLACK_AGENT_DM_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
@@ -124,6 +125,22 @@ export function validateTalkSend(
 /**
  * The service. One per backend.
  */
+/**
+ * The one-line preview of a conversation's last message. An owner's message
+ * is cut down to their words first (or the names of the files they sent), so
+ * a line Crewly added for the agent is never what the cut leaves showing.
+ *
+ * @param text - The message's text
+ * @param senderKind - Who sent it
+ * @returns The preview
+ */
+export function previewOf(text: string, senderKind: string): string {
+  // Other people in Slack send files the same way.
+  const said = senderKind === 'owner' || senderKind === 'human' ? ownerWords(text) || text : text;
+  const max = IDE_LOCAL_CONSTANTS.PREVIEW_CHARS;
+  return said.length > max ? `${said.slice(0, max)}…` : said;
+}
+
 export class ConversationsLocalService {
   readonly store: LocalConversationStore;
   private readonly logger: ComponentLogger;
@@ -264,7 +281,7 @@ export class ConversationsLocalService {
         talk: true,
         lastMessage: last
           ? {
-              textPreview: last.text.length > C.PREVIEW_CHARS ? `${last.text.slice(0, C.PREVIEW_CHARS)}…` : last.text,
+              textPreview: previewOf(last.text, last.senderKind),
               at: last.createdAt,
               source: last.source,
               senderKind: last.senderKind,

@@ -6749,6 +6749,10 @@ export const CREWLY_APPS_CONSTANTS = {
 	/** Change poller cadence and per-app error backoff ceiling */
 	POLL_INTERVAL_MS: 30_000,
 	POLL_MAX_BACKOFF_MS: 5 * 60_000,
+	/** A write the owner made on this computer's own IDE is waited for in the change feed this long (ms). */
+	LOCAL_OWNER_WRITE_TTL_MS: 15 * 60_000,
+	/** Most such writes remembered at once; the oldest is forgotten. */
+	LOCAL_OWNER_WRITES_MAX: 500,
 	/** One change-feed request may take at most this long (one slow app never stalls the rest) */
 	POLL_REQUEST_TIMEOUT_MS: 20_000,
 	/** Apps polled at the same time */
@@ -7246,6 +7250,8 @@ export const CLOUD_SYNC_CONSTANTS = {
 	ERROR_RECOVERY_INTERVAL_MS: 60_000,
 	/** Maximum error recovery attempts before entering auth_expired terminal state */
 	MAX_ERROR_RECOVERY_ATTEMPTS: 5,
+	/** The most message ids one poll carries as acknowledgements (`?ack=`): well inside the relay's cap, and a short address. */
+	MAX_ACKS_PER_POLL: 50,
 	/** Cloud Sync API endpoints (relative to cloudUrl) — must match web project routes at /api/v1/relay/* */
 	ENDPOINTS: {
 		/** Device heartbeat/handshake — POST to Cloud Relay (registers device + updates metadata) */
@@ -12833,6 +12839,62 @@ export const AGENT_AVATAR_CONSTANTS = {
 export const IDE_LOCAL_CONSTANTS = {
 	/** Where the Cloud's API paths are answered on this backend. */
 	PREFIX: '/cloud-compat',
+	/** The owner's picture, kept from Crewly Cloud for the IDE this backend serves. */
+	AVATAR: {
+		/** Folder under CREWLY_HOME: the picture and what is known about it. */
+		DIR: 'owner-avatar',
+		/** The picture's bytes. */
+		FILE: 'picture',
+		/** What is known about it: whose, version, type, when asked. */
+		META_FILE: 'picture.json',
+		/** Largest picture taken (bytes): what the IDE itself accepts; the Cloud's own cap is 64 KB. */
+		MAX_BYTES: 96 * 1024,
+		/** The only content types taken. */
+		TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+		/** The Cloud is asked again this long after the last answer (ms). */
+		REFRESH_MS: 24 * 60 * 60_000,
+		/** After a failed ask, the next one waits this long (ms). */
+		RETRY_MS: 10 * 60_000,
+		/** How long one ask may take (ms). */
+		TIMEOUT_MS: 10_000,
+		/** Where the Cloud serves it. */
+		CLOUD_PATH: '/api/cloud/me/avatar',
+	},
+	/** The live channel of the browser view, served to the IDE by this backend. */
+	LIVE: {
+		/** WebSocket path under {@link PREFIX}: where the Cloud relay's socket is answered. */
+		PATH: '/relay',
+		/** A socket that has not registered by then is closed (ms). */
+		REGISTER_TIMEOUT_MS: 5_000,
+		/** Sockets open at once. */
+		MAX_SOCKETS: 16,
+		/** Largest message a viewer may send (bytes): taps, keys and short text. */
+		MAX_MESSAGE_BYTES: 65_536,
+	},
+	/** Connections this computer reports to the IDE (Slack, Google). */
+	CONNECTIONS: {
+		/** A read of the Google accounts is good for this long (ms), so a page that reloads does not ask the Cloud again. */
+		GOOGLE_TTL_MS: 60_000,
+		/** Where a connection that needs a Crewly Cloud account is made. */
+		CLOUD_PAGE: 'https://crewlyai.com/portal',
+	},
+	/** A plugin's screen shown by this backend (under {@link PREFIX}). */
+	PLUGIN_SCREEN: {
+		/** Path of the screens, under the prefix: `<PATH>/<appId>/<key>/…`. */
+		PATH: '/plugin-screen',
+		/** A screen that was opened stays usable this long (ms). */
+		TTL_MS: 12 * 60 * 60 * 1000,
+		/** Most open screens remembered; the oldest is closed. */
+		MAX_OPEN: 64,
+		/** Bytes of a screen's key. */
+		KEY_BYTES: 24,
+		/** Largest JSON body a screen may send (bytes), as the Apps service takes. */
+		MAX_BODY_BYTES: 1024 * 1024,
+		/** Folder of the page around a screen and the script inside it, under the package root. */
+		ASSET_DIR: 'config/plugin-screen',
+		/** Document ids a screen may name. */
+		DOC_ID_PATTERN: /^[A-Za-z0-9_.:-]{1,128}$/,
+	},
 	/** Folder of the IDE's static build, under the package root. */
 	DEFAULT_DIR: 'ide',
 	/** Overrides the folder of the IDE's static build. */

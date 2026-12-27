@@ -12,6 +12,7 @@ import { BOARD_CONSTANTS, CLOUD_TALK_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from
 import { computeCapabilities } from './canvas/canvas-wiring.js';
 import { resolveMemberSessionName } from '../../utils/member-session-name.utils.js';
 import { DeviceIdentityService } from '../cloud/device-identity.service.js';
+import { decisionWaits, reviewCandidates } from '../cloud/waiting-on-owner.js';
 import { DecisionService } from '../decisions/decision.service.js';
 import { listDocCommentBatches } from '../google/docs-comment-gate.js';
 import { listHeldSends } from '../google/gmail-send-gate.js';
@@ -76,6 +77,28 @@ export interface ProductionBoardSourcesDeps {
 	storage: StorageService;
 	/** Version of this Crewly (default: the version-check service) */
 	version?: () => Promise<string>;
+	/** Whether an agent's session is running right now; null when that cannot be told (the stored status is then shown) */
+	sessionRunning?: (session: string) => boolean | null;
+}
+
+/**
+ * A member's status as the board shows it. The stored status is only what was
+ * last written down: an agent whose session is running is not "stopped"
+ * because its record still says inactive, and one without a session is not
+ * running because its record says active (2026-12-26: an idle agent with a
+ * live session showed as Stopped).
+ *
+ * @param stored - Status in the team's record
+ * @param running - Whether its session is running; null when unknown
+ * @returns The status to show
+ *
+ * @example
+ * liveAgentStatus('inactive', true); // 'active'
+ */
+export function liveAgentStatus(stored: string | undefined, running: boolean | null): string | undefined {
+	if (running === null || stored === 'suspended') return stored;
+	if (running) return !stored || stored === 'inactive' ? 'active' : stored;
+	return stored === 'starting' ? stored : 'inactive';
 }
 
 /**
@@ -85,6 +108,13 @@ export interface ProductionBoardSourcesDeps {
  * @returns Sources
  */
 export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): BoardSources {
+	const running = (session: string): boolean | null => {
+		try {
+			return deps.sessionRunning?.(session) ?? null;
+		} catch {
+			return null;
+		}
+	};
 	const teams = async (): Promise<BoardTeamInfo[]> => {
 		const stored = await deps.storage.getTeams();
 		const projectList = await deps.storage.getProjects().catch(() => []);
@@ -99,7 +129,7 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 						name: CLOUD_TALK_CONSTANTS.ORCHESTRATOR_DISPLAY_NAME,
 						role: 'orchestrator',
 						runtime: process.env.DEFAULT_RUNTIME || 'claude-code',
-						agentStatus: 'active',
+						agentStatus: liveAgentStatus('active', running(ORCHESTRATOR_SESSION_NAME)) as 'active',
 						workingStatus: 'idle',
 					},
 				],
@@ -109,14 +139,15 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 			if (team.archived) continue;
 			const members = (team.members ?? [])
 				.filter((m) => m?.id && String(m.role) !== 'orchestrator')
-				.map((m) => ({
+				.map((m) => ({ m, session: resolveMemberSessionName(team.name, m) }))
+				.map(({ m, session }) => ({
 					id: m.id,
-					session: resolveMemberSessionName(team.name, m),
+					session,
 					name: m.name,
 					role: String(m.role),
 					runtime: m.runtimeType,
 					...(m.modelId ? { model: m.modelId } : {}),
-					agentStatus: m.agentStatus,
+					agentStatus: liveAgentStatus(m.agentStatus, running(session)) as typeof m.agentStatus,
 					workingStatus: m.workingStatus,
 					...(m.parentMemberId ? { parentMemberId: m.parentMemberId } : {}),
 				}));
@@ -172,14 +203,18 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 		const intake = getTicketIntakeService();
 		if (!intake) return [];
 		const dayStart = startOfLocalDay(Date.now());
-		const candidates = (await RequestService.getInstance().listAll()).filter((r) => {
+		const all = await RequestService.getInstance().listAll();
+		// What waits for the owner is what Home lists: one rule for both.
+		const waiting = new Set(reviewCandidates(all).map((r) => r.id));
+		const candidates = all.filter((r) => {
 			if (typeof r.ticketNumber !== 'number' || r.status === 'cancelled') return false;
 			if (r.status === 'done') return Date.parse(r.completedAt ?? r.updatedAt) >= dayStart;
 			return true;
 		});
 		const rows = await Promise.all(candidates.map((r) => intake.toListItem(r)));
-		return rows.map((row) => ({
+		return rows.map((row, i) => ({
 			id: row.id,
+			...(row.column === 'to_review' && !waiting.has(candidates[i].id) ? { notWaiting: true } : {}),
 			...(row.tkt ? { label: row.tkt } : {}),
 			title: row.title,
 			kind: row.kind,
@@ -257,7 +292,8 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 		projects: async () => (await deps.storage.getProjects()).map((p) => ({ id: p.id, name: p.name })),
 		tickets: async () => [...(await harnessTickets()), ...(await projectTickets().catch(() => []))],
 		decisions: async () => {
-			const list = (await DecisionService.getInstance()?.list('open')) ?? [];
+			// `open` here also carries parked cards; those wait for nobody (waiting-on-owner).
+			const list = ((await DecisionService.getInstance()?.list('open')) ?? []).filter(decisionWaits);
 			return list.map((d) => ({
 				id: d.id,
 				kind: decisionKind(d),

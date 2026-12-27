@@ -4,9 +4,10 @@
  * turns the snapshots computers upload into one view. One computer, always
  * online; each agent carries its recent steps and what the owner can do.
  *
- * Stopping an agent, its terminal and browser frames go through Cloud-side
- * queues the local IDE does not have: those are reported as not available
- * (`hasTerminal` / `canStop` false), never offered and failing.
+ * Stopping an agent and its terminal are offered when this computer can run
+ * them itself (`canvas-local.actions`) and the agent's own row says so; when
+ * it cannot, they are reported as not available (`hasTerminal` / `canStop`
+ * false), never offered and failing.
  *
  * @module services/ide-local/canvas-local.view
  */
@@ -41,14 +42,21 @@ export interface LocalCanvasView {
   links?: Array<Record<string, unknown>>;
 }
 
+/** The owner's actions this computer can run for the IDE. */
+export interface LocalCanvasActionsView {
+  /** Whether the owner has this agent's terminal open */
+  terminalIsOpen: (session: string) => boolean;
+}
+
 /**
  * Build one agent as the Cloud's canvas does from a row that says what it can do.
  *
  * @param agent - The snapshot's row
  * @param recent - Its recent steps, oldest first
+ * @param actions - Stop and terminal on this computer; absent when it cannot run them
  * @returns The canvas agent
  */
-export function toLocalCanvasAgent(agent: BoardAgent, recent: StepEvent[]): LocalCanvasAgent {
+export function toLocalCanvasAgent(agent: BoardAgent, recent: StepEvent[], actions?: LocalCanvasActionsView | null): LocalCanvasAgent {
   // A step still "running" under an agent that is not working is shown finished.
   const working = agent.state === 'working';
   const steps = recent.map((s) => (s.status === 'running' && !working ? { ...s, status: 'done' as const } : s));
@@ -63,16 +71,16 @@ export function toLocalCanvasAgent(agent: BoardAgent, recent: StepEvent[]): Loca
     hasBrowser: kind !== undefined,
     ...(kind ? { browserKind: kind } : {}),
     ...(row?.browserSessionId ? { browserSessionId: row.browserSessionId } : {}),
-    hasTerminal: false,
+    hasTerminal: !!actions && row?.hasTerminal === true,
     canMessage: row ? row.canMessage : true,
-    canStop: false,
+    canStop: !!actions && row?.canStop === true,
   };
   return {
     ...agent,
     steps,
     capabilities,
     ...(kind ? { browser: { kind, ...(page ? { page } : {}), ...(row?.browserSessionId ? { sessionId: row.browserSessionId } : {}) } } : {}),
-    terminalOpen: false,
+    terminalOpen: actions ? actions.terminalIsOpen(agent.session) : false,
   };
 }
 
@@ -82,13 +90,19 @@ export function toLocalCanvasAgent(agent: BoardAgent, recent: StepEvent[]): Loca
  * @param snapshot - The board snapshot this computer would upload
  * @param stepsOf - An agent's recent steps, oldest first
  * @param now - Current time (ms)
+ * @param actions - Stop and terminal on this computer; absent when it cannot run them
  * @returns The view
  */
-export function toLocalCanvasView(snapshot: BoardSnapshot, stepsOf: (session: string) => StepEvent[], now: number): LocalCanvasView {
+export function toLocalCanvasView(
+  snapshot: BoardSnapshot,
+  stepsOf: (session: string) => StepEvent[],
+  now: number,
+  actions?: LocalCanvasActionsView | null,
+): LocalCanvasView {
   const nowIso = new Date(now).toISOString();
   const own = { instanceId: snapshot.instanceId, machineName: snapshot.machineName, offline: false as const };
   const teams = snapshot.teams
-    .map((team) => ({ ...team, ...own, agents: team.agents.map((a) => toLocalCanvasAgent(a, stepsOf(a.session))) }))
+    .map((team) => ({ ...team, ...own, agents: team.agents.map((a) => toLocalCanvasAgent(a, stepsOf(a.session), actions)) }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   // Lines: both ends named `<session>@<instanceId>`, only between agents that are shown.
@@ -124,6 +138,30 @@ export function toLocalCanvasView(snapshot: BoardSnapshot, stepsOf: (session: st
   };
 }
 
+/** `BoardView` (`GET /api/cloud/board`): the same view with the snapshot's own agent rows. */
+export type LocalBoardView = Omit<LocalCanvasView, 'teams'> & {
+  teams: Array<Record<string, unknown> & { instanceId: string; machineName: string; offline: false; agents: BoardAgent[] }>;
+};
+
+/**
+ * Build the board (`GET /api/cloud/board`) from this computer's snapshot: what
+ * the org chart shows, with each agent as the snapshot has it (no steps, no
+ * owner actions).
+ *
+ * @param snapshot - The board snapshot this computer would upload
+ * @param now - Current time (ms)
+ * @returns The board
+ */
+export function toLocalBoardView(snapshot: BoardSnapshot, now: number): LocalBoardView {
+  const view = toLocalCanvasView(snapshot, () => [], now);
+  const rows = new Map<string, BoardAgent>();
+  for (const t of snapshot.teams) for (const a of t.agents) rows.set(`${t.teamId}/${a.session}`, a);
+  return {
+    ...view,
+    teams: view.teams.map((t) => ({ ...t, agents: t.agents.map((a) => rows.get(`${String(t['teamId'])}/${a.session}`) ?? a) })),
+  };
+}
+
 /**
  * The view's ETag, as the Cloud computes it: the view without the times that
  * change on every read.
@@ -131,7 +169,7 @@ export function toLocalCanvasView(snapshot: BoardSnapshot, stepsOf: (session: st
  * @param view - The view
  * @returns A quoted ETag
  */
-export function canvasEtag(view: LocalCanvasView): string {
+export function canvasEtag(view: LocalCanvasView | LocalBoardView): string {
   const { generatedAt: _generatedAt, ...rest } = view;
   const stable = {
     ...rest,

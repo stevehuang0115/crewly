@@ -34,6 +34,7 @@
  */
 
 import * as path from 'path';
+import { ownerWords } from '../../utils/owner-words.utils.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { modifyJsonFile } from '../../utils/file-io.utils.js';
 import { TICKET_CONSTANTS } from '../../constants.js';
@@ -129,13 +130,16 @@ export function suppressFileOnly(rawText: string, hasAttachments = false): strin
  * Text a ticket title is made from: Slack's raw `<@U0C2ZK849ND>` mention codes
  * and `<https://…|label>` links read as noise on the board (2026-09-24:
  * "[Message] <@U0C2ZK849ND> 看看这个"), so mentions go and links keep their
- * label (or the bare URL).
+ * label (or the bare URL). The lines Crewly adds for the agent about a file
+ * the owner sent (`[Slack File: …]`, `[Hint: …]`) are not the owner's words:
+ * a message of files alone is titled by their names.
  *
  * @param text - Message text
  * @returns Cleaned text (the ticket description keeps the original)
  */
 export function titleText(text: string): string {
-  const cleaned = text
+  // The owner's words, or the names of the files they sent alone; never the lines Crewly adds about a file.
+  const cleaned = ownerWords(text)
     .replace(/<@[A-Z0-9]+(\|[^>]*)?>/g, '')
     .replace(/<(https?:[^>|]+)\|([^>]+)>/g, '$2')
     .replace(/<(https?:[^>]+)>/g, '$1')

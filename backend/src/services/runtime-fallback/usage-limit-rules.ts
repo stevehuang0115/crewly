@@ -111,6 +111,8 @@ export const CLAUDE_USAGE_RULES: readonly UsageLimitRule[] = [
 	{
 		// The CLI's own one-line notice for an API-key account with no credit left:
 		//   ⎿  Credit balance too low · Add funds: https://platform.claude.com/spending/billing
+		// Newer CLI versions print it with "is" (CREW-2021):
+		//   Credit balance is too low · Add funds: clau.de/add-funds
 		// It carries no `API Error` wording, so it needs its own rule. The notice must
 		// follow the ⎿ marker (real captures put a no-break space after it, and the marker can
 		// sit mid-line after spinner text because cursor moves add no newline) or START its
@@ -119,7 +121,7 @@ export const CLAUDE_USAGE_RULES: readonly UsageLimitRule[] = [
 		id: 'claude.cli_credit_balance',
 		runtime: RUNTIME_TYPES.CLAUDE_CODE,
 		kind: 'billing',
-		all: [/(?:⎿[ \t\u00a0]*|^[ \t\u00a0]*)credit\s*balance\s*too\s*low\s*[·∙•]\s*add\s*funds/im],
+		all: [/(?:⎿[ \t\u00a0]*|^[ \t\u00a0]*)credit\s*balance\s*(?:is\s*)?too\s*low\s*[·∙•]\s*add\s*funds/im],
 	},
 	{
 		id: 'claude.legacy_limit_reached',

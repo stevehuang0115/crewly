@@ -1456,6 +1456,68 @@ describe('CloudSyncService', () => {
       });
     });
 
+    describe('acknowledgements ride on the next poll', () => {
+      const msgs = (...ids: string[]) => ids.map((id) => ({ id, fromDeviceId: 'dev', payload: JSON.stringify({ type: 'relay', data: {}, encrypted: false, fromDeviceName: 'q' }), createdAt: '2026-12-26T00:00:00Z' }));
+      const polls = () => mockFetch.mock.calls.filter(([url]) => String(url).includes('/queue/poll')).map(([url]) => new URL(String(url)).searchParams.get('ack'));
+      const acks = () => mockFetch.mock.calls.filter(([url]) => String(url).includes('/queue/ack')).map(([, init]) => JSON.parse((init as { body: string }).body).messageIds as string[]);
+      /** Answers each poll from the list, in order; any other call succeeds. */
+      const answerPolls = (...answers: object[]) => {
+        mockFetch.mockClear();
+        mockFetch.mockImplementation((async (url: unknown) => mockResponse(String(url).includes('/queue/poll') ? answers.shift() ?? { success: true, messages: [] } : { success: true })) as unknown as typeof fetch);
+      };
+      const ready = async () => {
+        service.start(testConfig);
+        await flushPromises();
+        (service as unknown as { queueId: string }).queueId = 'q-abc';
+      };
+
+      it('sends them with the next poll, once, when the relay says it takes them there', async () => {
+        await ready();
+        answerPolls({ success: true, messages: msgs('a', 'b'), ackInPoll: true }, { success: true, messages: msgs('c'), ackInPoll: true }, { success: true, messages: [], ackInPoll: true }, { success: true, messages: [], ackInPoll: true });
+        // The first answer says so, and what it brought is already the first to ride.
+        await service.pollMessages();
+        await service.pollMessages();
+        await service.pollMessages();
+        await service.pollMessages();
+        expect(polls()).toEqual([null, 'a,b', 'c', null]);
+        expect(acks()).toEqual([]);
+      });
+
+      it('keeps the separate call for a relay that does not say so', async () => {
+        await ready();
+        answerPolls({ success: true, messages: msgs('a') }, { success: true, messages: [] });
+        await service.pollMessages();
+        await service.pollMessages();
+        expect(polls()).toEqual([null, null]);
+        expect(acks()).toEqual([['a']]);
+      });
+
+      it('falls back to its own call when the poll that carried them was answered by a node that does not take them', async () => {
+        await ready();
+        answerPolls({ success: true, messages: [], ackInPoll: true }, { success: true, messages: msgs('a'), ackInPoll: true }, { success: true, messages: msgs('b') }, { success: true, messages: [] });
+        await service.pollMessages();
+        await service.pollMessages();
+        // 'a' rides this poll; an old node answers it, bringing 'b'.
+        await service.pollMessages();
+        await service.pollMessages();
+        expect(polls()).toEqual([null, null, 'a', null]);
+        expect(acks()).toEqual([['a'], ['b']]);
+      });
+
+      it('keeps them for the next poll when a poll fails, and sends them in a call of their own on stop', async () => {
+        await ready();
+        answerPolls({ success: true, messages: [], ackInPoll: true }, { success: true, messages: msgs('a'), ackInPoll: true });
+        await service.pollMessages();
+        await service.pollMessages();
+        mockFetch.mockImplementationOnce((async () => { throw new Error('offline'); }) as unknown as typeof fetch);
+        await service.pollMessages();
+        expect(acks()).toEqual([]);
+        service.stop();
+        await flushPromises();
+        expect(acks()).toEqual([['a']]);
+      });
+    });
+
     it('long-polls with ?wait= once a queueId is registered', async () => {
       service.start(testConfig);
       await flushPromises();

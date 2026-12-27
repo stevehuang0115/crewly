@@ -287,8 +287,8 @@ describe('codex 0.158 first-run screens (owner stuck on "Press enter to continue
 	 */
 	async function matchScreen(screen: string): Promise<{ id: string; keys: readonly string[] } | undefined> {
 		const { CODEX_KNOWN_PROMPTS } = await import('./codex-runtime.service.js');
-		const flat = screen.replace(/\s+/g, '');
-		return CODEX_KNOWN_PROMPTS.find((p) => p.match.every((re) => re.test(flat)));
+		const { matchKnownPrompt } = await import('./runtime-agent.service.abstract.js');
+		return matchKnownPrompt(CODEX_KNOWN_PROMPTS, screen);
 	}
 
 	it('answers the post-sign-in "Before you start … Press enter to continue" notice with Enter', async () => {
@@ -367,7 +367,8 @@ describe('codex 0.158 first-run screens (owner stuck on "Press enter to continue
 		const hit = await matchScreen(screen);
 		expect(hit?.id).toBe('codex.model_migration');
 		expect(hit?.keys).toEqual(['Down', 'Enter']);
-		expect(await matchScreen(screen.replace('› 1. Try', '  1. Try').replace('  2. Use', '› 2. Use'))).toBeUndefined();
+		// Cursor gone from the menu (the idle prompt is below it): leave it.
+		expect(await matchScreen(`${screen}\n\n› Ask Codex to do anything`)).toBeUndefined();
 	});
 
 	it('does not fire on the idle prompt or the sign-in screen', async () => {
@@ -381,13 +382,82 @@ describe('codex 0.158 first-run screens (owner stuck on "Press enter to continue
 		).toBeUndefined();
 	});
 
-	it('answerKnownPrompt sends each key in order', async () => {
+	/**
+	 * A fake codex menu: Down moves the cursor unless dropped, or lands late.
+	 *
+	 * @param options - Menu rows
+	 * @param title - Text above the rows
+	 * @param keys - `drop` loses Down; `slow` applies it two captures later
+	 * @returns Service, helper mock and the confirmed option (1-based)
+	 */
+	async function fakeMenu(title: string, options: string[], keys: 'ok' | 'drop' | 'slow' = 'ok', start = 0) {
 		const { CodexRuntimeService } = await import('./codex-runtime.service.js');
-		const helper = { sendEnter: jest.fn().mockResolvedValue(undefined), sendKey: jest.fn().mockResolvedValue(undefined) };
+		const state = { cursor: start, pending: 0, confirmed: undefined as number | undefined };
+		const screen = (): string =>
+			`${title}\n${options.map((o, i) => `${i === state.cursor ? '›' : ' '} ${i + 1}. ${o}`).join('\n')}`;
+		const helper = {
+			capturePane: jest.fn(() => {
+				if (state.pending && --state.pending === 0) state.cursor++;
+				return screen();
+			}),
+			sendKey: jest.fn(async (_session: string, key: string) => {
+				if (keys === 'ok') state.cursor += key === 'Up' ? -1 : 1;
+				if (keys === 'slow') state.pending = 2;
+			}),
+			sendEnter: jest.fn(async () => {
+				state.confirmed = state.cursor + 1;
+			}),
+		};
 		const svc = new CodexRuntimeService(helper as never, '/tmp');
-		const answered = await svc.answerKnownPrompt('s', `Update available!\n› 1. Update now (runs x)\n 2. Skip\n 3. Skip until next version`);
-		expect(answered).toBe(true);
-		expect(helper.sendKey).toHaveBeenCalledWith('s', 'Down');
-		expect(helper.sendEnter).toHaveBeenCalledWith('s');
+		return {
+			state,
+			helper,
+			answer: () => svc.answerKnownPrompt('s', screen()),
+			ready: () => svc.isReadyForInput(screen()),
+		};
+	}
+
+	const MENUS = [
+		['update', 'Update available!', ['Update now (runs x)', 'Skip', 'Skip until next version']],
+		['model migration', 'Codex just got an upgrade.', ['Try new model', 'Use existing model']],
+	] as const;
+
+	describe('update menu with the cursor on option 3 (CREW-1994)', () => {
+		const [, title, options] = MENUS[0];
+
+		it('is not ready and confirms nothing when Up is dropped', async () => {
+			const menu = await fakeMenu(title, [...options], 'drop', 2);
+			expect(menu.ready()).toBe(false);
+			expect(await menu.answer()).toBe(false);
+			expect(menu.helper.sendEnter).not.toHaveBeenCalled();
+		});
+
+		it('goes back up and confirms option 2', async () => {
+			const menu = await fakeMenu(title, [...options], 'ok', 2);
+			expect(await menu.answer()).toBe(true);
+			expect(menu.helper.sendKey).toHaveBeenCalledWith('s', 'Up');
+			expect(menu.state.confirmed).toBe(2);
+		});
+	});
+
+	describe.each(MENUS)('%s menu (CREW-1994)', (_name, title, options) => {
+		it('confirms nothing when Down is dropped', async () => {
+			const menu = await fakeMenu(title, [...options], 'drop');
+			expect(await menu.answer()).toBe(false);
+			expect(menu.helper.sendEnter).not.toHaveBeenCalled();
+		});
+
+		it.each(['ok', 'slow'] as const)('confirms option 2 once the highlight is there (%s Down)', async (keys) => {
+			const menu = await fakeMenu(title, [...options], keys);
+			expect(await menu.answer()).toBe(true);
+			expect(menu.state.confirmed).toBe(2);
+		});
+
+		it('only presses Enter when option 2 is already highlighted (Down landed late)', async () => {
+			const menu = await fakeMenu(title, [...options], 'ok', 1);
+			expect(await menu.answer()).toBe(true);
+			expect(menu.helper.sendKey).not.toHaveBeenCalled();
+			expect(menu.state.confirmed).toBe(2);
+		});
 	});
 });
