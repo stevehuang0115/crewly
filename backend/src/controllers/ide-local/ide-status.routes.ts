@@ -26,7 +26,7 @@ export interface IdeStatusSource {
 export function createIdeStatusRouter(bundle: () => IdeStatusSource | null): Router {
   const router = Router();
   router.get('/ide/status', (_req: Request, res: Response) => {
-    let status: IdeStatus = { available: false, version: null, url: null };
+    let status: IdeStatus = { available: false, version: null, url: null, arriving: false };
     try {
       status = bundle()?.status() ?? status;
     } catch {

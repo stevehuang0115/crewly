@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { idePathOf, startUrl, type IdeAsk } from './ide';
+import { firstUrl, idePathOf, setupOwed, startUrl, type IdeAsk } from './ide';
 
 /** A clock that only moves when the code sleeps, and answers given in turn. */
 function fake(answers: Array<{ status: number; body?: unknown } | Error>): IdeAsk & { asked: number } {
@@ -52,4 +52,23 @@ test('takes only a path on this Crewly', () => {
 	assert.equal(idePathOf({ available: true, url: '//elsewhere.test/x' }), null);
 	assert.equal(idePathOf({ available: false, url: '/portal/next/home' }), null);
 	assert.equal(idePathOf(null), null);
+});
+
+const READY = { success: true, data: { orcHarness: 'claude-code', harnesses: [{ id: 'claude-code', installed: true, loginState: 'logged_in' }] } };
+const FRESH = { success: true, data: { orcHarness: null, harnesses: [{ id: 'claude-code', installed: false, loginState: 'unknown' }] } };
+
+test('setup is owed with no orchestrator tool, one not installed, or one signed out; never on an empty answer', () => {
+	assert.equal(setupOwed(FRESH), true);
+	assert.equal(setupOwed({ data: { orcHarness: 'codex-cli', harnesses: [{ id: 'codex-cli', installed: false }] } }), true);
+	assert.equal(setupOwed({ data: { orcHarness: 'codex-cli', harnesses: [{ id: 'codex-cli', installed: true, loginState: 'logged_out' }] } }), true);
+	assert.equal(setupOwed(READY), false);
+	assert.equal(setupOwed({ data: { orcHarness: 'crewly-agent', harnesses: [{ id: 'claude-code', installed: false }] } }), false);
+	assert.equal(setupOwed(null), false);
+	assert.equal(setupOwed({ data: {} }), false);
+});
+
+test('a new computer opens the dashboard (which leads through setup), a set-up one the IDE', async () => {
+	assert.equal(await firstUrl(BASE, 8000, fake([{ status: 200, body: FRESH }, YES])), BASE);
+	assert.equal(await firstUrl(BASE, 8000, fake([{ status: 200, body: READY }, YES])), `${BASE}/portal/next/home`);
+	assert.equal(await firstUrl(BASE, 8000, fake([new Error('busy'), YES])), `${BASE}/portal/next/home`);
 });

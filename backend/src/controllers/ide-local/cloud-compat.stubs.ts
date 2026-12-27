@@ -25,9 +25,6 @@ export interface CloudCompatStub {
  * Every stubbed read, in the Cloud's own shapes.
  */
 export const CLOUD_COMPAT_STUBS: readonly CloudCompatStub[] = [
-  // Slack agent apps: fetched together with the instances on every page.
-  { path: '/api/cloud/slack/agents', data: [] },
-  { path: '/api/cloud/slack/workspaces', data: [] },
   // Apps published to the account (Toolbox, the menu's app list).
   { path: '/api/apps/v1/portal/apps', data: { apps: [] } },
   { path: '/api/apps/v1/portal/apps/usage', data: { apps: [] } },
@@ -35,7 +32,6 @@ export const CLOUD_COMPAT_STUBS: readonly CloudCompatStub[] = [
   { path: '/api/apps/v1/portal/templates', data: { templates: [] } },
   // Account-level features that only exist with a Cloud account.
   { path: '/api/cloud/ops/me', data: { admin: false } },
-  { path: '/api/cloud/google/workspace/connections', data: { accounts: [] } },
   { path: '/api/cloud/connections', data: { connections: [] } },
   { path: '/api/cloud/links', data: { links: [] } },
   { path: '/api/cloud/meetings', data: { meetings: [] } },
@@ -43,6 +39,24 @@ export const CLOUD_COMPAT_STUBS: readonly CloudCompatStub[] = [
   { path: '/api/cloud/team-moves', data: [] },
   { path: '/api/cloud/backup', data: { backups: [] } },
   { path: '/api/cloud/push/config', data: { enabled: false, publicKey: null }, open: true },
+];
+
+/** A part of the Cloud that one computer does not have, and what to tell the owner who asks for it. */
+export interface CloudOnlyArea {
+  /** Cloud path prefix */
+  prefix: string;
+  /** Shown by the IDE where it shows the Cloud's own error */
+  message: string;
+}
+
+/**
+ * What only runs on Crewly Cloud: asked for from the local IDE, each answers
+ * in words the owner can act on (same status and code as everything else that
+ * is not on this computer).
+ */
+export const CLOUD_ONLY_AREAS: readonly CloudOnlyArea[] = [
+  // A meeting's voice is made by the Cloud's live voice service; this computer only answers its questions.
+  { prefix: '/api/cloud/talk', message: 'Meetings and voice run on Crewly Cloud and are not available from this computer yet. Sign in on crewlyai.com to hold one.' },
 ];
 
 /**
@@ -62,5 +76,10 @@ export function addCloudCompatStubs(router: Router, auth: RequestHandler): void 
     };
     if (stub.open) router.get(stub.path, answer);
     else router.get(stub.path, auth, answer);
+  }
+  for (const area of CLOUD_ONLY_AREAS) {
+    router.use(area.prefix, (_req: Request, res: Response) => {
+      res.status(404).json({ success: false, code: 'not_available_locally', error: area.message, message: area.message });
+    });
   }
 }

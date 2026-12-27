@@ -53,8 +53,27 @@ import {
   SETUP_STEP_QUERY,
 } from '../constants/onboarding-checklist.constants';
 import { setSetupSkipped } from '../utils/setup-redirect';
+import { IDE_STATUS_URL, ideUrlFromStatus } from '../components/Layout/TryNewCrewlyLink';
 
 /** Step indexes. */
+/** Longest the last step waits to learn whether this computer has the new Crewly. */
+export const IDE_ASK_MS = 1_500;
+
+/**
+ * Where "Open Crewly" leads: the new Crewly when this computer has it.
+ *
+ * @param ask - Fetch (tests replace it)
+ * @returns The new Crewly's path, or null for the dashboard
+ */
+export async function ideAfterSetup(ask: typeof fetch = fetch): Promise<string | null> {
+  try {
+    const res = await ask(IDE_STATUS_URL, { signal: AbortSignal.timeout(IDE_ASK_MS) });
+    return res.ok ? ideUrlFromStatus(await res.json()) : null;
+  } catch {
+    return null;
+  }
+}
+
 export const STEP = { HARNESS: 0, ORC: 1, LOGIN: 2, TEAM: 3, TASK: 4, CLOUD: 5, SLACK: 6, DONE: 7 } as const;
 
 /** Step index for each `?step=` value. */
@@ -197,6 +216,17 @@ export const Setup: React.FC = () => {
       cancelled = true;
     };
   }, [step, taskTarget, checklist, checklistLoading]);
+
+  /**
+   * "Open Crewly" at the end: the new Crewly when this computer has it, else
+   * the dashboard. The answer is asked once, briefly; any failure means the
+   * dashboard.
+   */
+  const openCrewly = async (): Promise<void> => {
+    const ide = await ideAfterSetup();
+    if (ide) window.location.replace(ide);
+    else navigate(SETUP_DONE_ROUTE, { replace: true });
+  };
 
   /** "Skip for now": remember the choice and leave. */
   const handleSkip = (): void => {
@@ -486,7 +516,7 @@ export const Setup: React.FC = () => {
             )}
             <p className="text-center text-xs text-text-secondary-dark">Unfinished steps stay in the &quot;Get started&quot; card on the dashboard. If a login expires, sign in again under Settings → Runtimes.</p>
             <div className="text-center">
-              <Button type="button" size="default" onClick={() => navigate(SETUP_DONE_ROUTE, { replace: true })}>
+              <Button type="button" size="default" onClick={() => void openCrewly()}>
                 Open Crewly
               </Button>
             </div>

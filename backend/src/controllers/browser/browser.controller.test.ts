@@ -1905,6 +1905,17 @@ describe('POST /api/browser/sessions/:id/input (owner drives)', () => {
 		expect(res.body.data).toHaveProperty('deviceId');
 	});
 
+	it('points the IDE this backend serves at its own socket when the computer is not on the Cloud relay', async () => {
+		const { IdeRelayLocalGateway } = await import('../../websocket/ide-relay-local.gateway.js');
+		const { BrowserProxyService } = await import('../../services/browser/browser-proxy.service.js');
+		jest.spyOn(BrowserProxyService.getInstance(), 'getDeviceId').mockReturnValue(null);
+		jest.spyOn(BrowserProxyService.getInstance(), 'isConnected').mockReturnValue(false);
+		expect((await request(app).get('/api/browser/sessions/live-endpoint')).body.data).toEqual({ v: 1, deviceId: null, relayConnected: false });
+
+		jest.spyOn(IdeRelayLocalGateway, 'current').mockReturnValue({ deviceId: 'dev-local' } as unknown as InstanceType<typeof IdeRelayLocalGateway>);
+		expect((await request(app).get('/api/browser/sessions/live-endpoint')).body.data).toEqual({ v: 1, deviceId: 'dev-local', relayConnected: true });
+	});
+
 	it('is a 503 when no browser is connected', async () => {
 		sessions.takeControl('pia');
 		jest.spyOn(BrowserBridgeService.getInstance(), 'isConnected').mockReturnValue(false);

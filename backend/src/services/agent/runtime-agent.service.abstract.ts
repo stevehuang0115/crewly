@@ -717,25 +717,66 @@ export abstract class RuntimeAgentService {
 	 * found Kai on steamfun-ops and Nova here stuck on codex's "Working
 	 * directory · resume" picker (2026-09-26).
 	 *
+	 * For a menu with a {@link KnownRuntimePrompt.highlight}, Enter is sent only
+	 * once the captured screen shows the highlight on the wanted option. A
+	 * dropped arrow key would otherwise confirm the default, which started a
+	 * codex self-update on a customer machine (CREW-1994).
+	 *
 	 * @param sessionName - Session
 	 * @param screen - Captured screen text
-	 * @returns True when a prompt was answered
+	 * @returns True when a prompt was answered; false when none is showing or
+	 *   the highlight never reached the wanted option (nothing was confirmed)
 	 */
 	async answerKnownPrompt(sessionName: string, screen: string): Promise<boolean> {
-		const flat = (screen ?? '').replace(/\s+/g, '');
-		for (const prompt of this.getKnownPrompts()) {
-			if (!prompt.match.every((re) => re.test(flat))) continue;
-			this.logger.info('Known start-up prompt answered', {
-				sessionName,
-				runtimeType: this.getRuntimeType(),
-				prompt: prompt.id,
-			});
-			for (const key of prompt.keys) {
-				if (key === 'Enter') await this.sessionHelper.sendEnter(sessionName);
-				else await this.sessionHelper.sendKey(sessionName, key);
-				await delay(200);
+		const prompt = matchKnownPrompt(this.getKnownPrompts(), screen);
+		if (!prompt) return false;
+		const context = { sessionName, runtimeType: this.getRuntimeType(), prompt: prompt.id };
+		let keys = prompt.keys;
+		if (prompt.highlight) {
+			const { wanted, past } = prompt.highlight;
+			const cursor = highlightedText(screen);
+			const moves = past?.test(cursor) ? ['Up'] : keys.filter((key) => key !== 'Enter');
+			if (!wanted.test(cursor)) {
+				for (const key of moves) await this.sessionHelper.sendKey(sessionName, key);
+				if (!(await this.waitForHighlight(sessionName, wanted))) {
+					this.logger.warn('Known start-up prompt not answered: highlight did not move, nothing confirmed', context);
+					return false;
+				}
 			}
-			return true;
+			keys = ['Enter'];
+		}
+		this.logger.info('Known start-up prompt answered', context);
+		for (const key of keys) {
+			if (key === 'Enter') await this.sessionHelper.sendEnter(sessionName);
+			else await this.sessionHelper.sendKey(sessionName, key);
+			await delay(200);
+		}
+		return true;
+	}
+
+	/**
+	 * Whether a cursor menu from {@link getKnownPrompts} is on screen. Menus
+	 * only: their `›` check ignores a dismissed one higher up in the pane.
+	 *
+	 * @param screen - Captured screen text
+	 * @returns True while such a menu is showing
+	 */
+	private isMenuOpen(screen: string): boolean {
+		const menus = this.getKnownPrompts().filter((p) => p.highlight);
+		return matchKnownPrompt(menus, stripAnsiCodes(screen ?? '')) !== undefined;
+	}
+
+	/**
+	 * Re-captures the screen until the highlighted option matches.
+	 *
+	 * @param sessionName - Session
+	 * @param wanted - Pattern for the text after the highlight marker
+	 * @returns True once it matches; false after all attempts
+	 */
+	private async waitForHighlight(sessionName: string, wanted: RegExp): Promise<boolean> {
+		for (let attempt = 0; attempt < HIGHLIGHT_CHECK_ATTEMPTS; attempt++) {
+			await delay(HIGHLIGHT_CHECK_INTERVAL_MS);
+			if (wanted.test(highlightedText(this.sessionHelper.capturePane(sessionName)))) return true;
 		}
 		return false;
 	}
@@ -775,7 +816,7 @@ export abstract class RuntimeAgentService {
 				const readyPatterns = this.getRuntimeReadyPatterns();
 
 				// Check if any ready pattern is found in the output
-				const hasReadySignal = readyPatterns.some((pattern) => output.includes(pattern));
+				const hasReadySignal = !this.isMenuOpen(output) && readyPatterns.some((pattern) => output.includes(pattern));
 				// A resumed conversation fills the pane with its old transcript and
 				// pushes the start-up banner (the usual ready text) off screen, while
 				// the runtime already sits at its input prompt (CREW-1391). The
@@ -870,6 +911,9 @@ export abstract class RuntimeAgentService {
 	isReadyForInput(screen: string): boolean {
 		if (!screen || typeof screen !== 'string') return false;
 		const clean = stripAnsiCodes(screen);
+		// A menu nobody answered yet paints the prompt glyph too: typing into
+		// it would confirm whatever is highlighted.
+		if (this.isMenuOpen(clean)) return false;
 		const lines = clean.split('\n').filter((line) => line.trim().length > 0);
 		if (lines.length === 0) return false;
 
@@ -1289,4 +1333,48 @@ export interface KnownRuntimePrompt {
 	match: readonly RegExp[];
 	/** Keys that answer it ('Enter' or a key name the session helper knows) */
 	keys: readonly string[];
+	/**
+	 * Set for cursor menus whose pre-selected answer must never be confirmed.
+	 * All patterns test the text after the `›` marker: the menu is open while
+	 * it matches `options` (any of the menu's options), Enter waits for
+	 * `wanted`, and a cursor matching `past` (below `wanted`) is moved Up.
+	 */
+	highlight?: { options: RegExp; wanted: RegExp; past?: RegExp };
+}
+
+/** How often and how long to look for the menu highlight to move. */
+const HIGHLIGHT_CHECK_ATTEMPTS = 10;
+const HIGHLIGHT_CHECK_INTERVAL_MS = 200;
+
+/**
+ * Whitespace-stripped text after the last `›` cursor. The last one, so an
+ * already dismissed menu higher up in the pane does not count.
+ *
+ * @param screen - Captured screen text
+ * @returns Text after the cursor, empty when there is none
+ */
+function highlightedText(screen: string): string {
+	const flat = (screen ?? '').replace(/\s+/g, '');
+	const at = flat.lastIndexOf('›');
+	return at < 0 ? '' : flat.slice(at + 1);
+}
+
+/**
+ * The known prompt a screen is showing.
+ *
+ * @param prompts - Prompts to look for
+ * @param screen - Captured screen text
+ * @returns The matching prompt, or undefined
+ */
+export function matchKnownPrompt(
+	prompts: readonly KnownRuntimePrompt[],
+	screen: string,
+): KnownRuntimePrompt | undefined {
+	const flat = (screen ?? '').replace(/\s+/g, '');
+	const cursor = highlightedText(screen);
+	return prompts.find(
+		(p) =>
+			p.match.every((re) => re.test(flat)) &&
+			(!p.highlight || p.highlight.options.test(cursor)),
+	);
 }

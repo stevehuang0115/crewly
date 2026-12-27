@@ -215,6 +215,15 @@ describe('latestAsk — what the latest answer is about', () => {
     expect(latestAsk({ discussion, reply })).toEqual({ text: '感觉的背景音乐不是很干净 有很混杂的声音\n因为太嘈杂了 我都没法看', at: '2026-12-25T22:27:41.702Z' });
   });
 
+  it('is what the owner wrote, without the lines Crewly adds to the agent\'s copy', () => {
+    const file = '[Slack File: /Users/me/.crewly/tmp/slack-files/F0D07AB0UKF-Audio_Clip.m4a (Audio Clip (2026-12-26 17:34:04).m4a, audio/mp4, 184KB)]';
+    const hint = '[Hint: voice/audio or video file — use the transcribe-audio skill: {"audioFile":"/Users/me/.crewly/tmp/slack-files/F0D07AB0UKF-Audio_Clip.m4a"}. If it answers "needsSetup": true, tell the user you are setting up transcription and run install-skill --id transcribe-audio — do not just say you cannot.]';
+    // Words and a voice message: the words.
+    expect(latestAsk({ discussion: [said('2026-12-25T22:25:00.000Z', `理由是什么 为什么不做\n${file}\n${hint}`)], reply })).toEqual({ text: '理由是什么 为什么不做', at: '2026-12-25T22:25:00.000Z' });
+    // A voice message alone is still an ask: it is named by its file.
+    expect(latestAsk({ discussion: [said('2026-12-25T22:25:00.000Z', `${file}\n${hint}`)], reply })).toEqual({ text: 'Audio Clip (2026-12-26 17:34:04).m4a', at: '2026-12-25T22:25:00.000Z' });
+  });
+
   it('is null when nothing was asked after the ticket was opened', () => {
     expect(latestAsk({ discussion: [], reply })).toBeNull();
     expect(latestAsk({ discussion: [said('2026-12-25T20:00:00.000Z', 'A'), said('2026-12-25T20:05:00.000Z', '可以')], reply })).toBeNull();

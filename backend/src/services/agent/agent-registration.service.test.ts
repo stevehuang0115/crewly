@@ -3220,6 +3220,53 @@ describe('AgentRegistrationService', () => {
 				expect(mockSessionHelper.sendCtrlC).not.toHaveBeenCalled();
 			});
 
+			describe('runtime process check (CREW-1995)', () => {
+				const start = () => service.createAgentSession({ sessionName: 'test-session', role: 'developer', projectPath: '/test/project' });
+				const withBackend = (isRuntimeConfirmedGone: (name: string) => boolean) => {
+					(mockSessionHelper as any).getBackend = jest.fn(() => ({ isRuntimeConfirmedGone }));
+					mockSessionHelper.sessionExists.mockReturnValue(true);
+					mockGetIdleTimeMs.mockReturnValue(5_000);
+					mockRuntimeService.detectRuntimeWithCommand.mockResolvedValue(false);
+				};
+
+				afterEach(() => {
+					delete (mockSessionHelper as any).getBackend;
+				});
+
+				it('recreates a session with recent output but no runtime process', async () => {
+					withBackend(() => true);
+
+					await start();
+
+					expect(mockSessionHelper.killSession).toHaveBeenCalledWith('test-session');
+					expect(mockSessionHelper.createSession).toHaveBeenCalled();
+					expect(mockRuntimeService.detectRuntimeWithCommand).not.toHaveBeenCalled();
+					expect(mockSessionHelper.sendCtrlC).not.toHaveBeenCalled();
+				});
+
+				it.each([
+					['the runtime is alive or the check is unsure', () => false],
+					['the check throws', () => { throw new Error('pgrep unavailable'); }],
+				])('leaves a mid-turn agent alone when %s', async (_name, check) => {
+					withBackend(check);
+
+					const result = await start();
+
+					expect(result.message).toBe('Agent session is already running; recovery skipped');
+					expect(mockSessionHelper.killSession).not.toHaveBeenCalled();
+				});
+
+				it('never reads an in-process or stream runtime as exited', async () => {
+					withBackend(() => true);
+					(service as any).inProcessRuntimes.set('test-session', { isBusy: () => true });
+
+					const result = await start();
+
+					expect(result.message).toBe('Agent session is already running; recovery skipped');
+					expect(mockSessionHelper.killSession).not.toHaveBeenCalled();
+				});
+			});
+
 			it('an already-registered agent whose runtime probe fails gets no Ctrl+C either', async () => {
 				mockSessionHelper.sessionExists.mockReturnValue(true);
 				mockRuntimeService.detectRuntimeWithCommand.mockResolvedValue(false);
