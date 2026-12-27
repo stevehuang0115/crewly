@@ -7,6 +7,7 @@ import {
   parseWaitingActionFetchResponse,
   parseWaitingActionRelayData,
   toWaitingIngestItem,
+  waitingTitle,
 } from './waiting-items.contract.js';
 
 function row(over: Partial<TicketListItem> = {}): TicketListItem {
@@ -37,6 +38,34 @@ function row(over: Partial<TicketListItem> = {}): TicketListItem {
     ...over,
   } as TicketListItem;
 }
+
+describe('waitingTitle', () => {
+  const file = '[Slack File: /Users/me/.crewly/tmp/slack-files/F0D07AB0UKF-Audio_Clip.m4a (Audio Clip (2026-12-26 17:34:04).m4a, audio/mp4, 184KB)]';
+  const hint = '[Hint: voice/audio or video file — use the transcribe-audio skill: {"audioFile":"/Users/me/.crewly/tmp/slack-files/F0D07AB0UKF-Audio_Clip.m4a"}. If it answers "needsSetup": true, tell the user you are setting up transcription and run install-skill --id transcribe-audio — do not just say you cannot.]';
+  const base = { id: 'req-1', tkt: 'TKT-608', title: '[Request] 你先负责带团队建立基准', description: '你先负责带团队建立基准' };
+
+  it('is never a line Crewly added for the agent', () => {
+    // What the live machine had: the follow-up was a voice message, stored with its file line and hint.
+    const item = toWaitingIngestItem({ ...row(), ...base, latestAsk: { text: `${file}\n${hint}`, at: '2026-12-26T22:34:00.000Z' } } as never);
+    expect(item.title).toBe('Audio Clip (2026-12-26 17:34:04).m4a');
+    expect(waitingTitle({ ...base, latestAsk: { text: `理由是什么\n${file}\n${hint}`, at: 'x' } })).toBe('理由是什么');
+    // Cut off before the hint's end (an older build stored it so).
+    expect(waitingTitle({ ...base, latestAsk: { text: `${file}\n${hint}`.slice(0, 300), at: 'x' } })).toBe('Audio Clip (2026-12-26 17:34:04).m4a');
+    expect(waitingTitle({ ...base, latestAsk: { text: '[Hint: voice/audio or video file — use the transcribe-audio skill: {"', at: 'x' } })).toBe('[Request] 你先负责带团队建立基准');
+  });
+
+  it('falls back to the ticket\'s own words, then to the file it was opened with', () => {
+    expect(waitingTitle(base)).toBe('[Request] 你先负责带团队建立基准');
+    expect(waitingTitle({ ...base, title: '[Message] [Slack File: /Users/yellowsunhy/.', description: `${file}\n${hint}` })).toBe('Audio Clip (2026-12-26 17:34:04).m4a');
+    expect(waitingTitle({ ...base, title: '[Deploy] 这个怎么 reset [Slack Image: /Users/yellowsunhy/.', description: '' })).toBe('[Deploy] 这个怎么 reset');
+    expect(waitingTitle({ id: 'req-1', tkt: 'TKT-1', title: '', description: '' })).toBe('TKT-1');
+  });
+
+  it('keeps the lines out of the excerpt too when the agent wrote none', () => {
+    const item = toWaitingIngestItem({ ...row(), reply: undefined, description: `看看这个\n${file}\n${hint}` } as never);
+    expect(item.excerpt).toBe('看看这个');
+  });
+});
 
 describe('toWaitingIngestItem', () => {
   it('uses the answer, the agent who gave it and when it was handed back', () => {

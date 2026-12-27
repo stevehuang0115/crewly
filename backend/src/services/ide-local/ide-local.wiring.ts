@@ -12,16 +12,39 @@ import { DeviceIdentityService } from '../cloud/device-identity.service.js';
 import { MobileApiRelayService } from '../cloud/mobile-api-relay.service.js';
 import { ChatV2RelayAdapter, type ChatV2RelayAdapterOptions } from '../chat-v2/chat-v2.relay-adapter.service.js';
 import type { SlackInstanceRegistryPayload } from '../../types/slack.types.js';
-import { LocalSessionService } from './local-session.service.js';
+import { LocalSessionService, cloudAccountOf } from './local-session.service.js';
+import { CloudClientService } from '../cloud/cloud-client.service.js';
 import { RelayLoopbackService } from './relay-loopback.service.js';
 import { UiPrefsStore } from './ui-prefs.store.js';
 import { WaitingLocalService, type WaitingLocalDeps } from './waiting-local.service.js';
 import { ConversationsLocalService, type ConversationsLocalDeps, type LocalRoster } from './conversations-local.service.js';
+import { CanvasLocalActions } from './canvas-local.actions.js';
+import { PluginScreenLocalService } from './plugin-screen-local.service.js';
+import { runningPackageRoot } from '../../utils/package-root.js';
+import { API_SECURITY_CONSTANTS } from '../../constants.js';
+import type { Team } from '../../types/index.js';
+import { isBoardPushDisabled } from '../board/board-push.service.js';
+import { createSecretsProvider, createStopAgent } from '../board/canvas/canvas-wiring.js';
+import { buildAgentRoster } from '../cloud/agent-roster.utils.js';
+import { getApiToken } from '../core/api-token.service.js';
+import { internalCredentialHeaders } from '../core/owner-auth.service.js';
+import type { ConnectionRouteDeps } from '../../controllers/ide-local/cloud-compat.connections.routes.js';
+import { GoogleWorkspaceTokenService } from '../google/google-workspace-token.service.js';
+import { getSlackCloudConfigService } from '../slack/slack-cloud-config.service.js';
+import { getSlackService } from '../slack/slack.service.js';
+import type { Server as HttpServer } from 'node:http';
+import { getBrowserLive } from '../browser/browser-live.service.js';
+import { IdeRelayLocalGateway } from '../../websocket/ide-relay-local.gateway.js';
+import { OwnerAvatarLocalService } from './owner-avatar-local.service.js';
+import { getSessionBackendSync } from '../session/session-backend.factory.js';
+import { localAgentSession } from './conversation-local.store.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('IdeLocal');
 
 /** The services behind `/cloud-compat`. */
 export interface IdeLocalServices {
+  /** The owner's picture, kept from Crewly Cloud */
+  avatar: OwnerAvatarLocalService;
   sessions: LocalSessionService;
   relay: RelayLoopbackService;
   prefs: UiPrefsStore;
@@ -35,6 +58,8 @@ let conversations: ConversationsLocalService | null = null;
 let conversationDeps: IdeLocalConversationDeps | null = null;
 let waiting: WaitingLocalService | null = null;
 let waitingDeps: IdeLocalWaitingDeps | null = null;
+let canvasActions: CanvasLocalActions | null = null;
+let pluginScreens: PluginScreenLocalService | null = null;
 
 /**
  * This computer's identity as the IDE sees a machine.
@@ -54,10 +79,24 @@ export async function localMachine(): Promise<{ instanceId: string; queueId: str
 export function getIdeLocalServices(): IdeLocalServices {
   if (!services) {
     const home = getCrewlyHomePath();
+    const avatar = new OwnerAvatarLocalService({
+      home,
+      cloud: () => {
+        const cloud = CloudClientService.getInstance();
+        const token = cloud.getToken();
+        const url = cloud.getCloudUrl();
+        const account = cloudAccountOf(token);
+        const who = account?.email ?? account?.name;
+        return cloud.isConnected() && token && url && who ? { url, token, account: who } : null;
+      },
+    });
     services = {
+      avatar,
       sessions: new LocalSessionService({
         home,
         identity: async () => DeviceIdentityService.getInstance().getOrCreateIdentity(),
+        account: () => cloudAccountOf(CloudClientService.getInstance().getToken()),
+        avatarVersion: () => avatar.version(),
       }),
       relay: new RelayLoopbackService({ machine: localMachine }),
       prefs: new UiPrefsStore(home),
@@ -145,20 +184,90 @@ function startChatRelayIfReady(): void {
   logger.info('Local IDE relay: chat adapter started');
 }
 
+/**
+ * Answer the Cloud relay's socket on this backend, so the IDE's Browser page
+ * gets its live view (frames pushed, taps and keys back) without the Cloud.
+ * Idempotent.
+ *
+ * @param httpServer - The backend's HTTP server
+ */
+export async function startIdeLocalLive(httpServer: HttpServer): Promise<void> {
+  if (IdeRelayLocalGateway.current()) return;
+  try {
+    const machine = await localMachine();
+    if (IdeRelayLocalGateway.current()) return;
+    new IdeRelayLocalGateway({
+      deviceId: machine.instanceId,
+      verify: (token) => getIdeLocalServices().sessions.verify(token, 'access') !== null,
+      onLive: (viewerId, msg) => getBrowserLive().handle(viewerId, msg),
+    }).attach(httpServer);
+  } catch (error) {
+    logger.warn('Local IDE relay socket not started', { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/**
+ * Slack and Google as this computer has them, for the IDE's Connections page.
+ *
+ * @returns What the connections routes read
+ */
+export function localConnections(): ConnectionRouteDeps {
+  return {
+    slack: () => {
+      const config = getSlackCloudConfigService()?.getConfig();
+      if (config) {
+        const { slackTeamId, slackTeamName, botUserId } = config.workspace;
+        return {
+          workspace: { slackTeamId, slackTeamName, botUserId },
+          agents: config.agents.map((a) => ({ agentSession: a.agentSession, displayName: a.displayName, ...(a.teamId ? { teamId: a.teamId } : {}) })),
+        };
+      }
+      // Slack through this computer's own app: connected, with no workspace record to name.
+      return getSlackService().isConnected() ? { workspace: {}, agents: [] } : null;
+    },
+    google: async () => (await GoogleWorkspaceTokenService.getInstance().status()).connections,
+  };
+}
+
 /** What the conversations need from the running backend. */
 export type IdeLocalConversationDeps = Pick<ConversationsLocalDeps, 'chat' | 'rows' | 'deliver'>;
 
 /**
  * This computer's agents, from the registration it would send the Cloud.
  *
+ * Who is running is asked of the sessions themselves when that can be done:
+ * the registration only knows it on a computer whose Slack runs through the
+ * Cloud, and the menu must agree with the board, which asks the sessions too.
+ *
  * @param payload - The registration
+ * @param running - Whether a session is running; null when that cannot be told
  * @returns Device name, every agent, and who is running
  */
-export function toLocalRoster(payload: SlackInstanceRegistryPayload): LocalRoster {
+export function toLocalRoster(payload: SlackInstanceRegistryPayload, running?: (session: string) => boolean | null): LocalRoster {
   const agents: LocalRoster['agents'] = [...(payload.roster ?? []).map((r) => ({ agentSession: r.agentSession, displayName: r.displayName }))];
   for (const team of payload.teams) for (const agentSession of team.agents ?? []) agents.push({ agentSession });
   for (const room of payload.rooms ?? []) for (const agentSession of room.agents ?? []) agents.push({ agentSession });
-  return { deviceName: payload.deviceName, agents, ...(payload.awakeAgents ? { awake: payload.awakeAgents } : {}) };
+  let awake = payload.awakeAgents;
+  if (running) {
+    const asked = [...new Set(agents.map((a) => a.agentSession))].map((s) => ({ s, on: running(localAgentSession(s)) }));
+    if (asked.length > 0 && asked.every((a) => a.on !== null)) awake = asked.filter((a) => a.on).map((a) => a.s);
+  }
+  return { deviceName: payload.deviceName, agents, ...(awake ? { awake } : {}) };
+}
+
+/**
+ * Whether an agent's session is running on this computer right now.
+ *
+ * @param session - Session name
+ * @returns True or false; null before sessions can be asked
+ */
+export function localSessionRunning(session: string): boolean | null {
+  try {
+    const backend = getSessionBackendSync();
+    return backend ? backend.sessionExists(session) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -184,7 +293,7 @@ async function startConversationsIfReady(): Promise<void> {
       instanceId: machine.instanceId,
       roster: async () => {
         const { ensureSlackInstanceRegistry } = await import('../slack/slack-initializer.js');
-        return toLocalRoster(await (await ensureSlackInstanceRegistry()).buildPayload());
+        return toLocalRoster(await (await ensureSlackInstanceRegistry()).buildPayload(), localSessionRunning);
       },
     });
     service.start();
@@ -246,8 +355,86 @@ export function getIdeLocalConversations(): ConversationsLocalService | null {
   return conversations;
 }
 
+/** What the org-chart actions need from the backend. */
+export interface IdeLocalCanvasActionDeps {
+  /** The port this backend listens on (the stop goes through its own API, as the Cloud's does) */
+  webPort: number;
+  /** The teams on this computer */
+  teams: () => Promise<Team[]>;
+}
+
+/**
+ * Let the IDE on this computer stop an agent and open its terminal, with the
+ * pieces the Cloud path runs (`createStopAgent`, the masked terminal stream).
+ * The board's kill switch (`CREWLY_BOARD_PUSH=0`) keeps them off here as it
+ * keeps them off for Cloud. Idempotent.
+ *
+ * @param deps - The port and the teams
+ */
+export function startIdeLocalCanvasActions(deps: IdeLocalCanvasActionDeps): void {
+  if (canvasActions || isBoardPushDisabled()) return;
+  canvasActions = new CanvasLocalActions({
+    agentExists: async (session) => buildAgentRoster(await deps.teams()).some((a) => a.agentSession === session),
+    stopAgent: createStopAgent({
+      webPort: deps.webPort,
+      teams: deps.teams,
+      headers: () => {
+        let token: string | null = null;
+        try {
+          token = getApiToken();
+        } catch {
+          token = null;
+        }
+        return { ...(token ? { [API_SECURITY_CONSTANTS.TOKEN_HEADER]: token } : {}), ...internalCredentialHeaders('relay') };
+      },
+    }),
+    capture: (session, lines) => getSessionBackendSync()?.captureOutput(session, lines) ?? null,
+    exists: (session) => getSessionBackendSync()?.sessionExists(session) === true,
+    secrets: createSecretsProvider(),
+    identity: async () => {
+      const m = await localMachine();
+      return { instanceId: m.instanceId, deviceName: m.deviceName };
+    },
+  });
+  logger.info('Org-chart actions are available to the IDE on this computer');
+}
+
+/**
+ * The org-chart actions, once started.
+ *
+ * @returns The actions, or null when this computer does not run them
+ */
+export function getIdeLocalCanvasActions(): CanvasLocalActions | null {
+  return canvasActions;
+}
+
+/**
+ * Plugins' own screens for the IDE on this computer, built on first use: the
+ * installed plugins' files, and app data through this computer's Apps client.
+ *
+ * @returns The screens
+ */
+export function getIdeLocalPluginScreens(): PluginScreenLocalService {
+  pluginScreens ??= new PluginScreenLocalService({
+    installed: async () => (await (await import('../marketplace/marketplace.service.js')).loadManifest()).items,
+    apps: async (method, path, opts) => {
+      // The Apps client names this computer by its instance; that registry is built on first use.
+      await (await import('../slack/slack-initializer.js')).ensureSlackInstanceRegistry();
+      return (await import('../apps/apps.wiring.js')).getAppsParts().client.request<unknown>(method, path, opts ?? {});
+    },
+    ownerWrote: (appId, write) => {
+      void import('../apps/apps.wiring.js').then((m) => m.noteLocalOwnerAppWrite(appId, write)).catch(() => undefined);
+    },
+    packageRoot: runningPackageRoot,
+  });
+  return pluginScreens;
+}
+
 /** Stop the relay handlers and forget the services (shutdown, tests). */
 export function resetIdeLocal(): void {
+  pluginScreens = null;
+  canvasActions?.stopAll();
+  canvasActions = null;
   apiRelay?.stop();
   chatRelay?.stop();
   apiRelay = null;

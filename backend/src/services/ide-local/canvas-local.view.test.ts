@@ -1,6 +1,6 @@
 import type { BoardAgent, BoardSnapshot } from '../board/board.types.js';
 import type { StepEvent } from '../board/canvas/canvas.types.js';
-import { canvasEtag, stepsSince, toLocalCanvasAgent, toLocalCanvasView } from './canvas-local.view.js';
+import { toLocalBoardView, canvasEtag, stepsSince, toLocalCanvasAgent, toLocalCanvasView } from './canvas-local.view.js';
 
 const NOW = Date.parse('2026-12-26T12:00:00.000Z');
 const step = (over: Partial<StepEvent> = {}): StepEvent => ({ session: 'dev-ella', id: 's1', at: '2026-12-26T11:59:00.000Z', kind: 'read', label: 'Read file', status: 'done', ...over }) as StepEvent;
@@ -27,12 +27,24 @@ const snapshot = (over: Partial<BoardSnapshot> = {}): BoardSnapshot =>
   }) as unknown as BoardSnapshot;
 
 describe('toLocalCanvasAgent', () => {
-  it('adds steps and what the owner can do, with no terminal or stop on the local IDE', () => {
+  it('adds steps and what the owner can do, with no terminal or stop when this computer cannot run them', () => {
     const a = toLocalCanvasAgent(agent({ capabilities: { hasBrowser: false, hasTerminal: true, canMessage: true, canStop: true } }), [step({ status: 'running' })]);
     expect(a.steps).toEqual([step({ status: 'running' })]);
     expect(a.capabilities).toEqual({ hasBrowser: false, hasTerminal: false, canMessage: true, canStop: false });
     expect(a.terminalOpen).toBe(false);
     expect(a).not.toHaveProperty('browser');
+  });
+
+  it('offers stop and the terminal when this computer runs them and the agent\'s row says so', () => {
+    const actions = { terminalIsOpen: (session: string) => session === 'dev-ella' };
+    const a = toLocalCanvasAgent(agent({ capabilities: { hasBrowser: false, hasTerminal: true, canMessage: true, canStop: true } }), [], actions);
+    expect(a.capabilities).toEqual({ hasBrowser: false, hasTerminal: true, canMessage: true, canStop: true });
+    expect(a.terminalOpen).toBe(true);
+    const stopped = toLocalCanvasAgent(agent({ session: 'dev-sam', capabilities: { hasBrowser: false, hasTerminal: false, canMessage: true, canStop: false } }), [], actions);
+    expect(stopped.capabilities).toMatchObject({ hasTerminal: false, canStop: false });
+    expect(stopped.terminalOpen).toBe(false);
+    // A row that does not say what the agent can do is not guessed at.
+    expect(toLocalCanvasAgent(agent(), [], actions).capabilities).toMatchObject({ hasTerminal: false, canStop: false });
   });
 
   it('shows a running step as finished under an agent that is not working', () => {
@@ -105,5 +117,24 @@ describe('stepsSince', () => {
     expect(stepsSince(all, 'unknown')).toEqual({ steps: all, cursor: 'c' });
     expect(stepsSince([], 'x')).toEqual({ steps: [], cursor: 'x' });
     expect(stepsSince([])).toEqual({ steps: [], cursor: null });
+  });
+});
+
+describe('toLocalBoardView', () => {
+  it('keeps each agent as the snapshot has it', () => {
+    const row = { session: 'dev-ella', name: 'Ella', role: 'developer', runtime: 'claude-code', state: 'idle' };
+    const snapshot = {
+      v: 1,
+      instanceId: 'inst',
+      machineName: 'My Mac',
+      crewlyVersion: '1.2.3',
+      generatedAt: '2026-12-26T11:59:58.000Z',
+      outcomes: { doneToday: [], doneTodaySummary: [], waitingOnOwner: [], stuck: [], spend: { todayUsd: 0, weekUsd: 0, todayTokens: 0, weekTokens: 0 } },
+      teams: [{ teamId: 't1', name: 'Web', agents: [row] }],
+    } as never;
+    const view = toLocalBoardView(snapshot, Date.parse('2026-12-26T12:00:00.000Z'));
+    expect(view.machines).toHaveLength(1);
+    expect(view.teams[0]).toMatchObject({ teamId: 't1', instanceId: 'inst', offline: false });
+    expect(view.teams[0]!.agents).toEqual([row]);
   });
 });

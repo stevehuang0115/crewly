@@ -664,6 +664,17 @@ export function startAppWake(input: StartAppWakeInput): AppWakeService {
   return wake;
 }
 
+/**
+ * The owner changed app data on this computer's own IDE: tell the wake
+ * service, so the change feed's copy of the write counts as the owner's.
+ *
+ * @param appId - The app
+ * @param write - The document written
+ */
+export function noteLocalOwnerAppWrite(appId: string, write: { collection: string; docId: string; rev?: number; deleted?: boolean }): void {
+  wake?.noteLocalOwnerWrite(appId, write);
+}
+
 /** Stop the poller (shutdown; tests). */
 export function stopAppWake(): void {
   wake?.stop();

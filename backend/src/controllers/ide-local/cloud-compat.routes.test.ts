@@ -90,6 +90,21 @@ describe('cloud-compat routes', () => {
       expect(avatar.status).toBe(404);
       expect(avatar.body.code).toBe('no_avatar');
     });
+
+    it("serves the owner's kept picture, and 404 quietly when there is none or it cannot be read", async () => {
+      const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+      const res = await request(build({ avatar: { read: () => ({ bytes, type: 'image/png', version: 'v7' }) } })).get('/cloud-compat/api/cloud/me/avatar?v=v7').set(bearer()).buffer(true).parse((r, cb) => { const parts: Buffer[] = []; r.on('data', (c: Buffer) => parts.push(c)); r.on('end', () => cb(null, Buffer.concat(parts))); });
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toBe('image/png');
+      expect(res.headers.etag).toBe('"v7"');
+      expect(res.headers['x-content-type-options']).toBe('nosniff');
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect((res.body as Buffer).equals(bytes)).toBe(true);
+      expect((await request(build({ avatar: { read: () => ({ bytes, type: 'image/png', version: 'v7' }) } })).get('/cloud-compat/api/cloud/me/avatar')).status).toBe(401);
+      expect((await request(build({ avatar: { read: () => null } })).get('/cloud-compat/api/cloud/me/avatar').set(bearer())).status).toBe(404);
+      const broken = await request(build({ avatar: { read: () => { throw new Error('disk'); } } })).get('/cloud-compat/api/cloud/me/avatar').set(bearer());
+      expect(broken.status).toBe(404);
+    });
   });
 
   describe('token gate', () => {
