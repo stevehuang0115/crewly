@@ -172,14 +172,17 @@ describe('IdeBundleService', () => {
     const arrived = jest.fn();
     s.onAvailable(arrived);
     expect(s.current()).toBeNull();
-    expect(s.status()).toEqual({ available: false, version: null, url: null });
+    expect(s.status()).toEqual({ available: false, version: null, url: null, arriving: false });
 
     publish('1.0.413', await buildTgz('1.0.413'));
-    expect(await s.check()).toEqual({ outcome: 'installed', version: '1.0.413' });
+    const fetching = s.check();
+    // While the first download runs, the status says an IDE is on its way.
+    expect(s.status()).toEqual({ available: false, version: null, url: null, arriving: true });
+    expect(await fetching).toEqual({ outcome: 'installed', version: '1.0.413' });
 
     // No waiting for the remembered answer to age: the install forgets it.
     expect(s.current()).toEqual({ dir: path.join(home, 'ide/1.0.413'), version: '1.0.413', from: 'cache' });
-    expect(s.status()).toEqual({ available: true, version: '1.0.413', url: '/portal/next/home' });
+    expect(s.status()).toEqual({ available: true, version: '1.0.413', url: '/portal/next/home', arriving: false });
     expect(arrived).toHaveBeenCalledTimes(1);
     expect(fs.readFileSync(path.join(home, 'ide/1.0.413/portal/next/home.html'), 'utf8')).toContain('IDE 1.0.413');
     expect(fs.existsSync(path.join(home, 'ide/1.0.413/_next/static/a.js'))).toBe(true);
@@ -378,6 +381,25 @@ describe('IdeBundleService', () => {
     expect(s.current()).toBeNull();
     now += 6_000;
     expect(s.current()?.from).toBe('bundled');
+  });
+
+  it('says an IDE is on its way from start() until the first check, and fetches at once when there is none', () => {
+    const spy = jest.spyOn(global, 'setTimeout');
+    const s = service({});
+    expect(s.status().arriving).toBe(false);
+    s.start();
+    expect(s.status().arriving).toBe(true);
+    expect(spy.mock.calls[0][1]).toBe(0);
+    s.stop();
+    expect(s.status().arriving).toBe(false);
+    spy.mockRestore();
+  });
+
+  it('is never on its way when downloads are off', () => {
+    const s = service({ CREWLY_IDE_UPDATE: '0' });
+    s.start();
+    expect(s.status().arriving).toBe(false);
+    s.stop();
   });
 
   it('start() schedules nothing under tests', () => {

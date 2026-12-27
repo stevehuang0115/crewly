@@ -20,6 +20,7 @@ import { Router, type NextFunction, type Request, type RequestHandler, type Resp
 import { IDE_LOCAL_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../../services/core/logger.service.js';
 import type { PeerVerdict } from '../../services/core/peer-process.service.js';
+import type { OwnerAvatarPicture } from '../../services/ide-local/owner-avatar-local.service.js';
 import type { LocalSessionService, LocalTokenClaims } from '../../services/ide-local/local-session.service.js';
 import { RelayLoopbackError, type RelayLoopbackService } from '../../services/ide-local/relay-loopback.service.js';
 import { UiPrefsError, type UiPrefsStore } from '../../services/ide-local/ui-prefs.store.js';
@@ -38,6 +39,8 @@ export interface CloudCompatDeps {
    * identity, `requireOwner`), in order — put in front of the sign-in route.
    */
   ownerGate: RequestHandler[];
+  /** The owner's picture kept from Crewly Cloud (absent: there is never one) */
+  avatar?: { read(): OwnerAvatarPicture | null };
   /** Tells which local process sent a request; an agent's is refused even with a token. */
   peers?: { classify(socket: Request['socket']): Promise<PeerVerdict> };
   /** More routes (mounted after the built-in ones, before the 404), given the token check. */
@@ -197,10 +200,23 @@ export function createCloudCompatRouter(deps: CloudCompatDeps): Router {
       .catch(next);
   });
 
-  // The local owner has no picture: the IDE shows the initial.
+  // The owner's picture as kept from Crewly Cloud; without one the IDE shows the initial.
   router.get('/api/cloud/me/avatar', auth, (_req: Request, res: Response) => {
     res.setHeader('Vary', 'Authorization');
     res.setHeader('Cache-Control', 'no-store');
+    let picture: OwnerAvatarPicture | null = null;
+    try {
+      picture = deps.avatar?.read() ?? null;
+    } catch {
+      /* no picture */
+    }
+    if (picture) {
+      res.setHeader('Content-Type', picture.type);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('ETag', `"${picture.version}"`);
+      res.status(200).end(picture.bytes);
+      return;
+    }
     res.status(404).json({ success: false, code: 'no_avatar', error: 'This account has no profile picture.' });
   });
 

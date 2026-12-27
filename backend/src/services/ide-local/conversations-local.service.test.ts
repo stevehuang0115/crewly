@@ -5,7 +5,7 @@ import { ChatV2Service } from '../chat-v2/chat-v2.service.js';
 import { openChatDatabase } from '../chat-v2/sqlite/chat-db.js';
 import { loadChatV2Config } from '../chat-v2/config.js';
 import type { ComponentLogger } from '../core/logger.service.js';
-import { ConversationsLocalService, LocalTalkError, validateTalkSend, type LocalRoster } from './conversations-local.service.js';
+import { ConversationsLocalService, previewOf, LocalTalkError, validateTalkSend, type LocalRoster } from './conversations-local.service.js';
 
 const quiet = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } as unknown as ComponentLogger;
 const OWNER = 'dev-user-001';
@@ -216,5 +216,19 @@ describe('validateTalkSend', () => {
     [{ text: 'hi', clientMessageId: 'c', inputMode: 'mime' }, "inputMode must be 'voice' or 'text'"],
   ])('refuses %j', (body, error) => {
     expect(validateTalkSend(body)).toEqual({ ok: false, error });
+  });
+});
+
+describe('previewOf', () => {
+  const file = '[Slack File: /Users/me/.crewly/tmp/slack-files/F0D07AB0UKF-Audio_Clip.m4a (Audio Clip.m4a, audio/mp4, 184KB)]';
+  const hint = '[Hint: voice/audio or video file — use the transcribe-audio skill: {"audioFile":"/Users/me/.crewly/tmp/slack-files/F0D07AB0UKF-Audio_Clip.m4a"}. If it answers "needsSetup": true, tell the user.]';
+  it('previews an owner\'s message by their words or their files, never by a line added for the agent', () => {
+    expect(previewOf(`听听这个\n${file}\n${hint}`, 'owner')).toBe('听听这个');
+    expect(previewOf(`${file}\n${hint}`, 'owner')).toBe('Audio Clip.m4a');
+    expect(previewOf(`${file}\n${hint}`, 'human')).toBe('Audio Clip.m4a');
+    expect(previewOf('x'.repeat(200), 'owner')).toBe(`${'x'.repeat(140)}…`);
+  });
+  it('leaves an agent\'s message as it is', () => {
+    expect(previewOf('See [Hint: this] note', 'agent')).toBe('See [Hint: this] note');
   });
 });

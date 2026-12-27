@@ -15,8 +15,9 @@ import type { Request, RequestHandler, Response, Router } from 'express';
 import { LoggerService } from '../../services/core/logger.service.js';
 import type { BoardSnapshot, BoardTimelineEvent } from '../../services/board/board.types.js';
 import type { StepEvent } from '../../services/board/canvas/canvas.types.js';
-import { canvasEtag, stepsSince, toLocalCanvasView, CANVAS_VIEW_STEPS } from '../../services/ide-local/canvas-local.view.js';
+import { canvasEtag, stepsSince, toLocalBoardView, toLocalCanvasView, CANVAS_VIEW_STEPS } from '../../services/ide-local/canvas-local.view.js';
 import { LocalTalkError, type ConversationsLocalService } from '../../services/ide-local/conversations-local.service.js';
+import { LocalCanvasActionError, type CanvasLocalActions } from '../../services/ide-local/canvas-local.actions.js';
 import { localAgentSession } from '../../services/ide-local/conversation-local.store.js';
 import { parseTimelineBound } from '../board/board.controller.js';
 
@@ -39,6 +40,8 @@ export interface CanvasRouteDeps {
   steps: (session: string, limit: number) => StepEvent[];
   /** Where a message to an agent goes, or null before conversations are up */
   conversations: () => Pick<ConversationsLocalService, 'send'> | null;
+  /** Stop and terminal on this computer, or null when it cannot run them */
+  actions?: () => Pick<CanvasLocalActions, 'stop' | 'terminalOpen' | 'terminalClose' | 'terminalRead' | 'terminalIsOpen'> | null;
   now?: () => number;
 }
 
@@ -80,7 +83,7 @@ export function canvasRoutes(deps: CanvasRouteDeps): (router: Router, auth: Requ
           })
           .catch((err: unknown) => {
             if (res.headersSent) return;
-            if (err instanceof CanvasRefusal || err instanceof LocalTalkError) {
+            if (err instanceof CanvasRefusal || err instanceof LocalTalkError || err instanceof LocalCanvasActionError) {
               res.status(err.status).json({ success: false, code: err.code, error: err.message });
               return;
             }
@@ -111,7 +114,23 @@ export function canvasRoutes(deps: CanvasRouteDeps): (router: Router, auth: Requ
       auth,
       wrap(async (req, res) => {
         const snapshot = await board(res).getSnapshot();
-        const view = toLocalCanvasView(snapshot, (session) => deps.steps(session, CANVAS_VIEW_STEPS), now());
+        const view = toLocalCanvasView(snapshot, (session) => deps.steps(session, CANVAS_VIEW_STEPS), now(), deps.actions?.() ?? null);
+        const etag = canvasEtag(view);
+        res.setHeader('ETag', etag);
+        res.setHeader('Cache-Control', 'no-cache');
+        if (one(req.headers['if-none-match']) === etag) {
+          res.status(304).end();
+          return undefined;
+        }
+        return view;
+      }),
+    );
+
+    router.get(
+      '/api/cloud/board',
+      auth,
+      wrap(async (req, res) => {
+        const view = toLocalBoardView(await board(res).getSnapshot(), now());
         const etag = canvasEtag(view);
         res.setHeader('ETag', etag);
         res.setHeader('Cache-Control', 'no-cache');
@@ -156,6 +175,56 @@ export function canvasRoutes(deps: CanvasRouteDeps): (router: Router, auth: Requ
         // The same send as the conversation view's: recorded, then handed to the agent.
         const sent = await conversations.send(`${t.instanceId}:${t.session}`, { text, clientMessageId });
         return { status: sent.status, messageId: clientMessageId };
+      }),
+    );
+
+    /** Stop and terminal, or an honest refusal when this computer cannot run them. */
+    const actions = (): NonNullable<ReturnType<NonNullable<CanvasRouteDeps['actions']>>> => {
+      const a = deps.actions?.() ?? null;
+      if (!a) throw new CanvasRefusal(409, 'machine_unsupported', 'This computer cannot do that from here');
+      return a;
+    };
+
+    router.post(
+      '/api/cloud/canvas/agents/:instanceId/:session/stop',
+      auth,
+      wrap(async (req, res) => actions().stop((await target(req, res)).session)),
+    );
+
+    router.post(
+      '/api/cloud/canvas/agents/:instanceId/:session/terminal/open',
+      auth,
+      wrap(async (req, res) => actions().terminalOpen((await target(req, res)).session)),
+    );
+
+    router.post(
+      '/api/cloud/canvas/agents/:instanceId/:session/terminal/close',
+      auth,
+      wrap(async (req, res) => actions().terminalClose((await target(req, res)).session)),
+    );
+
+    router.get(
+      '/api/cloud/canvas/agents/:instanceId/:session/terminal',
+      auth,
+      wrap(async (req, res) => {
+        const t = await target(req, res);
+        res.setHeader('Cache-Control', 'no-store');
+        const raw = one(req.query['since']);
+        const since = raw !== undefined && /^\d{1,12}$/.test(raw) ? Number(raw) : undefined;
+        return actions().terminalRead(t.session, since);
+      }),
+    );
+
+    // Pictures of a headless browser are a Cloud-side stream no computer sends yet
+    // (the view never reports a headless browser here): "none yet", as Cloud answers.
+    router.get(
+      '/api/cloud/canvas/agents/:instanceId/:session/browser/frame',
+      auth,
+      wrap(async (req, res) => {
+        await target(req, res);
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(204).end();
+        return undefined;
       }),
     );
 

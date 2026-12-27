@@ -698,6 +698,13 @@ describe('with the real RequestService', () => {
 });
 
 describe('titleText', () => {
+  it('titles a message by the owner\'s words, not by the lines added about a file they sent', () => {
+    const file = '[Slack File: /Users/me/.crewly/tmp/slack-files/F0D0FC90W68-Audio_Clip.m4a (Audio Clip.m4a, audio/mp4, 2214KB)]';
+    const hint = '[Hint: voice/audio or video file — use the transcribe-audio skill: {"audioFile":"/Users/me/.crewly/tmp/slack-files/F0D0FC90W68-Audio_Clip.m4a"}. If it answers "needsSetup": true, tell the user.]';
+    expect(titleText(`你先看看这个 deck skill\n[Slack Image: /Users/me/.crewly/tmp/slack-images/F0D0968LAQ1-IMG_7152.jpg (1320x2868), image/jpeg]`)).toBe('你先看看这个 deck skill');
+    expect(titleText(`${file}\n${hint}`)).toBe('Audio Clip.m4a');
+  });
+
   it('drops Slack mention codes and keeps link labels', () => {
     expect(titleText('<@U0C2ZK849ND> 看看这个 <https://example.com/a|这篇文章>')).toBe('看看这个 这篇文章');
     expect(titleText('see <https://example.com/x>')).toBe('see https://example.com/x');
