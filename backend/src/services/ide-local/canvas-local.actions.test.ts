@@ -2,8 +2,14 @@ import { CANVAS_CONSTANTS } from '../../constants.js';
 import { CanvasLocalActions, LocalCanvasActionError, type CanvasLocalActionsDeps } from './canvas-local.actions.js';
 
 /** Let the pending promises of a tick settle. */
+/**
+ * Let everything already started finish. A frame of each open terminal takes
+ * several awaited steps, and how many differs by Node version and by how many
+ * terminals are open: counting microtasks was enough on one machine and not on
+ * CI. The service's own timers are the test's, so real turns of the loop are free.
+ */
 const settle = async (): Promise<void> => {
-  for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  for (let i = 0; i < 5; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
 };
 
 describe('CanvasLocalActions', () => {
