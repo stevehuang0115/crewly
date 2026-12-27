@@ -176,6 +176,17 @@ describe('cloud-compat routes', () => {
       expect(ack.body).toEqual({ success: true, acknowledged: 1 });
       const empty = await request(app).get(`/cloud-compat/api/v1/relay/queue/poll?queueId=${queueId}`).set(bearer());
       expect(empty.body.messages).toEqual([]);
+
+      // What a poll brought can be acknowledged on the next one: no call of its own.
+      expect(empty.body.ackInPoll).toBe(true);
+      await request(app)
+        .post('/cloud-compat/api/cloud/relay/owner-request')
+        .set(bearer())
+        .send({ targetQueueId: 'dev-1', replyTo: queueId, type: 'api_request', payload: { id: 'r2', method: 'GET', path: '/teams' } });
+      const second = await request(app).get(`/cloud-compat/api/v1/relay/queue/poll?queueId=${queueId}&wait=2000`).set(bearer());
+      expect(second.body.messages).toHaveLength(1);
+      const riding = await request(app).get(`/cloud-compat/api/v1/relay/queue/poll?queueId=${queueId}&ack=${second.body.messages[0].id},not-a-message`).set(bearer());
+      expect(riding.body).toMatchObject({ success: true, messages: [], ackInPoll: true });
     });
 
     it('answers relay errors in the relay\'s shape', async () => {

@@ -242,10 +242,21 @@ export function createCloudCompatRouter(deps: CloudCompatDeps): Router {
       if (!res.writableEnded) gone.abort();
     });
     res.setHeader('Cache-Control', 'no-store');
+    // What the last poll brought is acknowledged on this one (`?ack=id,id`), as on the Cloud
+    // relay: every answer the IDE read cost a third request of its own. A bad or stale id
+    // is not this poll's failure.
+    const acked = typeof q['ack'] === 'string' ? q['ack'].split(',').filter(Boolean).slice(0, IDE_LOCAL_CONSTANTS.MAX_ACKS_PER_POLL) : [];
+    if (queueId && acked.length > 0) {
+      try {
+        relay.ack({ queueId, messageIds: acked });
+      } catch {
+        // An unknown queue is answered by the poll itself, just below.
+      }
+    }
     relay
       .poll(queueId, since, waitMs, gone.signal)
       .then((r) => {
-        if (!gone.signal.aborted) res.json({ success: true, messages: r.messages, peerQueueId: r.peerQueueId });
+        if (!gone.signal.aborted) res.json({ success: true, messages: r.messages, peerQueueId: r.peerQueueId, ackInPoll: true });
       })
       .catch((err) => sendRelayError(err, res, next));
   });
