@@ -7,7 +7,7 @@
 import React from 'react';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Setup, initialStepFromQuery, resolveTaskTarget, unfinishedSteps, STEP } from './Setup';
+import { Setup, initialStepFromQuery, resolveTaskTarget, unfinishedSteps, ideAfterSetup, STEP } from './Setup';
 import { harnessService } from '../services/harness.service';
 import { makeHarness, makeOverview, CODEX, GEMINI } from '../test/harness.fixtures';
 import { SETUP_SKIP_STORAGE_KEY } from '../constants/harness.constants';
@@ -127,7 +127,7 @@ describe('Setup page', () => {
     expect(screen.getByTestId('setup-done')).toBeInTheDocument();
     expect(screen.getByTestId('setup-done-checklist')).toHaveTextContent('Sign in to a coding harness');
     await click('Open Crewly');
-    expect(mockNavigate).toHaveBeenCalledWith('/', { replace: true });
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/', { replace: true }));
   });
 
   it('carries the step-1 selection into the orc choice and skips the save when unchanged', async () => {
@@ -334,5 +334,20 @@ describe('Setup helpers', () => {
     expect(unfinishedSteps({ loggedIn: true, checklist: makeChecklist(['team', 'first_task', 'cloud', 'slack']), taskSent: false })).toEqual([]);
     // Checklist still loading: only the sign-in is known.
     expect(unfinishedSteps({ loggedIn: false, checklist: null, taskSent: false })).toEqual([STEP.LOGIN]);
+  });
+});
+
+describe('ideAfterSetup', () => {
+  const answer = (ok: boolean, body: unknown) => (async () => ({ ok, json: async () => body })) as unknown as typeof fetch;
+
+  it('names the new Crewly when this computer has it', async () => {
+    expect(await ideAfterSetup(answer(true, { available: true, url: '/portal/next/home' }))).toBe('/portal/next/home');
+  });
+
+  it('means the dashboard when there is none, when the answer fails, or when it points off this computer', async () => {
+    expect(await ideAfterSetup(answer(true, { available: false }))).toBeNull();
+    expect(await ideAfterSetup(answer(false, {}))).toBeNull();
+    expect(await ideAfterSetup(answer(true, { available: true, url: '//evil.example/x' }))).toBeNull();
+    expect(await ideAfterSetup((async () => { throw new Error('offline'); }) as unknown as typeof fetch)).toBeNull();
   });
 });
