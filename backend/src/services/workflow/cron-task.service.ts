@@ -79,6 +79,38 @@ const MIGRATED_SUFFIX = '.migrated';
 /** Team ID value used for orchestrator-level cron tasks (not team-scoped) */
 const ORCHESTRATOR_TEAM_ID = 'orchestrator';
 
+/** One formatter per timezone, kept: see {@link partsFormatter}. */
+const partsFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/**
+ * The formatter that reads a date's fields in a timezone, built once per zone.
+ *
+ * Building an `Intl.DateTimeFormat` is slow (ICU copies its whole symbol
+ * table each time). The next-run search reads the fields of thousands of
+ * instants for a schedule that fires once a year; with a new formatter for
+ * each, listing the schedules held the event loop for seconds, and every
+ * other request waited behind it.
+ *
+ * @param tz - IANA timezone string; an unknown one throws, as before
+ * @returns The formatter for that zone
+ */
+function partsFormatter(tz: string): Intl.DateTimeFormat {
+	let formatter = partsFormatters.get(tz);
+	if (!formatter) {
+		formatter = new Intl.DateTimeFormat('en-US', {
+			timeZone: tz,
+			hour: 'numeric',
+			minute: 'numeric',
+			weekday: 'short',
+			day: 'numeric',
+			month: 'numeric',
+			hour12: false,
+		});
+		partsFormatters.set(tz, formatter);
+	}
+	return formatter;
+}
+
 /**
  * Extract date/time parts from a Date in a specific IANA timezone.
  *
@@ -94,15 +126,7 @@ export function getDatePartsInTimezone(
 	date: Date,
 	tz: string,
 ): { minute: number; hour: number; dayOfWeek: number; dayOfMonth: number; month: number } {
-	const formatter = new Intl.DateTimeFormat('en-US', {
-		timeZone: tz,
-		hour: 'numeric',
-		minute: 'numeric',
-		weekday: 'short',
-		day: 'numeric',
-		month: 'numeric',
-		hour12: false,
-	});
+	const formatter = partsFormatter(tz);
 	const partsMap = new Map<string, string>();
 	for (const p of formatter.formatToParts(date)) {
 		partsMap.set(p.type, p.value);
