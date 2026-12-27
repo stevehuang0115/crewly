@@ -177,16 +177,53 @@ describe('UsageBreakdownService', () => {
 
 		it('gives usage to the task the ledger tied it to and the rest to "no task"', async () => {
 			const out = await service(ALL, units).query('today', 'task');
-			expect(out.rows.map((r) => r.key)).toEqual([B.NO_TASK_KEY, 'tr-1', 'tr-2']);
-			expect(out.rows[1]).toEqual({
+			expect(out.rows.map((r) => r.key).sort()).toEqual([B.NO_TASK_KEY, `${B.NO_TASK_KEY}:ce-owen:untracked`, 'tr-1', 'tr-2'].sort());
+			expect(out.rows.find((r) => r.key === 'tr-1')).toEqual({
 				key: 'tr-1',
 				label: '[Implement] Fix the login page',
 				detail: 'TKT-12',
+				category: 'ticket',
 				tokens: { input: 500_000, output: 50_000, cacheRead: 1_000_000, cacheWrite: 500_000, total: 2_050_000 },
 				costUsd: 5.7,
 			});
-			expect(out.rows[2]).toMatchObject({ key: 'tr-2', label: 'tr-2', costUsd: 0.3, estimated: true });
-			expect(out.task).toEqual({ tasks: 2, attributedCostUsd: 6, unattributedCostUsd: Math.round((out.totals.costUsd - 6) * 10_000) / 10_000 });
+			expect(out.rows.find((r) => r.key === 'tr-2')).toMatchObject({ key: 'tr-2', label: 'tr-2', costUsd: 0.3, estimated: true });
+			expect(out.task).toMatchObject({ tasks: 2, attributedCostUsd: 6, unattributedCostUsd: Math.round((out.totals.costUsd - 6) * 10_000) / 10_000 });
+		});
+
+		it('names the agent whose work had no ticket, and never gives it more than the totals hold', async () => {
+			const out = await service(ALL, units).query('today', 'task');
+			const loose = out.rows.find((r) => r.key === `${B.NO_TASK_KEY}:ce-owen:untracked`);
+			// The unit ledger holds $36 with no ticket; the totals leave less than that once the tickets took theirs.
+			expect(loose).toMatchObject({ label: 'Owen', detail: 'CE', category: 'untracked' });
+			expect(loose!.costUsd).toBeCloseTo(out.totals.costUsd - 6, 3);
+		});
+
+		it('sorts work with no ticket by what started it, and tasks by what their run was started by', async () => {
+			const mixed = [
+				unit({ unitId: 'tr-req', rootKind: 'request', title: '[Request] a', usage: [entry({ input: 100_000, costUsd: 0.4 })] }),
+				unit({ unitId: 'tr-own', rootKind: 'owner_message', title: 'a question', usage: [entry({ input: 100_000, costUsd: 0.4 })] }),
+				unit({
+					unitId: '~none:ce-owen',
+					synthetic: true,
+					usage: [
+						entry({ input: 100_000, costUsd: 0.4, cause: 'scheduled' }),
+						entry({ input: 50_000, costUsd: 0.2, cause: 'scheduled' }),
+						entry({ input: 100_000, costUsd: 0.4, cause: 'agent_message' }),
+						entry({ input: 100_000, costUsd: 0.4, cause: 'something new' }),
+					],
+				}),
+			];
+			const out = await service(ALL, mixed).query('today', 'task');
+			const category = (key: string): string | undefined => out.rows.find((r) => r.key === key)?.category;
+			expect(category('tr-req')).toBe('request');
+			expect(category('tr-own')).toBe('conversation');
+			expect(out.rows.find((r) => r.key === `${B.NO_TASK_KEY}:ce-owen:scheduled`)).toMatchObject({ category: 'scheduled', costUsd: 0.6 });
+			expect(category(`${B.NO_TASK_KEY}:ce-owen:coordination`)).toBe('coordination');
+			expect(category(`${B.NO_TASK_KEY}:ce-owen:untracked`)).toBe('untracked');
+			// The category sums cover every row, and so the totals.
+			expect(out.task!.categories.reduce((sum, c) => sum + c.costUsd, 0)).toBeCloseTo(out.totals.costUsd, 3);
+			expect(out.task!.categories.find((c) => c.key === 'scheduled')).toMatchObject({ costUsd: 0.6, rows: 1 });
+			expect(out.rows.reduce((sum, r) => sum + r.costUsd, 0)).toBeCloseTo(out.totals.costUsd, 3);
 		});
 
 		it('keeps the rows summing to the totals', async () => {
@@ -205,6 +242,7 @@ describe('UsageBreakdownService', () => {
 			const out = await service(ALL, [], { units: async () => Promise.reject(new Error('no ledger')) }).query('today', 'task');
 			expect(out.rows.map((r) => r.key)).toEqual([B.NO_TASK_KEY]);
 			expect(out.rows[0].costUsd).toBe(out.totals.costUsd);
+			expect(out.rows[0].category).toBe('untracked');
 			expect(out.task).toMatchObject({ tasks: 0, attributedCostUsd: 0 });
 		});
 

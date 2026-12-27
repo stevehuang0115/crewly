@@ -95,6 +95,13 @@ export interface UsageFact extends FactBase {
 	/** Estimated USD at the model's rate (cache-aware) */
 	costUsd: number;
 	attribution: Attribution;
+	/**
+	 * On a unit no ticket claimed: what the turn was started by, at its root (a
+	 * `TurnTriggerKind`: `scheduled`, `owner_message`, `agent_message`, …).
+	 * Absent on a ticket's usage, on facts written before this field, and when
+	 * nothing recent is known.
+	 */
+	cause?: string;
 }
 
 /** Agent busy time on one unit within one hour (a delta, like {@link UsageFact}). */

@@ -10127,6 +10127,42 @@ export const USAGE_BREAKDOWN_CONSTANTS = {
 	NO_TEAM_KEY: '(no-team)',
 	/** Row key that sums the rows past {@link MAX_ROWS} */
 	OTHER_KEY: '(other)',
+	/**
+	 * by=task: the category of a task, from what its run was started by (the
+	 * trace's root kind). A kind not listed is a ticket.
+	 */
+	TASK_CATEGORY_BY_ROOT: {
+		request: 'request',
+		owner_message: 'conversation',
+		unsolicited: 'agent_started',
+		ticket: 'ticket',
+		triage: 'ticket',
+	} as Readonly<Record<string, string>>,
+	TASK_CATEGORY_DEFAULT: 'ticket',
+	/**
+	 * by=task: the category of usage no ticket claimed, from what started the
+	 * turn (`UsageFact.cause`, a turn-trigger kind). A cause not listed, or
+	 * none, is {@link UNTRACKED_CATEGORY}.
+	 */
+	NO_TICKET_CATEGORY_BY_CAUSE: {
+		scheduled: 'scheduled',
+		owner_message: 'conversation',
+		agent_message: 'coordination',
+		delegated_result: 'coordination',
+		status: 'coordination',
+		dispatch: 'coordination',
+		redelivery: 'coordination',
+		follow_up: 'follow_up',
+		owner_report_due: 'follow_up',
+		follow_through: 'follow_up',
+		stale_item: 'follow_up',
+		decision: 'follow_up',
+		restart: 'restart',
+		app_change: 'system',
+		system: 'system',
+	} as Readonly<Record<string, string>>,
+	/** Category of usage whose start nothing recorded (older facts, and usage the ledger never saw) */
+	UNTRACKED_CATEGORY: 'untracked',
 	/** Runtimes Crewly has no token source for: their agents are listed as reporting no counts */
 	NO_COUNT_RUNTIMES: ['opencode-cli'] as readonly string[],
 	/** How long one answer is kept (ms): pages switch groupings back and forth */
