@@ -63,6 +63,12 @@ export interface BreakdownRow {
 	estimated?: boolean;
 	/** One more fact: the agent's team, the model's or login's runtime, the task's ticket id */
 	detail?: string;
+	/**
+	 * by=task: what kind of work the row is (`request`, `conversation`, `ticket`,
+	 * `agent_started`, `scheduled`, `coordination`, `follow_up`, `restart`,
+	 * `system`, `untracked`). The page groups rows by it.
+	 */
+	category?: string;
 }
 
 /** What `GET /api/usage/breakdown` returns. */
@@ -84,8 +90,11 @@ export interface UsageBreakdown {
 	rows: BreakdownRow[];
 	/** Rows summed into the `(other)` row */
 	folded: number;
-	/** by=task: how much of the cost the ledger tied to a task */
-	task?: { tasks: number; attributedCostUsd: number; unattributedCostUsd: number };
+	/**
+	 * by=task: how much of the cost the ledger tied to a task, and the cost of
+	 * each category of work (highest first; rows past the cap included).
+	 */
+	task?: { tasks: number; attributedCostUsd: number; unattributedCostUsd: number; categories: Array<{ key: string; costUsd: number; tokens: number; rows: number }> };
 	/** Agents whose runtime reports no token counts and that have none in the window */
 	noCounts: Array<{ key: string; label: string; runtime: string }>;
 }
@@ -114,6 +123,7 @@ interface Acc {
 	key: string;
 	label: string;
 	detail?: string;
+	category?: string;
 	input: number;
 	output: number;
 	cacheRead: number;
@@ -160,6 +170,7 @@ function rowOf(a: Acc): BreakdownRow {
 		costUsd: roundUsd(a.costUsd),
 		...(a.estimatedUsd > 0 ? { estimated: true } : {}),
 		...(a.detail ? { detail: a.detail } : {}),
+		...(a.category ? { category: a.category } : {}),
 	};
 }
 
@@ -289,8 +300,9 @@ export class UsageBreakdownService {
 			const units = await this.deps.units().catch(() => [] as UnitRollup[]);
 			const sinceMs = since.getTime();
 			const attributed = acc('', '');
+			/** Usage no ticket claimed: one sum per agent and kind of start. */
+			const loose = new Map<string, Acc>();
 			for (const unit of units) {
-				if (unit.synthetic) continue;
 				for (const e of unit.usage) {
 					if (e.hourMs + HOUR_MS <= sinceMs || e.hourMs > nowMs) continue;
 					const piece: Piece = {
@@ -301,27 +313,65 @@ export class UsageBreakdownService {
 						costUsd: e.costUsd,
 						estimated: modelKeyOf(e.model) === U.UNKNOWN_MODEL_KEY || eventCostRateSource(e.model) !== 'exact',
 					};
+					if (unit.synthetic) {
+						const category = (e.cause && B.NO_TICKET_CATEGORY_BY_CAUSE[e.cause]) || B.UNTRACKED_CATEGORY;
+						const key = `${B.NO_TASK_KEY}:${e.agent}:${category}`;
+						let row = loose.get(key);
+						if (!row) {
+							row = { ...acc(key, nameOf.get(e.agent) ?? e.agent, teamOf.get(e.agent)?.name), category };
+							loose.set(key, row);
+						}
+						addPiece(row, piece, e.share);
+						continue;
+					}
 					const title = shortLabel(unit.title || '');
-					addPiece(rowFor(unit.unitId, title || unit.ticketId || unit.unitId, unit.ticketId), piece, e.share);
+					const row = rowFor(unit.unitId, title || unit.ticketId || unit.unitId, unit.ticketId);
+					row.category ??= (unit.rootKind && B.TASK_CATEGORY_BY_ROOT[unit.rootKind]) || B.TASK_CATEGORY_DEFAULT;
+					addPiece(row, piece, e.share);
 					addPiece(attributed, piece, e.share);
 				}
 			}
 			const tasks = rows.size;
-			const rest = acc(B.NO_TASK_KEY, 'No task');
-			rest.input = Math.max(0, totals.input - attributed.input);
-			rest.output = Math.max(0, totals.output - attributed.output);
-			rest.cacheRead = Math.max(0, totals.cacheRead - attributed.cacheRead);
-			rest.cacheWrite = Math.max(0, totals.cacheWrite - attributed.cacheWrite);
-			rest.costUsd = Math.max(0, totals.costUsd - attributed.costUsd);
-			rest.estimatedUsd = Math.max(0, totals.estimatedUsd - attributed.estimatedUsd);
-			if (rest.costUsd > 0 || rest.input + rest.output + rest.cacheRead + rest.cacheWrite >= 1) rows.set(rest.key, rest);
-			task = { tasks, attributedCostUsd: roundUsd(attributed.costUsd), unattributedCostUsd: roundUsd(rest.costUsd) };
+			// What no task took. The token ledger is what the totals are counted from, so the usage the
+			// unit ledger holds with no ticket is fitted into it, field by field: the rows still sum to the totals.
+			const FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite', 'costUsd', 'estimatedUsd'] as const;
+			const rest = { ...acc(B.NO_TASK_KEY, 'No task'), category: B.UNTRACKED_CATEGORY as string };
+			for (const f of FIELDS) {
+				const room = Math.max(0, totals[f] - attributed[f]);
+				let held = 0;
+				for (const row of loose.values()) held += row[f];
+				const fit = held > room && held > 0 ? room / held : 1;
+				let given = 0;
+				for (const row of loose.values()) {
+					row[f] *= fit;
+					given += row[f];
+				}
+				rest[f] = Math.max(0, room - given);
+			}
+			const counts = (r: Acc): boolean => r.costUsd >= 0.00005 || r.input + r.output + r.cacheRead + r.cacheWrite >= 1;
+			for (const row of loose.values()) if (counts(row)) rows.set(row.key, row);
+			if (counts(rest)) rows.set(rest.key, rest);
+			const byCategory = new Map<string, { key: string; costUsd: number; tokens: number; rows: number }>();
+			for (const r of rows.values()) {
+				const key = r.category ?? B.UNTRACKED_CATEGORY;
+				const c = byCategory.get(key) ?? { key, costUsd: 0, tokens: 0, rows: 0 };
+				c.costUsd += r.costUsd;
+				c.tokens += tokensOf(r).total;
+				c.rows += 1;
+				byCategory.set(key, c);
+			}
+			task = {
+				tasks,
+				attributedCostUsd: roundUsd(attributed.costUsd),
+				unattributedCostUsd: roundUsd(Math.max(0, totals.costUsd - attributed.costUsd)),
+				categories: [...byCategory.values()].map((c) => ({ ...c, costUsd: roundUsd(c.costUsd) })).sort((a, b) => b.costUsd - a.costUsd || a.key.localeCompare(b.key)),
+			};
 		}
 
 		const sorted = [...rows.values()].sort((a, b) => b.costUsd - a.costUsd || a.key.localeCompare(b.key));
-		// The "no task" row always stays; the smallest rows past the cap are summed.
+		// The "no task" row always stays; the smallest rows past the cap are summed (by=task: one sum per category).
 		const kept: Acc[] = [];
-		const other = acc(B.OTHER_KEY, 'Other');
+		const others = new Map<string, Acc>();
 		let folded = 0;
 		let listed = 0;
 		for (const r of sorted) {
@@ -330,12 +380,18 @@ export class UsageBreakdownService {
 				kept.push(r);
 				listed += 1;
 			} else {
+				const key = r.category ? `${B.OTHER_KEY}:${r.category}` : B.OTHER_KEY;
+				let other = others.get(key);
+				if (!other) {
+					other = { ...acc(key, 'Other'), ...(r.category ? { category: r.category } : {}) };
+					others.set(key, other);
+				}
 				addPiece(other, { ...r, estimated: false });
 				other.estimatedUsd += r.estimatedUsd;
 				folded += 1;
 			}
 		}
-		if (folded > 0) kept.push(other);
+		kept.push(...others.values());
 
 		const noCounts: UsageBreakdown['noCounts'] = [];
 		for (const t of teams) {

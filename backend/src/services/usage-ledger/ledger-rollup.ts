@@ -29,6 +29,8 @@ export interface UsageEntry {
 	budget: number;
 	costUsd: number;
 	attribution: Attribution;
+	/** On a unit no ticket claimed: what started the turn (see `UsageFact.cause`) */
+	cause?: string;
 }
 
 /** Busy time of one agent in one hour, on one unit. */
@@ -230,6 +232,7 @@ export class LedgerRollup {
 					budget: fact.budget,
 					costUsd: fact.costUsd,
 					attribution: fact.attribution,
+					...(fact.cause ? { cause: fact.cause } : {}),
 				});
 				break;
 			case 'busy':
