@@ -7250,6 +7250,8 @@ export const CLOUD_SYNC_CONSTANTS = {
 	ERROR_RECOVERY_INTERVAL_MS: 60_000,
 	/** Maximum error recovery attempts before entering auth_expired terminal state */
 	MAX_ERROR_RECOVERY_ATTEMPTS: 5,
+	/** The most message ids one poll carries as acknowledgements (`?ack=`): well inside the relay's cap, and a short address. */
+	MAX_ACKS_PER_POLL: 50,
 	/** Cloud Sync API endpoints (relative to cloudUrl) — must match web project routes at /api/v1/relay/* */
 	ENDPOINTS: {
 		/** Device heartbeat/handshake — POST to Cloud Relay (registers device + updates metadata) */
