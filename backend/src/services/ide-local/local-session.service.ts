@@ -63,6 +63,8 @@ export interface LocalSessionDeps {
   username?: () => string;
   /** The owner's Crewly Cloud account, when this computer is signed in to it (read from what it already holds, no request) */
   account?: () => { name?: string; email?: string } | null;
+  /** Version of the owner's picture this backend can serve; null when it has none (answers at once, never asks the network) */
+  avatarVersion?: () => string | null;
 }
 
 /**
@@ -191,13 +193,19 @@ export class LocalSessionService {
     } catch {
       /* the OS name stands */
     }
+    let avatarVersion: string | null = null;
+    try {
+      avatarVersion = this.deps.avatarVersion?.() ?? null;
+    } catch {
+      /* no picture: the IDE shows the initial */
+    }
     return {
       id: `${IDE_LOCAL_CONSTANTS.USER_ID_PREFIX}${identity.deviceId}`,
       email: account?.email ?? `${name}@${host}`,
       displayName: account?.name ?? account?.email?.split('@')[0] ?? name,
       plan: IDE_LOCAL_CONSTANTS.PLAN,
       createdAt: identity.createdAt ?? '',
-      avatarVersion: null,
+      avatarVersion,
     };
   }
 

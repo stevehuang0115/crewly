@@ -35,6 +35,7 @@ import { getSlackService } from '../slack/slack.service.js';
 import type { Server as HttpServer } from 'node:http';
 import { getBrowserLive } from '../browser/browser-live.service.js';
 import { IdeRelayLocalGateway } from '../../websocket/ide-relay-local.gateway.js';
+import { OwnerAvatarLocalService } from './owner-avatar-local.service.js';
 import { getSessionBackendSync } from '../session/session-backend.factory.js';
 import { localAgentSession } from './conversation-local.store.js';
 
@@ -42,6 +43,8 @@ const logger = LoggerService.getInstance().createComponentLogger('IdeLocal');
 
 /** The services behind `/cloud-compat`. */
 export interface IdeLocalServices {
+  /** The owner's picture, kept from Crewly Cloud */
+  avatar: OwnerAvatarLocalService;
   sessions: LocalSessionService;
   relay: RelayLoopbackService;
   prefs: UiPrefsStore;
@@ -76,11 +79,24 @@ export async function localMachine(): Promise<{ instanceId: string; queueId: str
 export function getIdeLocalServices(): IdeLocalServices {
   if (!services) {
     const home = getCrewlyHomePath();
+    const avatar = new OwnerAvatarLocalService({
+      home,
+      cloud: () => {
+        const cloud = CloudClientService.getInstance();
+        const token = cloud.getToken();
+        const url = cloud.getCloudUrl();
+        const account = cloudAccountOf(token);
+        const who = account?.email ?? account?.name;
+        return cloud.isConnected() && token && url && who ? { url, token, account: who } : null;
+      },
+    });
     services = {
+      avatar,
       sessions: new LocalSessionService({
         home,
         identity: async () => DeviceIdentityService.getInstance().getOrCreateIdentity(),
         account: () => cloudAccountOf(CloudClientService.getInstance().getToken()),
+        avatarVersion: () => avatar.version(),
       }),
       relay: new RelayLoopbackService({ machine: localMachine }),
       prefs: new UiPrefsStore(home),

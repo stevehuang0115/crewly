@@ -106,4 +106,17 @@ describe('LocalSessionService', () => {
     const moved = new LocalSessionService({ home, identity: async () => ({ deviceId: 'dev-2', deviceName: 'other' }), now: () => now, username: () => 'sam' });
     expect(await moved.refresh(pair.refreshToken, true)).toBeNull();
   });
+
+  it("names the version of the owner's picture, and stays null when there is none or it cannot be told", async () => {
+    const identity = async () => ({ deviceId: 'dev-1', deviceName: 'My Mac' });
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'local-session-avatar-'));
+    try {
+      expect((await new LocalSessionService({ home, identity, avatarVersion: () => 'v3' }).user()).avatarVersion).toBe('v3');
+      expect((await new LocalSessionService({ home, identity, avatarVersion: () => null }).user()).avatarVersion).toBeNull();
+      expect((await new LocalSessionService({ home, identity, avatarVersion: () => { throw new Error('disk'); } }).user()).avatarVersion).toBeNull();
+      expect((await new LocalSessionService({ home, identity }).user()).avatarVersion).toBeNull();
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

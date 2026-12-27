@@ -12839,6 +12839,27 @@ export const AGENT_AVATAR_CONSTANTS = {
 export const IDE_LOCAL_CONSTANTS = {
 	/** Where the Cloud's API paths are answered on this backend. */
 	PREFIX: '/cloud-compat',
+	/** The owner's picture, kept from Crewly Cloud for the IDE this backend serves. */
+	AVATAR: {
+		/** Folder under CREWLY_HOME: the picture and what is known about it. */
+		DIR: 'owner-avatar',
+		/** The picture's bytes. */
+		FILE: 'picture',
+		/** What is known about it: whose, version, type, when asked. */
+		META_FILE: 'picture.json',
+		/** Largest picture taken (bytes): what the IDE itself accepts; the Cloud's own cap is 64 KB. */
+		MAX_BYTES: 96 * 1024,
+		/** The only content types taken. */
+		TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+		/** The Cloud is asked again this long after the last answer (ms). */
+		REFRESH_MS: 24 * 60 * 60_000,
+		/** After a failed ask, the next one waits this long (ms). */
+		RETRY_MS: 10 * 60_000,
+		/** How long one ask may take (ms). */
+		TIMEOUT_MS: 10_000,
+		/** Where the Cloud serves it. */
+		CLOUD_PATH: '/api/cloud/me/avatar',
+	},
 	/** The live channel of the browser view, served to the IDE by this backend. */
 	LIVE: {
 		/** WebSocket path under {@link PREFIX}: where the Cloud relay's socket is answered. */
