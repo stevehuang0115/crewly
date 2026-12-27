@@ -12,6 +12,7 @@ import { BOARD_CONSTANTS, CLOUD_TALK_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from
 import { computeCapabilities } from './canvas/canvas-wiring.js';
 import { resolveMemberSessionName } from '../../utils/member-session-name.utils.js';
 import { DeviceIdentityService } from '../cloud/device-identity.service.js';
+import { decisionWaits, reviewCandidates } from '../cloud/waiting-on-owner.js';
 import { DecisionService } from '../decisions/decision.service.js';
 import { listDocCommentBatches } from '../google/docs-comment-gate.js';
 import { listHeldSends } from '../google/gmail-send-gate.js';
@@ -172,14 +173,18 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 		const intake = getTicketIntakeService();
 		if (!intake) return [];
 		const dayStart = startOfLocalDay(Date.now());
-		const candidates = (await RequestService.getInstance().listAll()).filter((r) => {
+		const all = await RequestService.getInstance().listAll();
+		// What waits for the owner is what Home lists: one rule for both.
+		const waiting = new Set(reviewCandidates(all).map((r) => r.id));
+		const candidates = all.filter((r) => {
 			if (typeof r.ticketNumber !== 'number' || r.status === 'cancelled') return false;
 			if (r.status === 'done') return Date.parse(r.completedAt ?? r.updatedAt) >= dayStart;
 			return true;
 		});
 		const rows = await Promise.all(candidates.map((r) => intake.toListItem(r)));
-		return rows.map((row) => ({
+		return rows.map((row, i) => ({
 			id: row.id,
+			...(row.column === 'to_review' && !waiting.has(candidates[i].id) ? { notWaiting: true } : {}),
 			...(row.tkt ? { label: row.tkt } : {}),
 			title: row.title,
 			kind: row.kind,
@@ -257,7 +262,8 @@ export function createProductionBoardSources(deps: ProductionBoardSourcesDeps): 
 		projects: async () => (await deps.storage.getProjects()).map((p) => ({ id: p.id, name: p.name })),
 		tickets: async () => [...(await harnessTickets()), ...(await projectTickets().catch(() => []))],
 		decisions: async () => {
-			const list = (await DecisionService.getInstance()?.list('open')) ?? [];
+			// `open` here also carries parked cards; those wait for nobody (waiting-on-owner).
+			const list = ((await DecisionService.getInstance()?.list('open')) ?? []).filter(decisionWaits);
 			return list.map((d) => ({
 				id: d.id,
 				kind: decisionKind(d),
