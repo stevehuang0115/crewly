@@ -409,6 +409,15 @@ export interface ISessionBackend {
 	isChildProcessAlive?(name: string): boolean;
 
 	/**
+	 * Whether the session's shell is positively known to have no runtime left.
+	 * Unlike `!isChildProcessAlive()`, false when the check could not tell.
+	 *
+	 * @param name - Name of the session to check
+	 * @returns true only on a confirmed exit
+	 */
+	isRuntimeConfirmedGone?(name: string): boolean;
+
+	/**
 	 * Get the serialized visual state of the terminal with colors preserved.
 	 * Unlike getRawHistory(), the output contains no cursor movement sequences
 	 * and is safe for replay at any terminal dimensions.
