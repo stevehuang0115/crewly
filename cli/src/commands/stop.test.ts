@@ -160,8 +160,15 @@ describe('stopCommand', () => {
 	let logSpy: jest.SpyInstance;
 	let errorSpy: jest.SpyInstance;
 	let exitSpy: jest.SpyInstance;
+	/**
+	 * The process's own exit code. Every test file a jest worker runs shares it,
+	 * so code another file left running can set it while a test here waits; the
+	 * tests read a value that only this file's code can change.
+	 */
+	const sharedExitCode = Object.getOwnPropertyDescriptor(process, 'exitCode');
 
 	beforeEach(() => {
+		Object.defineProperty(process, 'exitCode', { value: 0, writable: true, configurable: true, enumerable: true });
 		logSpy = jest.spyOn(console, 'log').mockImplementation();
 		errorSpy = jest.spyOn(console, 'error').mockImplementation();
 		exitSpy = jest
@@ -179,6 +186,7 @@ describe('stopCommand', () => {
 		logSpy.mockRestore();
 		errorSpy.mockRestore();
 		exitSpy.mockRestore();
+		if (sharedExitCode) Object.defineProperty(process, 'exitCode', sharedExitCode);
 		process.exitCode = 0;
 	});
 
