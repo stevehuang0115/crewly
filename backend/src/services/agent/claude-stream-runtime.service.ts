@@ -37,6 +37,7 @@ import { TokenUsageService } from '../monitoring/token-usage.service.js';
 import { reportRuntimeOutput, reportRuntimeWorking } from '../runtime-fallback/effective-runtime.js';
 import { detectUsageLimit } from '../runtime-fallback/usage-limit-rules.js';
 import { updateAgentHeartbeat } from './agent-heartbeat.service.js';
+import { getAgentProcessLedger, type AgentProcessLedger } from './agent-process-ledger.js';
 import { InProcessLogBuffer } from './crewly-agent/in-process-log-buffer.js';
 import type { InProcessRuntimeHandle } from './crewly-agent/in-process-runtime-registry.js';
 import { CREWLY_AGENT_DEFAULTS, type AgentRunResult, type ToolCallRecord } from './crewly-agent/types.js';
@@ -265,6 +266,8 @@ export interface ClaudeStreamLaunchConfig {
 
 /** Injectable dependencies (tests). */
 export interface ClaudeStreamRuntimeDeps {
+	/** Where started processes are written down (CREW-2018); off by default with a custom spawnFn */
+	processLedger?: AgentProcessLedger | null;
 	spawnFn?: typeof spawn;
 	/** Binary name or path (default `claude`) */
 	binary?: string;
@@ -315,6 +318,7 @@ export class ClaudeStreamRuntimeService implements InProcessRuntimeHandle {
 
 	private readonly logger: ComponentLogger;
 	private readonly spawnFn: typeof spawn;
+	private readonly processLedger: AgentProcessLedger | null;
 	private readonly binary: string;
 	private readonly startupSettleMs: number;
 	private readonly turnInactivityTimeoutMs: number;
@@ -351,6 +355,7 @@ export class ClaudeStreamRuntimeService implements InProcessRuntimeHandle {
 	) {
 		this.logger = LoggerService.getInstance().createComponentLogger('ClaudeStreamRuntimeService');
 		this.spawnFn = deps.spawnFn ?? spawn;
+		this.processLedger = deps.processLedger !== undefined ? deps.processLedger : deps.spawnFn ? null : getAgentProcessLedger();
 		this.binary = deps.binary ?? 'claude';
 		this.startupSettleMs = deps.startupSettleMs ?? DEFAULT_STARTUP_SETTLE_MS;
 		const envTimeout = Number(process.env[CLAUDE_STREAM_TURN_TIMEOUT_ENV]);
@@ -459,6 +464,13 @@ export class ClaudeStreamRuntimeService implements InProcessRuntimeHandle {
 			this.pendingTurns.push(turn);
 			this.dispatchNextTurn();
 		});
+	}
+
+	/**
+	 * The server is about to end this process: its exit must not start a new one (CREW-2018).
+	 */
+	prepareForServerExit(): void {
+		this.shuttingDown = true;
 	}
 
 	/** Stop the process and release everything. */
@@ -573,6 +585,8 @@ export class ClaudeStreamRuntimeService implements InProcessRuntimeHandle {
 			windowsHide: true,
 		});
 		this.child = spawned;
+		void this.processLedger?.record(spawned.pid, config.sessionName);
+		spawned.on('exit', () => void this.processLedger?.forget(spawned.pid));
 		spawned.stdout.setEncoding('utf8');
 		spawned.stderr.setEncoding('utf8');
 		spawned.stdout.on('data', (chunk: string) => this.handleStdout(spawned, chunk));

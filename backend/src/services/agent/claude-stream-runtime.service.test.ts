@@ -1,4 +1,9 @@
 import { EventEmitter } from 'events';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { InProcessTurnFailureService } from './in-process-turn-failure.service.js';
+import { loadInterruptedTurns, saveInterruptedTurns } from '../restart/interrupted-turns.js';
 import { PassThrough } from 'stream';
 import type { ChildProcessWithoutNullStreams, spawn } from 'child_process';
 import {
@@ -359,5 +364,67 @@ describe('ClaudeStreamRuntimeService', () => {
 		rt.shutdown();
 		await expect(pending).rejects.toThrow('shut down');
 		expect(rt.isReady()).toBe(false);
+	});
+});
+
+describe('ClaudeStreamRuntimeService process record (CREW-2018)', () => {
+	it('writes the process down, drops it on exit, and does not restart it when the server is exiting', async () => {
+		const { spawnFn, children } = fakeSpawn();
+		const processLedger = { record: jest.fn().mockResolvedValue(undefined), forget: jest.fn().mockResolvedValue(undefined) };
+		const rt = new ClaudeStreamRuntimeService('/install', {
+			spawnFn,
+			processLedger: processLedger as never,
+			startupSettleMs: 10,
+			logBuffer: InProcessLogBuffer.getInstance(),
+			assertAutorunApproved: jest.fn().mockResolvedValue(undefined),
+		});
+		await rt.initializeStream(BASE);
+		const pid = rt.childPid;
+		expect(processLedger.record).toHaveBeenCalledWith(pid, BASE.sessionName);
+
+		rt.prepareForServerExit();
+		children[0].exit(0);
+		await tick(30);
+
+		expect(processLedger.forget).toHaveBeenCalledWith(pid);
+		expect(children).toHaveLength(1);
+	});
+});
+
+describe('ClaudeStreamRuntimeService turn cut off by a restart (CREW-2018)', () => {
+	/** Real save-for-resume and failed-turn handling around a turn that the server exit cuts off. */
+	async function cutOff(session: string, drainSavedIt: boolean): Promise<{ saved: number; queued: number }> {
+		const dir = mkdtempSync(join(tmpdir(), 'crew-2018-'));
+		const file = join(dir, 'interrupted-turns.json');
+		const queueForAgent = jest.fn();
+		const { rt, children } = make();
+		const failures = new InProcessTurnFailureService({
+			redeliver: jest.fn(),
+			report: jest.fn(),
+			isRunning: () => rt.isReady(),
+			queueForAgent,
+		});
+		await rt.initializeStream({ ...BASE, sessionName: session });
+		const message = `do the work (${session})`;
+		const turn = rt.handleMessage(message).catch((e: Error) => failures.onTurnFailed(session, message, e));
+		if (drainSavedIt) {
+			saveInterruptedTurns(file, [
+				{ sessionName: session, runtime: 'in-process', since: Date.now(), messages: [{ text: message, preview: message, deliveredAt: Date.now() }] },
+			] as never);
+		}
+		rt.prepareForServerExit();
+		children[0].exit(143);
+		await turn;
+		const saved = loadInterruptedTurns(file).fresh.length;
+		rmSync(dir, { recursive: true, force: true });
+		return { saved, queued: queueForAgent.mock.calls.length };
+	}
+
+	it('keeps a turn the drain saved exactly once', async () => {
+		expect(await cutOff('cut-saved', true)).toEqual({ saved: 1, queued: 0 });
+	});
+
+	it('still keeps a turn the drain did not save', async () => {
+		expect(await cutOff('cut-unsaved', false)).toEqual({ saved: 0, queued: 1 });
 	});
 });

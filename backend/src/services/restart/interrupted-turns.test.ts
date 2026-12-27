@@ -8,6 +8,7 @@ import * as path from 'path';
 import {
 	buildResumeMessage,
 	buildResumeNote,
+	claimSavedForResume,
 	planCommitmentNotes,
 	workLabelOf,
 	clearInterruptedTurns,
@@ -331,5 +332,29 @@ describe('resumeInterruptedTurns', () => {
 		}));
 		expect(summary).toEqual({ redelivered: 1, skipped: 0, failed: 2 });
 		expect(handled).toEqual([['b', 'c'], ['c'], []]);
+	});
+});
+
+describe('claimSavedForResume (CREW-2018)', () => {
+	const turn = (session: string, texts: string[], deliveredAt = Date.now()): InFlightTurn =>
+		({ sessionName: session, runtime: 'in-process', since: deliveredAt, messages: texts.map((text, i) => ({ text, preview: text, deliveredAt: deliveredAt - i })) }) as InFlightTurn;
+	const save = (turns: InFlightTurn[]): void => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claim-'));
+		saveInterruptedTurns(path.join(dir, 'turns.json'), turns);
+		fs.rmSync(dir, { recursive: true, force: true });
+	};
+
+	it('gives each saved copy out once, per session and text', () => {
+		save([turn('claim-a', ['same', 'same'])]);
+		expect(claimSavedForResume('claim-b', 'same')).toBe(false);
+		expect(claimSavedForResume('claim-a', 'other')).toBe(false);
+		expect(claimSavedForResume('claim-a', 'same')).toBe(true);
+		expect(claimSavedForResume('claim-a', 'same')).toBe(true);
+		expect(claimSavedForResume('claim-a', 'same')).toBe(false);
+	});
+
+	it('does not count a copy too old to be resumed', () => {
+		save([turn('claim-old', ['late'], Date.now() - SAFE_RESTART.INTERRUPTED_TURN_MAX_AGE_MS - 1000)]);
+		expect(claimSavedForResume('claim-old', 'late')).toBe(false);
 	});
 });

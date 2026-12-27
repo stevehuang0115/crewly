@@ -1033,6 +1033,16 @@ export class AgentRegistrationService {
 	}
 
 	/**
+	 * Tell every stream runtime that the server is exiting, so that ending its
+	 * process is not treated as a crash and restarted (CREW-2018).
+	 */
+	prepareRuntimesForServerExit(): void {
+		for (const runtime of this.inProcessRuntimes.values()) {
+			(runtime as { prepareForServerExit?: () => void }).prepareForServerExit?.();
+		}
+	}
+
+	/**
 	 * Get an in-process / non-PTY runtime by session name.
 	 * Used by the terminal controller for force-delivery to non-PTY agents.
 	 *

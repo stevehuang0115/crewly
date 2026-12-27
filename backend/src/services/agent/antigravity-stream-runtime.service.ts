@@ -49,6 +49,7 @@ import {
   detectAntigravityStartupBlocker,
   resolveAntigravityApiKey,
 } from './antigravity-runtime.service.js';
+import { getAgentProcessLedger, type AgentProcessLedger } from './agent-process-ledger.js';
 import { InProcessLogBuffer } from './crewly-agent/in-process-log-buffer.js';
 import type { InProcessRuntimeHandle } from './crewly-agent/in-process-runtime-registry.js';
 import { CREWLY_AGENT_DEFAULTS, type AgentRunResult, type ToolCallRecord } from './crewly-agent/types.js';
@@ -315,6 +316,8 @@ export interface AntigravityStreamLaunchConfig {
 
 /** Injectable dependencies for testing {@link AntigravityStreamRuntimeService}. */
 export interface AntigravityStreamRuntimeDeps {
+  /** Where started processes are written down (CREW-2018); off by default with a custom spawnFn */
+  processLedger?: AgentProcessLedger | null;
   /** Custom spawn implementation (tests) */
   spawnFn?: typeof spawn;
   /** Binary name or path (default `'agy'`) */
@@ -465,6 +468,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
 
   private readonly logger: ComponentLogger;
   private readonly spawnFn: typeof spawn;
+  private readonly processLedger: AgentProcessLedger | null;
   private readonly binary: string;
   private readonly resolveApiKey: () => Promise<string | null>;
   private readonly hasStoredApiKey: () => boolean;
@@ -506,6 +510,7 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
   constructor(private readonly projectRoot: string, deps: AntigravityStreamRuntimeDeps = {}) {
     this.logger = LoggerService.getInstance().createComponentLogger('AntigravityStreamRuntimeService');
     this.spawnFn = deps.spawnFn ?? spawn;
+    this.processLedger = deps.processLedger !== undefined ? deps.processLedger : deps.spawnFn ? null : getAgentProcessLedger();
     this.binary = deps.binary ?? 'agy';
     this.resolveApiKey = deps.resolveApiKey ?? resolveAntigravityApiKey;
     this.hasStoredApiKey = deps.hasStoredApiKey ?? (() => {
@@ -861,6 +866,13 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
   }
 
   /**
+   * The server is about to end this process: its exit must not start a new one (CREW-2018).
+   */
+  prepareForServerExit(): void {
+    this.shuttingDown = true;
+  }
+
+  /**
    * Gracefully shut down the `agy` child process and release all resources.
    */
   shutdown(): void {
@@ -1002,6 +1014,8 @@ export class AntigravityStreamRuntimeService implements InProcessRuntimeHandle {
       windowsHide: true,
     });
     this.child = spawned;
+    void this.processLedger?.record(spawned.pid, config.sessionName);
+    spawned.on('exit', () => void this.processLedger?.forget(spawned.pid));
 
     spawned.stdout.setEncoding('utf8');
     spawned.stderr.setEncoding('utf8');
