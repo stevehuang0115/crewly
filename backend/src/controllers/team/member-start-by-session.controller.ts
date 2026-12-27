@@ -64,7 +64,7 @@ export function createStartMemberBySession(deps: StartBySessionDeps = { isOwner:
     }
     const found = findMemberBySession(await this.storageService.getTeams(), String(req.params.sessionName ?? ''));
     if (!found) {
-      res.status(404).json({ success: false, error: 'No agent with that session on this computer' } as ApiResponse);
+      res.status(404).json({ success: false, error: 'No agent with that session on this computer', code: 'no_such_agent' } as ApiResponse);
       return;
     }
     req.params.teamId = found.teamId;
