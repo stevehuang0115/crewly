@@ -261,6 +261,13 @@ export class CloudSyncService extends EventEmitter {
    * Keeps the last 500 IDs; pruned on overflow.
    */
   private processedMessageIds = new Set<string>();
+  /**
+   * Learned from the last poll answer: the relay takes acknowledgements on a
+   * poll (`?ack=`), so they ride on the next one instead of a call of their own.
+   */
+  private relayAcksInPoll = false;
+  /** Messages handled and not acknowledged yet; they ride on the next poll. */
+  private owedAcks: string[] = [];
   /** Epoch ms of the last request Cloud answered successfully (0 = never) */
   private lastContactAt = 0;
   /** Epoch ms of the last start() (0 = never started) */
@@ -395,6 +402,8 @@ export class CloudSyncService extends EventEmitter {
     if (this.messagePollTimer) { clearTimeout(this.messagePollTimer); this.messagePollTimer = null; }
     if (this.registerTimer) { clearTimeout(this.registerTimer); this.registerTimer = null; }
     this.nextQueueAttemptAt = null;
+    // No poll is coming to carry them. Sent while the settings are still here.
+    this.flushOwedAcks();
     this.generation += 1;
     if (this.errorRecoveryTimer) { clearInterval(this.errorRecoveryTimer); this.errorRecoveryTimer = null; }
 
@@ -1209,7 +1218,10 @@ export class CloudSyncService extends EventEmitter {
       // poll loop auto-degrades to the fixed interval in that case.
       const longPollMs = CLOUD_SYNC_CONSTANTS.MESSAGE_LONGPOLL_WAIT_MS;
       const waitQuery = longPollMs > 0 ? `&wait=${longPollMs}` : '';
-      const url = `${this.config.cloudUrl}${CLOUD_SYNC_CONSTANTS.ENDPOINTS.MESSAGES_POLL}?queueId=${encodeURIComponent(pollQueueId)}${waitQuery}`;
+      // Acknowledge what the last poll brought on this one: one call fewer for every message handled.
+      const riding = this.relayAcksInPoll ? this.owedAcks.slice(0, CLOUD_SYNC_CONSTANTS.MAX_ACKS_PER_POLL) : [];
+      const ackQuery = riding.length > 0 ? `&ack=${riding.map(encodeURIComponent).join(',')}` : '';
+      const url = `${this.config.cloudUrl}${CLOUD_SYNC_CONSTANTS.ENDPOINTS.MESSAGES_POLL}?queueId=${encodeURIComponent(pollQueueId)}${waitQuery}${ackQuery}`;
 
       // The request timeout MUST exceed the long-poll hold so we don't abort
       // the held connection before the relay returns it.
@@ -1234,7 +1246,16 @@ export class CloudSyncService extends EventEmitter {
         throw new Error(`Message poll failed: ${response.status}`);
       }
 
-      const data = await response.json() as { success?: boolean; messages?: any[]; data?: any[] };
+      const data = await response.json() as { success?: boolean; messages?: any[]; data?: any[]; ackInPoll?: boolean };
+
+      const takesAcks = data.ackInPoll === true;
+      if (riding.length > 0) {
+        this.owedAcks = this.owedAcks.filter((id) => !riding.includes(id));
+        // Answered by a relay node that does not take them on a poll (one not
+        // updated yet): they go in a call of their own, as before.
+        if (!takesAcks) await this.ackMessages(riding);
+      }
+      this.relayAcksInPoll = takesAcks;
 
       // Support both { messages: [...] } and { data: [...] } response formats
       const rawMessages = data.messages || data.data;
@@ -1333,8 +1354,10 @@ export class CloudSyncService extends EventEmitter {
         }
       }
 
-      // Acknowledge processed messages
-      await this.ackMessages(messageIds);
+      // Acknowledge processed messages: on the next poll when the relay takes
+      // them there (it follows within MESSAGE_LONGPOLL_GAP_MS), else now.
+      if (this.relayAcksInPoll) this.owedAcks.push(...messageIds);
+      else await this.ackMessages(messageIds);
 
       this.messagePollFailures = 0;
       // Any answer from Cloud ends an offline episode, so the breaker never
@@ -1450,6 +1473,17 @@ export class CloudSyncService extends EventEmitter {
       void this.runMessagePollCycle();
     }, delayMs);
     if (this.messagePollTimer.unref) this.messagePollTimer.unref();
+  }
+
+  /**
+   * Send the acknowledgements still owed in a call of their own, for when no
+   * poll is coming to carry them. Does not wait for the answer.
+   */
+  private flushOwedAcks(): void {
+    if (this.owedAcks.length === 0) return;
+    const ids = this.owedAcks;
+    this.owedAcks = [];
+    void this.ackMessages(ids);
   }
 
   /**
