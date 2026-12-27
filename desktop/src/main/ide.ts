@@ -62,3 +62,45 @@ export async function startUrl(base: string, waitMs: number = IDE_WAIT_MS, ask: 
 		await ask.sleep(IDE_ASK_EVERY_MS);
 	}
 }
+
+/** Longest the app waits to learn whether first-run setup is still owed. */
+export const SETUP_ASK_TIMEOUT_MS = 4_000;
+
+/**
+ * Whether Crewly's first-run setup is still owed: the same rule the dashboard
+ * uses to send a new owner to setup (no orchestrator tool chosen, or the
+ * chosen one is not installed or is signed out).
+ *
+ * @param body - The parsed answer of `GET /api/harness`
+ * @returns True when setup is owed; false when it is not, or the answer says nothing
+ */
+export function setupOwed(body: unknown): boolean {
+	const data = body && typeof body === 'object' && 'data' in body ? (body as { data: unknown }).data : body;
+	if (!data || typeof data !== 'object') return false;
+	const { orcHarness, harnesses } = data as { orcHarness?: unknown; harnesses?: unknown };
+	if (!Array.isArray(harnesses)) return false;
+	if (!orcHarness) return true;
+	const orc = (harnesses as Array<{ id?: unknown; installed?: unknown; loginState?: unknown }>).find((h) => h && h.id === orcHarness);
+	if (!orc) return false;
+	return orc.installed !== true || orc.loginState === 'logged_out';
+}
+
+/**
+ * The first page of the window: the dashboard while first-run setup is owed
+ * (it leads the owner through setup, and setup ends in the IDE), else what
+ * {@link startUrl} picks.
+ *
+ * @param base - This computer's Crewly
+ * @param waitMs - How long to wait for the IDE to arrive
+ * @param ask - Network, clock and sleep (tests replace them)
+ * @returns The address to open
+ */
+export async function firstUrl(base: string, waitMs: number = IDE_WAIT_MS, ask: IdeAsk = REAL): Promise<string> {
+	try {
+		const res = await ask.fetch(`${base}/api/harness`, { signal: AbortSignal.timeout(SETUP_ASK_TIMEOUT_MS) });
+		if (res.ok && setupOwed(await res.json())) return base;
+	} catch {
+		/* no answer: the IDE question decides */
+	}
+	return startUrl(base, waitMs, ask);
+}
