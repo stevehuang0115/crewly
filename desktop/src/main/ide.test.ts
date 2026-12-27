@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { firstUrl, idePathOf, setupOwed, startUrl, type IdeAsk } from './ide';
+import { firstUrl, idePathOf, setupOwed, startUrl, testOpenUrl, type IdeAsk } from './ide';
 
 /** A clock that only moves when the code sleeps, and answers given in turn. */
 function fake(answers: Array<{ status: number; body?: unknown } | Error>): IdeAsk & { asked: number } {
@@ -71,4 +71,12 @@ test('a new computer opens the dashboard (which leads through setup), a set-up o
 	assert.equal(await firstUrl(BASE, 8000, fake([{ status: 200, body: FRESH }, YES])), BASE);
 	assert.equal(await firstUrl(BASE, 8000, fake([{ status: 200, body: READY }, YES])), `${BASE}/portal/next/home`);
 	assert.equal(await firstUrl(BASE, 8000, fake([new Error('busy'), YES])), `${BASE}/portal/next/home`);
+});
+
+test('a test may name the page to open, on this Crewly only', () => {
+	assert.equal(testOpenUrl(BASE, '/portal/next/home'), `${BASE}/portal/next/home`);
+	assert.equal(testOpenUrl(BASE, undefined), null);
+	assert.equal(testOpenUrl(BASE, '//evil.example/x'), null);
+	assert.equal(testOpenUrl(BASE, 'https://evil.example'), null);
+	assert.equal(testOpenUrl(BASE, '/a?b=c'), null);
 });
