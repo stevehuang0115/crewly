@@ -8,7 +8,7 @@
  * lists what waits asks here.
  *
  * - Work handed back waits when its ticket asks for the owner's "looks good",
- *   is not finished or cancelled, and the owner has not gone on talking in its
+ *   is not finished or cancelled, is not held open only by a follow-up item, and the owner has not gone on talking in its
  *   conversation since ({@link movedOnFrom}). The caller still keeps only the
  *   ones in the review column.
  * - A question waits while its card is `open`. A `parked` one (a sensitive ask
@@ -39,7 +39,17 @@ export type ReviewCandidate = MovedOnTicket & Pick<Request, 'ticketNumber' | 're
 export function reviewCandidates<T extends ReviewCandidate>(all: readonly T[]): T[] {
   const spoken = lastSpokenIn(all);
   return all.filter(
-    (r) => typeof r.ticketNumber === 'number' && !!r.requiresConfirmation && r.status !== 'done' && r.status !== 'cancelled' && !movedOnFrom(r, spoken),
+    (r) =>
+      typeof r.ticketNumber === 'number' &&
+      !!r.requiresConfirmation &&
+      r.status !== 'done' &&
+      r.status !== 'cancelled' &&
+      // Past its review already: closing it found an open item (a question or a
+      // promise with a card of its own), which is what holds it now. Listing it
+      // brought back work the owner had just accepted, and no second "looks
+      // good" could ever clear it (owner, 2026-12-26).
+      r.status !== 'awaiting_followup' &&
+      !movedOnFrom(r, spoken),
   );
 }
 

@@ -12992,9 +12992,13 @@ export const IDE_LOCAL_CONSTANTS = {
 	/** Time allowed for the manifest and for the tarball (ms). */
 	MANIFEST_TIMEOUT_MS: 15_000,
 	BUNDLE_TIMEOUT_MS: 5 * 60_000,
-	/** First check after the backend starts, then one a day (ms). */
+	/**
+	 * First check after the backend starts, then one an hour (ms). Once a day left a
+	 * computer that stays on a day behind every fix to the IDE; the check reads one
+	 * small file and downloads only when the version changed.
+	 */
 	UPDATE_START_DELAY_MS: 3_000,
-	UPDATE_INTERVAL_MS: 24 * 60 * 60_000,
+	UPDATE_INTERVAL_MS: 60 * 60_000,
 	/** How long the resolved IDE folder is remembered between requests (ms). */
 	RESOLVE_TTL_MS: 5_000,
 } as const;

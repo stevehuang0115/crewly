@@ -55,6 +55,15 @@ describe('ide-static', () => {
     expect(isIdeOwnPath('/teams')).toBe(false);
   });
 
+  it('sends an address with a language in front to the same page here, query kept', async () => {
+    const res = await request(app()).get('/en/portal/next/home?settings=appearance');
+    expect(res.status).toBe(302);
+    expect(res.headers['location']).toBe('/portal/next/home?settings=appearance');
+    expect((await request(app()).get('/zh/portal')).headers['location']).toBe('/portal');
+    // Only the IDE's pages: another path that starts the same way is left alone.
+    expect((await request(app()).get('/en/portals')).status).not.toBe(302);
+  });
+
   it('sends "the IDE" without a page to its home', async () => {
     for (const url of ['/portal', '/portal/', '/portal/home', '/portal/home/']) {
       const res = await request(app()).get(url);
