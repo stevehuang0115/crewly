@@ -26,6 +26,7 @@ export {
 // Prompt modules
 export { IdentityModule } from './identity.module.js';
 export { SoulModule } from './soul.module.js';
+export { TeamSoulModule } from './team-soul.module.js';
 export { SkillsReferenceModule } from './skills-reference.module.js';
 export { MemoryReferenceModule } from './memory-reference.module.js';
 export { TeamReferenceModule } from './team-reference.module.js';
