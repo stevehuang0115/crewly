@@ -11,6 +11,7 @@ import {
 } from './prompt-module.interface.js';
 import { IdentityModule } from './identity.module.js';
 import { SoulModule } from './soul.module.js';
+import { TeamSoulModule } from './team-soul.module.js';
 import { ExpertProfileModule } from './expert-profile.module.js';
 import { SkillsReferenceModule } from './skills-reference.module.js';
 import { MemoryReferenceModule } from './memory-reference.module.js';
@@ -176,6 +177,9 @@ export class PromptAssemblyService {
 			// only): who owns what, so owner requests route without asking.
 			new TeamRosterModule(),
 			new SoulModule(),
+			// Team soul (specs/2026-12-28-team-soul.md, 2.2): what the agent's
+			// team is for, so the same message is read the way this team would.
+			new TeamSoulModule(),
 			new ExpertProfileModule(),
 			new RecoveryModule(),
 			new RoleBoundaryModule(),

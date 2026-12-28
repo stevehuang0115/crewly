@@ -306,15 +306,15 @@ export function renderStandardForBrief(def: WorkflowDefinition, state?: Workflow
   const bar = acceptBarOf(def);
   lines.push('', '## Calibration: the verifier proves its scores first');
   lines.push(`The pack holds ${pack.anchors.length} examples with a known score (${pack.anchors.map((a) => `\`${a.id}\``).join(', ')}). Their scores are in \`standard.yaml\` in the pack folder. Do not show those scores to the verifier.`);
-  lines.push(`1. Before any new work is judged, each member of the ${v.agent} position scores every one of those examples alone, with the criteria above.`);
-  lines.push(`2. You compare. The verifier is calibrated when every score is within ${tolerance} of the known score${bar !== undefined ? ` and every example known to be below ${bar} was also scored below ${bar}` : ''}.`);
-  lines.push(`3. If not: tell the verifier which examples it missed and by how much, have it re-read the criteria and the good examples, and score again. At most ${rounds} ${rounds === 1 ? 'try' : 'tries'}.`);
+  lines.push(`1. Before any new work is judged, each member of the ${v.agent} position scores every one of those examples alone, with the criteria above, and hands the scores to Crewly: \`crewly workflow standard ${def.id} --team ${pack.teamId} --calibrate '{${pack.anchors.slice(0, 2).map((a) => `"${a.id}": <score>`).join(', ')}${pack.anchors.length > 2 ? ', …' : ''}}'\`.`);
+  lines.push(`2. Crewly compares and keeps the record. The verifier is calibrated when every score is within ${tolerance} of the known score${bar !== undefined ? ` and every example known to be below ${bar} was also scored below ${bar}` : ''}. The answer names the examples that were missed and whether the score was too high or too low, never the known score.`);
+  lines.push(`3. If not: the verifier re-reads the criteria and the good examples and scores again. At most ${rounds} ${rounds === 1 ? 'try' : 'tries'}. Crewly counts them.`);
   lines.push(
     def.calibration?.onFail === 'fail'
-      ? '4. Still not calibrated: end the run as failed and report the two sets of scores to the owner.'
-      : '4. Still not calibrated: stop and ask the owner, with the two sets of scores side by side. Do not judge new work with an uncalibrated verifier.',
+      ? '4. Still not calibrated: end the run as failed and report it to the owner.'
+      : '4. Still not calibrated: stop and ask the owner to look at the examples and the criteria. Do not judge new work with an uncalibrated verifier.',
   );
-  lines.push(`5. Write the result (pack version, who scored, both sets of scores, the date) to \`calibration/\` in the pack folder. A verifier with a record there for pack version ${pack.version} does not calibrate again.`);
+  lines.push(`5. A verifier Crewly has a passing record for on pack version ${pack.version} does not calibrate again. Check with \`crewly workflow standard ${def.id} --team ${pack.teamId}\`: it lists who is calibrated. A verdict from anyone else does not count.`);
   if (v.cite) lines.push('', 'In every scorecard, each deduction names the criterion it falls under and the example it is measured against (for instance "hook -8: no hook in the first 3 seconds, compare `ex-2`"). A deduction that names neither does not count.');
   return lines;
 }
@@ -353,4 +353,39 @@ export function renderStandardResearchBrief(def: WorkflowDefinition, ctx: { team
   lines.push('source:', '  how: Where the examples came from and how they were chosen.', '```');
   lines.push('', 'The command tells you what is still missing. When it says the pack is complete, tell the owner it is waiting for their confirmation and show them the criteria and the examples. You cannot confirm it yourself.');
   return `${lines.join('\n')}\n`;
+}
+
+/** One example a verifier scored outside the tolerance (the known score is never shown). */
+export interface CalibrationMiss {
+  id: string;
+  direction: 'too-high' | 'too-low';
+}
+
+/**
+ * Compare a verifier's scores of the anchors with the known ones.
+ *
+ * @param def - Workflow (tolerance, accept bar)
+ * @param anchors - The pack's anchors
+ * @param raw - `{ <anchor id>: <score> }` as the verifier sent it
+ * @returns Whether it passed, what was missed, and what was wrong with the input
+ */
+export function compareCalibration(def: WorkflowDefinition, anchors: readonly StandardAnchor[], raw: unknown): { passed: boolean; missed: CalibrationMiss[]; problems: string[] } {
+  const scores = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
+  if (!scores) return { passed: false, missed: [], problems: ['scores must be an object: { "<example id>": <score> }'] };
+  const tolerance = def.calibration?.tolerance ?? STANDARD_DEFAULT_TOLERANCE;
+  const bar = acceptBarOf(def);
+  const problems: string[] = [];
+  const missed: CalibrationMiss[] = [];
+  const known = new Set(anchors.map((a) => a.id));
+  for (const id of Object.keys(scores)) if (!known.has(id)) problems.push(`"${id}" is not an example of this pack`);
+  for (const anchor of anchors) {
+    const given = scores[anchor.id];
+    if (typeof given !== 'number' || !Number.isFinite(given)) {
+      problems.push(`"${anchor.id}" has no score: every example is scored`);
+      continue;
+    }
+    const wrongSide = bar !== undefined && anchor.score < bar && given >= bar;
+    if (Math.abs(given - anchor.score) > tolerance || wrongSide) missed.push({ id: anchor.id, direction: given > anchor.score ? 'too-high' : 'too-low' });
+  }
+  return { passed: problems.length === 0 && missed.length === 0, missed, problems };
 }

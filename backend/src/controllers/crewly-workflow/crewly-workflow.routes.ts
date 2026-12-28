@@ -39,6 +39,25 @@ export interface CrewlyWorkflowRouterDeps {
   standards?: WorkflowStandardStore;
   /** Guards the owner's confirmation (default: the owner gate; tests pass their own). */
   ownerOnly?: RequestHandler;
+  /**
+   * Ask the owner to confirm a pack that has just become complete (one card
+   * per pack version). Absent = the owner confirms with the CLI.
+   */
+  askOwnerToConfirm?(input: StandardConfirmAsk): Promise<void>;
+  /** Who is calling: an agent's session, `owner`, or undefined when unknown */
+  callerOf?(req: Request): string | undefined;
+}
+
+/** What the owner is shown when asked to confirm a team's standard pack. */
+export interface StandardConfirmAsk {
+  workflowId: string;
+  workflowName: string;
+  teamId: string;
+  version: number;
+  by: string;
+  criteria: string[];
+  exemplars: number;
+  anchors: number;
 }
 
 /** The part of a workflow shown in a list. */
@@ -217,6 +236,32 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
   });
 
   /**
+   * POST /runs/:runId/verdict — a verifier hands in its score of a run's
+   * work `{ score, item?, note? }`. Who judges comes from the caller.
+   */
+  router.post('/runs/:runId/verdict', async (req, res) => {
+    try {
+      const run = (await deps.runs.listRuns()).find((r) => r.runId === req.params.runId);
+      const workflow = run ? await get(run.workflowId) : undefined;
+      if (!run || !workflow?.definition) {
+        res.status(404).json({ success: false, error: run ? `The workflow "${run.workflowId}" of this run can no longer be read` : `There is no workflow run "${req.params.runId}"` });
+        return;
+      }
+      const body = req.body as { by?: unknown };
+      const by = (deps.callerOf ? deps.callerOf(req) : undefined) ?? (typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 120) : 'unknown');
+      const { run: updated, score } = await deps.runs.recordVerdict(run.runId, workflow.definition, req.body, by);
+      res.json({ success: true, data: { runId: updated.runId, score, verdicts: updated.verdicts ?? [] } });
+    } catch (error) {
+      if (error instanceof WorkflowRunError) {
+        const status = error.code === 'run-not-found' ? 404 : error.code === 'not-calibrated' || error.code === 'run-closed' ? 409 : 400;
+        res.status(status).json({ success: false, error: error.message, code: error.code });
+        return;
+      }
+      res.status(500).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  /**
    * POST /:id/plan — which teams could run the workflow now, and the team
    * Crewly would make for it from the signed-in coding tools. Changes nothing.
    */
@@ -270,7 +315,7 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
   /** Answers a standard route's error with the status its code calls for. */
   const standardFailed = (res: Response, error: unknown): void => {
     if (error instanceof WorkflowStandardError) {
-      const status = error.code === 'nothing-to-confirm' ? 404 : error.code === 'not-complete' ? 409 : 400;
+      const status = error.code === 'nothing-to-confirm' ? 404 : error.code === 'not-complete' || error.code === 'not-confirmed' || error.code === 'out-of-tries' ? 409 : 400;
       res.status(status).json({ success: false, error: error.message, code: error.code, ...(error.state ? { data: error.state } : {}) });
       return;
     }
@@ -302,7 +347,23 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
       const teamId = typeof req.query.teamId === 'string' && req.query.teamId.trim() ? req.query.teamId.trim() : null;
       const at = await standardOf(req, res, teamId);
       if (!at) return;
-      res.json({ success: true, data: await at.store.state(at.def, at.teamId) });
+      const [state, calibration] = await Promise.all([at.store.state(at.def, at.teamId), at.store.calibrationOf(at.def, at.teamId)]);
+      res.json({ success: true, data: { ...state, calibration } });
+    } catch (error) {
+      standardFailed(res, error);
+    }
+  });
+
+  // A verifier hands in its scores of the examples with a known score.
+  // Crewly compares and keeps the record; who scored comes from the caller.
+  router.post('/:id/standard/calibrate', async (req, res) => {
+    try {
+      const at = await standardOf(req, res, teamIdOf(req));
+      if (!at) return;
+      const body = req.body as { scores?: unknown; by?: unknown };
+      // The caller's own identity when the request carries one; what the command line says otherwise.
+      const by = (deps.callerOf ? deps.callerOf(req) : undefined) ?? (typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 120) : 'unknown');
+      res.json({ success: true, data: await at.store.calibrate(at.def, at.teamId, body.scores, by) });
     } catch (error) {
       standardFailed(res, error);
     }
@@ -316,7 +377,25 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
       if (!at) return;
       const body = req.body as { pack?: unknown; by?: unknown };
       const by = typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 120) : 'unknown';
-      res.json({ success: true, data: await at.store.save(at.def, at.teamId, body.pack, by) });
+      const saved = await at.store.save(at.def, at.teamId, body.pack, by);
+      // Complete and waiting only for the owner: one card (best-effort; the CLI still confirms).
+      let ownerAsked = false;
+      if (saved.state === 'draft' && saved.pack && deps.askOwnerToConfirm) {
+        ownerAsked = await deps
+          .askOwnerToConfirm({
+            workflowId: at.def.id,
+            workflowName: at.def.name,
+            teamId: at.teamId,
+            version: saved.pack.version,
+            by,
+            criteria: saved.pack.criteria.map((c) => `${c.name} (${c.weight})`),
+            exemplars: saved.pack.exemplars.length,
+            anchors: saved.pack.anchors.length,
+          })
+          .then(() => true)
+          .catch(() => false);
+      }
+      res.json({ success: true, data: { ...saved, ownerAsked } });
     } catch (error) {
       standardFailed(res, error);
     }

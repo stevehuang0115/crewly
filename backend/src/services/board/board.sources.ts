@@ -61,7 +61,7 @@ function cached<T>(ttlMs: number, load: () => Promise<T>): () => Promise<T> {
 /** Decision kind -> what the owner is asked to do. */
 function decisionKind(d: OwnerDecision): BoardDecision['kind'] {
 	if (d.kind === 'reply_question') return 'question';
-	if (d.kind === 'owner_receipt_format' || d.kind === 'retro_harness_gaps' || d.kind === 'goal_key_results' || !d.kind) return 'decision';
+	if (d.kind === 'owner_receipt_format' || d.kind === 'retro_harness_gaps' || d.kind === 'goal_key_results' || d.kind === 'workflow_standard' || !d.kind) return 'decision';
 	return 'approval';
 }
 

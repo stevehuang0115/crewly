@@ -22,7 +22,7 @@ function loaded(): LoadedWorkflow[] {
 
 describe('workflow routes', () => {
   const fit = { workflowId: 'content-production', teamId: 't1', teamName: 'Marketing', ready: true, agents: [] };
-  let runs: { listRuns: jest.Mock; fit: jest.Mock; start: jest.Mock; view: jest.Mock; stop: jest.Mock };
+  let runs: { listRuns: jest.Mock; fit: jest.Mock; start: jest.Mock; view: jest.Mock; stop: jest.Mock; recordVerdict?: jest.Mock };
   let app: express.Express;
 
   beforeEach(() => {
@@ -163,6 +163,22 @@ describe('workflow routes', () => {
     await request(app).post('/api/workflows/broken/plan').send({}).expect(422);
   });
 
+  it('takes a verdict on a run, and answers a refusal with its reason', async () => {
+    const recordVerdict = jest.fn().mockResolvedValue({ run: { runId: 'r1', verdicts: [{ by: 'team-vera', score: 84, at: 'now' }] }, score: 84 });
+    runs.recordVerdict = recordVerdict;
+    const ok = await request(app).post('/api/workflows/runs/r1/verdict').send({ score: 84, by: 'team-vera' }).expect(200);
+    expect(ok.body.data).toEqual({ runId: 'r1', score: 84, verdicts: [{ by: 'team-vera', score: 84, at: 'now' }] });
+    expect(recordVerdict.mock.calls[0][0]).toBe('r1');
+    expect(recordVerdict.mock.calls[0][1].id).toBe('content-production');
+    expect(recordVerdict.mock.calls[0][3]).toBe('team-vera');
+    recordVerdict.mockRejectedValue(new WorkflowRunError('not-calibrated', 'team-vera has no passing calibration'));
+    const refused = await request(app).post('/api/workflows/runs/r1/verdict').send({ score: 84 }).expect(409);
+    expect(refused.body).toMatchObject({ success: false, code: 'not-calibrated' });
+    recordVerdict.mockRejectedValue(new WorkflowRunError('bad-input', 'score must be a number'));
+    await request(app).post('/api/workflows/runs/r1/verdict').send({}).expect(400);
+    await request(app).post('/api/workflows/runs/nope/verdict').send({ score: 84 }).expect(404);
+  });
+
   it('stops a run', async () => {
     const res = await request(app).post('/api/workflows/runs/r1/stop').send({}).expect(200);
     expect(res.body.data).toMatchObject({ wasOpen: true, teamStopped: false });
@@ -177,10 +193,12 @@ describe('workflow routes', () => {
     let asOwner: boolean;
     const def = contentWorkflowV2();
     const requestStandard = jest.fn();
+    const askOwnerToConfirm = jest.fn();
 
     beforeEach(async () => {
       home = await mkdtemp(path.join(tmpdir(), 'crewly-standard-routes-'));
       asOwner = true;
+      askOwnerToConfirm.mockReset().mockResolvedValue(undefined);
       requestStandard.mockReset().mockResolvedValue({ agentId: 'planner', memberName: 'Ella', sessionName: 'team-ella', delivered: true });
       std = express();
       std.use(express.json());
@@ -191,6 +209,8 @@ describe('workflow routes', () => {
           list: async () => [],
           get: async (id) => (id === def.id ? { id: def.id, source: 'local', file: '/w/workflow.yaml', definition: def, validation: validateWorkflow(def) } : loaded().find((w) => w.id === id)),
           standards: new WorkflowStandardStore({ homeDir: home, now: () => new Date('2026-12-28T12:00:00.000Z') }),
+          askOwnerToConfirm,
+          callerOf: (req) => (typeof req.headers['x-test-caller'] === 'string' ? (req.headers['x-test-caller'] as string) : undefined),
           ownerOnly: (_req, res, next) => {
             if (!asOwner) return void res.status(403).json({ success: false, error: 'owner_approval_required' });
             res.locals.ownerTokenFingerprint = 'a1b2c3d4';
@@ -232,6 +252,49 @@ describe('workflow routes', () => {
       expect(refused.body.code).toBe('not-complete');
       await request(std).get(url).expect(400);
       await request(std).put('/api/workflows/content-production/standard').send({ teamId: 't1', pack: contentStandardPack() }).expect(400);
+    });
+
+    it('asks the owner with a card when a pack becomes complete, and not for a thin one', async () => {
+      const url = `/api/workflows/${def.id}/standard`;
+      const thin = contentStandardPack();
+      thin.anchors = [];
+      expect((await request(std).put(url).send({ teamId: 't1', pack: thin, by: 'team-ella' }).expect(200)).body.data.ownerAsked).toBe(false);
+      expect(askOwnerToConfirm).not.toHaveBeenCalled();
+      const saved = await request(std).put(url).send({ teamId: 't1', pack: contentStandardPack(), by: 'team-ella' }).expect(200);
+      expect(saved.body.data.ownerAsked).toBe(true);
+      expect(askOwnerToConfirm).toHaveBeenCalledWith({
+        workflowId: def.id,
+        workflowName: def.name,
+        teamId: 't1',
+        version: 2,
+        by: 'team-ella',
+        criteria: ['Opening hook (40)', 'Proof (60)'],
+        exemplars: 3,
+        anchors: 2,
+      });
+      // A card that could not be posted does not fail the save: the CLI still confirms.
+      askOwnerToConfirm.mockRejectedValue(new Error('Decision cards are not running'));
+      expect((await request(std).put(url).send({ teamId: 't1', pack: contentStandardPack(), by: 'team-ella' }).expect(200)).body.data).toMatchObject({ state: 'draft', ownerAsked: false });
+    });
+
+    it('takes a verifier\'s scores, says who is calibrated, and names the scorer from the caller', async () => {
+      const url = `/api/workflows/${def.id}/standard`;
+      await request(std).put(url).send({ teamId: 't1', pack: contentStandardPack() }).expect(200);
+      const early = await request(std).post(`${url}/calibrate`).send({ teamId: 't1', scores: { 'an-high': 88, 'an-low': 62 } }).expect(409);
+      expect(early.body.code).toBe('not-confirmed');
+      await request(std).post(`${url}/confirm`).send({ teamId: 't1' }).expect(200);
+      await request(std).post(`${url}/calibrate`).send({ teamId: 't1', scores: { 'an-high': 88 } }).expect(400);
+      const missed = await request(std).post(`${url}/calibrate`).set('x-test-caller', 'team-vera').send({ teamId: 't1', by: 'someone-else', scores: { 'an-high': 60, 'an-low': 62 } }).expect(200);
+      expect(missed.body.data).toMatchObject({ passed: false, round: 1, triesLeft: 1, missed: [{ id: 'an-high', direction: 'too-low' }] });
+      const passed = await request(std).post(`${url}/calibrate`).set('x-test-caller', 'team-vera').send({ teamId: 't1', scores: { 'an-high': 86, 'an-low': 60 } }).expect(200);
+      expect(passed.body.data).toMatchObject({ passed: true, round: 2 });
+      expect((await request(std).get(`${url}?teamId=t1`).expect(200)).body.data.calibration).toEqual({ packVersion: 1, calibrated: [{ by: 'team-vera', at: '2026-12-28T12:00:00.000Z' }] });
+      // Without an identity on the request, the name the command line gives is used.
+      const cli = await request(std).post(`${url}/calibrate`).send({ teamId: 't1', by: 'team-otto', scores: { 'an-high': 20, 'an-low': 20 } }).expect(200);
+      expect(cli.body.data.passed).toBe(false);
+      await request(std).post(`${url}/calibrate`).send({ teamId: 't1', by: 'team-otto', scores: { 'an-high': 20, 'an-low': 20 } }).expect(200);
+      const out = await request(std).post(`${url}/calibrate`).send({ teamId: 't1', by: 'team-otto', scores: { 'an-high': 88, 'an-low': 62 } }).expect(409);
+      expect(out.body.code).toBe('out-of-tries');
     });
 
     it('asks the research agent for the pack', async () => {

@@ -97,4 +97,74 @@ describe('WorkflowStandardStore', () => {
     await writeFile(path.join(saved.folder as string, 'standard.yaml'), '{ not: [yaml', 'utf8');
     expect((await store.state(def, 'team-content')).state).toBe('missing');
   });
+
+  describe('calibration', () => {
+    const ready = async () => {
+      await store.save(def, 'team-content', contentStandardPack(), 'team-ella');
+      await store.confirm(def, 'team-content', 'owner');
+    };
+
+    it('is refused until the owner has confirmed the pack, and for a workflow without one', async () => {
+      await expect(store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 62 }, 'team-vera')).rejects.toMatchObject({ code: 'not-confirmed' });
+      await store.save(def, 'team-content', contentStandardPack(), 'team-ella');
+      await expect(store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 62 }, 'team-vera')).rejects.toMatchObject({ code: 'not-confirmed' });
+      await expect(store.calibrate(contentWorkflow(), 'team-content', {}, 'team-vera')).rejects.toMatchObject({ code: 'no-pack-needed' });
+      expect(await store.calibrationOf(def, 'team-content')).toEqual({ packVersion: 1, calibrated: [] });
+    });
+
+    it('passes a verifier whose scores are within the tolerance, keeps the record, and does not ask again', async () => {
+      await ready();
+      const result = await store.calibrate(def, 'team-content', { 'an-high': 85, 'an-low': 66 }, 'team-vera');
+      expect(result).toEqual({ passed: true, round: 1, maxRounds: 2, triesLeft: 0, missed: [], packVersion: 1 });
+      expect(await store.calibrationOf(def, 'team-content')).toEqual({ packVersion: 1, calibrated: [{ by: 'team-vera', at: '2026-12-28T12:00:00.000Z' }] });
+      // Scores that would fail change nothing once there is a passing record.
+      expect(await store.calibrate(def, 'team-content', { 'an-high': 10, 'an-low': 99 }, 'team-vera')).toMatchObject({ passed: true, already: true });
+      const onDisk = JSON.parse(await readFile(path.join(home, 'standards', 'team-content', 'content-with-standard', 'calibration.json'), 'utf8'));
+      expect(onDisk.attempts).toHaveLength(1);
+    });
+
+    it('names what was missed and in which direction, never the known score, and stops after the last try', async () => {
+      await ready();
+      const first = await store.calibrate(def, 'team-content', { 'an-high': 70, 'an-low': 81 }, 'team-vera');
+      expect(first).toEqual({
+        passed: false,
+        round: 1,
+        maxRounds: 2,
+        triesLeft: 1,
+        missed: [
+          { id: 'an-high', direction: 'too-low' },
+          { id: 'an-low', direction: 'too-high' },
+        ],
+        packVersion: 1,
+      });
+      expect(JSON.stringify(first)).not.toMatch(/88|62/);
+      const second = await store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 70 }, 'team-vera');
+      expect(second).toMatchObject({ passed: false, round: 2, triesLeft: 0, missed: [{ id: 'an-low', direction: 'too-high' }] });
+      await expect(store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 62 }, 'team-vera')).rejects.toMatchObject({
+        code: 'out-of-tries',
+        message: 'team-vera is not calibrated after 2 tries: stop and ask the owner to look at the examples and the criteria',
+      });
+      // Another verifier has its own tries.
+      expect(await store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 62 }, 'team-otto')).toMatchObject({ passed: true, round: 1 });
+      expect((await store.calibrationOf(def, 'team-content')).calibrated.map((c) => c.by)).toEqual(['team-otto']);
+    });
+
+    it('does not count a try whose scores cannot be compared', async () => {
+      await ready();
+      await expect(store.calibrate(def, 'team-content', { 'an-high': 88 }, 'team-vera')).rejects.toMatchObject({ code: 'bad-scores', message: 'These scores cannot be compared: "an-low" has no score: every example is scored' });
+      await expect(store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 62, other: 1 }, 'team-vera')).rejects.toMatchObject({ code: 'bad-scores' });
+      await expect(store.calibrate(def, 'team-content', [88, 62], 'team-vera')).rejects.toMatchObject({ code: 'bad-scores' });
+      expect(await store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 62 }, 'team-vera')).toMatchObject({ passed: true, round: 1 });
+    });
+
+    it('starts over when the pack changes', async () => {
+      await ready();
+      await store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 62 }, 'team-vera');
+      const more = contentStandardPack();
+      more.exemplars.push({ id: 'ex-4', title: 'New', ref: 'https://example.com/4', why: 'Fresh.' });
+      await store.save(def, 'team-content', more, 'team-ella');
+      expect(await store.calibrationOf(def, 'team-content')).toEqual({ packVersion: 2, calibrated: [] });
+      expect(await store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 62 }, 'team-vera')).toMatchObject({ passed: true, round: 1, packVersion: 2 });
+    });
+  });
 });
