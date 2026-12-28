@@ -29,6 +29,27 @@ describe('parseDue with a timezone', () => {
     expect(due(s, SUMMER)).toBe(summer);
   });
 
+  it.each([
+    ['明天晚上 6:00（美东）前给你', '2026-12-29T23:00:00.000Z'],
+    ['明天晚上 6：30（美东）前给你', '2026-12-29T23:30:00.000Z'],
+    ['明天下午 3:30 ET 给你', '2026-12-29T20:30:00.000Z'],
+    ['明天下午 12 点半（美东）给你', '2026-12-29T17:30:00.000Z'],
+    ['明天凌晨 12 点（美东）给你', '2026-12-29T05:00:00.000Z'],
+    ['I will send it by Tuesday 6pm Eastern', '2026-12-29T23:00:00.000Z'],
+    ['I will send it by Tuesday 6pm Pacific', '2026-12-30T02:00:00.000Z'],
+    ['明天晚上 1 点（美东）给你', '2026-12-30T06:00:00.000Z'],
+    ['明天晚上美东时间 6 点给你', '2026-12-29T23:00:00.000Z'],
+    ['I will send it tonight at 6:00 ET', '2026-12-28T23:00:00.000Z'],
+    ['今晚 1 点（美东）给你', '2026-12-29T06:00:00.000Z'],
+  ])('%s', (s, expected) => {
+    expect(due(s, WINTER)).toBe(expected);
+  });
+
+  it('“today” stays today when said late in the evening', () => {
+    // 22:00 Eastern on the 28th.
+    expect(due('今晚 11 点（美东）给你', new Date('2026-12-29T03:00:00Z'))).toBe('2026-12-29T04:00:00.000Z');
+  });
+
   it('a part of day without a clock time is that hour in the zone', () => {
     expect(due('明天晚上（美东）给你', WINTER)).toBe('2026-12-30T02:00:00.000Z');
   });
@@ -57,6 +78,8 @@ describe('namedZone / statedClock', () => {
   it('ignores lookalikes', () => {
     expect(namedZone('see Smith et al.')).toBeNull();
     expect(namedZone('PT-BR copy')).toBeNull();
+    expect(namedZone('the Eastern region report')).toBeNull();
+    expect(namedZone('6pm Eastern European copy')).toBeNull();
     expect(statedClock('早一点给你')).toBeNull();
     expect(statedClock('2 小时')).toBeNull();
   });
@@ -65,5 +88,6 @@ describe('namedZone / statedClock', () => {
     expect(statedClock('下午一点')).toEqual({ hour: 13, minute: 0 });
     expect(statedClock('晚上 12 点')).toEqual({ hour: 24, minute: 0 });
     expect(statedClock('中午 12 点')).toEqual({ hour: 12, minute: 0 });
+    expect(statedClock('晚上 1 点')).toEqual({ hour: 25, minute: 0 });
   });
 });
