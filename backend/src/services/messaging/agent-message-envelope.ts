@@ -44,7 +44,7 @@ const HARNESS_ENVELOPE =
   /^\s*\[(?:G?CHAT:|CREWLY-DISPATCH\]|SYSTEM\b|TASK\b|MESSAGE from |Message from colleague |RESULT\]|OWNER MESSAGE\]|SLACK[A-Z_-]*[:\]]|REMOTE:|scheduler:)/;
 
 /** The sender named in a header (its reply route). */
-const HEADER_SENDER = /^\s*\[MESSAGE from [^\]\n]*?send-message --to ([A-Za-z0-9_.-]+)/;
+const HEADER_SENDER = /^\s*\[MESSAGE from [^\]\n]*?send-message --to ([\p{L}\p{M}\p{N}_.-]+)/u;
 
 /** Who sent a message, as the recipient should read it. */
 export interface AgentMessageSender {

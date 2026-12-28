@@ -812,7 +812,7 @@ export function defaultFormatPrompt(args: FormatPromptArgs): string {
     // and then the room refuses the reply as a stranger's (2026-09-30:
     // Avery's answer 404'd, and her fallbacks never reached the owner). The
     // command carries the identity itself so it holds whatever the shell has.
-    const identity = /^[A-Za-z0-9._-]+$/.test(args.agentSession ?? '') ? `CREWLY_SESSION_NAME=${args.agentSession} ` : '';
+    const identity = /^[\p{L}\p{M}\p{N}._-]+$/u.test(args.agentSession ?? '') ? `CREWLY_SESSION_NAME=${args.agentSession} ` : '';
     const skill = `${identity}bash config/skills/agent/core/reply-channel/execute.sh`;
     const cmd = `${skill} --channel ${channelId}${threadId ? ` --thread ${threadId}` : ''} --content "<your reply>"`;
     // Announce first, then answer: the owner asked to see which agents have
@@ -853,7 +853,7 @@ export function defaultFormatPrompt(args: FormatPromptArgs): string {
   // agent needs no ids. The detailed per-surface instructions follow for
   // agents already using them. Not for the orchestrator's routing turn.
   if (args.wakeRole !== 'orchestrator') {
-    const replyIdentity = /^[A-Za-z0-9._-]+$/.test(args.agentSession ?? '') ? `CREWLY_SESSION_NAME=${args.agentSession} ` : '';
+    const replyIdentity = /^[\p{L}\p{M}\p{N}._-]+$/u.test(args.agentSession ?? '') ? `CREWLY_SESSION_NAME=${args.agentSession} ` : '';
     replyHint = AGENT_REPLY_CONSTANTS.HINT_LINE.split('{identity}').join(replyIdentity) + ' ' + replyHint;
   }
   // Size the job before starting (owner, 2026-09-24): a long job answered

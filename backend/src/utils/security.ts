@@ -596,6 +596,15 @@ export function validateProjectPath(
 	};
 }
 
+/** Longest session name in UTF-8 bytes (leaves room for a file extension). */
+const SESSION_NAME_MAX_BYTES = 200;
+
+/** Allowed session name characters; a combining mark cannot come first. */
+const SESSION_NAME_REGEX = /^[\p{L}\p{N}_-][\p{L}\p{M}\p{N}_-]*$/u;
+
+/** Characters that render as nothing. */
+const INVISIBLE_CHARS_REGEX = /\p{Default_Ignorable_Code_Point}/u;
+
 /**
  * Validates a session name to ensure it contains only safe characters.
  *
@@ -633,12 +642,21 @@ export function validateSessionName(
 		};
 	}
 
-	// Only allow alphanumeric characters, hyphens, and underscores
-	const validPattern = /^[a-zA-Z0-9_-]+$/;
-	if (!validPattern.test(sessionName)) {
+	// Names become file names, and most file systems stop at 255 bytes.
+	if (Buffer.byteLength(sessionName, 'utf8') > SESSION_NAME_MAX_BYTES) {
 		return {
 			isValid: false,
-			error: 'Session name contains invalid characters. Only alphanumeric characters, hyphens, and underscores are allowed.',
+			error: `Session name exceeds maximum length of ${SESSION_NAME_MAX_BYTES} bytes`,
+		};
+	}
+
+	// Letters and digits of any script, hyphens and underscores. Invisible
+	// characters (zero-width, bidi, variation selectors, fillers) are refused:
+	// two names that look the same must not be two sessions.
+	if (!SESSION_NAME_REGEX.test(sessionName) || INVISIBLE_CHARS_REGEX.test(sessionName)) {
+		return {
+			isValid: false,
+			error: 'Session name contains invalid characters. Only letters, numbers, hyphens, and underscores are allowed.',
 		};
 	}
 
