@@ -2020,6 +2020,31 @@ describe('a post that restates the promise as still to come is not its delivery 
     expect(h.closed.filter((c) => c.outcome === 'delivered')).toHaveLength(1);
   });
 
+  const COMPARISON = '对比跑完了：两种交代法打平，都是 10 次全对。';
+  it.each([
+    ['the comparison and its link, script never mentioned', `${COMPARISON}细节在这里：https://example.com/compare`],
+    ['the comparison and an opinion on the script', `${COMPARISON}稿子的方向我建议改成交代清楚要什么。`],
+    ['the comparison and the promise repeated word for word', `${COMPARISON}\n*口播稿*：按真实结果写逐字稿，明天（周二）晚上 6 点（美东）前给你看。`],
+    ['the script still owed, no time given', `${COMPARISON}逐字稿按这个方向写，写好给你看。`],
+    ['the script postponed, next to the comparison link', '对比跑完了，两种打平：https://example.com/compare\n逐字稿按这个方向写，改到周三晚上 6 点（美东）前给你看。'],
+    ['the re-promise plus a comparison link', `${OTHER_DELIVERABLE}\n对比明细：https://example.com/compare`],
+  ])('leaves the script open after %s', async (_name, post) => {
+    const { h, script } = await promised();
+    await h.service.onAgentMessage(msg(h, post, ELLA, 'comparison'));
+    await h.service.sweep();
+    const items = await script();
+    expect(items.filter((i) => i.status === 'delivered')).toEqual([]);
+    expect(items.filter((i) => i.status === 'open' || i.status === 'ready').length).toBeGreaterThan(0);
+  });
+
+  it('closes on the script pasted inline, comparison recap included', async () => {
+    const { h, script } = await promised();
+    await h.service.onAgentMessage(
+      msg(h, '对比结果两种打平，逐字稿如下：\n大家好，今天聊一件我们自己做过的事：交代任务的时候，说清楚要什么就够了。', ELLA, 'inline'),
+    );
+    expect(await script()).toMatchObject([{ status: 'delivered' }]);
+  });
+
   it('a delivery that carries the thing and announces the next round still closes it', async () => {
     const { h, script } = await promised();
     await h.service.onAgentMessage(
