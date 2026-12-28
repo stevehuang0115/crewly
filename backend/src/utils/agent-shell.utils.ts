@@ -76,3 +76,27 @@ export function resolveAgentShell(deps: AgentShellDeps = {}): string {
 	}
 	return gitBashCandidates(env).find((file) => exists(file)) ?? 'bash.exe';
 }
+
+/**
+ * The shell that runs one of Crewly's own scripts (a skill's `execute.sh`).
+ *
+ * Those scripts are written for bash (`BASH_SOURCE`, arrays). The owner's
+ * login shell is not bash on a Mac (`$SHELL` is `/bin/zsh`), and zsh stops at
+ * the script's first `BASH_SOURCE`, so the login shell is never used here.
+ * On Windows it is the same Git Bash an agent session uses.
+ *
+ * @param deps - Platform, environment and file check (defaults: the process's)
+ * @returns The bash to start the script with
+ *
+ * @example
+ * ```typescript
+ * resolveScriptShell({ platform: 'darwin', env: { SHELL: '/bin/zsh' } }); // '/bin/bash'
+ * ```
+ */
+export function resolveScriptShell(deps: AgentShellDeps = {}): string {
+	const platform = deps.platform ?? process.platform;
+	if (platform === 'win32') return resolveAgentShell(deps);
+	const exists = deps.exists ?? existsSync;
+	// No /bin/bash (some Linux images keep it elsewhere): the one on PATH.
+	return exists(POSIX_FALLBACK_SHELL) ? POSIX_FALLBACK_SHELL : 'bash';
+}
