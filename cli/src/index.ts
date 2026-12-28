@@ -306,6 +306,7 @@ program
   .option('--timeout <minutes>', 'wait: give up after this long (default 60)')
   .option('--set <file>', 'standard: save the team\'s standard pack from a YAML file')
   .option('--research', 'standard: ask the workflow\'s research agent to put the pack together')
+  .option('--calibrate <json>', 'standard: a verifier\'s scores of the examples with a known score, as JSON')
   .option('--confirm', 'standard: the owner confirms the pack')
   .option('--json', 'Print JSON')
   .action(async (action: string, target: string | undefined, options: WorkflowOptions) => {

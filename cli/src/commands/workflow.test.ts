@@ -158,6 +158,38 @@ describe('crewly workflow', () => {
       expect(out.join('\n')).toContain('Only the owner can confirm a standard pack.');
     });
 
+    it('hands in a verifier\'s scores and says what was missed', async () => {
+      const post = jest.fn(async (..._args: any[]) => ({ status: 200, body: { success: true, data: { passed: false, round: 1, maxRounds: 2, triesLeft: 1, missed: [{ id: 'an-low', direction: 'too-high' }], packVersion: 1 } } }));
+      expect(await workflowCommand('standard', 'content-with-standard', { team: 't1', calibrate: '{"an-high": 88, "an-low": 81}', port: '9999' }, { ...deps, post })).toBe(1);
+      expect(post.mock.calls[0][0]).toBe('/api/workflows/content-with-standard/standard/calibrate');
+      expect((post.mock.calls[0] as any[])[1]).toMatchObject({ teamId: 't1', scores: { 'an-high': 88, 'an-low': 81 } });
+      const text = out.join('\n');
+      expect(text).toContain('Not calibrated (try 1 of 2, 1 left).');
+      expect(text).toContain('  an-low: scored too high');
+      expect(text).toContain('Re-read the criteria and the good examples, then score again.');
+    });
+
+    it('says when a verifier is calibrated, refuses scores that are not JSON, and passes on a refusal', async () => {
+      const ok = jest.fn(async (..._args: any[]) => ({ status: 200, body: { success: true, data: { passed: true, round: 2, maxRounds: 2, triesLeft: 0, missed: [], packVersion: 1 } } }));
+      expect(await workflowCommand('standard', 'content-with-standard', { team: 't1', calibrate: '{"an-high": 88, "an-low": 62}' }, { ...deps, post: ok })).toBe(0);
+      expect(out.join('\n')).toContain('Calibrated (try 2 of 2). Your verdicts count.');
+      expect(await workflowCommand('standard', 'content-with-standard', { team: 't1', calibrate: 'an-high=88' }, { ...deps, post: ok })).toBe(1);
+      expect(ok).toHaveBeenCalledTimes(1);
+      const refused = jest.fn(async (..._args: any[]) => ({ status: 409, body: { success: false, code: 'out-of-tries', error: 'team-vera is not calibrated after 2 tries: stop and ask the owner to look at the examples and the criteria' } }));
+      expect(await workflowCommand('standard', 'content-with-standard', { team: 't1', calibrate: '{"an-high": 88}' }, { ...deps, post: refused })).toBe(1);
+      expect(out.join('\n')).toContain('team-vera is not calibrated after 2 tries');
+    });
+
+    it('says who is calibrated on a confirmed pack, and that the owner has been asked about a new one', async () => {
+      const ready = { ...draft, state: 'ready', canRun: true, problems: [], calibration: { packVersion: 2, calibrated: [{ by: 'team-vera', at: '2026-12-28T12:00:00.000Z' }] } };
+      expect(await workflowCommand('standard', 'content-with-standard', { team: 't1' }, { ...deps, call: jest.fn(async (..._args: any[]) => ({ status: 200, body: { success: true, data: ready } })) })).toBe(0);
+      expect(out.join('\n')).toContain('Calibrated on this version: team-vera.');
+      const readText = jest.fn(async (..._args: any[]) => 'criteria: []\n');
+      const call = jest.fn(async (..._args: any[]) => ({ status: 200, body: { success: true, data: { ...draft, ownerAsked: true } } }));
+      expect(await workflowCommand('standard', 'content-with-standard', { team: 't1', set: 'pack.yaml' }, { ...deps, call, readText })).toBe(0);
+      expect(out.join('\n')).toContain('The owner has been asked to confirm it.');
+    });
+
     it('asks the research agent', async () => {
       const post = jest.fn(async (..._args: any[]) => ({ status: 200, body: { success: true, data: { memberName: 'Ella', delivered: true } } }));
       expect(await workflowCommand('standard', 'content-with-standard', { team: 't1', research: true }, { ...deps, post })).toBe(0);

@@ -86,6 +86,9 @@ import { stopTeamMemberGracefully } from '../controllers/team/team.controller.js
 import { getHarnessService } from '../services/harness/harness.service.js';
 import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
 import { WorkflowStandardStore } from '../services/crewly-workflow/workflow-standard.store.js';
+import { DecisionService } from '../services/decisions/decision.service.js';
+import { readAgentSessionHeader } from '../utils/agent-caller.utils.js';
+import { STANDARD_CARD_KIND, askOwnerAboutStandard, onStandardCardSettled, type StandardCardDeps } from '../services/crewly-workflow/workflow-standard-card.js';
 import { getSlackService } from '../services/slack/slack.service.js';
 import { CronTaskService } from '../services/workflow/cron-task.service.js';
 import { createWorkflowCronStarter } from '../services/crewly-workflow/workflow-cron.js';
@@ -393,6 +396,34 @@ export function createApiRoutes(apiController: ApiController): Router {
       },
       fit: createMachineFitDeps(teamProjectPaths),
     });
+    // The owner's card for a pack that has just become complete (specs/2026-12-28-workflow-calibration.md).
+    const standardCardDeps: StandardCardDeps = {
+      ask: async (input) => {
+        const decisions = DecisionService.getInstance();
+        if (!decisions) throw new Error('Decision cards are not running');
+        return decisions.askSystem({
+          kind: STANDARD_CARD_KIND,
+          system: { key: input.key, defaultIsDecline: true },
+          title: input.title,
+          question: input.question,
+          body: input.body,
+          options: input.options,
+          default: input.default,
+          deadline: input.deadline,
+        });
+      },
+      cancelWhere: async (filter, note) => (await DecisionService.getInstance()?.cancelWhere(filter, note)) ?? 0,
+      workflow: async (id) => (await getWorkflow(id, await workflowDirs()))?.definition ?? undefined,
+      state: (def, teamId) => workflowStandards.state(def, teamId),
+      confirm: (def, teamId, by) => workflowStandards.confirm(def, teamId, by),
+      teamName: async (teamId) => (await apiController.storageService.getTeams()).find((t) => t.id === teamId)?.name,
+    };
+    DecisionService.registerKindHandler(STANDARD_CARD_KIND, {
+      onSettled: async (d) => {
+        await onStandardCardSettled(standardCardDeps, d).catch(() => 'unknown');
+        return null;
+      },
+    });
     workflowRuns.startDeadlineWatch();
     // What the agents of a run write to each other is part of its replay.
     setColleagueSentListener((message) => void workflowRuns.noteMessage(message).catch(() => null));
@@ -419,6 +450,8 @@ export function createApiRoutes(apiController: ApiController): Router {
       createCrewlyWorkflowRouter({
         runs: workflowRuns,
         standards: workflowStandards,
+        callerOf: (req) => readAgentSessionHeader(req) || undefined,
+        askOwnerToConfirm: (input) => askOwnerAboutStandard(standardCardDeps, input),
         list: async () => listWorkflows(await workflowDirs()),
         get: async (id) => getWorkflow(id, await workflowDirs()),
         teams: () => apiController.storageService.getTeams(),
