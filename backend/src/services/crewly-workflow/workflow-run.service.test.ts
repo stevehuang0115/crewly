@@ -299,19 +299,6 @@ describe('WorkflowRunService', () => {
       expect((await service.view(second.runId))?.events?.map((e) => e.kind)).toEqual(['brief', 'stopped']);
     });
   });
-});
-
-describe('checkWorkflowInputs', () => {
-  it('trims values and leaves out empty optional ones', () => {
-    const def = contentWorkflow();
-    def.inputs![1].required = false;
-    expect(checkWorkflowInputs(def, { topic: '  T  ', platform: '' })).toEqual({ topic: 'T' });
-  });
-
-  it('refuses an input the workflow does not have, and a value that is not text', () => {
-    expect(() => checkWorkflowInputs(contentWorkflow(), { topic: 'T', platform: 'x-short-post', extra: '1' })).toThrow('"extra" is not an input');
-    expect(() => checkWorkflowInputs(contentWorkflow(), { topic: 5, platform: 'x-short-post' })).toThrow('"topic" must be text');
-  });
 
   describe('the standard', () => {
     it('does not start a version 2 run without a confirmed pack, and creates nothing', async () => {
@@ -358,5 +345,18 @@ describe('checkWorkflowInputs', () => {
       expect(sent[0].message).toContain('# Find the standard for "Content production with a judge"');
       await expect(service.requestStandard(contentWorkflow(), 'team-content', '/packs/x')).rejects.toMatchObject({ code: 'bad-input' });
     });
+  });
+});
+
+describe('checkWorkflowInputs', () => {
+  it('trims values and leaves out empty optional ones', () => {
+    const def = contentWorkflow();
+    def.inputs![1].required = false;
+    expect(checkWorkflowInputs(def, { topic: '  T  ', platform: '' })).toEqual({ topic: 'T' });
+  });
+
+  it('refuses an input the workflow does not have, and a value that is not text', () => {
+    expect(() => checkWorkflowInputs(contentWorkflow(), { topic: 'T', platform: 'x-short-post', extra: '1' })).toThrow('"extra" is not an input');
+    expect(() => checkWorkflowInputs(contentWorkflow(), { topic: 5, platform: 'x-short-post' })).toThrow('"topic" must be text');
   });
 });
