@@ -33,6 +33,11 @@ describe('CrewlyApiClient identity headers', () => {
     expect(headersOf()).toMatchObject({ 'X-Agent-Session': 'crewly-orc', 'X-Agent-Badge': 'cab1.Y3Jld2x5LW9yYw.sig' });
   });
 
+  it('percent-encodes a non-Latin session name in the header', async () => {
+    await new CrewlyApiClient('http://127.0.0.1:9', '王-lead').get('/teams');
+    expect(headersOf()['X-Agent-Session']).toBe(`pct:${encodeURIComponent('王-lead')}`);
+  });
+
   it('sends no badge header when the harness gave none', async () => {
     delete process.env.CREWLY_AGENT_BADGE;
     await new CrewlyApiClient('http://127.0.0.1:9', 'crewly-orc').post('/x', {});

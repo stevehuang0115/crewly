@@ -43,6 +43,8 @@ describe('terminal routes for a session named in Chinese', () => {
 	const ptyWrite = jest.fn();
 	const sendMessageToAgent = jest.fn(async (_session: string, _message: string) => ({ success: true }));
 	const app = express();
+	/** What the task-pool routes received; they are stand-ins, delegate-task sends the name in the body and header. */
+	const poolCalls: { path: string; session: unknown; body: Record<string, unknown> }[] = [];
 
 	beforeAll(() => {
 		dir = mkdtempSync(path.join(os.tmpdir(), 'unicode-session-'));
@@ -69,6 +71,10 @@ describe('terminal routes for a session named in Chinese', () => {
 		registerTerminalRoutes(router, api);
 		app.use(sessionHeaderMiddleware, express.json(), createCallerIdentityMiddleware(), router);
 		app.use('/api', router); // where the skills call
+		app.post(['/api/task-pool/add', '/api/task-pool/claim', '/api/triggers'], (req, res) => {
+			poolCalls.push({ path: req.path, session: req.headers['x-agent-session'], body: req.body });
+			res.json({ success: true, data: { id: 'wi-1' } });
+		});
 	});
 
 	afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -111,6 +117,14 @@ describe('terminal routes for a session named in Chinese', () => {
 		const out = await runSkill('orchestrator/get-agent-logs', [JSON.stringify({ sessionName: NAME, lines: 5 })]);
 		expect(out).toContain('screen');
 		expect(out).toContain(NAME);
+	});
+
+	it('skill: orchestrator delegate-task queues and claims for the name, sent by that name', async () => {
+		await runSkill('orchestrator/delegate-task', [JSON.stringify({ to: NAME, task: 'a brief' })]);
+		const add = poolCalls.find((c) => c.path === '/api/task-pool/add');
+		expect(add?.body).toMatchObject({ target: NAME, metadata: { delegatedBy: NAME } });
+		expect(add?.session).toBe(NAME);
+		expect(poolCalls.find((c) => c.path === '/api/task-pool/claim')?.body).toMatchObject({ agentId: NAME });
 	});
 
 	it.each([
