@@ -144,6 +144,18 @@ import { clampStallMinutes, computeTraceMetrics, defaultStallMinutes, summarizeT
 import type { TraceEvent, TraceIndexEntry, TraceRoot } from '../trace/trace.types.js';
 import type { TraceListFilter } from '../trace/trace-store.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
+import type { KeyResult } from '../../types/v2/key-result.types.js';
+import {
+  contractProgressSignature,
+  contractTicketRejection,
+  goalReachedMessage,
+  keyResultsCard,
+  namesKeyResult,
+  renderContractForBrief,
+  renderKeyResultsAsk,
+  type ContractView,
+} from './ticket-autopilot-contract.js';
+import { readKeyResultsProposal, type KeyResultsProposal } from './goal-contract.store.js';
 import type { ExperimentSupervision } from '../../types/experiment.types.js';
 import { RestartDrainService } from '../restart/restart-drain.service.js';
 
@@ -223,6 +235,22 @@ export interface TicketAutopilotLedger {
 export interface AutopilotTraceReader {
   listTagged(filter: TraceListFilter & { autopilotProjectId: string }): TraceIndexEntry[];
   readAll(traceId: string): Promise<{ root?: TraceRoot; events: TraceEvent[] } | null>;
+}
+
+/**
+ * The goal contract of a project: its key results in the OKR store and the
+ * owner's confirmation of them (specs/2026-12-28-goal-contract.md). Absent =
+ * goals stay free text, as before.
+ */
+export interface AutopilotContractDeps {
+  /** Where the project's contract stands */
+  viewOf(project: Project, tickets: readonly ProjectTicket[]): Promise<ContractView>;
+  /** Save proposed key results on the project's goal */
+  propose(project: Project, proposal: KeyResultsProposal, by: string, teamId: string): Promise<{ missionId: string; objective: string; keyResults: KeyResult[] }>;
+  /** Record the owner's yes; returns how many key results were confirmed */
+  confirm(missionId: string, by: string, only?: readonly string[]): Promise<number>;
+  /** Ask the owner ONE system decision (Confirm / Not these); absent = the proposal waits for `crewly` on the owner's computer */
+  askOwner?(input: { key: string; title: string; question: string; body: string[]; confirmLabel: string; declineLabel: string; deadline: Date }): Promise<{ id: string }>;
 }
 
 /** What the daily retro does outside the autopilot (specs/2026-10-03-autopilot-experiments.md §4). */
@@ -349,6 +377,8 @@ export interface TicketAutopilotDeps {
   supervisionOf?: (session: string, projectId: string) => Promise<ExperimentSupervision | null>;
   /** Retro side effects; absent = no retro is scheduled and submits answer 503 */
   retro?: AutopilotRetroDeps;
+  /** The goal as a contract of confirmed key results; absent = goals stay free text */
+  contract?: AutopilotContractDeps;
   /**
    * The project's active goal (goals log / active project OKRs) for the goal
    * replan (specs/2026-10-04-autopilot-goal-replan.md). Absent = no goal: the
@@ -389,6 +419,17 @@ export interface TicketAutopilotDeps {
 
 /** Per-project bookkeeping. */
 interface ProjectState {
+  /** Goal contract bookkeeping (specs/2026-12-28-goal-contract.md) */
+  contract?: {
+    /** Values of the confirmed key results at the last goal replan */
+    signature?: string;
+    /** Goal replans since with the same values */
+    sameReplans?: number;
+    /** The owner was told nothing is moving */
+    staleTold?: boolean;
+    /** Values the owner was told were all reached */
+    reachedSignature?: string;
+  };
   lastTriageAt?: number;
   lastTriageWorkItemId?: string;
   listed?: Record<string, ListedTicket>;
@@ -464,6 +505,8 @@ interface FiledRetro {
 
 /** Everything the autopilot remembers across restarts. */
 interface AutopilotState {
+  /** Open key-results cards by decision id */
+  contractDecisions?: Record<string, { projectId: string; projectName: string; missionId: string; krIds: string[]; by: string }>;
   projects: Record<string, ProjectState>;
   questions: { lastSentAt?: number; sentKeys: string[] };
   digest: { lastSentDate?: string; lastSentAt?: number };
@@ -726,7 +769,23 @@ export class TicketAutopilotService {
         nowMs - (Date.parse(wi.createdAt) || nowMs) < ttlMs,
     );
     if (!replan) return null;
-    if (ticketMetricRef(input)) return null;
+    const metric = ticketMetricRef(input);
+    // Confirmed key results: the ticket names the one it moves (specs/2026-12-28-goal-contract.md).
+    const contract = metric && this.deps.contract ? await this.deps.contract.viewOf(project, []).catch(() => null) : null;
+    const active = contract?.state === 'active' ? contract : null;
+    if (metric && (!active || active.confirmed.some((kr) => namesKeyResult(metric, kr)))) return null;
+    if (active) {
+      traceAutopilotAction(project, 'replan_ticket_rejected', {
+        summary: `${project.name}: a replan ticket that names no confirmed key result was refused ("${String(input.title ?? '').slice(0, 80)}")`,
+        outcome: 'blocked',
+        workItemId: replan.id,
+        session: caller.session,
+        data: { title: String(input.title ?? '').slice(0, 140), metric: String(metric).slice(0, 140) },
+        alsoTraceId: replan.traceId ?? null,
+        now: this.now(),
+      });
+      return contractTicketRejection(String(input.title ?? ''), active);
+    }
     traceAutopilotAction(project, 'replan_ticket_rejected', {
       summary: `${project.name}: a replan ticket without a goal metric was refused ("${String(input.title ?? '').slice(0, 80)}")`,
       outcome: 'blocked',
@@ -1168,6 +1227,26 @@ export class TicketAutopilotService {
     const decision = decideReplan({ ...gates, backedOff, hasGoal: true });
     if (decision.action === 'skip') return skip(decision);
 
+    // The goal as a contract (specs/2026-12-28-goal-contract.md): key results
+    // the owner confirmed decide where the goal stands. A read that fails
+    // leaves the replan as it was.
+    const contract = this.deps.contract
+      ? await this.deps.contract.viewOf(project, c.tickets).catch((err) => {
+          this.logger.warn('Could not read the goal contract (replan goes on without it)', { projectId: project.id, error: err instanceof Error ? err.message : String(err) });
+          return null;
+        })
+      : null;
+    if (contract?.state === 'reached') {
+      await this.onGoalReached(project, c.ps, contract, c.now);
+      return skip({ action: 'skip', reason: 'goal_reached' });
+    }
+    if (contract && c.ps.contract?.reachedSignature) delete c.ps.contract.reachedSignature;
+    const contractLines = !contract
+      ? []
+      : contract.state === 'active'
+        ? renderContractForBrief(contract)
+        : renderKeyResultsAsk({ projectId: project.id, state: contract.state, goals: contract.goals });
+
     const closed = closedTicketsSince(c.tickets, nowMs - C.REPLAN_CLOSED_LOOKBACK_DAYS * 24 * 60 * 60 * 1000, C.REPLAN_MAX_CLOSED_TICKETS);
     const experiments = this.deps.openExperiments ? await this.deps.openExperiments(project).catch(() => []) : [];
     const brief = buildReplanBrief({
@@ -1180,6 +1259,7 @@ export class TicketAutopilotService {
       maxInFlightPerMember: c.settings.maxInFlightPerMember,
       now: nowMs,
       lastSelfReview: c.ps.selfReviews?.[c.ps.selfReviews.length - 1] ?? null,
+      ...(contractLines.length > 0 ? { contract: contractLines } : {}),
     });
     const workItem = createWorkItem({
       type: C.REPLAN_WORK_ITEM_TYPE,
@@ -1196,6 +1276,7 @@ export class TicketAutopilotService {
         requiresVerification: false,
         trigger: c.trigger,
         goalSources: goal.sources,
+        ...(contract ? { contractState: contract.state, ...(contract.next ? { keyResultId: contract.next.id } : {}) } : {}),
         closedTicketIds: closed.map((t) => t.id),
         experimentIds: experiments.map((e) => e.id),
       },
@@ -1215,6 +1296,7 @@ export class TicketAutopilotService {
       assessed: false,
       ...(replanCounts.productive > 0 ? { productive: replanCounts.productive } : {}),
     };
+    if (contract?.state === 'active') await this.noteContractProgress(project, c.ps, contract, c.now);
     // A replan is autopilot work: it starts the day's run trace. Not an owner touch.
     traceAutopilotAction(project, 'replan', {
       summary: `${project.name}: ${c.driver.session} woken to plan the next tickets toward the goal (nothing left to triage)`,
@@ -2494,6 +2576,181 @@ export class TicketAutopilotService {
   }
 
   // ---------------------------------------------------------------------------
+  // Goal contract (specs/2026-12-28-goal-contract.md)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Every confirmed key result is reached: tell the owner once per set of
+   * values. The goal itself is closed by the owner, never by the autopilot.
+   */
+  private async onGoalReached(project: Project, ps: ProjectState, view: ContractView, now: Date): Promise<void> {
+    const signature = contractProgressSignature(view);
+    if (ps.contract?.reachedSignature === signature) return;
+    const delivered = await this.deps
+      .notifyOwner({ title: `Goal reached: ${project.name}`, message: goalReachedMessage(project.name, view), urgent: false })
+      .catch(() => false);
+    if (!delivered) return;
+    ps.contract = { ...(ps.contract ?? {}), reachedSignature: signature };
+    await this.saveState();
+    traceAutopilotAction(project, 'goal_reached', {
+      summary: `${project.name}: every confirmed key result is reached (${view.confirmed.length}); the owner was told and planning stopped`,
+      outcome: 'ok',
+      data: { keyResults: view.confirmed.length },
+      now,
+    });
+  }
+
+  /**
+   * Count goal replans in a row during which no confirmed key result moved,
+   * and tell the owner once when there are too many.
+   */
+  private async noteContractProgress(project: Project, ps: ProjectState, view: ContractView, now: Date): Promise<void> {
+    const C = TICKET_AUTOPILOT_CONSTANTS;
+    const signature = contractProgressSignature(view);
+    const prev = ps.contract ?? {};
+    if (prev.signature !== signature) {
+      ps.contract = { ...prev, signature, sameReplans: 0, staleTold: false };
+      return;
+    }
+    const sameReplans = (prev.sameReplans ?? 0) + 1;
+    ps.contract = { ...prev, sameReplans };
+    if (sameReplans < C.CONTRACT_STALE_REPLANS || prev.staleTold) return;
+    const behind = view.open.slice(0, 3).map((kr) => `• ${kr.title}: ${kr.current} of ${kr.target} ${kr.unit}`);
+    const delivered = await this.deps
+      .notifyOwner({
+        title: `No key result moved: ${project.name}`,
+        message: [`The team planned ${sameReplans + 1} rounds of work on ${project.name} and no key result you confirmed has moved.`, ...behind, '', 'Either the work is not reaching the numbers, or nobody is measuring them. Worth a look before the next round.'].join('\n'),
+        urgent: false,
+      })
+      .catch(() => false);
+    if (!delivered) return;
+    ps.contract = { ...ps.contract, staleTold: true };
+    traceAutopilotAction(project, 'goal_stale', {
+      summary: `${project.name}: ${sameReplans + 1} goal replans with no confirmed key result moving; the owner was told`,
+      outcome: 'ok',
+      data: { replans: sameReplans + 1 },
+      now,
+    });
+  }
+
+  /**
+   * POST /api/project-ticket-autopilot/:project/key-results: the driver (or
+   * the owner / orchestrator) proposes the key results of the project's goal.
+   * They are saved unconfirmed and the owner gets one card.
+   *
+   * @param ref - Project id, name or path
+   * @param body - `{ objective?, keyResults: [{ title, baseline, target, unit, verify: { kind, how, workflowId? } }] }`
+   * @param caller - Who proposes
+   * @returns What was saved and whether the owner was asked
+   * @throws ProjectTicketError(400/403/404/501)
+   */
+  async proposeKeyResults(ref: string, body: unknown, caller: ProjectTicketCaller): Promise<{ missionId: string; objective: string; keyResults: KeyResult[]; asked: boolean; decisionId?: string }> {
+    const C = TICKET_AUTOPILOT_CONSTANTS;
+    const contract = this.deps.contract;
+    if (!contract) throw new ProjectTicketError(501, 'Key results are not available on this Crewly');
+    const project = await this.deps.workflow.resolveProject(ref);
+    await this.requireReader(caller, project);
+    const proposal = readKeyResultsProposal(body);
+    const by = caller.session ?? 'owner';
+    const driver = this.resolveDriver(resolveTicketAutopilotSettings(project.ticketAutopilot), await this.projectTeams(project));
+    const saved = await contract.propose(project, proposal, by, driver?.teamId ?? '');
+    const now = this.now();
+    const state = await this.loadState();
+    // One open card per goal: an earlier proposal's card no longer confirms anything.
+    for (const [id, entry] of Object.entries(state.contractDecisions ?? {})) {
+      if (entry.missionId === saved.missionId) delete state.contractDecisions![id];
+    }
+    let decisionId: string | undefined;
+    if (saved.keyResults.length > 0 && !caller.session) {
+      // The owner proposed them: that is the confirmation.
+      await contract.confirm(saved.missionId, 'owner', saved.keyResults.map((kr) => kr.id));
+    } else if (saved.keyResults.length > 0 && contract.askOwner) {
+      const card = keyResultsCard(project.name, saved.objective, by, saved.keyResults);
+      const asked = await contract
+        .askOwner({ key: `goal-key-results:${saved.missionId}:${now.getTime()}`, ...card, confirmLabel: C.CONTRACT_CONFIRM_LABEL, declineLabel: C.CONTRACT_DECLINE_LABEL, deadline: new Date(now.getTime() + C.CONTRACT_DECISION_DEADLINE_MS) })
+        .catch((err) => {
+          this.logger.warn('Could not ask the owner to confirm key results', { projectId: project.id, error: err instanceof Error ? err.message : String(err) });
+          return null;
+        });
+      if (asked) {
+        decisionId = asked.id;
+        (state.contractDecisions ??= {})[asked.id] = { projectId: project.id, projectName: project.name, missionId: saved.missionId, krIds: saved.keyResults.map((kr) => kr.id), by };
+      }
+    }
+    await this.saveState();
+    traceAutopilotAction(project, 'key_results_proposed', {
+      summary: `${by} proposed ${saved.keyResults.length} key result${saved.keyResults.length === 1 ? '' : 's'} for ${project.name}${decisionId ? '; the owner was asked to confirm' : ''}`,
+      outcome: 'ok',
+      ...(caller.session ? { session: caller.session, actor: { kind: 'agent' as const, session: caller.session } } : { actor: { kind: 'owner' as const } }),
+      data: { missionId: saved.missionId, keyResults: saved.keyResults.map((kr) => kr.title.slice(0, 80)).join(' | ') },
+      now,
+    });
+    return { ...saved, asked: !!decisionId, ...(decisionId ? { decisionId } : {}) };
+  }
+
+  /**
+   * Where a project's goal contract stands.
+   *
+   * @param ref - Project id, name or path
+   * @param caller - Owner, orchestrator or a lead of the project
+   * @returns The view
+   * @throws ProjectTicketError(403/404/501)
+   */
+  async contractOf(ref: string, caller: ProjectTicketCaller): Promise<ContractView> {
+    if (!this.deps.contract) throw new ProjectTicketError(501, 'Key results are not available on this Crewly');
+    const project = await this.deps.workflow.resolveProject(ref);
+    await this.requireReader(caller, project);
+    const tickets = (await this.deps.tickets.list(project.path).catch(() => null))?.tickets ?? [];
+    return this.deps.contract.viewOf(project, tickets);
+  }
+
+  /**
+   * The owner answered (or left) the key results card. Only an explicit
+   * Confirm counts; a card that ran out of time confirms nothing.
+   *
+   * @param decision - Settled decision
+   * @returns null (no extra thread line)
+   */
+  async onContractDecision(decision: OwnerDecision): Promise<null> {
+    const state = await this.loadState();
+    const entry = state.contractDecisions?.[decision.id];
+    if (!entry || !this.deps.contract) return null;
+    const confirmed =
+      decision.status === 'resolved' && decision.options.find((o) => o.key === decision.chosenKey)?.label === TICKET_AUTOPILOT_CONSTANTS.CONTRACT_CONFIRM_LABEL;
+    let count = 0;
+    if (confirmed) {
+      count = await this.deps.contract.confirm(entry.missionId, 'owner', entry.krIds).catch((err) => {
+        this.logger.warn('Could not record the confirmation of key results', { missionId: entry.missionId, error: err instanceof Error ? err.message : String(err) });
+        return 0;
+      });
+    }
+    delete state.contractDecisions![decision.id];
+    await this.saveState();
+    traceAutopilotAction({ id: entry.projectId, name: entry.projectName }, 'key_results_decided', {
+      summary: confirmed ? `The owner confirmed ${count} key result${count === 1 ? '' : 's'} for ${entry.projectName}` : `The owner did not confirm the key results proposed for ${entry.projectName} (${decision.status})`,
+      outcome: confirmed ? 'ok' : 'blocked',
+      actor: { kind: 'owner' as const },
+      data: { missionId: entry.missionId, decisionId: decision.id, confirmed: count },
+      now: this.now(),
+    });
+    // Tell whoever proposed, so the next round does not wait on a card nobody sees.
+    if (!confirmed && entry.by !== 'owner') {
+      const wi = createWorkItem({
+        type: 'notify',
+        owner: 'team_lead',
+        target: entry.by,
+        title: `Key results not confirmed: ${entry.projectName}`,
+        description: `The owner did not confirm the key results you proposed for ${entry.projectName} (${decision.status === 'resolved' ? 'answered "not these"' : 'the card ran out of time'}). Find out what should change, then propose them again. Nothing else changes: the team keeps working.`,
+        metadata: { kind: 'goal_key_results_declined', projectId: entry.projectId, decisionId: decision.id, requiresVerification: false },
+      });
+      wi.createdAt = this.now().toISOString();
+      wi.targetSource = 'assigned';
+      await this.deps.pool.addToPool(wi).catch(() => undefined);
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------------------
   // Stop reasons and self-review (specs/2026-10-04-autopilot-speed-modes.md)
   // ---------------------------------------------------------------------------
 
@@ -3243,6 +3500,7 @@ export class TicketAutopilotService {
     const raw = await safeReadJson<Partial<AutopilotState>>(this.deps.stateFile, {});
     const sentKeys = raw.questions?.sentKeys;
     this.state = {
+      ...(raw.contractDecisions && typeof raw.contractDecisions === 'object' ? { contractDecisions: raw.contractDecisions } : {}),
       projects: raw.projects && typeof raw.projects === 'object' ? raw.projects : {},
       questions: { lastSentAt: raw.questions?.lastSentAt, sentKeys: Array.isArray(sentKeys) ? sentKeys : [] },
       digest: raw.digest && typeof raw.digest === 'object' ? raw.digest : {},

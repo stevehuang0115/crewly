@@ -65,8 +65,51 @@ export interface KRMeasurement {
   measuredAt: string;
   /** Who/what took the measurement (agent session, skill name, or 'user') */
   source: string;
+  /**
+   * Who called: the agent's session, or `owner`. Set by the backend from the
+   * caller's identity, never from the request body, so a goal contract can
+   * tell a measurement by the worker from one by someone else.
+   */
+  by?: string;
   /** Optional context note */
   note?: string;
+}
+
+/**
+ * How a KR is accepted.
+ * - `metric`: a number read from somewhere (analytics, a count, a report)
+ * - `check`: something that can be checked without judgement (a command, a file, a link)
+ * - `workflow`: the verifier of a Crewly Workflow scores the work
+ */
+export type KRVerificationKind = 'metric' | 'check' | 'workflow';
+
+/** All valid KR verification kinds. */
+export const KR_VERIFICATION_KINDS: readonly KRVerificationKind[] = ['metric', 'check', 'workflow'] as const;
+
+/** Longest `how` of a KR verification, in characters. */
+export const KR_VERIFICATION_HOW_MAX = 500;
+
+/** Who or what says a KR is reached, and by which measure. */
+export interface KRVerification {
+  kind: KRVerificationKind;
+  /** Where the number is read, what is run, or what the verifier looks at. One or two sentences. */
+  how: string;
+  /** `workflow` only: the workflow whose verifier accepts the work */
+  workflowId?: string;
+  /** `workflow` only: the lowest score that counts (never below the workflow's own bar) */
+  minScore?: number;
+}
+
+/** The owner's confirmation of a KR, with what they saw. */
+export interface KRConfirmation {
+  /** Fingerprint of the owner's credential, or `owner` */
+  by: string;
+  /** ISO8601 */
+  at: string;
+  /** The target the owner agreed to */
+  target: number;
+  /** The acceptance the owner agreed to (`verification.how`) */
+  how: string;
 }
 
 /**
@@ -103,6 +146,17 @@ export interface KeyResult {
   linkedWorkItemIds: string[];
   /** Time-series measurement history (most recent first, capped at 50) */
   measurements: KRMeasurement[];
+  /**
+   * How this KR is accepted: who or what says it is reached, and by which
+   * measure (specs/2026-12-28-goal-contract.md). A KR without it is a wish:
+   * it is not part of the goal's contract.
+   */
+  verification?: KRVerification;
+  /**
+   * The owner's yes to this KR as part of the goal's contract, with the
+   * target and the acceptance they saw. It stops counting when either changes.
+   */
+  confirmed?: KRConfirmation;
   /** ISO8601 timestamps */
   createdAt: string;
   updatedAt: string;
@@ -124,6 +178,7 @@ export interface CreateKeyResultInput {
   unit: string;
   measurementSource?: KRMeasurementSource;
   measurementConfig?: Record<string, unknown>;
+  verification?: KRVerification;
 }
 
 /**
@@ -135,6 +190,7 @@ export interface UpdateKeyResultInput {
   target?: number;
   measurementSource?: KRMeasurementSource;
   measurementConfig?: Record<string, unknown>;
+  verification?: KRVerification;
 }
 
 // ---------------------------------------------------------------------------
@@ -255,8 +311,53 @@ export function validateCreateKeyResultInput(input: unknown): string[] {
   if (obj.measurementSource !== undefined && !isValidKRMeasurementSource(obj.measurementSource)) {
     errors.push(`measurementSource must be one of: ${KR_MEASUREMENT_SOURCES.join(', ')}`);
   }
+  if (obj.verification !== undefined) errors.push(...readKRVerification(obj.verification).errors);
 
   return errors;
+}
+
+/**
+ * Read a KR verification from untrusted input.
+ *
+ * @param raw - What a caller sent
+ * @returns The verification when it is usable, and what is wrong otherwise
+ */
+export function readKRVerification(raw: unknown): { value?: KRVerification; errors: string[] } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { errors: ['verification must be an object with kind and how'] };
+  const obj = raw as Record<string, unknown>;
+  const errors: string[] = [];
+  const kind = obj.kind;
+  if (typeof kind !== 'string' || !(KR_VERIFICATION_KINDS as readonly string[]).includes(kind)) {
+    errors.push(`verification.kind must be one of: ${KR_VERIFICATION_KINDS.join(', ')}`);
+  }
+  const how = typeof obj.how === 'string' ? obj.how.replace(/\s+/g, ' ').trim() : '';
+  if (!how) errors.push('verification.how is required: where the number is read, what is run, or what the verifier looks at');
+  else if (how.length > KR_VERIFICATION_HOW_MAX) errors.push(`verification.how must be ${KR_VERIFICATION_HOW_MAX} characters or fewer`);
+  const workflowId = typeof obj.workflowId === 'string' ? obj.workflowId.trim() : '';
+  if (kind === 'workflow' && !workflowId) errors.push('verification.workflowId is required for kind workflow');
+  if (obj.minScore !== undefined && (typeof obj.minScore !== 'number' || !Number.isFinite(obj.minScore))) errors.push('verification.minScore must be a number');
+  if (errors.length > 0) return { errors };
+  return {
+    value: {
+      kind: kind as KRVerificationKind,
+      how,
+      ...(kind === 'workflow' ? { workflowId } : {}),
+      ...(kind === 'workflow' && typeof obj.minScore === 'number' ? { minScore: obj.minScore } : {}),
+    },
+    errors: [],
+  };
+}
+
+/**
+ * Whether the owner's confirmation still covers a KR: it has one, and neither
+ * the target nor the acceptance has changed since.
+ *
+ * @param kr - Key result
+ * @returns True when the KR is part of its goal's contract
+ */
+export function isKRConfirmed(kr: Pick<KeyResult, 'target' | 'verification' | 'confirmed'>): boolean {
+  const c = kr.confirmed;
+  return !!c && !!kr.verification && c.target === kr.target && c.how === kr.verification.how;
 }
 
 /**
@@ -406,6 +507,7 @@ export function createKeyResult(input: CreateKeyResultInput): KeyResult {
     status: 'not_started',
     measurementSource: input.measurementSource ?? 'manual',
     measurementConfig: input.measurementConfig,
+    ...(input.verification ? { verification: readKRVerification(input.verification).value } : {}),
     linkedWorkItemIds: [],
     measurements: [],
     createdAt: now,

@@ -401,6 +401,8 @@ export interface ReplanBriefInput {
   now: number;
   /** The driver's latest self-review: its next bet drives this replan */
   lastSelfReview?: SelfReviewRecord | null;
+  /** The goal contract section: confirmed key results, or the ask to propose them */
+  contract?: string[];
 }
 
 /**
@@ -425,6 +427,7 @@ export function buildReplanBrief(input: ReplanBriefInput): string {
     '',
     input.goal.trim(),
     '',
+    ...(input.contract && input.contract.length > 0 ? [...input.contract, ''] : []),
     ...(input.lastSelfReview
       ? [
           `## Your last self-review (${input.lastSelfReview.at.slice(0, 16).replace('T', ' ')})`,

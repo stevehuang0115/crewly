@@ -22,7 +22,8 @@ import { migrateV1Tasks } from '../../services/project-tickets/v1-task-migration
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
 import { StorageService } from '../../services/core/storage.service.js';
 import { isProjectTicketStatus } from '../../types/project-ticket.types.js';
-import { TicketAutopilotService, type AutopilotRetroDeps, type OwnerNotice } from '../../services/project-tickets/ticket-autopilot.service.js';
+import { TicketAutopilotService, type AutopilotContractDeps, type AutopilotRetroDeps, type OwnerNotice } from '../../services/project-tickets/ticket-autopilot.service.js';
+import { GoalContractStore } from '../../services/project-tickets/goal-contract.store.js';
 import { goalChangedAt, openExperimentsOf, readProjectGoal, readRetroMilestones } from '../../services/project-tickets/ticket-autopilot-goal.js';
 import { applyRetroGapDecision, pickEngineeringTeam } from '../../services/project-tickets/ticket-autopilot-retro.js';
 import { ExperimentService, supervisionOf } from '../../services/experiments/experiment.service.js';
@@ -123,6 +124,7 @@ export function createDefaultTicketAutopilot(
     // and traces while the card is planned or running (#1026).
     supervisionOf: async (session, projectId) => supervisionOf((await ExperimentService.getInstance()?.list()) ?? [], session, projectId),
     retro: createAutopilotRetroDeps(),
+    contract: createAutopilotContractDeps(),
     // Milestones the daily retro reviews (#985): the project's experiment
     // cards closed and OKRs completed on the reviewed day.
     retroMilestones: async (project, day) => readRetroMilestones(project, day, (await ExperimentService.getInstance()?.list()) ?? []),
@@ -248,6 +250,35 @@ export function createAutopilotRetroDeps(): AutopilotRetroDeps {
         body: input.body,
         options: [`${input.approveLabel} — they go to the team as ready tickets`, `${input.skipLabel} — cancel them`],
         default: input.skipLabel,
+        deadline: input.deadline,
+      });
+    },
+  };
+}
+
+/**
+ * The goal contract wiring: key results in the OKR store, and the owner's
+ * card (specs/2026-12-28-goal-contract.md).
+ *
+ * @returns Contract deps
+ */
+function createAutopilotContractDeps(): AutopilotContractDeps {
+  const store = new GoalContractStore();
+  return {
+    viewOf: (project, tickets) => store.viewOf(project, tickets),
+    propose: (project, proposal, by, teamId) => store.propose(project, proposal, by, teamId),
+    confirm: (missionId, by, only) => store.confirm(missionId, by, only),
+    askOwner: async (input) => {
+      const decisions = DecisionService.getInstance();
+      if (!decisions) throw new Error('Decision cards are not running');
+      return decisions.askSystem({
+        kind: 'goal_key_results',
+        system: { key: input.key, defaultIsDecline: true },
+        title: input.title,
+        question: input.question,
+        body: input.body,
+        options: [`${input.confirmLabel} — the goal counts as reached when all of these are`, `${input.declineLabel} — the team proposes again`],
+        default: input.declineLabel,
         deadline: input.deadline,
       });
     },
@@ -679,6 +710,30 @@ export async function submitTicketAutopilotRetro(req: Request, res: Response): P
  */
 export async function submitTicketAutopilotWeeklyRetro(req: Request, res: Response): Promise<void> {
   await respond(res, () => ticketAutopilot().submitWeeklyRetro(req.body ?? {}, callerOf(req)));
+}
+
+/**
+ * POST /api/project-ticket-autopilot/:project/key-results — propose the key
+ * results of the project's goal: `{ objective?, keyResults: [{ title,
+ * baseline, target, unit, verify: { kind, how, workflowId? } }] }`. Saved
+ * unconfirmed; the owner gets one card (specs/2026-12-28-goal-contract.md).
+ *
+ * @param req - Request
+ * @param res - `{ success, data: { missionId, objective, keyResults, asked } }`
+ */
+export async function proposeTicketAutopilotKeyResults(req: Request, res: Response): Promise<void> {
+  await respond(res, () => ticketAutopilot().proposeKeyResults(req.params.project, req.body ?? {}, callerOf(req)));
+}
+
+/**
+ * GET /api/project-ticket-autopilot/:project/key-results — where the
+ * project's goal contract stands.
+ *
+ * @param req - Request
+ * @param res - `{ success, data: ContractView }`
+ */
+export async function getTicketAutopilotKeyResults(req: Request, res: Response): Promise<void> {
+  await respond(res, () => ticketAutopilot().contractOf(req.params.project, callerOf(req)));
 }
 
 /**
