@@ -236,6 +236,32 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
   });
 
   /**
+   * POST /runs/:runId/verdict — a verifier hands in its score of a run's
+   * work `{ score, item?, note? }`. Who judges comes from the caller.
+   */
+  router.post('/runs/:runId/verdict', async (req, res) => {
+    try {
+      const run = (await deps.runs.listRuns()).find((r) => r.runId === req.params.runId);
+      const workflow = run ? await get(run.workflowId) : undefined;
+      if (!run || !workflow?.definition) {
+        res.status(404).json({ success: false, error: run ? `The workflow "${run.workflowId}" of this run can no longer be read` : `There is no workflow run "${req.params.runId}"` });
+        return;
+      }
+      const body = req.body as { by?: unknown };
+      const by = (deps.callerOf ? deps.callerOf(req) : undefined) ?? (typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 120) : 'unknown');
+      const { run: updated, score } = await deps.runs.recordVerdict(run.runId, workflow.definition, req.body, by);
+      res.json({ success: true, data: { runId: updated.runId, score, verdicts: updated.verdicts ?? [] } });
+    } catch (error) {
+      if (error instanceof WorkflowRunError) {
+        const status = error.code === 'run-not-found' ? 404 : error.code === 'not-calibrated' || error.code === 'run-closed' ? 409 : 400;
+        res.status(status).json({ success: false, error: error.message, code: error.code });
+        return;
+      }
+      res.status(500).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  /**
    * POST /:id/plan — which teams could run the workflow now, and the team
    * Crewly would make for it from the signed-in coding tools. Changes nothing.
    */

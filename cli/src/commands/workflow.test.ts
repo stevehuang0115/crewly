@@ -123,6 +123,26 @@ describe('crewly workflow', () => {
     expect(await workflowCommand('run', 'content-production', { team: 't1', input: ['oops'] }, deps)).toBe(1);
   });
 
+  describe('verdict', () => {
+    it('hands a verifier\'s score to Crewly and says what the run now scores', async () => {
+      const post = jest.fn(async (..._args: any[]) => ({ status: 200, body: { success: true, data: { runId: 'wr-1', score: 87, verdicts: [{}, {}] } } }));
+      expect(await workflowCommand('verdict', 'wr-1', { score: '90', item: 'video 1', port: '9999' }, { ...deps, post })).toBe(0);
+      expect(post.mock.calls[0][0]).toBe('/api/workflows/runs/wr-1/verdict');
+      expect((post.mock.calls[0] as any[])[1]).toMatchObject({ score: 90, item: 'video 1' });
+      expect(out.join('\n')).toContain("Recorded. The run's score is now 87 (2 verdicts).");
+    });
+
+    it('needs a run and a number, and passes on a refusal', async () => {
+      const post = jest.fn(async (..._args: any[]) => ({ status: 409, body: { success: false, code: 'not-calibrated', error: 'team-vera has no passing calibration on this team\'s standard pack, so its verdict does not count.' } }));
+      expect(await workflowCommand('verdict', 'wr-1', { score: 'good' }, { ...deps, post })).toBe(1);
+      expect(await workflowCommand('verdict', 'wr-1', {}, { ...deps, post })).toBe(1);
+      expect(post).not.toHaveBeenCalled();
+      expect(out.join('\n')).toContain('Use: crewly workflow verdict <run id> --score <number>');
+      expect(await workflowCommand('verdict', 'wr-1', { score: '84' }, { ...deps, post })).toBe(1);
+      expect(out.join('\n')).toContain('team-vera has no passing calibration');
+    });
+  });
+
   describe('standard', () => {
     const draft = { state: 'draft', canRun: false, problems: ['The owner has not confirmed this standard pack yet.'], folder: '/packs/t1/x', pack: { version: 2, criteria: [{ id: 'hook', name: 'Opening hook', weight: 40 }], exemplars: [1, 2, 3], anchors: [1, 2] } };
 

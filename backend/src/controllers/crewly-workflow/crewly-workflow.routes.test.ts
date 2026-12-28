@@ -22,7 +22,7 @@ function loaded(): LoadedWorkflow[] {
 
 describe('workflow routes', () => {
   const fit = { workflowId: 'content-production', teamId: 't1', teamName: 'Marketing', ready: true, agents: [] };
-  let runs: { listRuns: jest.Mock; fit: jest.Mock; start: jest.Mock; view: jest.Mock; stop: jest.Mock };
+  let runs: { listRuns: jest.Mock; fit: jest.Mock; start: jest.Mock; view: jest.Mock; stop: jest.Mock; recordVerdict?: jest.Mock };
   let app: express.Express;
 
   beforeEach(() => {
@@ -161,6 +161,22 @@ describe('workflow routes', () => {
     expect(capped.body.data.plan).toMatchObject({ ok: false, maxSessions: 3 });
     await request(app).post('/api/workflows/nope/plan').send({}).expect(404);
     await request(app).post('/api/workflows/broken/plan').send({}).expect(422);
+  });
+
+  it('takes a verdict on a run, and answers a refusal with its reason', async () => {
+    const recordVerdict = jest.fn().mockResolvedValue({ run: { runId: 'r1', verdicts: [{ by: 'team-vera', score: 84, at: 'now' }] }, score: 84 });
+    runs.recordVerdict = recordVerdict;
+    const ok = await request(app).post('/api/workflows/runs/r1/verdict').send({ score: 84, by: 'team-vera' }).expect(200);
+    expect(ok.body.data).toEqual({ runId: 'r1', score: 84, verdicts: [{ by: 'team-vera', score: 84, at: 'now' }] });
+    expect(recordVerdict.mock.calls[0][0]).toBe('r1');
+    expect(recordVerdict.mock.calls[0][1].id).toBe('content-production');
+    expect(recordVerdict.mock.calls[0][3]).toBe('team-vera');
+    recordVerdict.mockRejectedValue(new WorkflowRunError('not-calibrated', 'team-vera has no passing calibration'));
+    const refused = await request(app).post('/api/workflows/runs/r1/verdict').send({ score: 84 }).expect(409);
+    expect(refused.body).toMatchObject({ success: false, code: 'not-calibrated' });
+    recordVerdict.mockRejectedValue(new WorkflowRunError('bad-input', 'score must be a number'));
+    await request(app).post('/api/workflows/runs/r1/verdict').send({}).expect(400);
+    await request(app).post('/api/workflows/runs/nope/verdict').send({ score: 84 }).expect(404);
   });
 
   it('stops a run', async () => {

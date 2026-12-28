@@ -44,11 +44,36 @@ default after 7 days) changes nothing. A newer save withdraws the older
 card. A card about a version the pack no longer has confirms nothing. The
 CLI confirmation still works.
 
+## Verdicts go through Crewly, and into key results
+
+`POST /api/workflows/runs/:runId/verdict` `{ score, item?, note? }`
+(CLI: `crewly workflow verdict <run id> --score <n> [--item <piece>] [--note <text>]`).
+
+- The verdict is kept with the run (`verdicts`). The run's score is, per
+  piece of work, the mean of each verifier's latest verdict, then the mean
+  over the pieces.
+- For a workflow with a standard pack, a verdict from a verifier without a
+  passing calibration record on the pack as it is now is refused
+  (409 `not-calibrated`).
+- The score must be inside the verifier's scale; a closed run takes no more
+  verdicts.
+- The run's score is written into the key results of the team's projects
+  that are accepted by this workflow (`verify.kind: workflow`, same
+  `workflowId`), with the verifier as the one who measured:
+  - with `minScore`: the key result counts runs. A run that scored at least
+    that adds one, once per run;
+  - without: the key result's value is the latest run's score.
+- The brief of a scored workflow tells the team that a score which only
+  appears in a message is not on record.
+
 ## Known limits
 
 - The pack file is readable by the team's agents, so a verifier that opens
   `standard.yaml` can see the known scores. The brief tells it not to; the
   code does not prevent it.
-- A run's verdict is not yet refused when its verifier has no passing
-  record. That needs the verdict to pass through Crewly (phase 3b, together
-  with writing the run's score into a key result).
+- Who judged is the caller's identity when the request carries one; from the
+  command line it is the session name the agent's shell gives, which an agent
+  could set to something else.
+- Crewly does not check that a run's work was accepted by the lead only
+  after a verdict is on record; the rework loop still runs on the lead's
+  reading of the scores.

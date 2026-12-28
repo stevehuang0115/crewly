@@ -75,6 +75,41 @@ export interface WorkflowRun {
   timeUpSentAt?: string;
   /** Set when the Request was found closed. */
   closedAt?: string;
+  /** Verdicts handed to Crewly, oldest first (specs/2026-12-28-workflow-calibration.md) */
+  verdicts?: WorkflowRunVerdict[];
+}
+
+/** One verifier's verdict on a run's work. */
+export interface WorkflowRunVerdict {
+  /** Who judged (the caller's identity) */
+  by: string;
+  score: number;
+  at: string;
+  /** Which piece of work, when the run makes several */
+  item?: string;
+  note?: string;
+}
+
+/** Most verdicts kept on one run. */
+export const WORKFLOW_RUN_VERDICTS_KEPT = 100;
+
+/**
+ * A run's score: for each piece of work the mean of each verifier's latest
+ * verdict, then the mean over the pieces.
+ *
+ * @param verdicts - The run's verdicts
+ * @returns The score, or undefined without verdicts
+ */
+export function runScoreOf(verdicts: readonly WorkflowRunVerdict[] | undefined): number | undefined {
+  if (!verdicts?.length) return undefined;
+  const latest = new Map<string, Map<string, number>>();
+  for (const v of verdicts) {
+    const item = v.item ?? '';
+    if (!latest.has(item)) latest.set(item, new Map());
+    latest.get(item)!.set(v.by, v.score);
+  }
+  const means = [...latest.values()].map((byVerifier) => [...byVerifier.values()].reduce((a, b) => a + b, 0) / byVerifier.size);
+  return Math.round((means.reduce((a, b) => a + b, 0) / means.length) * 10) / 10;
 }
 
 /** What the run service needs from the rest of Crewly. */
@@ -86,6 +121,10 @@ export interface WorkflowRunDeps {
   /** Tasks recorded under a Request. Without it a run is shown with no tasks. */
   listTasks?(requestId: string): Promise<WorkItem[]>;
   fit: WorkflowFitDeps;
+  /** Verifiers with a passing calibration record on the team's pack as it is now. */
+  calibrated?(def: WorkflowDefinition, teamId: string): Promise<string[]>;
+  /** A verdict was recorded: `score` is the run's score with it (best-effort, e.g. key results). */
+  onVerdict?(input: { run: WorkflowRun; score: number; by: string }): Promise<unknown>;
   /** Closes a Request as cancelled. Without it a run cannot be stopped. */
   cancelRequest?(id: string): Promise<void>;
   /**
@@ -107,7 +146,7 @@ export interface WorkflowRunDeps {
 /** A run could not start; `code` says why. */
 export class WorkflowRunError extends Error {
   constructor(
-    public readonly code: 'team-not-found' | 'not-ready' | 'bad-input' | 'run-not-found' | 'standard-not-ready',
+    public readonly code: 'team-not-found' | 'not-ready' | 'bad-input' | 'run-not-found' | 'standard-not-ready' | 'not-calibrated' | 'run-closed',
     message: string,
     public readonly fit?: WorkflowFit,
     public readonly standard?: WorkflowStandardState,
@@ -255,7 +294,7 @@ export class WorkflowRunService {
       intentCategory: 'planning',
       tags: ['workflow', `workflow:${def.id}`],
     });
-    const brief = renderWorkflowBrief(def, { inputs, fit, deadline, requestId: request.id, bundledSkills: bundled, standard });
+    const brief = renderWorkflowBrief(def, { inputs, fit, deadline, requestId: request.id, runId, bundledSkills: bundled, standard });
     const sent = await this.deps.sendToAgent(decomposer.sessionName, brief).catch((error: Error) => ({ success: false, error: error.message }));
 
     const run: WorkflowRun = {
@@ -314,6 +353,55 @@ export class WorkflowRunService {
     const brief = renderStandardResearchBrief(def, { teamId, teamName: team.name, folder, current });
     const sent = await this.deps.sendToAgent(member.sessionName, brief).catch((error: Error) => ({ success: false, error: error.message }));
     return { agentId, memberName: member.name, sessionName: member.sessionName, delivered: sent.success };
+  }
+
+  /**
+   * A verifier hands in its verdict on a run's work. For a workflow with a
+   * standard pack, only a verifier Crewly has a passing calibration record
+   * for is heard.
+   *
+   * @param runId - The run
+   * @param def - The run's workflow as it is now
+   * @param raw - `{ score, item?, note? }`
+   * @param by - Who judges (the caller's identity)
+   * @returns The run with the verdict, and its score
+   * @throws WorkflowRunError `run-not-found`, `run-closed`, `bad-input`, `not-calibrated`
+   */
+  async recordVerdict(runId: string, def: WorkflowDefinition, raw: unknown, by: string): Promise<{ run: WorkflowRun; score: number }> {
+    const run = (await this.listRuns()).find((r) => r.runId === runId);
+    if (!run) throw new WorkflowRunError('run-not-found', `There is no workflow run "${runId}"`);
+    if (run.closedAt) throw new WorkflowRunError('run-closed', 'This run is over: a verdict can no longer be added to it');
+    const body = (raw && typeof raw === 'object' ? raw : {}) as { score?: unknown; item?: unknown; note?: unknown };
+    if (typeof body.score !== 'number' || !Number.isFinite(body.score)) throw new WorkflowRunError('bad-input', 'score must be a number');
+    const scale = def.verifier.scale;
+    if (scale && (body.score < scale.min || body.score > scale.max)) throw new WorkflowRunError('bad-input', `score must be from ${scale.min} to ${scale.max}`);
+    if (def.schemaVersion === 2 && def.standard?.kind === 'exemplars') {
+      const calibrated = this.deps.calibrated ? await this.deps.calibrated(def, run.teamId) : [];
+      if (!calibrated.includes(by)) {
+        throw new WorkflowRunError(
+          'not-calibrated',
+          `${by} has no passing calibration on this team's standard pack, so its verdict does not count. Calibrate first: crewly workflow standard ${def.id} --team ${run.teamId} --calibrate '<scores>'`,
+        );
+      }
+    }
+    const verdict: WorkflowRunVerdict = {
+      by,
+      score: body.score,
+      at: this.now().toISOString(),
+      ...(typeof body.item === 'string' && body.item.trim() ? { item: body.item.trim().slice(0, 120) } : {}),
+      ...(typeof body.note === 'string' && body.note.trim() ? { note: body.note.trim().slice(0, 500) } : {}),
+    };
+    let updated: WorkflowRun = run;
+    await this.update((runs) =>
+      runs.map((r) => {
+        if (r.runId !== runId) return r;
+        updated = { ...r, verdicts: [...(r.verdicts ?? []), verdict].slice(-WORKFLOW_RUN_VERDICTS_KEPT) };
+        return updated;
+      }),
+    );
+    const score = runScoreOf(updated.verdicts) ?? verdict.score;
+    if (this.deps.onVerdict) await this.deps.onVerdict({ run: updated, score, by }).catch(() => null);
+    return { run: updated, score };
   }
 
   /**

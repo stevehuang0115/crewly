@@ -86,6 +86,7 @@ import { stopTeamMemberGracefully } from '../controllers/team/team.controller.js
 import { getHarnessService } from '../services/harness/harness.service.js';
 import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
 import { WorkflowStandardStore } from '../services/crewly-workflow/workflow-standard.store.js';
+import { GoalContractStore } from '../services/project-tickets/goal-contract.store.js';
 import { DecisionService } from '../services/decisions/decision.service.js';
 import { readAgentSessionHeader } from '../utils/agent-caller.utils.js';
 import { STANDARD_CARD_KIND, askOwnerAboutStandard, onStandardCardSettled, type StandardCardDeps } from '../services/crewly-workflow/workflow-standard-card.js';
@@ -382,6 +383,15 @@ export function createApiRoutes(apiController: ApiController): Router {
     });
     const workflowRuns = new WorkflowRunService({
       standard: (def, teamId) => workflowStandards.state(def, teamId),
+      calibrated: async (def, teamId) => (await workflowStandards.calibrationOf(def, teamId)).calibrated.map((c) => c.by),
+      // A run's score goes into the key results accepted by that workflow (specs/2026-12-28-workflow-calibration.md).
+      onVerdict: async ({ run, score, by }) => {
+        const team = (await apiController.storageService.getTeams()).find((t) => t.id === run.teamId);
+        if (!team) return [];
+        const projects = await apiController.storageService.getProjects();
+        const projectIds = projects.filter((p) => team.projectIds?.includes(p.id) || Boolean(p.teams?.[team.id])).map((p) => p.id);
+        return new GoalContractStore().recordWorkflowScore(projectIds, run, score, by);
+      },
       getTeam: async (teamId) => (await apiController.storageService.getTeams()).find((t) => t.id === teamId),
       createRequest: (input) => RequestService.getInstance().create(input),
       getRequest: (id) => RequestService.getInstance().getById(id),
