@@ -22,6 +22,7 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
 import { OWNER_AUTH_CONSTANTS } from '../../constants.js';
+import { encodeSessionHeader } from '../../utils/session-header.utils.js';
 
 /** Purposes an internal credential can carry. */
 export type InternalCredentialPurpose = 'relay' | 'cloud' | 'scheduler';
@@ -119,7 +120,7 @@ export function verifyAgentBadge(badge: string | null | undefined): string | nul
  * @returns `X-Agent-Session` plus that session's badge
  */
 export function internalAgentHeaders(session: string): Record<string, string> {
-  return { 'X-Agent-Session': session, 'X-Agent-Badge': mintAgentBadge(session) };
+  return { 'X-Agent-Session': encodeSessionHeader(session), 'X-Agent-Badge': mintAgentBadge(session) };
 }
 
 /**

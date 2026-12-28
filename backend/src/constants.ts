@@ -933,8 +933,8 @@ export const AGENT_STATUS_HOOK_CONSTANTS = {
 	MAX_IDENTIFIER_LENGTH: 64,
 	/** Sessions whose latest hook signal is kept in memory (oldest dropped past this). */
 	MAX_TRACKED_SESSIONS: 500,
-	/** Accepted X-Agent-Session header value. */
-	SESSION_NAME_PATTERN: /^[A-Za-z0-9._-]{1,128}$/,
+	/** Accepted X-Agent-Session header value (letters and digits of any script). */
+	SESSION_NAME_PATTERN: /^[\p{L}\p{M}\p{N}._-]{1,128}$/u,
 } as const;
 
 /**

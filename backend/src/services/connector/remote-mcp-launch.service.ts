@@ -34,6 +34,7 @@ import { RemoteMcpService, writeSecretJson, type RemoteMcpServer } from './remot
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
 import { mintAgentBadge } from '../core/owner-auth.service.js';
 import { syncAntigravityMcpBridge, type AntigravityBridgeServer } from './remote-mcp-antigravity-bridge.js';
+import { encodeSessionHeader } from '../../utils/session-header.utils.js';
 
 const C = REMOTE_MCP_CONSTANTS;
 
@@ -116,7 +117,7 @@ export function remoteMcpProxyUrl(apiBaseUrl: string, id: string): string {
  * @returns `X-Agent-Session` and `X-Agent-Badge`
  */
 export function proxyIdentityHeaders(sessionName: string): Record<string, string> {
-  return { 'X-Agent-Session': sessionName, 'X-Agent-Badge': mintAgentBadge(sessionName) };
+  return { 'X-Agent-Session': encodeSessionHeader(sessionName), 'X-Agent-Badge': mintAgentBadge(sessionName) };
 }
 
 /**

@@ -69,6 +69,17 @@ describe('createWebSearchTool', () => {
     expect(headers.Authorization).toBeUndefined();
   });
 
+  it('percent-encodes a non-Latin session name for the backend', async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(jsonResponse({ success: true, answer: 'a', sources: [] }));
+    const tool = createWebSearchTool({
+      fetchImpl: fetchSpy as unknown as typeof fetch,
+      env: { CREWLY_SESSION_NAME: '王-lead', CREWLY_API_URL: 'http://127.0.0.1:9999' },
+    });
+    await tool.execute({ query: 'q' });
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect((init.headers as Record<string, string>)['X-Agent-Session']).toBe(`pct:${encodeURIComponent('王-lead')}`);
+  });
+
   it('sends the query + bearer token to the configured endpoint', async () => {
     const fetchSpy = vi.fn().mockResolvedValue(
       jsonResponse({

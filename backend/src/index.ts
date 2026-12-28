@@ -334,6 +334,7 @@ import { looksLikeShellPrompt } from './utils/screen-excerpt.js';
 import { harnessPastesSinceOutsideInput, shownMarkers } from './services/session/input-ledger.js';
 import { viewerPersonOf } from './services/people/acting-for.service.js';
 import { LimitsBudgetsStore } from './services/limits/limits-budgets.store.js';
+import { sessionHeaderMiddleware } from './utils/session-header.utils.js';
 
 // ESM __dirname equivalent using import.meta.url
 const __filename = fileURLToPath(import.meta.url);
@@ -2205,6 +2206,9 @@ void (async () => {
 	}
 
 	private configureRoutes(): void {
+		// First: every later reader of the agent session header sees the real name.
+		this.app.use(sessionHeaderMiddleware);
+
 		// API token gate — loopback callers (local skills, local dashboard)
 		// pass; every other address must present the API token. Static assets
 		// and the SPA shell are outside `/api` and stay open; `/health` has its
