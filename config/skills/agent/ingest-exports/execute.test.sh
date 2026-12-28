@@ -78,5 +78,19 @@ check "no --in is a usage error" "$RC" "1"
 SOUT="$(bash "$EXEC" --in "$FX/unknown-report.csv" --out "$T/forced" --source square)"
 check "--source cannot force square onto unrelated headers" "$(printf '%s' "$SOUT" | jq -r '.files[0].source')" "unknown"
 
+# Regression (symlinked folder): node resolves the module path to its real one, argv[1] stays as typed,
+# so the script used to do nothing and exit 0. The links and the copy below have a space in their path.
+ln -s "$HERE/.." "$T/linked skills"
+mkdir -p "$T/real skills"; cp -R "$HERE" "$HERE/../ingest-exports" "$HERE/../checkup-analyse" "$HERE/../checkup-report" "$T/real skills/" 2>/dev/null
+for ROOT in "$T/linked skills" "$(cd "$T/real skills" && pwd -P)"; do
+  WAY="${ROOT##*/}"
+  OUT="$(bash "$ROOT/ingest-exports/execute.sh" --in "$FX" --out "$T/out $WAY")"
+  check "$WAY: ingests the fixtures" "$(printf '%s' "$OUT" | jq -r '.totals.files')" "7"
+  check "$WAY: writes summary.json" "$([ -f "$T/out $WAY/summary.json" ] && echo yes || echo no)" "yes"
+  IMPORTED="$(MOD="$ROOT/ingest-exports/ingest.mjs" node -e 'import(require("url").pathToFileURL(process.env.MOD).href)' 2>&1)"; RC=$?
+  check "$WAY: import exits 0" "$RC" "0"
+  check "$WAY: import does not run main" "$IMPORTED" ""
+done
+
 echo "ingest-exports: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

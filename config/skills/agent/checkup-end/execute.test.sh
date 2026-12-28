@@ -130,5 +130,20 @@ bash "$EXEC" --dir "$T/p6" >/dev/null
 OUT="$(bash "$EXEC" --dir "$T/p6")"; RC=$?
 check "second end refuses (nothing left to mark a check-up)" "$RC" "2"
 
+# Regression (symlinked folder): node resolves the module path to its real one, argv[1] stays as typed,
+# so the script used to do nothing and exit 0. The links and the copy below have a space in their path.
+ln -s "$HERE/.." "$T/linked skills"
+mkdir -p "$T/real skills"; cp -R "$HERE" "$HERE/../ingest-exports" "$HERE/../checkup-analyse" "$HERE/../checkup-report" "$T/real skills/" 2>/dev/null
+for ROOT in "$T/linked skills" "$(cd "$T/real skills" && pwd -P)"; do
+  WAY="${ROOT##*/}"
+  build_checkup "$T/project $WAY"
+  OUT="$(bash "$ROOT/checkup-end/execute.sh" --dir "$T/project $WAY" --business "Oak Pottery")"
+  check "$WAY: ends the check-up" "$(printf '%s' "$OUT" | jq -r '.success')" "true"
+  check "$WAY: deletes breaks.json" "$([ -e "$T/project $WAY/analysis/breaks.json" ] && echo still || echo gone)" "gone"
+  IMPORTED="$(MOD="$ROOT/checkup-end/end.mjs" node -e 'import(require("url").pathToFileURL(process.env.MOD).href)' 2>&1)"; RC=$?
+  check "$WAY: import exits 0" "$RC" "0"
+  check "$WAY: import does not run main" "$IMPORTED" ""
+done
+
 echo "checkup-end: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

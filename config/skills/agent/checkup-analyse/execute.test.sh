@@ -122,5 +122,19 @@ check "unreadable file → exit 2 but the rest is analysed" "$RC" "2"
 check "  problem named" "$(printf '%s' "$BOUT" | jq -r '.problems[0]' | cut -c1-11)" "broken.json"
 check "  breaks still computed" "$(printf '%s' "$BOUT" | jq -r '.people')" "8"
 
+# Regression (symlinked folder): node resolves the module path to its real one, argv[1] stays as typed,
+# so the script used to do nothing and exit 0. The links and the copy below have a space in their path.
+ln -s "$HERE/.." "$T/linked skills"
+mkdir -p "$T/real skills"; cp -R "$HERE" "$HERE/../ingest-exports" "$HERE/../checkup-analyse" "$HERE/../checkup-report" "$T/real skills/" 2>/dev/null
+for ROOT in "$T/linked skills" "$(cd "$T/real skills" && pwd -P)"; do
+  WAY="${ROOT##*/}"
+  OUT="$(bash "$ROOT/checkup-analyse/execute.sh" --in "$T/ingest" --out "$T/out $WAY")"
+  check "$WAY: analyses the rows" "$(printf '%s' "$OUT" | jq -r '.people')" "8"
+  check "$WAY: writes breaks.json" "$([ -f "$T/out $WAY/breaks.json" ] && echo yes || echo no)" "yes"
+  IMPORTED="$(MOD="$ROOT/checkup-analyse/analyse.mjs" node -e 'import(require("url").pathToFileURL(process.env.MOD).href)' 2>&1)"; RC=$?
+  check "$WAY: import exits 0" "$RC" "0"
+  check "$WAY: import does not run main" "$IMPORTED" ""
+done
+
 echo "checkup-analyse: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
