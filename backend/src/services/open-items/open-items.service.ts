@@ -1333,6 +1333,8 @@ export class OpenItemsService {
     if (message.senderType !== 'agent' || isInterim(message)) return false;
     const at = message.createdAt ?? this.now().getTime();
     if (at <= Date.parse(item.createdAt)) return false;
+    // "I will still show it to you tomorrow" is not the delivery (CREW-2066).
+    if (this.restatesAsStillToCome(item, message, at)) return false;
     const children = item.childWorkItemIds ?? [];
     if (children.length > 0) {
       const childTargets = new Set(pool.filter((w) => children.includes(w.id)).map((w) => w.target));
@@ -1371,6 +1373,32 @@ export class OpenItemsService {
     return extractOpenItems(message.content, { now: new Date(at) }).commitments.some(
       (c) => questionSimilarity(c.text, item.text) < OPEN_ITEMS_CONSTANTS.SAME_QUESTION_SIMILARITY,
     );
+  }
+
+  /**
+   * Whether a post says the promised thing is still to come: it makes the same
+   * promise again with a time in the future. Such a post can pass the delivery
+   * tests (it names the same kind of thing) while handing over something else —
+   * a comparison result that ends "the script is still coming tomorrow"
+   * (CREW-2066). A post the harness marked as the ticket's delivery counts, and
+   * so does one that carries the promised thing and names a later round of it.
+   * A word-for-word repeat is a quote above the delivery ("…结论在下面"), not a
+   * new statement about when it will come.
+   *
+   * @param item - The open commitment
+   * @param message - The post
+   * @param at - When it was posted (ms)
+   * @returns True when the promise is still owed
+   */
+  private restatesAsStillToCome(item: RequestOpenItem, message: OpenItemsChatMessage, at: number): boolean {
+    if (message.metadata?.[REPLY_ROUTING_CONSTANTS.DELIVERS_TICKET_METADATA_KEY]) return false;
+    const owed = item.due ? Date.parse(item.due) : Number.POSITIVE_INFINITY;
+    return extractOpenItems(message.content, { now: new Date(at) }).commitments.some((c) => {
+      const due = c.dueSource === 'text' && c.due ? c.due.getTime() : NaN;
+      const alike = questionSimilarity(c.text, item.text);
+      if (!(due > at) || alike < OPEN_ITEMS_CONSTANTS.SAME_QUESTION_SIMILARITY || alike === 1) return false;
+      return due <= owed || !carriesPromisedThing(item.text, message);
+    });
   }
 
   /**
