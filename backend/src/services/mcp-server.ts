@@ -23,6 +23,7 @@
  * @module services/mcp-server
  */
 
+import { deriveMemberSessionName } from '../utils/member-session-name.utils.js';
 import { StorageService } from './core/storage.service.js';
 import { MemoryService } from './memory/memory.service.js';
 import type { Team, TeamMember } from '../types/index.js';
@@ -420,7 +421,7 @@ export class CrewlyMcpServer {
       return {
         id: memberId,
         name: spec.name,
-        sessionName: `${name.toLowerCase().replace(/\s+/g, '-')}-${spec.name.toLowerCase().replace(/\s+/g, '-')}-${memberId.substring(0, 8)}`,
+        sessionName: deriveMemberSessionName(name, spec.name, memberId),
         role: spec.role as TeamMember['role'],
         systemPrompt: '',
         agentStatus: 'inactive' as const,

@@ -1,8 +1,36 @@
 import { deriveMemberSessionName, resolveMemberSessionName, memberAgentId, memberNameFromSession } from './member-session-name.utils.js';
+import { validateSessionName } from './security.js';
 
 describe('deriveMemberSessionName', () => {
   it('matches the team controller formula', () => {
     expect(deriveMemberSessionName('Think Tank', 'Sage', 'c1d2e3f4-0000-4000-8000-000000000000')).toBe('think-tank-sage-c1d2e3f4');
+  });
+});
+
+describe('deriveMemberSessionName with any team name create-team accepts', () => {
+  const ID = 'c1d2e3f4-0000-4000-8000-000000000000';
+
+  it.each([
+    '王律师增长团队',
+    'Équipe Éclair',
+    'R&D Team',
+    "Steve's Team (v2.0)",
+    '市场（增长）团队！',
+    'Growth 🚀 / Sales\u200b 👨‍👩‍👧',
+    '../..;$(id)`x`',
+    'long '.repeat(60),
+    '长'.repeat(150),
+    '𠀋'.repeat(150),
+    '\u0301accent',
+    '',
+  ])('yields a name the validator accepts for %j', (teamName) => {
+    const name = deriveMemberSessionName(teamName, teamName, ID);
+    expect(validateSessionName(name)).toEqual({ isValid: true });
+    expect(name.endsWith('-c1d2e3f4')).toBe(true);
+  });
+
+  it('leaves a name that already passed byte-identical', () => {
+    expect(deriveMemberSessionName('王律师增长团队', 'Lead', '4c55a743-x')).toBe('王律师增长团队-lead-4c55a743');
   });
 });
 
