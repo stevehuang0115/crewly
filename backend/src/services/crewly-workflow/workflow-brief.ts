@@ -138,6 +138,8 @@ export interface WorkflowBriefContext {
   fit: WorkflowFit;
   /** Id of the request the run is tracked under. */
   requestId?: string;
+  /** The run, once it has an id: verdicts are handed in under it */
+  runId?: string;
   /** Skills the workflow comes with. */
   bundledSkills?: readonly WorkflowBundledSkill[];
   /** When the run's time is up (ISO). */
@@ -237,6 +239,13 @@ export function renderWorkflowBrief(def: WorkflowDefinition, ctx: WorkflowBriefC
   }
 
   lines.push(...renderStandardForBrief(def, ctx.standard));
+  if (ctx.runId && def.verifier.method === 'scored') {
+    lines.push(
+      '',
+      '## Verdicts go through Crewly',
+      `Every score the ${def.verifier.agent} position gives is handed in by the one who judged: \`crewly workflow verdict ${ctx.runId} --score <score> [--item <which piece>]\`. Crewly keeps it with the run${def.standard?.kind === 'exemplars' ? ', refuses it from a verifier that is not calibrated,' : ''} and writes the run's score into the key results that are accepted by this workflow. A score that only appears in a message is not on record.`,
+    );
+  }
 
   if (v.method !== 'human') {
     lines.push('', '## Rework');

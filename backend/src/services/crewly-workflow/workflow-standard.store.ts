@@ -15,15 +15,41 @@
 import { mkdir, readFile } from 'fs/promises';
 import path from 'path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { atomicWriteFile, withOperationLock } from '../../utils/file-io.utils.js';
+import { atomicWriteFile, atomicWriteJson, safeReadJson, withOperationLock } from '../../utils/file-io.utils.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
-import { confirmationHolds, confirmedPartOf, readStandardContent, standardStateOf } from './workflow-standard.js';
+import { STANDARD_DEFAULT_CALIBRATION_ROUNDS, compareCalibration, confirmationHolds, confirmedPartOf, readStandardContent, standardStateOf, type CalibrationMiss } from './workflow-standard.js';
 import type { StandardPack, WorkflowDefinition, WorkflowStandardState } from './workflow.types.js';
 
 /** File name of a pack inside its folder. */
 export const STANDARD_FILE_NAME = 'standard.yaml';
 /** Folder of the packs under a project's `.crewly` or under the Crewly home. */
 export const STANDARDS_DIR_NAME = 'standards';
+/** The calibration records, beside the pack. */
+export const CALIBRATION_FILE_NAME = 'calibration.json';
+/** Most calibration tries kept in the file. */
+export const CALIBRATION_ATTEMPTS_KEPT = 200;
+
+/** One try of a verifier at calibration. */
+export interface CalibrationAttempt {
+  packVersion: number;
+  by: string;
+  at: string;
+  round: number;
+  passed: boolean;
+  missed: CalibrationMiss[];
+}
+
+/** What a verifier is told about a try. */
+export interface CalibrationResult {
+  passed: boolean;
+  round: number;
+  maxRounds: number;
+  triesLeft: number;
+  missed: CalibrationMiss[];
+  packVersion: number;
+  /** A passing record already existed; nothing was written */
+  already?: boolean;
+}
 
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -39,7 +65,7 @@ export interface WorkflowStandardStoreDeps {
 /** A pack could not be saved or confirmed; `code` says why. */
 export class WorkflowStandardError extends Error {
   constructor(
-    public readonly code: 'no-pack-needed' | 'bad-id' | 'not-complete' | 'nothing-to-confirm',
+    public readonly code: 'no-pack-needed' | 'bad-id' | 'not-complete' | 'nothing-to-confirm' | 'not-confirmed' | 'bad-scores' | 'out-of-tries',
     message: string,
     public readonly state?: WorkflowStandardState,
   ) {
@@ -181,6 +207,73 @@ export class WorkflowStandardStore {
       const next: StandardPack = { ...pack, status: 'confirmed', confirmed: { version: pack.version, by, at: this.now().toISOString(), ...confirmedPartOf(pack) } };
       await atomicWriteFile(file, stringifyYaml(next));
       return standardStateOf(def, next, this.now(), folder);
+    });
+  }
+
+  /** The calibration records of a pack folder. */
+  private async attempts(folder: string): Promise<CalibrationAttempt[]> {
+    const raw = await safeReadJson<{ attempts?: CalibrationAttempt[] }>(path.join(folder, CALIBRATION_FILE_NAME), {});
+    return Array.isArray(raw.attempts) ? raw.attempts : [];
+  }
+
+  /**
+   * Who is calibrated on the pack as it is now.
+   *
+   * @param def - Workflow
+   * @param teamId - Team
+   * @returns The pack version and the verifiers with a passing record on it
+   */
+  async calibrationOf(def: WorkflowDefinition, teamId: string): Promise<{ packVersion: number; calibrated: Array<{ by: string; at: string }> }> {
+    if (def.schemaVersion !== 2 || def.standard?.kind !== 'exemplars') return { packVersion: 0, calibrated: [] };
+    const folder = await this.folderOf(def.id, teamId);
+    const pack = await this.load(folder);
+    if (!pack) return { packVersion: 0, calibrated: [] };
+    const passed = (await this.attempts(folder)).filter((a) => a.packVersion === pack.version && a.passed);
+    return { packVersion: pack.version, calibrated: passed.map((a) => ({ by: a.by, at: a.at })) };
+  }
+
+  /**
+   * A verifier hands in its scores of the pack's examples with a known
+   * score. Crewly compares, counts the try and keeps the record; the known
+   * scores are never part of the answer.
+   *
+   * @param def - Workflow
+   * @param teamId - Team
+   * @param scores - `{ <example id>: <score> }`
+   * @param by - Who scored (from the caller's identity)
+   * @returns The result of this try
+   * @throws WorkflowStandardError when the pack is not confirmed, the scores are unusable, or the tries are used up
+   */
+  async calibrate(def: WorkflowDefinition, teamId: string, scores: unknown, by: string): Promise<CalibrationResult> {
+    if (def.schemaVersion !== 2 || def.standard?.kind !== 'exemplars') {
+      throw new WorkflowStandardError('no-pack-needed', 'This workflow keeps no standard pack: there is nothing to calibrate against');
+    }
+    const folder = await this.folderOf(def.id, teamId);
+    const file = path.join(folder, CALIBRATION_FILE_NAME);
+    return withOperationLock(file, async (): Promise<CalibrationResult> => {
+      const pack = await this.load(folder);
+      const state = standardStateOf(def, pack, this.now(), folder);
+      if (!pack || state.state !== 'ready') throw new WorkflowStandardError('not-confirmed', 'The standard pack is not confirmed by the owner yet, so nobody can calibrate against it', state);
+      const maxRounds = def.calibration?.maxRounds ?? STANDARD_DEFAULT_CALIBRATION_ROUNDS;
+      const all = await this.attempts(folder);
+      const mine = all.filter((a) => a.packVersion === pack.version && a.by === by);
+      const done = mine.find((a) => a.passed);
+      if (done) return { passed: true, round: done.round, maxRounds, triesLeft: 0, missed: [], packVersion: pack.version, already: true };
+      if (mine.length >= maxRounds) {
+        throw new WorkflowStandardError(
+          'out-of-tries',
+          def.calibration?.onFail === 'fail'
+            ? `${by} is not calibrated after ${maxRounds} ${maxRounds === 1 ? 'try' : 'tries'}: end the run as failed and report it to the owner`
+            : `${by} is not calibrated after ${maxRounds} ${maxRounds === 1 ? 'try' : 'tries'}: stop and ask the owner to look at the examples and the criteria`,
+        );
+      }
+      const compared = compareCalibration(def, pack.anchors, scores);
+      if (compared.problems.length > 0) throw new WorkflowStandardError('bad-scores', `These scores cannot be compared: ${compared.problems.join('; ')}`);
+      const round = mine.length + 1;
+      const attempt: CalibrationAttempt = { packVersion: pack.version, by, at: this.now().toISOString(), round, passed: compared.passed, missed: compared.missed };
+      await mkdir(folder, { recursive: true });
+      await atomicWriteJson(file, { schemaVersion: 1, attempts: [...all, attempt].slice(-CALIBRATION_ATTEMPTS_KEPT) });
+      return { passed: compared.passed, round, maxRounds, triesLeft: compared.passed ? 0 : maxRounds - round, missed: compared.missed, packVersion: pack.version };
     });
   }
 }

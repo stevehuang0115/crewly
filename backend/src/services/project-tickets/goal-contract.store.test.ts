@@ -143,4 +143,55 @@ describe('GoalContractStore', () => {
     expect((await store.viewOf(project, [ticket])).state).toBe('active');
     expect((await store.viewOf(project, [])).state).toBe('reached');
   });
+
+  describe('a workflow run\'s score', () => {
+    let measured: Array<{ missionId: string; krId: string; value: number; source: string; note: string; by: string }>;
+    const judged = (extra: Record<string, unknown> = {}) => ({ kind: 'workflow', how: 'The judge scores every video', workflowId: 'content-production', ...extra });
+
+    beforeEach(() => {
+      measured = [];
+      store = new GoalContractStore({
+        missionsDir: () => dir,
+        krs: () => krs,
+        now: () => now,
+        measure: async (missionId, krId, value, source, note, by) => {
+          measured.push({ missionId, krId, value, source, note, by });
+          const kr = (byMission.get(missionId) ?? []).find((k) => k.id === krId)!;
+          kr.current = value;
+          kr.measurements.push({ value, source, note, by, measuredAt: now.toISOString() } as never);
+        },
+      });
+    });
+
+    it('becomes the value of a key result accepted by that workflow, and touches no other', async () => {
+      await mission('goal-1');
+      await store.propose(
+        project,
+        readKeyResultsProposal({
+          keyResults: [
+            one(),
+            one({ title: 'Judge score of the weekly video', baseline: 60, target: 85, unit: 'points', verify: judged() }),
+            one({ title: 'Other workflow', baseline: 0, target: 5, unit: 'points', verify: judged({ workflowId: 'build-and-review' }) }),
+          ],
+        }),
+        'ce-owen',
+        't-ce',
+      );
+      const written = await store.recordWorkflowScore(['p-ce', 'p-ce', 'p-none'], { runId: 'wr-1', workflowId: 'content-production' }, 82.5, 'ce-vera');
+      expect(written.map((w) => `${w.title}=${w.value}`)).toEqual(['Judge score of the weekly video=82.5']);
+      expect(measured).toEqual([{ missionId: 'goal-1', krId: written[0].krId, value: 82.5, source: 'workflow-run', note: 'run wr-1 of content-production scored 82.5', by: 'ce-vera' }]);
+    });
+
+    it('with a lowest score, counts the runs that reached it, each run once', async () => {
+      await mission('goal-1');
+      await store.propose(project, readKeyResultsProposal({ keyResults: [one({ title: 'Videos accepted by the judge', baseline: 0, target: 12, unit: 'videos', verify: judged({ minScore: 80 }) })] }), 'ce-owen', 't-ce');
+      const run1 = { runId: 'wr-1', workflowId: 'content-production' };
+      expect(await store.recordWorkflowScore(['p-ce'], run1, 79, 'ce-vera')).toEqual([]);
+      expect((await store.recordWorkflowScore(['p-ce'], run1, 84, 'ce-vera')).map((w) => w.value)).toEqual([1]);
+      // A second verdict on the same run does not count it again.
+      expect(await store.recordWorkflowScore(['p-ce'], run1, 90, 'ce-otto')).toEqual([]);
+      expect((await store.recordWorkflowScore(['p-ce'], { runId: 'wr-2', workflowId: 'content-production' }, 80, 'ce-vera')).map((w) => w.value)).toEqual([2]);
+      expect(measured.map((m) => m.note)).toEqual(['run wr-1 of content-production scored 84', 'run wr-2 of content-production scored 80']);
+    });
+  });
 });

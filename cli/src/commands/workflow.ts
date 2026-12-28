@@ -12,6 +12,7 @@
  *   crewly workflow standard <id> --team <teamId> --set pack.yaml  # save the team's standard pack
  *   crewly workflow standard <id> --team <teamId> --research       # ask the workflow's research agent for it
  *   crewly workflow standard <id> --team <teamId> --confirm        # the owner's yes
+ *   crewly workflow standard <id> --team <teamId> --calibrate '{"a1": 62}'  # a verifier's scores of the known examples
  *
  * list, show, validate and install read files directly (no backend needed).
  * fit and run ask the running backend, which knows the teams.
@@ -50,12 +51,18 @@ export interface WorkflowOptions {
   port?: string;
   /** wait: minutes before it gives up */
   timeout?: string;
+  /** verdict: the score, which piece of work it is about, and a note */
+  score?: string;
+  item?: string;
+  note?: string;
   /** standard: a YAML file with criteria, exemplars and anchors to save */
   set?: string;
   /** standard: the owner confirms the pack */
   confirm?: boolean;
   /** standard: ask the workflow's research agent to put the pack together */
   research?: boolean;
+  /** standard: a verifier's scores of the examples with a known score, as JSON */
+  calibrate?: string;
 }
 
 /** What the command touches outside itself (injectable for tests). */
@@ -163,7 +170,7 @@ function parseInputs(pairs: string[] | undefined): Record<string, string> | stri
 /**
  * Runs `crewly workflow <action>`.
  *
- * @param action - list | show | validate | install | fit | run | wait | standard
+ * @param action - list | show | validate | install | fit | run | wait | standard | verdict
  * @param target - A workflow id, or a path for validate and install
  * @param options - Flags
  * @param deps - Outside effects (tests)
@@ -326,6 +333,15 @@ export async function workflowCommand(
             return 1;
           }
           res = await call('PUT', base, { teamId: options.team, pack, by: process.env.CREWLY_SESSION_NAME || 'cli' }, port);
+        } else if (options.calibrate) {
+          let scores: unknown;
+          try {
+            scores = JSON.parse(options.calibrate);
+          } catch {
+            print(chalk.red('--calibrate takes JSON: \'{"<example id>": <score>, …}\''));
+            return 1;
+          }
+          res = await deps.post(`${base}/calibrate`, { teamId: options.team, scores, by: process.env.CREWLY_SESSION_NAME || 'cli' }, port);
         } else if (options.confirm) {
           res = await deps.post(`${base}/confirm`, { teamId: options.team }, port);
         } else if (options.research) {
@@ -346,14 +362,56 @@ export async function workflowCommand(
         if (res.body?.data?.state) printStandard(res.body.data, print);
         return 1;
       }
+      if (options.calibrate && !options.set && res.status < 300) {
+        const r = res.body.data as { passed: boolean; round: number; maxRounds: number; triesLeft: number; missed: Array<{ id: string; direction: string }>; already?: boolean };
+        if (r.passed) {
+          print(chalk.green(r.already ? 'Already calibrated on this version of the pack.' : `Calibrated (try ${r.round} of ${r.maxRounds}). Your verdicts count.`));
+          return 0;
+        }
+        print(chalk.yellow(`Not calibrated (try ${r.round} of ${r.maxRounds}, ${r.triesLeft} left).`));
+        for (const m of r.missed) print(`  ${m.id}: scored ${m.direction === 'too-high' ? 'too high' : 'too low'}`);
+        print(r.triesLeft > 0 ? 'Re-read the criteria and the good examples, then score again.' : 'No tries left: stop and tell the lead. Do not judge new work.');
+        return 1;
+      }
       if (options.research && !options.set && !options.confirm) {
         const asked = res.body.data;
         print(asked.delivered ? chalk.green(`Asked ${asked.memberName} to put the standard pack together.`) : chalk.yellow(`${asked.memberName} could not be reached right now.`));
         return asked.delivered ? 0 : 1;
       }
       printStandard(res.body.data, print);
-      if (res.body.data.state === 'draft') print(`The owner confirms it with: crewly workflow standard ${target} --team ${options.team} --confirm`);
+      const calibrated = (res.body.data.calibration?.calibrated ?? []) as Array<{ by: string; at: string }>;
+      if (res.body.data.state === 'ready' && !options.set) print(calibrated.length ? `Calibrated on this version: ${calibrated.map((c) => c.by).join(', ')}.` : 'Nobody is calibrated on this version yet.');
+      if (res.body.data.state === 'draft') print(res.body.data.ownerAsked ? 'The owner has been asked to confirm it.' : `The owner confirms it with: crewly workflow standard ${target} --team ${options.team} --confirm`);
       return options.set ? (res.body.data.state === 'incomplete' ? 1 : 0) : 0;
+    }
+
+    case 'verdict': {
+      const score = Number(options.score);
+      if (!target || options.score === undefined || !Number.isFinite(score)) {
+        print(chalk.red('Use: crewly workflow verdict <run id> --score <number> [--item <which piece>] [--note <text>]'));
+        return 1;
+      }
+      let res: { status: number; body: any };
+      try {
+        res = await deps.post(
+          `/api/workflows/runs/${encodeURIComponent(target)}/verdict`,
+          { score, ...(options.item ? { item: options.item } : {}), ...(options.note ? { note: options.note } : {}), by: process.env.CREWLY_SESSION_NAME || 'cli' },
+          port,
+        );
+      } catch (error) {
+        print(chalk.red(`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
+        return 1;
+      }
+      if (options.json) {
+        print(JSON.stringify(res.body, null, 2));
+        return res.status < 300 ? 0 : 1;
+      }
+      if (res.status >= 300) {
+        print(chalk.red(res.body?.error ?? `The backend answered ${res.status}`));
+        return 1;
+      }
+      print(chalk.green(`Recorded. The run's score is now ${res.body.data.score} (${res.body.data.verdicts.length} ${res.body.data.verdicts.length === 1 ? 'verdict' : 'verdicts'}).`));
+      return 0;
     }
 
     case 'wait':
@@ -365,7 +423,7 @@ export async function workflowCommand(
       });
 
     default:
-      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run | wait | standard`));
+      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run | wait | standard | verdict`));
       return 1;
   }
 }

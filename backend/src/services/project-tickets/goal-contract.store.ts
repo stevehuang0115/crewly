@@ -46,7 +46,20 @@ export type ContractKRs = Pick<KRTrackingService, 'listByMission' | 'create' | '
 export interface GoalContractStoreDeps {
   missionsDir?: () => string;
   krs?: () => ContractKRs;
+  /** Records a measurement (default: the OKR store) */
+  measure?: (missionId: string, krId: string, value: number, source: string, note: string, by: string) => Promise<unknown>;
   now?: () => Date;
+}
+
+/** Source written on a measurement that came from a workflow run's verdict. */
+export const WORKFLOW_RUN_MEASUREMENT_SOURCE = 'workflow-run';
+
+/** One key result a workflow run's score was written to. */
+export interface WorkflowScoreWrite {
+  missionId: string;
+  krId: string;
+  title: string;
+  value: number;
 }
 
 /**
@@ -119,6 +132,47 @@ export class GoalContractStore {
       if (isMission(m)) all.push(m);
     }
     return activeProjectMissions(all, projectId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  /**
+   * Write a workflow run's score into the key results that are accepted by
+   * that workflow (`verify.kind: workflow`, same `workflowId`).
+   *
+   * - With `minScore`, the key result counts runs: a run that scored at
+   *   least that adds one, once per run.
+   * - Without it, the key result is the score of the latest run.
+   *
+   * @param projectIds - Projects of the team that ran the workflow
+   * @param run - The run (id, workflow)
+   * @param score - The run's score
+   * @param by - The verifier whose verdict it is
+   * @returns What was written
+   */
+  async recordWorkflowScore(projectIds: readonly string[], run: { runId: string; workflowId: string }, score: number, by: string): Promise<WorkflowScoreWrite[]> {
+    const measure =
+      this.deps.measure ?? ((missionId: string, krId: string, value: number, source: string, note: string, who: string) => KRTrackingService.getInstance().recordMeasurement(missionId, krId, value, source, note, who));
+    const written: WorkflowScoreWrite[] = [];
+    const mark = `run ${run.runId}`;
+    for (const projectId of new Set(projectIds)) {
+      for (const m of await this.missions(projectId)) {
+        for (const kr of await this.krs().listByMission(m.id)) {
+          const v = kr.verification;
+          if (v?.kind !== 'workflow' || v.workflowId !== run.workflowId) continue;
+          let value: number;
+          if (typeof v.minScore === 'number') {
+            if (score < v.minScore) continue;
+            // One run counts once, however many verdicts it gets.
+            if (kr.measurements.some((x) => x.source === WORKFLOW_RUN_MEASUREMENT_SOURCE && typeof x.note === 'string' && x.note.startsWith(mark))) continue;
+            value = kr.current + 1;
+          } else {
+            value = score;
+          }
+          await measure(m.id, kr.id, value, WORKFLOW_RUN_MEASUREMENT_SOURCE, `${mark} of ${run.workflowId} scored ${score}`, by);
+          written.push({ missionId: m.id, krId: kr.id, title: kr.title, value });
+        }
+      }
+    }
+    return written;
   }
 
   /**

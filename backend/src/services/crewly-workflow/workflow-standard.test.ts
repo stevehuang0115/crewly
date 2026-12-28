@@ -182,6 +182,8 @@ describe('renderStandardForBrief', () => {
     expect(text).toContain('## Calibration: the verifier proves its scores first');
     expect(text).toContain('every score is within 5 of the known score and every example known to be below 80 was also scored below 80');
     expect(text).toContain('At most 2 tries.');
+    expect(text).toContain(`hands the scores to Crewly: \`crewly workflow standard content-with-standard --team team-content --calibrate '{"an-high": <score>, "an-low": <score>}'\``);
+    expect(text).toContain('A verdict from anyone else does not count.');
     expect(text).toContain('stop and ask the owner');
     expect(text).toContain('A deduction that names neither does not count.');
     // The anchors are named, their scores are not.
