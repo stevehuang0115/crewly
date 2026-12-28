@@ -1,5 +1,8 @@
 import { validateWorkflow } from './workflow-validator.js';
-import { contentWorkflow } from './workflow-test-fixtures.js';
+import { readFileSync } from 'fs';
+import path from 'path';
+import { parse as parseYaml } from 'yaml';
+import { BUILTIN_WORKFLOWS_DIR, contentWorkflow, contentWorkflowV2 } from './workflow-test-fixtures.js';
 
 /** Messages of the errors on one field. */
 function errorsAt(raw: unknown, field: string): string[] {
@@ -124,6 +127,79 @@ describe('validateWorkflow', () => {
     const spare = changed((wf) => wf.agents.push({ id: 'editor', role: 'content-strategist' }));
     const result = validateWorkflow(spare);
     expect(result.valid).toBe(true);
-    expect(result.warnings).toEqual([{ field: 'agents', message: '"editor" has no step' }]);
+    expect(result.warnings).toContainEqual({ field: 'agents', message: '"editor" has no step' });
+  });
+
+  describe('version 2: the standard', () => {
+    const v2 = (change: (wf: any) => void = () => undefined): any => {
+      const wf: any = contentWorkflowV2();
+      change(wf);
+      return wf;
+    };
+    const buildAndReview = (change: (wf: any) => void = () => undefined): any => {
+      const wf: any = parseYaml(readFileSync(path.join(BUILTIN_WORKFLOWS_DIR, 'build-and-review', 'workflow.yaml'), 'utf8'));
+      change(wf);
+      return wf;
+    };
+
+    it('accepts a pack standard with calibration, and a checks standard', () => {
+      const scored = validateWorkflow(v2());
+      expect(scored.errors).toEqual([]);
+      expect(scored.warnings.filter((w) => w.field === 'standard')).toEqual([]);
+      const checked = validateWorkflow(buildAndReview());
+      expect(checked.errors).toEqual([]);
+      expect(checked.examined.standardChecks).toBe(4);
+    });
+
+    it('warns that a version 1 file states no standard, and refuses a version 2 file without one', () => {
+      const v1 = validateWorkflow(contentWorkflow());
+      expect(v1.valid).toBe(true);
+      expect(v1.warnings.map((w) => w.field)).toContain('standard');
+      expect(errorsAt(v2((wf) => delete wf.standard), 'standard')).toEqual(['is required: what good is, stated before any work starts (kind: checks or kind: exemplars)']);
+      expect(errorsAt(changed((wf) => (wf.standard = { kind: 'checks' })), 'standard')).toEqual(['needs schemaVersion: 2']);
+      expect(errorsAt(changed((wf) => (wf.schemaVersion = 3)), 'schemaVersion')).toEqual(['must be 1 or 2']);
+    });
+
+    it('matches the kind to the verifier', () => {
+      expect(errorsAt(v2((wf) => (wf.standard = { kind: 'checks', checks: [{ id: 'a', says: 'A.', verify: 'Look.' }] })), 'standard.kind')).toEqual([
+        'a scored verifier needs kind: exemplars (a list of checks has no score)',
+      ]);
+      expect(errorsAt(buildAndReview((wf) => (wf.standard = { kind: 'exemplars', sources: ['owner'] })), 'standard.kind')).toEqual([
+        'kind: exemplars needs a scored verifier; a checklist or a person uses kind: checks',
+      ]);
+    });
+
+    it('wants every check to say how it is checked, and the checks stated once', () => {
+      expect(errorsAt(buildAndReview((wf) => delete wf.standard.checks[1].verify), 'standard.checks[1].verify')).toEqual([
+        'is required: how the verifier finds out (the command to run, the file to read)',
+      ]);
+      expect(errorsAt(buildAndReview((wf) => (wf.standard.checks = [])), 'standard.checks')).toEqual(['at least one check is required']);
+      expect(errorsAt(buildAndReview((wf) => (wf.standard.checks[1].id = 'does-the-task')), 'standard.checks[1].id')).toEqual(['"does-the-task" is used twice']);
+      expect(errorsAt(buildAndReview((wf) => (wf.verifier.checks = ['Tests pass'])), 'verifier.checks')).toEqual([
+        'in a version 2 file the checks are stated once, in standard.checks',
+      ]);
+      expect(errorsAt(buildAndReview((wf) => (wf.calibration = { tolerance: 5 })), 'calibration')).toEqual(['applies only to a standard of kind: exemplars']);
+    });
+
+    it('wants a research agent that is not the verifier when research is a source', () => {
+      expect(errorsAt(v2((wf) => delete wf.standard.research), 'standard.research')).toEqual([
+        'is required when research is a source: which agent finds the standard, and what it does',
+      ]);
+      expect(errorsAt(v2((wf) => (wf.standard.research.agent = 'judge')), 'standard.research.agent')).toEqual(['the verifier does not pick its own standard: name another agent']);
+      expect(errorsAt(v2((wf) => (wf.standard.research.agent = 'nobody')), 'standard.research.agent')).toEqual(['"nobody" is not one of the agents']);
+      expect(errorsAt(v2((wf) => (wf.standard.sources = ['owner'])), 'standard.research')).toEqual(['applies only when research is one of the sources']);
+      expect(errorsAt(v2((wf) => (wf.standard.sources = ['web'])), 'standard.sources[0]')).toEqual(['must be owner or research']);
+    });
+
+    it('keeps the minimums and the tolerance meaningful', () => {
+      expect(errorsAt(v2((wf) => (wf.standard.min = { exemplars: 0, anchors: 2 })), 'standard.min.exemplars')).toEqual(['must be a whole number, 1 or more']);
+      expect(errorsAt(v2((wf) => (wf.standard.min = { exemplars: 3, anchors: 1 })), 'standard.min.anchors')).toEqual([
+        'must be a whole number, 2 or more (one above the bar and one below it)',
+      ]);
+      expect(errorsAt(v2((wf) => (wf.calibration.tolerance = 11)), 'calibration.tolerance')).toEqual(['is more than twice the noise band (5): a tolerance that wide calibrates nothing']);
+      expect(errorsAt(v2((wf) => (wf.calibration.maxRounds = 0)), 'calibration.maxRounds')).toEqual(['must be a whole number from 1 to 10']);
+      expect(errorsAt(v2((wf) => (wf.calibration.onFail = 'ignore')), 'calibration.onFail')).toEqual(['must be ask-owner or fail']);
+      expect(errorsAt(v2((wf) => (wf.standard.confirm = 'never')), 'standard.confirm')).toEqual(['must be first-version or every-version']);
+    });
   });
 });

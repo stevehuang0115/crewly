@@ -22,10 +22,11 @@ import type { CreateRequestInput, Request as CrewlyRequest } from '../../types/v
 import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import { renderWorkflowBrief } from './workflow-brief.js';
+import { renderStandardResearchBrief, standardStateOf } from './workflow-standard.js';
 import { checkWorkflowFit, type WorkflowFitDeps } from './workflow-fit.js';
 import { deriveWorkflowRunEvents, stepOfMessage, WorkflowRunEventLog, WORKFLOW_RUN_EVENT_TEXT_MAX, type WorkflowRunEvent } from './workflow-run-events.js';
 import { buildWorkflowRunView, type WorkflowRunView } from './workflow-run-view.js';
-import type { WorkflowBundledSkill, WorkflowDefinition, WorkflowFit } from './workflow.types.js';
+import type { WorkflowBundledSkill, WorkflowDefinition, WorkflowFit, WorkflowStandardState } from './workflow.types.js';
 
 /** File under the Crewly home that lists workflow runs. */
 export const WORKFLOW_RUNS_FILE = 'workflow-runs.json';
@@ -68,6 +69,8 @@ export interface WorkflowRun {
   deadline: string;
   /** Whether the brief reached the decomposer when the run started. */
   briefDelivered: boolean;
+  /** Version of the team's standard pack the run was started with. */
+  standardVersion?: number;
   /** Set when the time-up message was sent. */
   timeUpSentAt?: string;
   /** Set when the Request was found closed. */
@@ -90,6 +93,12 @@ export interface WorkflowRunDeps {
    * (`Team.madeForWorkflow`). Called once its last run is over.
    */
   stopTeam?(team: Team): Promise<void>;
+  /**
+   * Where a workflow's standard stands for a team. Without it a version 2
+   * workflow whose standard is a pack cannot start: nobody could say the pack
+   * is there and confirmed.
+   */
+  standard?(def: WorkflowDefinition, teamId: string): Promise<WorkflowStandardState>;
   /** Folder of the runs file (default: the Crewly home). */
   homeDir?: string;
   now?: () => Date;
@@ -98,9 +107,10 @@ export interface WorkflowRunDeps {
 /** A run could not start; `code` says why. */
 export class WorkflowRunError extends Error {
   constructor(
-    public readonly code: 'team-not-found' | 'not-ready' | 'bad-input' | 'run-not-found',
+    public readonly code: 'team-not-found' | 'not-ready' | 'bad-input' | 'run-not-found' | 'standard-not-ready',
     message: string,
     public readonly fit?: WorkflowFit,
+    public readonly standard?: WorkflowStandardState,
   ) {
     super(message);
     this.name = 'WorkflowRunError';
@@ -214,6 +224,16 @@ export class WorkflowRunService {
     const fit = await checkWorkflowFit(def, team, this.deps.fit, bundled);
     if (!fit.ready) throw new WorkflowRunError('not-ready', `The team "${team.name}" is not ready for this workflow`, fit);
 
+    const standard = await this.standardOf(def, teamId);
+    if (!standard.canRun) {
+      throw new WorkflowRunError(
+        'standard-not-ready',
+        `The team "${team.name}" has no confirmed standard for this workflow yet. ${standard.problems.join(' ')}`.trim(),
+        fit,
+        standard,
+      );
+    }
+
     const decomposerFit = fit.agents.find((a) => a.agentId === def.decomposer);
     const decomposer = (team.members ?? []).find((m) => decomposerFit?.members.some((f) => f.id === m.id) && (m.canDelegate === true || team.leaderId === m.id || (team.leaderIds ?? []).includes(m.id)))
       ?? (team.members ?? []).find((m) => decomposerFit?.members[0]?.id === m.id);
@@ -228,14 +248,14 @@ export class WorkflowRunService {
     const request = await this.deps.createRequest({
       sourceConversationItemId: `workflow-run:${runId}`,
       title: `${def.name}${subject ? `: ${subject}` : ''}`,
-      description: renderWorkflowBrief(def, { inputs, fit, deadline, bundledSkills: bundled }),
+      description: renderWorkflowBrief(def, { inputs, fit, deadline, bundledSkills: bundled, standard }),
       assignee: decomposer.sessionName,
       // The decomposer breaks the job down; this keeps the automatic planner off it.
       intentLevel: 'L1',
       intentCategory: 'planning',
       tags: ['workflow', `workflow:${def.id}`],
     });
-    const brief = renderWorkflowBrief(def, { inputs, fit, deadline, requestId: request.id, bundledSkills: bundled });
+    const brief = renderWorkflowBrief(def, { inputs, fit, deadline, requestId: request.id, bundledSkills: bundled, standard });
     const sent = await this.deps.sendToAgent(decomposer.sessionName, brief).catch((error: Error) => ({ success: false, error: error.message }));
 
     const run: WorkflowRun = {
@@ -253,9 +273,47 @@ export class WorkflowRunService {
       startedAt: started.toISOString(),
       deadline,
       briefDelivered: sent.success,
+      ...(standard.pack ? { standardVersion: standard.pack.version } : {}),
     };
     await this.update((runs) => [run, ...runs]);
     return { run, brief, fit };
+  }
+
+  /**
+   * Where a workflow's standard stands for a team.
+   *
+   * @param def - A valid workflow
+   * @param teamId - The team
+   * @returns The state; a pack nobody can read counts as missing
+   */
+  async standardOf(def: WorkflowDefinition, teamId: string): Promise<WorkflowStandardState> {
+    if (def.schemaVersion !== 2 || def.standard?.kind !== 'exemplars') return standardStateOf(def, undefined, this.now());
+    if (!this.deps.standard) return { state: 'missing', canRun: false, problems: ['This Crewly cannot read standard packs.'] };
+    return this.deps.standard(def, teamId);
+  }
+
+  /**
+   * Asks the workflow's research agent to put the team's standard pack together.
+   *
+   * @param def - A valid workflow whose standard may come from research
+   * @param teamId - The team
+   * @param folder - Where the pack is kept
+   * @param bundled - Skills the workflow comes with
+   * @returns Who was asked, and whether the message reached them
+   */
+  async requestStandard(def: WorkflowDefinition, teamId: string, folder: string, bundled: readonly WorkflowBundledSkill[] = []): Promise<{ agentId: string; memberName: string; sessionName: string; delivered: boolean }> {
+    const agentId = def.standard?.kind === 'exemplars' ? def.standard.research?.agent : undefined;
+    if (!agentId) throw new WorkflowRunError('bad-input', 'This workflow names no agent that finds its standard: the owner provides the pack');
+    const team = await this.deps.getTeam(teamId);
+    if (!team) throw new WorkflowRunError('team-not-found', `There is no team "${teamId}"`);
+    const fit = await checkWorkflowFit(def, team, this.deps.fit, bundled);
+    const filled = fit.agents.find((a) => a.agentId === agentId)?.members[0];
+    const member = (team.members ?? []).find((m) => m.id === filled?.id);
+    if (!member) throw new WorkflowRunError('not-ready', `No member of "${team.name}" fills the ${agentId} position`, fit);
+    const current = await this.standardOf(def, teamId);
+    const brief = renderStandardResearchBrief(def, { teamId, teamName: team.name, folder, current });
+    const sent = await this.deps.sendToAgent(member.sessionName, brief).catch((error: Error) => ({ success: false, error: error.message }));
+    return { agentId, memberName: member.name, sessionName: member.sessionName, delivered: sent.success };
   }
 
   /**

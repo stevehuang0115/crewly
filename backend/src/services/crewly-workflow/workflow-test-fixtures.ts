@@ -26,6 +26,40 @@ export function contentWorkflow(): WorkflowDefinition {
 }
 
 /**
+ * A fresh copy of the version 2 content workflow fixture: the same workflow
+ * with a standard pack and a calibration step.
+ *
+ * @returns The parsed file
+ */
+export function contentWorkflowV2(): WorkflowDefinition {
+  return parseYaml(readFileSync(path.join(__dirname, '__fixtures__', 'workflows-v2', 'content-with-standard', 'workflow.yaml'), 'utf8')) as WorkflowDefinition;
+}
+
+/**
+ * The content of a complete standard pack for the version 2 content workflow.
+ *
+ * @returns Criteria, three good examples, and two anchors on either side of the bar (80)
+ */
+export function contentStandardPack(): { criteria: any[]; exemplars: any[]; anchors: any[]; source: { how: string } } {
+  return {
+    criteria: [
+      { id: 'hook', name: 'Opening hook', weight: 40, full: 'The first line gives a reason to keep reading.', exemplars: ['ex-1', 'ex-2'] },
+      { id: 'proof', name: 'Proof', weight: 60, full: 'Every claim has a number or a source.', exemplars: ['ex-3', 'an-low'] },
+    ],
+    exemplars: [
+      { id: 'ex-1', title: 'Launch thread', ref: 'https://example.com/1', why: 'Opens with the result.' },
+      { id: 'ex-2', title: 'Pricing post', ref: 'https://example.com/2', why: 'One idea, said once.' },
+      { id: 'ex-3', title: 'Case study', ref: 'exemplars/case.md', why: 'Three numbers, all sourced.' },
+    ],
+    anchors: [
+      { id: 'an-high', title: 'Strong post', ref: 'https://example.com/a', score: 88, why: 'Clear hook, sourced numbers.' },
+      { id: 'an-low', title: 'Weak post', ref: 'https://example.com/b', score: 62, why: 'No hook; one unsourced claim.' },
+    ],
+    source: { how: 'Top posts of the niche, last 90 days.' },
+  };
+}
+
+/**
  * Builds a team member with the fields the fit check reads.
  *
  * @param name - Member name

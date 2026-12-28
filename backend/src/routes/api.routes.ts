@@ -85,6 +85,7 @@ import { createCrewlyWorkflowRouter } from '../controllers/crewly-workflow/crewl
 import { stopTeamMemberGracefully } from '../controllers/team/team.controller.js';
 import { getHarnessService } from '../services/harness/harness.service.js';
 import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
+import { WorkflowStandardStore } from '../services/crewly-workflow/workflow-standard.store.js';
 import { getSlackService } from '../services/slack/slack.service.js';
 import { CronTaskService } from '../services/workflow/cron-task.service.js';
 import { createWorkflowCronStarter } from '../services/crewly-workflow/workflow-cron.js';
@@ -365,7 +366,19 @@ export function createApiRoutes(apiController: ApiController): Router {
   // Crewly Workflows (specs/2026-12-20-crewly-workflow-v1.md): files that say how
   // several agents work together. A run is one Request handed to the decomposer.
   {
+    // Folders of the projects a team works on: where its skills and its standard packs live.
+    const teamProjectPaths = async (team: { id: string; projectIds?: string[] }): Promise<string[]> => {
+      const projects = await apiController.storageService.getProjects();
+      return projects.filter((p) => team.projectIds?.includes(p.id) || Boolean(p.teams?.[team.id])).map((p) => p.path);
+    };
+    const workflowStandards = new WorkflowStandardStore({
+      projectPathsOf: async (teamId) => {
+        const team = (await apiController.storageService.getTeams()).find((t) => t.id === teamId);
+        return team ? teamProjectPaths(team) : [];
+      },
+    });
     const workflowRuns = new WorkflowRunService({
+      standard: (def, teamId) => workflowStandards.state(def, teamId),
       getTeam: async (teamId) => (await apiController.storageService.getTeams()).find((t) => t.id === teamId),
       createRequest: (input) => RequestService.getInstance().create(input),
       getRequest: (id) => RequestService.getInstance().getById(id),
@@ -378,10 +391,7 @@ export function createApiRoutes(apiController: ApiController): Router {
           if (member.agentStatus !== 'inactive') await stopTeamMemberGracefully(context, team, member);
         }
       },
-      fit: createMachineFitDeps(async (team) => {
-        const projects = await apiController.storageService.getProjects();
-        return projects.filter((p) => team.projectIds?.includes(p.id) || Boolean(p.teams?.[team.id])).map((p) => p.path);
-      }),
+      fit: createMachineFitDeps(teamProjectPaths),
     });
     workflowRuns.startDeadlineWatch();
     // What the agents of a run write to each other is part of its replay.
@@ -408,6 +418,7 @@ export function createApiRoutes(apiController: ApiController): Router {
       '/workflows',
       createCrewlyWorkflowRouter({
         runs: workflowRuns,
+        standards: workflowStandards,
         list: async () => listWorkflows(await workflowDirs()),
         get: async (id) => getWorkflow(id, await workflowDirs()),
         teams: () => apiController.storageService.getTeams(),

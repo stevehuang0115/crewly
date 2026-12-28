@@ -9,7 +9,8 @@
  * @module services/crewly-workflow/workflow-brief
  */
 
-import { skillRefOf, type WorkflowBundledSkill, type WorkflowDefinition, type WorkflowFit, type WorkflowRule, type WorkflowTier } from './workflow.types.js';
+import { skillRefOf, type WorkflowBundledSkill, type WorkflowDefinition, type WorkflowFit, type WorkflowRule, type WorkflowTier, type WorkflowStandardState } from './workflow.types.js';
+import { STANDARD_DEFAULT_CALIBRATION_ROUNDS, STANDARD_DEFAULT_TOLERANCE, renderStandardForBrief, standardChecksOf, standardMinimumsOf } from './workflow-standard.js';
 
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -70,12 +71,29 @@ export function describeWorkflowRules(def: WorkflowDefinition): WorkflowRule[] {
   } else if (v.method === 'checklist') {
     rules.push({
       id: 'checklist',
-      text: `The ${v.agent} checks ${plural(v.checks?.length ?? 0, 'item')}; ${v.passPolicy === 'majority' ? 'most' : 'all'} must pass, otherwise the work goes back to the ${authors}, up to ${plural(def.rework.maxRounds, 'time')}.`,
+      text: `The ${v.agent} checks ${plural(standardChecksOf(def).length, 'item')}; ${v.passPolicy === 'majority' ? 'most' : 'all'} must pass, otherwise the work goes back to the ${authors}, up to ${plural(def.rework.maxRounds, 'time')}.`,
       keptBy: 'agents',
     });
   } else {
     rules.push({ id: 'human-verifier', text: 'You accept or reject the work yourself.', keptBy: 'agents' });
   }
+
+  if (def.schemaVersion === 2 && def.standard?.kind === 'checks') {
+    rules.push({ id: 'standard', text: 'Every check says how it is checked, and the authors get the list before they start.', keptBy: 'agents' });
+  } else if (def.schemaVersion === 2 && def.standard?.kind === 'exemplars') {
+    const min = standardMinimumsOf(def);
+    rules.push({
+      id: 'standard',
+      text: `A run starts only when this team has a standard pack you confirmed: the criteria, at least ${plural(min.exemplars, 'good example')} and ${plural(min.anchors, 'example')} with a known score.`,
+      keptBy: 'crewly',
+    });
+    rules.push({
+      id: 'calibration',
+      text: `Before judging new work, the ${v.agent} scores the examples with a known score and must land within ${def.calibration?.tolerance ?? STANDARD_DEFAULT_TOLERANCE} of each, in at most ${plural(def.calibration?.maxRounds ?? STANDARD_DEFAULT_CALIBRATION_ROUNDS, 'try', 'tries')}; otherwise ${def.calibration?.onFail === 'fail' ? 'the run fails' : 'you are asked'}.`,
+      keptBy: 'agents',
+    });
+  }
+  if (v.cite) rules.push({ id: 'cite', text: 'Every deduction names the criterion or check it rests on.', keptBy: 'agents' });
 
   if (v.independence?.notAuthor) rules.push({ id: 'not-author', text: 'Nobody judges their own work.', keptBy: 'agents' });
   if ((v.independence?.reviewers ?? 1) > 1) {
@@ -124,6 +142,8 @@ export interface WorkflowBriefContext {
   bundledSkills?: readonly WorkflowBundledSkill[];
   /** When the run's time is up (ISO). */
   deadline?: string;
+  /** Where the team's standard stands (version 2 workflows). */
+  standard?: WorkflowStandardState;
 }
 
 /**
@@ -201,7 +221,8 @@ export function renderWorkflowBrief(def: WorkflowDefinition, ctx: WorkflowBriefC
       }
     } else if (v.method === 'checklist') {
       lines.push('', `Checks (${v.passPolicy === 'majority' ? 'most' : 'all'} must pass):`);
-      for (const check of v.checks ?? []) lines.push(`- ${check}`);
+      if (def.standard?.kind === 'checks') lines.push('- Every line of the standard below.');
+      else for (const check of v.checks ?? []) lines.push(`- ${check}`);
     }
     const reviewers = v.independence?.reviewers ?? 1;
     lines.push('', 'Who judges which item:');
@@ -214,6 +235,8 @@ export function renderWorkflowBrief(def: WorkflowDefinition, ctx: WorkflowBriefC
     if (v.independence?.notAuthor) lines.push('- A member never judges an item they wrote. When a member fills both positions, give their item to the others.');
     lines.push('- Write down, per item, who wrote it and who judged it, so the choice can be checked later.');
   }
+
+  lines.push(...renderStandardForBrief(def, ctx.standard));
 
   if (v.method !== 'human') {
     lines.push('', '## Rework');

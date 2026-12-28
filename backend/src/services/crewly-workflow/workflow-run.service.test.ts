@@ -2,7 +2,8 @@ import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
 import { checkWorkflowInputs, WorkflowRunError, WorkflowRunService, type WorkflowRunDeps } from './workflow-run.service.js';
-import { contentTeam, contentWorkflow, member } from './workflow-test-fixtures.js';
+import { confirmedPartOf, readStandardContent, standardStateOf } from './workflow-standard.js';
+import { contentStandardPack, contentTeam, contentWorkflow, contentWorkflowV2, member } from './workflow-test-fixtures.js';
 
 describe('WorkflowRunService', () => {
   let home: string;
@@ -296,6 +297,53 @@ describe('WorkflowRunService', () => {
       await service.stop(second.runId);
       requests.delete(second.requestId);
       expect((await service.view(second.runId))?.events?.map((e) => e.kind)).toEqual(['brief', 'stopped']);
+    });
+  });
+
+  describe('the standard', () => {
+    it('does not start a version 2 run without a confirmed pack, and creates nothing', async () => {
+      deps.standard = async () => ({ state: 'draft', canRun: false, problems: ['The owner has not confirmed this standard pack yet.'] });
+      const error = await service.start(contentWorkflowV2(), 'team-content', inputs).catch((e) => e);
+      expect(error).toBeInstanceOf(WorkflowRunError);
+      expect(error.code).toBe('standard-not-ready');
+      expect(error.message).toBe('The team "Marketing" has no confirmed standard for this workflow yet. The owner has not confirmed this standard pack yet.');
+      expect(error.standard.state).toBe('draft');
+      expect(created).toEqual([]);
+      expect(sent).toEqual([]);
+    });
+
+    it('does not start one either when nothing here can read packs', async () => {
+      await expect(service.start(contentWorkflowV2(), 'team-content', inputs)).rejects.toMatchObject({ code: 'standard-not-ready' });
+    });
+
+    it('starts with a confirmed pack, puts it in the brief and keeps its version with the run', async () => {
+      const def = contentWorkflowV2();
+      const content = readStandardContent(def, contentStandardPack());
+      const base = { schemaVersion: 1 as const, workflowId: def.id, teamId: 'team-content', version: 4, status: 'confirmed' as const, criteria: content.criteria, exemplars: content.exemplars, anchors: content.anchors, updatedAt: '2026-12-19T12:00:00.000Z' };
+      const stored = { ...base, confirmed: { version: 4, by: 'owner', at: '2026-12-19T13:00:00.000Z', ...confirmedPartOf(base) } };
+      deps.standard = async (d) => standardStateOf(d, stored, now, '/packs/team-content/content-with-standard');
+      const { run, brief } = await service.start(def, 'team-content', inputs);
+      expect(run.standardVersion).toBe(4);
+      expect(brief).toContain('## The standard: what good is');
+      expect(brief).toContain('version 4, confirmed by the owner on 2026-12-19');
+      expect(brief).toContain('## Calibration: the verifier proves its scores first');
+      expect(created[0].description).toContain('## The standard: what good is');
+    });
+
+    it('asks nothing of a version 1 workflow', async () => {
+      const { run, brief } = await service.start(contentWorkflow(), 'team-content', inputs);
+      expect(run.standardVersion).toBeUndefined();
+      expect(brief).not.toContain('## The standard');
+    });
+
+    it('asks the research agent for the pack', async () => {
+      deps.standard = async () => ({ state: 'missing', canRun: false, problems: ['This team has no standard pack for this workflow yet.'] });
+      const asked = await service.requestStandard(contentWorkflowV2(), 'team-content', '/packs/x');
+      expect(asked).toEqual({ agentId: 'planner', memberName: 'Ella', sessionName: 'team-ella', delivered: true });
+      expect(sent).toHaveLength(1);
+      expect(sent[0].session).toBe('team-ella');
+      expect(sent[0].message).toContain('# Find the standard for "Content production with a judge"');
+      await expect(service.requestStandard(contentWorkflow(), 'team-content', '/packs/x')).rejects.toMatchObject({ code: 'bad-input' });
     });
   });
 });

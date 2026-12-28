@@ -103,8 +103,11 @@ export interface WorkflowVerifier {
   skill?: string;
   scale?: { min: number; max: number };
   tiers?: WorkflowTier[];
+  /** Version 1 files only. A version 2 file states its checks in `standard.checks`. */
   checks?: string[];
   passPolicy?: 'all' | 'majority';
+  /** Each deduction names the criterion, check or exemplar it rests on (version 2). */
+  cite?: boolean;
   independence?: {
     /** The verifier is never the author of what it judges. */
     notAuthor?: boolean;
@@ -113,6 +116,47 @@ export interface WorkflowVerifier {
     /** A spread between reviewers up to this is noise. */
     noiseBand?: number;
   };
+}
+
+/** One thing that can be checked without judgement, and how to check it. */
+export interface WorkflowStandardCheck {
+  id: string;
+  /** What must be true. */
+  says: string;
+  /** How the verifier finds out: the command to run, the file to read. */
+  verify: string;
+}
+
+/**
+ * What "good" is for this workflow, stated before any work starts (version 2).
+ * - `checks`: a list of things that can be checked without judgement; the list is the standard.
+ * - `exemplars`: a standard pack kept per team (criteria, good examples, examples with a known score).
+ */
+export interface WorkflowStandard {
+  kind: 'checks' | 'exemplars';
+  /** `checks` only. */
+  checks?: WorkflowStandardCheck[];
+  /** `exemplars` only: where the pack may come from, in order. */
+  sources?: Array<'owner' | 'research'>;
+  /** A pack is kept per team and used again by later runs. */
+  scope?: 'team';
+  /** Fewest good examples and examples with a known score a pack must hold. */
+  min?: { exemplars?: number; anchors?: number };
+  /** Who finds the standard when the owner gave none. */
+  research?: { agent: string; does: string };
+  /** When the owner confirms a pack: its first version, or every version. */
+  confirm?: 'first-version' | 'every-version';
+  /** Days after which the page says the pack is old. */
+  refreshDays?: number;
+}
+
+/** How the verifier proves its scores before judging new work (version 2, `exemplars` only). */
+export interface WorkflowCalibration {
+  /** Largest gap allowed between the verifier's score and an anchor's known score. */
+  tolerance?: number;
+  /** Tries before `onFail` applies. */
+  maxRounds?: number;
+  onFail?: 'ask-owner' | 'fail';
 }
 
 /** When rejected work goes back. It always goes back to its author. */
@@ -147,7 +191,7 @@ export interface WorkflowHumanGate {
 
 /** The parsed `workflow.yaml`. */
 export interface WorkflowDefinition {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   id: string;
   name: string;
   description: string;
@@ -163,6 +207,9 @@ export interface WorkflowDefinition {
   /** Agent id of who breaks the job down. */
   decomposer: string;
   verifier: WorkflowVerifier;
+  /** What "good" is. Required in a version 2 file. */
+  standard?: WorkflowStandard;
+  calibration?: WorkflowCalibration;
   rework: WorkflowRework;
   stop: WorkflowStop;
   humanGates?: WorkflowHumanGate[];
@@ -182,6 +229,8 @@ export interface WorkflowExamined {
   tiers: number;
   skills: number;
   humanGates: number;
+  /** Checks of a `checks` standard. Absent in reports made before version 2. */
+  standardChecks?: number;
 }
 
 /** Result of validating a workflow file. */
@@ -284,4 +333,81 @@ export interface WorkflowFit {
   teamName: string;
   ready: boolean;
   agents: WorkflowAgentFit[];
+}
+
+/** One dimension the verifier scores. */
+export interface StandardCriterion {
+  id: string;
+  name: string;
+  /** Points this dimension is worth. */
+  weight: number;
+  /** What full marks look like, in one sentence. */
+  full: string;
+  /** Ids of the examples that show it. */
+  exemplars?: string[];
+}
+
+/** One example in a pack: a finished piece everyone agrees is good. */
+export interface StandardExemplar {
+  id: string;
+  title: string;
+  /** A link, or a path inside the pack folder. */
+  ref: string;
+  /** Why it is good, in one sentence. */
+  why: string;
+}
+
+/** An example with a known score. The verifier is calibrated against these. */
+export interface StandardAnchor extends StandardExemplar {
+  score: number;
+}
+
+/**
+ * A standard pack: what "good" is for one workflow on one team. Kept as
+ * `standard.yaml` in the pack folder and used again by every later run.
+ */
+export interface StandardPack {
+  schemaVersion: 1;
+  workflowId: string;
+  teamId: string;
+  /** Counts up with every saved change. */
+  version: number;
+  status: 'draft' | 'confirmed';
+  criteria: StandardCriterion[];
+  exemplars: StandardExemplar[];
+  anchors: StandardAnchor[];
+  /** Who put the pack together, when, and where the examples were found. */
+  source?: { by?: string; at?: string; how?: string };
+  /** The version the owner confirmed, by which credential, and when. */
+  confirmed?: {
+    version: number;
+    by: string;
+    at: string;
+    /** What the owner saw: each criterion with its weight, each anchor with its score. A later change to any of these needs a new confirmation. */
+    criteria: string[];
+    anchors: string[];
+  };
+  updatedAt: string;
+}
+
+/**
+ * Where a workflow's standard stands for one team.
+ * - `not-needed`: a version 1 file, which states no standard
+ * - `in-file`: a `checks` standard; the list in the file is all there is
+ * - `missing`: no pack yet
+ * - `incomplete`: a pack that does not hold what the workflow asks for
+ * - `draft`: a complete pack the owner has not confirmed
+ * - `ready`: a complete, confirmed pack
+ */
+export interface WorkflowStandardState {
+  state: 'not-needed' | 'in-file' | 'missing' | 'incomplete' | 'draft' | 'ready';
+  /** A run may start. */
+  canRun: boolean;
+  /** What is missing, in plain words. */
+  problems: string[];
+  /** Days since the pack last changed, when that is more than `refreshDays`. */
+  staleDays?: number;
+  /** Folder the pack is kept in. */
+  folder?: string;
+  pack?: StandardPack;
 }

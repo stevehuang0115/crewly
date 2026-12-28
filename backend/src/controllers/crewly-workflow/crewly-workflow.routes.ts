@@ -8,11 +8,17 @@
  * - GET  /:id         one workflow: file, validation report, rules in plain words
  * - POST /:id/fit     `{ teamId }` compare with a team
  * - POST /:id/run     `{ teamId, inputs }` start a run
+ * - GET  /:id/standard?teamId=        where the team's standard stands
+ * - PUT  /:id/standard                `{ teamId, pack }` save the team's standard pack
+ * - POST /:id/standard/research       `{ teamId }` ask the workflow's research agent for the pack
+ * - POST /:id/standard/confirm        `{ teamId }` the owner's yes (owner only)
  *
  * @module controllers/crewly-workflow/crewly-workflow.routes
  */
 
-import { Router, type Request, type Response } from 'express';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
+import { requireOwnerToken } from '../../middleware/caller-identity.middleware.js';
+import { WorkflowStandardError, type WorkflowStandardStore } from '../../services/crewly-workflow/workflow-standard.store.js';
 import { describeWorkflowRules } from '../../services/crewly-workflow/workflow-brief.js';
 import { getWorkflow, listWorkflows } from '../../services/crewly-workflow/workflow-loader.service.js';
 import { WorkflowRunError, type WorkflowRunService } from '../../services/crewly-workflow/workflow-run.service.js';
@@ -29,6 +35,10 @@ export interface CrewlyWorkflowRouterDeps {
   runtimes?: () => Promise<PlanRuntime[]>;
   /** Every team, for `POST /:id/plan`. */
   teams?: () => Promise<Team[]>;
+  /** The standard packs. Without it the standard routes answer 501. */
+  standards?: WorkflowStandardStore;
+  /** Guards the owner's confirmation (default: the owner gate; tests pass their own). */
+  ownerOnly?: RequestHandler;
 }
 
 /** The part of a workflow shown in a list. */
@@ -104,7 +114,16 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
         const def = workflow.definition;
         if (!def || !workflow.validation.valid) continue;
         const fit = await deps.runs.fit(def, teamId, workflow.bundledSkills);
-        workflows.push({ id: workflow.id, name: def.name, description: def.description ?? '', ready: fit.ready, inputs: def.inputs ?? [], steps: def.steps.map((s) => ({ id: s.id, agent: s.agent, does: s.does })) });
+        const standard = await Promise.resolve().then(() => deps.runs.standardOf(def, teamId)).catch(() => null);
+        workflows.push({
+          id: workflow.id,
+          name: def.name,
+          description: def.description ?? '',
+          ready: fit.ready,
+          inputs: def.inputs ?? [],
+          steps: def.steps.map((s) => ({ id: s.id, agent: s.agent, does: s.does })),
+          ...(standard ? { standard: { state: standard.state, canRun: standard.canRun, problems: standard.problems } } : {}),
+        });
       }
       const runs = (await deps.runs.listRuns()).filter((r) => r.teamId === teamId).slice(0, TEAM_RUNS_SHOWN);
       res.json({ success: true, data: { teamId, workflows, runs } });
@@ -237,11 +256,91 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
       res.status(201).json({ success: true, data: { run, fit } });
     } catch (error) {
       if (error instanceof WorkflowRunError) {
-        const status = error.code === 'team-not-found' ? 404 : error.code === 'not-ready' ? 409 : 400;
-        res.status(status).json({ success: false, error: error.message, code: error.code, ...(error.fit ? { data: { fit: error.fit } } : {}) });
+        const status = error.code === 'team-not-found' ? 404 : error.code === 'not-ready' || error.code === 'standard-not-ready' ? 409 : 400;
+        const data = { ...(error.fit ? { fit: error.fit } : {}), ...(error.standard ? { standard: error.standard } : {}) };
+        res.status(status).json({ success: false, error: error.message, code: error.code, ...(Object.keys(data).length ? { data } : {}) });
         return;
       }
       res.status(500).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  // ----- the standard: what good is, per team -----
+
+  /** Answers a standard route's error with the status its code calls for. */
+  const standardFailed = (res: Response, error: unknown): void => {
+    if (error instanceof WorkflowStandardError) {
+      const status = error.code === 'nothing-to-confirm' ? 404 : error.code === 'not-complete' ? 409 : 400;
+      res.status(status).json({ success: false, error: error.message, code: error.code, ...(error.state ? { data: error.state } : {}) });
+      return;
+    }
+    if (error instanceof WorkflowRunError) {
+      const status = error.code === 'team-not-found' ? 404 : error.code === 'not-ready' ? 409 : 400;
+      res.status(status).json({ success: false, error: error.message, code: error.code });
+      return;
+    }
+    res.status(500).json({ success: false, error: (error as Error).message });
+  };
+
+  /** The workflow, the team id and the store of a standard route, or null once it has answered. */
+  const standardOf = async (req: Request, res: Response, teamId: string | null) => {
+    if (!deps.standards) {
+      res.status(501).json({ success: false, error: 'Standard packs are not available here' });
+      return null;
+    }
+    if (!teamId) {
+      res.status(400).json({ success: false, error: 'teamId is required' });
+      return null;
+    }
+    const workflow = await runnable(req, res);
+    if (!workflow?.definition) return null;
+    return { workflow, def: workflow.definition, teamId, store: deps.standards };
+  };
+
+  router.get('/:id/standard', async (req, res) => {
+    try {
+      const teamId = typeof req.query.teamId === 'string' && req.query.teamId.trim() ? req.query.teamId.trim() : null;
+      const at = await standardOf(req, res, teamId);
+      if (!at) return;
+      res.json({ success: true, data: await at.store.state(at.def, at.teamId) });
+    } catch (error) {
+      standardFailed(res, error);
+    }
+  });
+
+  // Anyone on the machine may put a pack together, an agent included: that is
+  // the research. Only the owner's confirmation makes it count.
+  router.put('/:id/standard', async (req, res) => {
+    try {
+      const at = await standardOf(req, res, teamIdOf(req));
+      if (!at) return;
+      const body = req.body as { pack?: unknown; by?: unknown };
+      const by = typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 120) : 'unknown';
+      res.json({ success: true, data: await at.store.save(at.def, at.teamId, body.pack, by) });
+    } catch (error) {
+      standardFailed(res, error);
+    }
+  });
+
+  router.post('/:id/standard/research', async (req, res) => {
+    try {
+      const at = await standardOf(req, res, teamIdOf(req));
+      if (!at) return;
+      const folder = await at.store.folderOf(at.def.id, at.teamId);
+      res.json({ success: true, data: await deps.runs.requestStandard(at.def, at.teamId, folder, at.workflow.bundledSkills) });
+    } catch (error) {
+      standardFailed(res, error);
+    }
+  });
+
+  router.post('/:id/standard/confirm', deps.ownerOnly ?? requireOwnerToken, async (req, res) => {
+    try {
+      const at = await standardOf(req, res, teamIdOf(req));
+      if (!at) return;
+      const by = typeof res.locals.ownerTokenFingerprint === 'string' ? res.locals.ownerTokenFingerprint : 'owner';
+      res.json({ success: true, data: await at.store.confirm(at.def, at.teamId, by) });
+    } catch (error) {
+      standardFailed(res, error);
     }
   });
 

@@ -1,0 +1,100 @@
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import path from 'path';
+import { parse as parseYaml } from 'yaml';
+import { WorkflowStandardError, WorkflowStandardStore } from './workflow-standard.store.js';
+import { contentStandardPack, contentWorkflow, contentWorkflowV2 } from './workflow-test-fixtures.js';
+
+describe('WorkflowStandardStore', () => {
+  let home: string;
+  let now: Date;
+  let projects: string[];
+  let store: WorkflowStandardStore;
+  const def = contentWorkflowV2();
+
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(tmpdir(), 'crewly-standards-'));
+    now = new Date('2026-12-28T12:00:00.000Z');
+    projects = [];
+    store = new WorkflowStandardStore({ homeDir: home, now: () => now, projectPathsOf: async () => projects });
+  });
+  afterEach(async () => {
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it('keeps a pack with the project when the team has exactly one, otherwise under the Crewly home', async () => {
+    expect(await store.folderOf('content-with-standard', 'team-content')).toBe(path.join(home, 'standards', 'team-content', 'content-with-standard'));
+    projects = ['/work/site'];
+    expect(await store.folderOf('content-with-standard', 'team-content')).toBe(path.join('/work/site', '.crewly', 'standards', 'team-content', 'content-with-standard'));
+    projects = ['/work/site', '/work/app'];
+    expect(await store.folderOf('content-with-standard', 'team-content')).toBe(path.join(home, 'standards', 'team-content', 'content-with-standard'));
+  });
+
+  it('refuses an id that would leave the standards folder', async () => {
+    await expect(store.folderOf('../x', 'team-content')).rejects.toMatchObject({ code: 'bad-id' });
+    await expect(store.folderOf('content-with-standard', '../../etc')).rejects.toMatchObject({ code: 'bad-id' });
+  });
+
+  it('starts with no pack, saves a draft, and is ready once the owner confirms', async () => {
+    expect(await store.state(def, 'team-content')).toMatchObject({ state: 'missing', canRun: false });
+
+    const saved = await store.save(def, 'team-content', contentStandardPack(), 'team-ella');
+    expect(saved).toMatchObject({ state: 'draft', canRun: false });
+    expect(saved.pack).toMatchObject({ version: 1, status: 'draft', workflowId: 'content-with-standard', teamId: 'team-content' });
+    expect(saved.pack?.source).toMatchObject({ by: 'team-ella', how: 'Top posts of the niche, last 90 days.' });
+
+    const ready = await store.confirm(def, 'team-content', 'a1b2c3d4');
+    expect(ready).toMatchObject({ state: 'ready', canRun: true });
+    expect(ready.pack?.confirmed).toMatchObject({ version: 1, by: 'a1b2c3d4', criteria: ['hook:40', 'proof:60'], anchors: ['an-high:88', 'an-low:62'] });
+
+    const onDisk = parseYaml(await readFile(path.join(home, 'standards', 'team-content', 'content-with-standard', 'standard.yaml'), 'utf8'));
+    expect(onDisk.status).toBe('confirmed');
+    expect((await store.state(def, 'team-content')).state).toBe('ready');
+  });
+
+  it('keeps the confirmation when a good example is added, and drops it when an anchor score moves', async () => {
+    await store.save(def, 'team-content', contentStandardPack(), 'team-ella');
+    await store.confirm(def, 'team-content', 'owner');
+
+    const more = contentStandardPack();
+    more.exemplars.push({ id: 'ex-4', title: 'New', ref: 'https://example.com/4', why: 'Fresh.' });
+    const grown = await store.save(def, 'team-content', more, 'team-ella');
+    expect(grown).toMatchObject({ state: 'ready', canRun: true });
+    expect(grown.pack?.version).toBe(2);
+
+    const moved = contentStandardPack();
+    moved.anchors[1].score = 78;
+    const draft = await store.save(def, 'team-content', moved, 'team-luna');
+    expect(draft).toMatchObject({ state: 'draft', canRun: false });
+    expect(draft.pack?.confirmed).toBeUndefined();
+    expect(draft.pack?.version).toBe(3);
+  });
+
+  it('saves what could be read of a thin pack and names what is missing', async () => {
+    const thin = contentStandardPack();
+    thin.anchors = [];
+    const state = await store.save(def, 'team-content', thin, 'team-ella');
+    expect(state.state).toBe('incomplete');
+    expect(state.problems).toContain('The pack has 0 example(s) with a known score; this workflow asks for 2.');
+    await expect(store.confirm(def, 'team-content', 'owner')).rejects.toMatchObject({ code: 'not-complete' });
+  });
+
+  it('does not confirm a pack that is not there, and keeps no pack for a workflow without one', async () => {
+    await expect(store.confirm(def, 'team-content', 'owner')).rejects.toMatchObject({ code: 'nothing-to-confirm' });
+    await expect(store.save(contentWorkflow(), 'team-content', contentStandardPack(), 'x')).rejects.toBeInstanceOf(WorkflowStandardError);
+    expect(await store.state(contentWorkflow(), 'team-content')).toEqual({ state: 'not-needed', canRun: true, problems: [] });
+  });
+
+  it('does not take "confirmed" typed into the file by hand', async () => {
+    const saved = await store.save(def, 'team-content', contentStandardPack(), 'team-ella');
+    const file = path.join(saved.folder as string, 'standard.yaml');
+    await writeFile(file, (await readFile(file, 'utf8')).replace('status: draft', 'status: confirmed'), 'utf8');
+    expect((await store.state(def, 'team-content')).state).toBe('draft');
+  });
+
+  it('reads a file that is not YAML as no pack', async () => {
+    const saved = await store.save(def, 'team-content', contentStandardPack(), 'team-ella');
+    await writeFile(path.join(saved.folder as string, 'standard.yaml'), '{ not: [yaml', 'utf8');
+    expect((await store.state(def, 'team-content')).state).toBe('missing');
+  });
+});
