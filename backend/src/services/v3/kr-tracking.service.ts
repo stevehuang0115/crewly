@@ -39,6 +39,7 @@ import {
   computeRolledUpProgress,
   MAX_MEASUREMENT_HISTORY,
   validateCreateKeyResultInput,
+  readKRVerification,
 } from '../../types/v2/key-result.types.js';
 
 // ---------------------------------------------------------------------------
@@ -174,6 +175,11 @@ export class KRTrackingService {
     if (update.status !== undefined) kr.status = update.status;
     if (update.measurementSource !== undefined) kr.measurementSource = update.measurementSource;
     if (update.measurementConfig !== undefined) kr.measurementConfig = update.measurementConfig;
+    if (update.verification !== undefined) {
+      const read = readKRVerification(update.verification);
+      if (!read.value) throw new Error(`Invalid KeyResult input: ${read.errors.join(', ')}`);
+      kr.verification = read.value;
+    }
 
     // Recompute status if current changed but status wasn't explicitly set
     if (update.current !== undefined && update.status === undefined) {
@@ -184,6 +190,35 @@ export class KRTrackingService {
     kr.updatedAt = new Date().toISOString();
     await this.persist(kr);
     return kr;
+  }
+
+  /**
+   * Record the owner's yes to a mission's key results as they are now. Only
+   * KRs that say how they are accepted can be confirmed; the others are
+   * returned as skipped.
+   *
+   * @param missionId - Parent mission ID
+   * @param by - Fingerprint of the owner's credential
+   * @param only - Confirm just these KR ids (default: every KR of the mission)
+   * @returns The KRs confirmed and the ones left out
+   */
+  async confirmForMission(missionId: string, by: string, only?: readonly string[]): Promise<{ confirmed: KeyResult[]; skipped: KeyResult[] }> {
+    const confirmed: KeyResult[] = [];
+    const skipped: KeyResult[] = [];
+    const at = new Date().toISOString();
+    for (const kr of await this.listByMission(missionId)) {
+      if (only && !only.includes(kr.id)) continue;
+      if (!kr.verification) {
+        skipped.push(kr);
+        continue;
+      }
+      kr.confirmed = { by, at, target: kr.target, how: kr.verification.how };
+      kr.updatedAt = at;
+      await this.persist(kr);
+      confirmed.push(kr);
+    }
+    this.logger.info('Key results confirmed by the owner', { missionId, confirmed: confirmed.length, skipped: skipped.length });
+    return { confirmed, skipped };
   }
 
   /**
@@ -223,6 +258,7 @@ export class KRTrackingService {
     value: number,
     source: string,
     note?: string,
+    by?: string,
   ): Promise<KRMeasurement | null> {
     const kr = await this.get(missionId, krId);
     if (!kr) return null;
@@ -231,6 +267,7 @@ export class KRTrackingService {
       value,
       measuredAt: new Date().toISOString(),
       source,
+      ...(by ? { by } : {}),
       note,
     };
 

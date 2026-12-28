@@ -12,6 +12,23 @@
 import type { Request, Response, NextFunction } from 'express';
 import { KRTrackingService } from '../../services/v3/kr-tracking.service.js';
 import { validateCreateKeyResultInput } from '../../types/v2/key-result.types.js';
+import { readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
+import { isOwnerCaller } from '../../middleware/caller-identity.middleware.js';
+
+/**
+ * Who is recording a measurement, from the caller's identity (never the body).
+ *
+ * @param req - Request
+ * @returns `owner`, the agent's session, or undefined when the caller is unknown
+ */
+function measurerOf(req: Request): string | undefined {
+  try {
+    if (isOwnerCaller(req)) return 'owner';
+    return readAgentSessionHeader(req) || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * GET /api/missions/:id/key-results — List all KRs for a mission.
@@ -103,6 +120,7 @@ export async function measureKR(req: Request, res: Response, next: NextFunction)
       value,
       source ?? 'api',
       note,
+      measurerOf(req),
     );
     if (!measurement) {
       res.status(404).json({ success: false, error: 'Key Result not found' });

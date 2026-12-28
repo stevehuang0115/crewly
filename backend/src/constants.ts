@@ -167,6 +167,16 @@ export const TICKET_AUTOPILOT_CONSTANTS = {
 	RETRO_CLASSES: ['agent_judgment', 'missing_skill', 'harness_gap', 'owner_dependency'] as readonly string[],
 	/** Decision kind of the one card that approves a retro's harness-gap tickets */
 	RETRO_DECISION_KIND: 'retro_harness_gaps',
+	/** Decision kind of the card that asks the owner to confirm a goal's key results (specs/2026-12-28-goal-contract.md) */
+	CONTRACT_DECISION_KIND: 'goal_key_results',
+	CONTRACT_CONFIRM_LABEL: 'Confirm',
+	CONTRACT_DECLINE_LABEL: 'Not these',
+	/** How long the key results card waits before it settles as "not these" */
+	CONTRACT_DECISION_DEADLINE_MS: 7 * 24 * 60 * 60 * 1000,
+	/** Most key results one proposal carries */
+	CONTRACT_MAX_PROPOSED: 6,
+	/** Goal replans in a row with no confirmed key result moving before the owner is told */
+	CONTRACT_STALE_REPLANS: 2,
 	/** How long the owner has to answer it (the default, Skip, applies after) */
 	RETRO_DECISION_DEADLINE_MS: 48 * 60 * 60 * 1000,
 	/** Option labels of that card */

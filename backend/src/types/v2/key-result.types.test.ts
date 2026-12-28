@@ -16,6 +16,8 @@ import {
   deriveCascadeChildStatus,
   deriveOKRRecommendation,
   computeRolledUpProgress,
+  readKRVerification,
+  isKRConfirmed,
 } from './key-result.types.js';
 import type { CascadeOKRSummary, MissionOKRSummary } from './key-result.types.js';
 
@@ -351,5 +353,46 @@ describe('CascadeOKRSummary', () => {
     expect(parent.children).toHaveLength(1);
     expect(parent.children[0].level).toBe('project');
     expect(parent.childMissionCount).toBe(1);
+  });
+});
+
+describe('how a key result is accepted', () => {
+  it('reads a verification and tidies its text', () => {
+    expect(readKRVerification({ kind: 'check', how: '  npm test   passes on main ' })).toEqual({ value: { kind: 'check', how: 'npm test passes on main' }, errors: [] });
+    expect(readKRVerification({ kind: 'workflow', how: 'The judge scores it', workflowId: 'content-production', minScore: 80 }).value).toEqual({
+      kind: 'workflow',
+      how: 'The judge scores it',
+      workflowId: 'content-production',
+      minScore: 80,
+    });
+    // workflowId and minScore mean nothing outside a workflow acceptance.
+    expect(readKRVerification({ kind: 'metric', how: 'Plausible', workflowId: 'x', minScore: 5 }).value).toEqual({ kind: 'metric', how: 'Plausible' });
+  });
+
+  it('says what is wrong', () => {
+    expect(readKRVerification(null).errors).toEqual(['verification must be an object with kind and how']);
+    expect(readKRVerification({ kind: 'vibes', how: '' }).errors).toEqual([
+      'verification.kind must be one of: metric, check, workflow',
+      'verification.how is required: where the number is read, what is run, or what the verifier looks at',
+    ]);
+    expect(readKRVerification({ kind: 'workflow', how: 'x' }).errors).toEqual(['verification.workflowId is required for kind workflow']);
+    expect(readKRVerification({ kind: 'metric', how: 'x'.repeat(501) }).errors).toEqual(['verification.how must be 500 characters or fewer']);
+  });
+
+  it('create keeps a valid verification and refuses a bad one', () => {
+    const input = { missionId: 'm', title: 'T', metricType: 'number' as const, baseline: 0, target: 10, unit: 'u' };
+    expect(createKeyResult({ ...input, verification: { kind: 'metric', how: 'Plausible' } }).verification).toEqual({ kind: 'metric', how: 'Plausible' });
+    expect(createKeyResult(input).verification).toBeUndefined();
+    expect(validateCreateKeyResultInput({ ...input, verification: { kind: 'vibes', how: 'x' } })).toEqual(['verification.kind must be one of: metric, check, workflow']);
+  });
+
+  it('a confirmation holds only while the target and the acceptance are what the owner saw', () => {
+    const verification = { kind: 'metric' as const, how: 'Plausible' };
+    const confirmed = { by: 'owner', at: '2026-12-28T00:00:00.000Z', target: 10, how: 'Plausible' };
+    expect(isKRConfirmed({ target: 10, verification, confirmed })).toBe(true);
+    expect(isKRConfirmed({ target: 5, verification, confirmed })).toBe(false);
+    expect(isKRConfirmed({ target: 10, verification: { kind: 'metric', how: 'I looked' }, confirmed })).toBe(false);
+    expect(isKRConfirmed({ target: 10, verification })).toBe(false);
+    expect(isKRConfirmed({ target: 10, confirmed })).toBe(false);
   });
 });

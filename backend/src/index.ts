@@ -5283,6 +5283,10 @@ void (async () => {
 					RetroDecisions.registerKindHandler(TICKET_AUTOPILOT_CONSTANTS.RETRO_DECISION_KIND, {
 						onSettled: (d) => ticketAutopilot().onRetroDecision(d),
 					});
+					// The card that confirms a goal's key results (specs/2026-12-28-goal-contract.md).
+					RetroDecisions.registerKindHandler(TICKET_AUTOPILOT_CONSTANTS.CONTRACT_DECISION_KIND, {
+						onSettled: (d) => ticketAutopilot().onContractDecision(d),
+					});
 				}
 
 				// Experiment cards (specs/experiment-cards.md, issue #986): measure each
