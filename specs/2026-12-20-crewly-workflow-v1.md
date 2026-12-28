@@ -1,5 +1,7 @@
 # Crewly Workflow v1: the format as built
 
+> Version 2 of the format adds a required standard (what good is, stated before the work) and calibration of the verifier: see `specs/2026-12-28-crewly-workflow-standard.md`.
+
 Date: 2026-12-20. Status: implemented (1.48.34). Skill references with a version, the skill states of the fit check and private project workflows were added after that release.
 
 This is the format the code in this change reads. It follows the draft in

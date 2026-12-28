@@ -1,10 +1,10 @@
 # Build a change and have someone else review it against a checklist.
-# Format: specs/2026-12-20-crewly-workflow-v1.md
-schemaVersion: 1
+# Format: specs/2026-12-20-crewly-workflow-v1.md, specs/2026-12-28-crewly-workflow-standard.md
+schemaVersion: 2
 id: build-and-review
 name: Build and review
 description: A lead splits a change into tasks, developers build them, and a reviewer who did not write the code checks each one against a checklist before the owner sees it.
-version: 1.0.0
+version: 2.0.0
 author: Crewly
 category: engineering
 tags: [engineering, review, example]
@@ -61,12 +61,26 @@ verifier:
   step: review
   method: checklist
   passPolicy: all
-  checks:
-    - It does what the task asked for, and nothing the task did not ask for.
-    - The tests were run and they pass; the output is in the notes.
-    - New behaviour has a test that fails without the change.
-    - Nothing unrelated was changed.
+  cite: true
   independence: { notAuthor: true, reviewers: 1 }
+
+# What good is, stated before anyone builds. Each line says how it is checked,
+# so the builder knows the measure and the reviewer cannot wave it through.
+standard:
+  kind: checks
+  checks:
+    - id: does-the-task
+      says: It does what the task asked for, and nothing the task did not ask for.
+      verify: Read the task's "done looks like" beside the diff; every line of the diff answers to it.
+    - id: tests-pass
+      says: The tests pass.
+      verify: Run the project's test command yourself and paste the last lines of the output into the review notes.
+    - id: new-test
+      says: New behaviour has a test that fails without the change.
+      verify: Undo the change (keep the new test), run that test, and see it fail; then put the change back.
+    - id: nothing-unrelated
+      says: Nothing unrelated was changed.
+      verify: List the changed files (git diff --stat); each one is named by the task or needed by it.
 
 # Rejected work goes back to the developer who built it.
 rework:

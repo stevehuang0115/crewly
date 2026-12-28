@@ -3,7 +3,11 @@ import request from 'supertest';
 import { createCrewlyWorkflowRouter } from './crewly-workflow.routes.js';
 import { validateWorkflow } from '../../services/crewly-workflow/workflow-validator.js';
 import { WorkflowRunError } from '../../services/crewly-workflow/workflow-run.service.js';
-import { contentWorkflow } from '../../services/crewly-workflow/workflow-test-fixtures.js';
+import { mkdtemp, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import path from 'path';
+import { WorkflowStandardStore } from '../../services/crewly-workflow/workflow-standard.store.js';
+import { contentStandardPack, contentWorkflow, contentWorkflowV2 } from '../../services/crewly-workflow/workflow-test-fixtures.js';
 import type { LoadedWorkflow } from '../../services/crewly-workflow/workflow.types.js';
 
 function loaded(): LoadedWorkflow[] {
@@ -165,5 +169,83 @@ describe('workflow routes', () => {
     expect(runs.stop).toHaveBeenCalledWith('r1');
     runs.stop.mockRejectedValue(new WorkflowRunError('run-not-found', 'There is no run "x"'));
     await request(app).post('/api/workflows/runs/x/stop').send({}).expect(404);
+  });
+
+  describe('the standard', () => {
+    let home: string;
+    let std: express.Express;
+    let asOwner: boolean;
+    const def = contentWorkflowV2();
+    const requestStandard = jest.fn();
+
+    beforeEach(async () => {
+      home = await mkdtemp(path.join(tmpdir(), 'crewly-standard-routes-'));
+      asOwner = true;
+      requestStandard.mockReset().mockResolvedValue({ agentId: 'planner', memberName: 'Ella', sessionName: 'team-ella', delivered: true });
+      std = express();
+      std.use(express.json());
+      std.use(
+        '/api/workflows',
+        createCrewlyWorkflowRouter({
+          runs: { ...runs, requestStandard } as never,
+          list: async () => [],
+          get: async (id) => (id === def.id ? { id: def.id, source: 'local', file: '/w/workflow.yaml', definition: def, validation: validateWorkflow(def) } : loaded().find((w) => w.id === id)),
+          standards: new WorkflowStandardStore({ homeDir: home, now: () => new Date('2026-12-28T12:00:00.000Z') }),
+          ownerOnly: (_req, res, next) => {
+            if (!asOwner) return void res.status(403).json({ success: false, error: 'owner_approval_required' });
+            res.locals.ownerTokenFingerprint = 'a1b2c3d4';
+            next();
+          },
+        }),
+      );
+    });
+    afterEach(async () => {
+      await rm(home, { recursive: true, force: true });
+    });
+
+    it('says where the pack stands, saves it, and takes the owner\'s yes', async () => {
+      const url = `/api/workflows/${def.id}/standard`;
+      expect((await request(std).get(`${url}?teamId=t1`).expect(200)).body.data).toMatchObject({ state: 'missing', canRun: false });
+      const saved = await request(std).put(url).send({ teamId: 't1', pack: contentStandardPack(), by: 'team-ella' }).expect(200);
+      expect(saved.body.data).toMatchObject({ state: 'draft', canRun: false });
+      expect(saved.body.data.pack.source.by).toBe('team-ella');
+      const confirmed = await request(std).post(`${url}/confirm`).send({ teamId: 't1' }).expect(200);
+      expect(confirmed.body.data).toMatchObject({ state: 'ready', canRun: true });
+      expect(confirmed.body.data.pack.confirmed.by).toBe('a1b2c3d4');
+    });
+
+    it('does not let anyone but the owner confirm', async () => {
+      const url = `/api/workflows/${def.id}/standard`;
+      await request(std).put(url).send({ teamId: 't1', pack: contentStandardPack() }).expect(200);
+      asOwner = false;
+      await request(std).post(`${url}/confirm`).send({ teamId: 't1' }).expect(403);
+      expect((await request(std).get(`${url}?teamId=t1`).expect(200)).body.data.state).toBe('draft');
+    });
+
+    it('answers 409 for a pack that is not complete, 404 for none, 400 without a team or for a workflow that keeps no pack', async () => {
+      const url = `/api/workflows/${def.id}/standard`;
+      await request(std).post(`${url}/confirm`).send({ teamId: 't1' }).expect(404);
+      const thin = contentStandardPack();
+      thin.anchors = [];
+      expect((await request(std).put(url).send({ teamId: 't1', pack: thin }).expect(200)).body.data.state).toBe('incomplete');
+      const refused = await request(std).post(`${url}/confirm`).send({ teamId: 't1' }).expect(409);
+      expect(refused.body.code).toBe('not-complete');
+      await request(std).get(url).expect(400);
+      await request(std).put('/api/workflows/content-production/standard').send({ teamId: 't1', pack: contentStandardPack() }).expect(400);
+    });
+
+    it('asks the research agent for the pack', async () => {
+      const res = await request(std).post(`/api/workflows/${def.id}/standard/research`).send({ teamId: 't1' }).expect(200);
+      expect(res.body.data).toMatchObject({ memberName: 'Ella', delivered: true });
+      expect(requestStandard).toHaveBeenCalledWith(def, 't1', path.join(home, 'standards', 't1', def.id), undefined);
+    });
+
+    it('answers 501 where there are no packs, and 409 with the state when a run is held back', async () => {
+      await request(app).get('/api/workflows/content-production/standard?teamId=t1').expect(501);
+      runs.start.mockRejectedValue(new WorkflowRunError('standard-not-ready', 'No confirmed standard', undefined, { state: 'draft', canRun: false, problems: ['x'] }));
+      const res = await request(app).post('/api/workflows/content-production/run').send({ teamId: 't1', inputs: {} }).expect(409);
+      expect(res.body.code).toBe('standard-not-ready');
+      expect(res.body.data.standard.state).toBe('draft');
+    });
   });
 });

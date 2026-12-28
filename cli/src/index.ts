@@ -304,6 +304,9 @@ program
   .option('--input <id=value...>', 'run: a value for one of the workflow\'s inputs (repeatable)')
   .option('--port <port>', 'fit, run, wait: backend port')
   .option('--timeout <minutes>', 'wait: give up after this long (default 60)')
+  .option('--set <file>', 'standard: save the team\'s standard pack from a YAML file')
+  .option('--research', 'standard: ask the workflow\'s research agent to put the pack together')
+  .option('--confirm', 'standard: the owner confirms the pack')
   .option('--json', 'Print JSON')
   .action(async (action: string, target: string | undefined, options: WorkflowOptions) => {
     process.exitCode = await workflowCommand(action, target, options);

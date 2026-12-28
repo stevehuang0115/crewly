@@ -8,6 +8,10 @@
  *   crewly workflow install <path>           # copy a valid workflow to ~/.crewly/workflows
  *   crewly workflow fit <id> --team <teamId>
  *   crewly workflow run <id> --team <teamId> --input topic="..." --input platform=x-short-post
+ *   crewly workflow standard <id> --team <teamId>                 # where the team's standard stands
+ *   crewly workflow standard <id> --team <teamId> --set pack.yaml  # save the team's standard pack
+ *   crewly workflow standard <id> --team <teamId> --research       # ask the workflow's research agent for it
+ *   crewly workflow standard <id> --team <teamId> --confirm        # the owner's yes
  *
  * list, show, validate and install read files directly (no backend needed).
  * fit and run ask the running backend, which knows the teams.
@@ -17,7 +21,8 @@
 
 import chalk from 'chalk';
 import * as path from 'path';
-import { stat } from 'fs/promises';
+import { readFile, stat } from 'fs/promises';
+import { parse as parseYaml } from 'yaml';
 import { describeWorkflowRules } from '../../../backend/src/services/crewly-workflow/workflow-brief.js';
 import {
   defaultWorkflowDirs,
@@ -28,7 +33,7 @@ import {
   WORKFLOW_FILE_NAME,
   type WorkflowLoaderDirs,
 } from '../../../backend/src/services/crewly-workflow/workflow-loader.service.js';
-import { skillRefOf, type LoadedWorkflow, type WorkflowFit, type WorkflowValidationResult } from '../../../backend/src/services/crewly-workflow/workflow.types.js';
+import { skillRefOf, type LoadedWorkflow, type WorkflowFit, type WorkflowStandardState, type WorkflowValidationResult } from '../../../backend/src/services/crewly-workflow/workflow.types.js';
 import { DEFAULT_WEB_PORT } from '../constants.js';
 import { resolvePackageRoot } from '../utils/package-root.js';
 import { workflowWait } from './workflow-wait.js';
@@ -45,6 +50,12 @@ export interface WorkflowOptions {
   port?: string;
   /** wait: minutes before it gives up */
   timeout?: string;
+  /** standard: a YAML file with criteria, exemplars and anchors to save */
+  set?: string;
+  /** standard: the owner confirms the pack */
+  confirm?: boolean;
+  /** standard: ask the workflow's research agent to put the pack together */
+  research?: boolean;
 }
 
 /** What the command touches outside itself (injectable for tests). */
@@ -56,6 +67,10 @@ export interface WorkflowCommandDeps {
   install: (sourcePath: string) => Promise<LoadedWorkflow>;
   /** POST to the backend; resolves with the HTTP status and the parsed body. */
   post: (urlPath: string, body: unknown, port: string) => Promise<{ status: number; body: any }>;
+  /** Any other call to the backend (default: fetch). */
+  call?: (method: 'GET' | 'PUT', urlPath: string, body: unknown, port: string) => Promise<{ status: number; body: any }>;
+  /** Reads a text file (default: the real one). */
+  readText?: (file: string) => Promise<string>;
 }
 
 /** The install's folders plus every project's, where private workflows live. */
@@ -88,10 +103,41 @@ const defaultDeps: WorkflowCommandDeps = {
 
 function printReport(validation: WorkflowValidationResult, print: (line: string) => void): void {
   const e = validation.examined;
-  print(`Examined: ${e.agents} agents, ${e.steps} steps, ${e.tiers} tiers, ${e.skills} skills, ${e.humanGates} human gates`);
+  print(`Examined: ${e.agents} agents, ${e.steps} steps, ${e.tiers} tiers, ${e.skills} skills, ${e.humanGates} human gates${e.standardChecks ? `, ${e.standardChecks} standard checks` : ''}`);
   for (const issue of validation.errors) print(chalk.red(`  error    ${issue.field ? `${issue.field}: ` : ''}${issue.message}`));
   for (const issue of validation.warnings) print(chalk.yellow(`  warning  ${issue.field ? `${issue.field}: ` : ''}${issue.message}`));
   print(validation.valid ? chalk.green('Valid.') : chalk.red(`Not valid: ${validation.errors.length} problem(s).`));
+}
+
+async function callBackend(method: 'GET' | 'PUT', urlPath: string, body: unknown, port: string): Promise<{ status: number; body: any }> {
+  const res = await fetch(`http://localhost:${port}${urlPath}`, {
+    method,
+    ...(method === 'GET' ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+}
+
+const STANDARD_STATE_TEXT: Record<WorkflowStandardState['state'], string> = {
+  'not-needed': 'This workflow states no standard (a version 1 file).',
+  'in-file': 'The standard is the list of checks in the workflow file. Nothing to set up.',
+  missing: 'No standard pack yet.',
+  incomplete: 'The pack is not complete.',
+  draft: 'The pack is complete and waits for the owner to confirm it.',
+  ready: 'The pack is confirmed. Runs may start.',
+};
+
+function printStandard(state: WorkflowStandardState, print: (line: string) => void): void {
+  const colour = state.canRun ? chalk.green : state.state === 'draft' ? chalk.yellow : chalk.red;
+  print(colour(STANDARD_STATE_TEXT[state.state] ?? state.state));
+  if (state.folder) print(chalk.gray(state.folder));
+  const pack = state.pack;
+  if (pack) {
+    print(`Version ${pack.version}: ${pack.criteria.length} criteria, ${pack.exemplars.length} good examples, ${pack.anchors.length} with a known score.`);
+    for (const c of pack.criteria) print(`  ${c.id} (${c.weight}): ${c.name}`);
+    if (pack.confirmed) print(chalk.gray(`Confirmed ${pack.confirmed.at.slice(0, 10)} (version ${pack.confirmed.version}).`));
+  }
+  if (state.staleDays) print(chalk.yellow(`Last changed ${state.staleDays} days ago: time to look at it again.`));
+  for (const problem of state.problems) print(chalk.red(`  ${problem}`));
 }
 
 function printFit(fit: WorkflowFit, print: (line: string) => void): void {
@@ -117,7 +163,7 @@ function parseInputs(pairs: string[] | undefined): Record<string, string> | stri
 /**
  * Runs `crewly workflow <action>`.
  *
- * @param action - list | show | validate | install | fit | run | wait
+ * @param action - list | show | validate | install | fit | run | wait | standard
  * @param target - A workflow id, or a path for validate and install
  * @param options - Flags
  * @param deps - Outside effects (tests)
@@ -245,6 +291,10 @@ export async function workflowCommand(
       const fit: WorkflowFit | undefined = action === 'fit' ? res.body?.data : res.body?.data?.fit;
       if (res.status >= 300) {
         print(chalk.red(res.body?.error ?? `The backend answered ${res.status}`));
+        if (res.body?.code === 'standard-not-ready') {
+          print(`See what is missing: crewly workflow standard ${target} --team ${options.team}`);
+          return 1;
+        }
         if (fit) printFit(fit, print);
         return 1;
       }
@@ -257,6 +307,55 @@ export async function workflowCommand(
       return 0;
     }
 
+    case 'standard': {
+      if (!needTarget('id')) return 1;
+      if (!options.team) {
+        print(chalk.red('--team <teamId> is required for standard'));
+        return 1;
+      }
+      const base = `/api/workflows/${encodeURIComponent(target as string)}/standard`;
+      const call = deps.call ?? callBackend;
+      let res: { status: number; body: any };
+      try {
+        if (options.set) {
+          let pack: unknown;
+          try {
+            pack = parseYaml(await (deps.readText ?? ((file: string) => readFile(file, 'utf8')))(path.resolve(options.set)));
+          } catch (error) {
+            print(chalk.red(`Could not read ${options.set}: ${(error as Error).message}`));
+            return 1;
+          }
+          res = await call('PUT', base, { teamId: options.team, pack, by: process.env.CREWLY_SESSION_NAME || 'cli' }, port);
+        } else if (options.confirm) {
+          res = await deps.post(`${base}/confirm`, { teamId: options.team }, port);
+        } else if (options.research) {
+          res = await deps.post(`${base}/research`, { teamId: options.team }, port);
+        } else {
+          res = await call('GET', `${base}?teamId=${encodeURIComponent(options.team)}`, undefined, port);
+        }
+      } catch (error) {
+        print(chalk.red(`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
+        return 1;
+      }
+      if (options.json) {
+        print(JSON.stringify(res.body, null, 2));
+        return res.status < 300 ? 0 : 1;
+      }
+      if (res.status >= 300) {
+        print(chalk.red(res.status === 401 || res.status === 403 ? 'Only the owner can confirm a standard pack.' : res.body?.error ?? `The backend answered ${res.status}`));
+        if (res.body?.data?.state) printStandard(res.body.data, print);
+        return 1;
+      }
+      if (options.research && !options.set && !options.confirm) {
+        const asked = res.body.data;
+        print(asked.delivered ? chalk.green(`Asked ${asked.memberName} to put the standard pack together.`) : chalk.yellow(`${asked.memberName} could not be reached right now.`));
+        return asked.delivered ? 0 : 1;
+      }
+      printStandard(res.body.data, print);
+      if (res.body.data.state === 'draft') print(`The owner confirms it with: crewly workflow standard ${target} --team ${options.team} --confirm`);
+      return options.set ? (res.body.data.state === 'incomplete' ? 1 : 0) : 0;
+    }
+
     case 'wait':
       return workflowWait(target, { timeout: options.timeout }, {
         print,
@@ -266,7 +365,7 @@ export async function workflowCommand(
       });
 
     default:
-      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run | wait`));
+      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run | wait | standard`));
       return 1;
   }
 }
