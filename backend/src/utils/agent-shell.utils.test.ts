@@ -1,4 +1,4 @@
-import { gitBashCandidates, resolveAgentShell } from './agent-shell.utils.js';
+import { gitBashCandidates, resolveAgentShell, resolveScriptShell } from './agent-shell.utils.js';
 
 const WIN_ENV = { ProgramFiles: 'C:\\Program Files', 'ProgramFiles(x86)': 'C:\\Program Files (x86)', LOCALAPPDATA: 'C:\\Users\\me\\AppData\\Local' };
 const GIT_BASH = 'C:\\Program Files\\Git\\bin\\bash.exe';
@@ -35,5 +35,20 @@ describe('gitBashCandidates', () => {
 		const all = gitBashCandidates({ ...WIN_ENV, SystemRoot: 'C:\\Windows' });
 		expect(all.length).toBeGreaterThan(0);
 		expect(all.some((f) => /system32/i.test(f))).toBe(false);
+	});
+});
+
+describe('resolveScriptShell', () => {
+	it('runs a bash script with bash on a Mac whose login shell is zsh', () => {
+		expect(resolveScriptShell({ platform: 'darwin', env: { SHELL: '/bin/zsh' }, exists: () => true })).toBe('/bin/bash');
+	});
+
+	it('uses the bash on PATH where /bin/bash does not exist', () => {
+		expect(resolveScriptShell({ platform: 'linux', env: { SHELL: '/usr/bin/fish' }, exists: () => false })).toBe('bash');
+	});
+
+	it('uses Git Bash on Windows, as an agent session does', () => {
+		const env = { ProgramFiles: 'C:\\Program Files' };
+		expect(resolveScriptShell({ platform: 'win32', env, exists: () => true })).toBe(resolveAgentShell({ platform: 'win32', env, exists: () => true }));
 	});
 });
