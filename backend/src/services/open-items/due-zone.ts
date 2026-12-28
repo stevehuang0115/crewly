@@ -64,7 +64,7 @@ export function namedZone(s: string): string | null {
  * The hour on a 24-hour clock, given the part of day said with it.
  *
  * @param hour - Hour as written, without am/pm
- * @param part - Chinese part of day, "pm" for an English evening cue, or ''
+ * @param part - Chinese part of day (also for "afternoon"), "pm" for tonight/evening, or ''
  * @returns Hour; 24 and up means after the named day ends ("晚上 1 点" → 25)
  */
 function hourInPartOfDay(hour: number, part: string): number {
@@ -92,7 +92,8 @@ export function statedClock(s: string): ClockTime | null {
   const zh = ZH_CLOCK.exec(t);
   // "一点" alone means "a little": it is one o'clock only after a part of day.
   const useZh = zh && !(zh[2] === '一' && !zh[1]) && (!digits || zh.index < digits.index);
-  const englishCue = /\b(?:tonight|evening|afternoon)\b/.test(t) ? 'pm' : '';
+  // An English cue reads like its Chinese part of day: afternoon never crosses midnight.
+  const englishCue = /\bafternoon\b/.test(t) ? '下午' : /\b(?:tonight|evening)\b/.test(t) ? 'pm' : '';
   let hour: number;
   let minute: number;
   if (useZh) {

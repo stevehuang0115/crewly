@@ -40,6 +40,10 @@ describe('parseDue with a timezone', () => {
     ['明天晚上 1 点（美东）给你', '2026-12-30T06:00:00.000Z'],
     ['明天晚上美东时间 6 点给你', '2026-12-29T23:00:00.000Z'],
     ['I will send it tonight at 6:00 ET', '2026-12-28T23:00:00.000Z'],
+    ['I will send it tomorrow afternoon at 3:30 ET', '2026-12-29T20:30:00.000Z'],
+    ['I will send it tomorrow afternoon at 1:00 ET', '2026-12-29T18:00:00.000Z'],
+    ['I will send it this afternoon at 2:00 ET', '2026-12-28T19:00:00.000Z'],
+    ['I will send it tomorrow afternoon at 12:30 ET', '2026-12-29T17:30:00.000Z'],
     ['今晚 1 点（美东）给你', '2026-12-29T06:00:00.000Z'],
   ])('%s', (s, expected) => {
     expect(due(s, WINTER)).toBe(expected);
