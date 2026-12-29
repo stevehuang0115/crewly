@@ -25,6 +25,7 @@
  */
 
 import { OPEN_ITEMS_CONSTANTS } from '../../constants.js';
+import { zonedDue } from './due-zone.js';
 
 /** A commitment found in a reply. */
 export interface ExtractedCommitment {
@@ -607,6 +608,8 @@ export function durationMs(s: string): number | null {
  * "in 2 hours" / "两小时" / "一两个小时" / "40 到 60 分钟" → + that long (the
  * upper bound of a range, see {@link durationMs}); nothing → +`defaultMs`
  * ({@link OPEN_ITEMS_CONSTANTS.DEFAULT_DUE_MS} unless the caller says otherwise).
+ * A sentence naming a US timezone (美东, ET, PT, …) is read in that zone, with
+ * its clock time ("6 点", "6pm"), see {@link zonedDue}.
  *
  * @param s - Sentence
  * @param now - When it was said
@@ -614,6 +617,22 @@ export function durationMs(s: string): number | null {
  * @returns Due time and whether the text named it
  */
 export function parseDue(s: string, now: Date, defaultMs: number = OPEN_ITEMS_CONSTANTS.DEFAULT_DUE_MS): { due: Date; source: 'text' | 'default' } {
+  const zoned = zonedDue(s, now, (wallNow) => {
+    const local = parseLocalDue(s, wallNow, defaultMs);
+    return local.source === 'text' ? local.due : null;
+  });
+  return zoned ? { due: zoned, source: 'text' } : parseLocalDue(s, now, defaultMs);
+}
+
+/**
+ * {@link parseDue} on the clock it is given, ignoring any timezone named.
+ *
+ * @param s - Sentence
+ * @param now - Wall clock the day and hour are read against
+ * @param defaultMs - Due this long after `now` when the text names no time
+ * @returns Due time and whether the text named it
+ */
+function parseLocalDue(s: string, now: Date, defaultMs: number): { due: Date; source: 'text' | 'default' } {
   const t = s.toLowerCase();
   const defaultHour = OPEN_ITEMS_CONSTANTS.DEFAULT_DUE_HOUR_LOCAL;
   const text = (due: Date): { due: Date; source: 'text' } => ({ due, source: 'text' });
