@@ -299,6 +299,19 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/system/update-status' },
   { method: 'POST', prefix: '/system/upgrade' },
   { method: 'POST', prefix: '/system/restart' },
+  // Logins (the portal's Limits page): see every runtime's logins, add a
+  // subscription login, sign one in (the page shows the link and takes the
+  // code), cancel a sign-in and remove a login, for an owner who is not at
+  // this machine. Owner-only routes. API keys stay at the machine: their
+  // routes are not here, and the add route refuses a key from the relay. A
+  // pasted code travels in the body, which is never logged.
+  { method: 'GET', prefix: '/system/runtime-fallback', exact: true },
+  { method: 'POST', prefix: '/system/runtime-fallback/claude-accounts', exact: true },
+  { method: 'POST', prefix: '/system/runtime-fallback/claude-accounts/', pattern: /^\/system\/runtime-fallback\/claude-accounts\/[A-Za-z0-9._-]{1,64}\/(login|remove)$/ },
+  { method: 'POST', prefix: '/system/runtime-fallback/runtime-accounts', exact: true },
+  { method: 'POST', prefix: '/system/runtime-fallback/runtime-accounts/', pattern: /^\/system\/runtime-fallback\/runtime-accounts\/[a-z-]{1,32}\/[A-Za-z0-9._-]{1,64}\/(login|remove)$/ },
+  { method: 'GET', prefix: '/system/runtime-fallback/logins/', pattern: /^\/system\/runtime-fallback\/logins\/[a-z-]{1,32}\/[A-Za-z0-9._-]{1,64}$/ },
+  { method: 'POST', prefix: '/system/runtime-fallback/logins/', pattern: /^\/system\/runtime-fallback\/logins\/[a-z-]{1,32}\/[A-Za-z0-9._-]{1,64}(\/code|\/cancel)?$/ },
   // Talk voice (#1074): the portal records a short clip and this machine
   // transcribes it with whisper.cpp; the text goes back to the phone for the
   // owner to check before anything is sent. Owner-only routes; audio is

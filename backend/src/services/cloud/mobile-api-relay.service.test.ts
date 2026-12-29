@@ -634,3 +634,28 @@ describe('remote MCP servers over the relay', () => {
     expect(JSON.stringify(lines)).not.toContain('SECRETKEY');
   });
 });
+
+describe('isAllowedMobileApiCall — runtime logins (portal Limits page)', () => {
+  it('lets the owner see logins, add one, sign it in, cancel and remove', () => {
+    expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/work/login')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/work/remove')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/runtime-accounts')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/runtime-accounts/codex-cli/work/login')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/runtime-accounts/codex-cli/work/remove')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback/logins/claude-code/work')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/_main')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/work/code')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/work/cancel')).toBe(true);
+  });
+
+  it('keeps API keys, settings and smoke tests at the machine', () => {
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/work/api-key')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/antigravity-api-key')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/settings')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-smoke-test')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/work/code/extra')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback/settings')).toBe(false);
+  });
+});
