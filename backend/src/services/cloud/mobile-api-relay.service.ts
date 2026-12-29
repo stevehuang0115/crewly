@@ -174,6 +174,11 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // changed what. Reads only.
   { method: 'GET', prefix: '/security/approvals', pattern: /^\/security\/approvals(\?days=(7|30))?$/ },
   { method: 'GET', prefix: '/activity', pattern: /^\/activity(\?[A-Za-z0-9=&_.:%-]*)?$/ },
+  // Telegram, Discord and Google Chat: whether each is connected, connecting one with its bot token
+  // or webhook, and disconnecting it. Slack is connected through Cloud, and sending as one of them
+  // (`/:platform/send`) stays off.
+  { method: 'GET', prefix: '/messengers/status', exact: true },
+  { method: 'POST', prefix: '/messengers/', pattern: /^\/messengers\/(telegram|discord|google-chat)\/(connect|disconnect)$/ },
   { method: 'POST', prefix: '/slack/cloud/agents/sync' },
   // Crewly channels (rooms of agents from any team, matched to Slack
   // channels): the portal's menu lists them beside the teams. The list only —

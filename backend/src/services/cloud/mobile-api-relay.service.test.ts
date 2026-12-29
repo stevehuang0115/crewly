@@ -96,6 +96,19 @@ describe('isAllowedMobileApiCall', () => {
     expect(isAllowedMobileApiCall('POST', '/activity')).toBe(false);
   });
 
+  it('allows connecting and disconnecting Telegram, Discord and Google Chat, and no sending as them', () => {
+    expect(isAllowedMobileApiCall('GET', '/messengers/status')).toBe(true);
+    for (const platform of ['telegram', 'discord', 'google-chat']) {
+      expect(isAllowedMobileApiCall('POST', `/messengers/${platform}/connect`)).toBe(true);
+      expect(isAllowedMobileApiCall('POST', `/messengers/${platform}/disconnect`)).toBe(true);
+      expect(isAllowedMobileApiCall('POST', `/messengers/${platform}/send`)).toBe(false);
+    }
+    for (const path of ['/messengers/slack/connect', '/messengers/slack/disconnect', '/messengers/google-chat/pull', '/messengers/google-chat/test-send', '/messengers/google-chat/reaction', '/messengers/telegram/connect/x', '/messengers/status/x']) {
+      expect(isAllowedMobileApiCall('POST', path)).toBe(false);
+    }
+    expect(isAllowedMobileApiCall('GET', '/messengers/google-chat/status')).toBe(false);
+  });
+
   it('allows reading and setting agent avatars, and nothing else under that name', () => {
     expect(isAllowedMobileApiCall('GET', '/agent-avatars')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/agent-avatars')).toBe(true);
