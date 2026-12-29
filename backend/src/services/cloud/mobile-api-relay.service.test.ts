@@ -128,6 +128,8 @@ describe('isAllowedMobileApiCall', () => {
     for (const p of ['/team-goals/t1', '/team-goals/t1/g1', '/team-goals/t1/g1/results', '/team-goals/t1/g1/results/r1']) expect(isAllowedMobileApiCall('POST', p)).toBe(true);
     expect(isAllowedMobileApiCall('GET', '/team-goals/t1')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/team-goals/t1/g1/other')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/team-goals/t1/g1/confirm')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/team-goals/t1/confirm/confirm/x')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/missions')).toBe(false);
   });
 
@@ -583,6 +585,16 @@ describe('allowlist additions — Cloud Portal Marketplace', () => {
     expect(isAllowedMobileApiCall('POST', '/workflows/runs/0b1e7c52-aa10-4c1e-9c0e-1f2a3b4c5d6e/stop')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/workflows/content-production/run')).toBe(true);
 
+    // The standard: read it, confirm it, and say what the owner decided about a run. Saving and calibrating stay on the machine.
+    expect(isAllowedMobileApiCall('GET', '/workflows/content-production/standard?teamId=8f2c-team_1')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/workflows/content-production/standard/confirm')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/workflows/runs/0b1e7c52-aa10-4c1e-9c0e-1f2a3b4c5d6e/owner-verdict')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/workflows/content-production/standard')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/workflows/content-production/standard?teamId=t1&x=1')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/workflows/content-production/standard/calibrate')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/workflows/content-production/standard/research')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/workflows/runs/a/b/owner-verdict')).toBe(false);
+
     expect(isAllowedMobileApiCall('POST', '/workflows/content-production/plan')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/workflows/content-production/fit')).toBe(false);
     expect(isAllowedMobileApiCall('GET', '/workflows/content-production')).toBe(false);
@@ -686,5 +698,30 @@ describe('remote MCP servers over the relay', () => {
     expect(sent.map((m) => (m.payload as { status: number }).status)).toEqual([201, 502, 403]);
     expect(lines.length).toBeGreaterThan(0);
     expect(JSON.stringify(lines)).not.toContain('SECRETKEY');
+  });
+});
+
+describe('isAllowedMobileApiCall — runtime logins (portal Limits page)', () => {
+  it('lets the owner see logins, add one, sign it in, cancel and remove', () => {
+    expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/work/login')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/work/remove')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/runtime-accounts')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/runtime-accounts/codex-cli/work/login')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/runtime-accounts/codex-cli/work/remove')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback/logins/claude-code/work')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/_main')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/work/code')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/work/cancel')).toBe(true);
+  });
+
+  it('keeps API keys, settings and smoke tests at the machine', () => {
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/work/api-key')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/antigravity-api-key')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/settings')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-smoke-test')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/work/code/extra')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback/settings')).toBe(false);
   });
 });

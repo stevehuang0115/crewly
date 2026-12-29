@@ -14,6 +14,7 @@
  * @module services/crewly-workflow/workflow-run.service
  */
 
+import { RUN_OWNER_VERDICTS_KEPT } from './workflow-standard-feedback.js';
 import { randomUUID } from 'crypto';
 import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import path from 'path';
@@ -77,6 +78,21 @@ export interface WorkflowRun {
   closedAt?: string;
   /** Verdicts handed to Crewly, oldest first (specs/2026-12-28-workflow-calibration.md) */
   verdicts?: WorkflowRunVerdict[];
+  /** What the owner decided about the run's work, oldest first */
+  ownerVerdicts?: WorkflowRunOwnerVerdict[];
+}
+
+/** The owner's decision on a run's work. */
+export interface WorkflowRunOwnerVerdict {
+  verdict: 'accepted' | 'rejected';
+  at: string;
+  /** `owner`, or the session of the agent that passed the owner's words on */
+  by: string;
+  relayed?: boolean;
+  item?: string;
+  note?: string;
+  /** The run's score when the owner decided */
+  score?: number;
 }
 
 /** One verifier's verdict on a run's work. */
@@ -402,6 +418,30 @@ export class WorkflowRunService {
     const score = runScoreOf(updated.verdicts) ?? verdict.score;
     if (this.deps.onVerdict) await this.deps.onVerdict({ run: updated, score, by }).catch(() => null);
     return { run: updated, score };
+  }
+
+  /**
+   * Keeps the owner's decision on a run's work with the run. A run that is
+   * over still takes it: the owner usually decides after the work is handed in.
+   *
+   * @param runId - The run
+   * @param decision - Accepted or sent back, by whom, and the owner's words
+   * @returns The run with the decision
+   * @throws WorkflowRunError `run-not-found`
+   */
+  async recordOwnerVerdict(runId: string, decision: Omit<WorkflowRunOwnerVerdict, 'at' | 'score'>): Promise<WorkflowRun> {
+    let updated: WorkflowRun | undefined;
+    await this.update((runs) =>
+      runs.map((r) => {
+        if (r.runId !== runId) return r;
+        const score = runScoreOf(r.verdicts);
+        const entry: WorkflowRunOwnerVerdict = { ...decision, at: this.now().toISOString(), ...(score !== undefined ? { score } : {}) };
+        updated = { ...r, ownerVerdicts: [...(r.ownerVerdicts ?? []), entry].slice(-RUN_OWNER_VERDICTS_KEPT) };
+        return updated;
+      }),
+    );
+    if (!updated) throw new WorkflowRunError('run-not-found', `There is no workflow run "${runId}"`);
+    return updated;
   }
 
   /**

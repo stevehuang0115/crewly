@@ -17,8 +17,9 @@ import path from 'path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { atomicWriteFile, atomicWriteJson, safeReadJson, withOperationLock } from '../../utils/file-io.utils.js';
 import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
-import { STANDARD_DEFAULT_CALIBRATION_ROUNDS, compareCalibration, confirmationHolds, confirmedPartOf, readStandardContent, standardStateOf, type CalibrationMiss } from './workflow-standard.js';
-import type { StandardPack, WorkflowDefinition, WorkflowStandardState } from './workflow.types.js';
+import { STANDARD_DEFAULT_CALIBRATION_ROUNDS, STANDARD_MAX_ITEMS, compareCalibration, confirmationHolds, confirmedPartOf, readStandardContent, standardStateOf, type CalibrationMiss } from './workflow-standard.js';
+import { FEEDBACK_KEPT, summarizeFeedback } from './workflow-standard-feedback.js';
+import type { StandardFeedback, StandardPack, WorkflowDefinition, WorkflowStandardState } from './workflow.types.js';
 
 /** File name of a pack inside its folder. */
 export const STANDARD_FILE_NAME = 'standard.yaml';
@@ -26,6 +27,8 @@ export const STANDARD_FILE_NAME = 'standard.yaml';
 export const STANDARDS_DIR_NAME = 'standards';
 /** The calibration records, beside the pack. */
 export const CALIBRATION_FILE_NAME = 'calibration.json';
+/** The owner's decisions on finished work, beside the pack. */
+export const FEEDBACK_FILE_NAME = 'feedback.json';
 /** Most calibration tries kept in the file. */
 export const CALIBRATION_ATTEMPTS_KEPT = 200;
 
@@ -134,7 +137,84 @@ export class WorkflowStandardStore {
   async state(def: WorkflowDefinition, teamId: string): Promise<WorkflowStandardState> {
     if (def.schemaVersion !== 2 || def.standard?.kind !== 'exemplars') return standardStateOf(def, undefined, this.now());
     const folder = await this.folderOf(def.id, teamId);
-    return standardStateOf(def, await this.load(folder), this.now(), folder);
+    const pack = await this.load(folder);
+    const state = standardStateOf(def, pack, this.now(), folder);
+    if (!pack) return state;
+    const entries = await this.feedback(folder);
+    return entries.length > 0 ? { ...state, feedback: summarizeFeedback(def, entries, pack.version) } : state;
+  }
+
+  /** The owner's decisions kept in a pack folder, oldest first. */
+  private async feedback(folder: string): Promise<StandardFeedback[]> {
+    const raw = await safeReadJson<{ feedback?: StandardFeedback[] }>(path.join(folder, FEEDBACK_FILE_NAME), {});
+    return Array.isArray(raw.feedback) ? raw.feedback.filter((f) => f && typeof f === 'object' && typeof f.runId === 'string' && (f.verdict === 'accepted' || f.verdict === 'rejected')) : [];
+  }
+
+  /**
+   * Keeps the owner's decision on a finished piece beside the team's pack, so
+   * later runs are briefed with it. With `keep`, an accepted piece also
+   * becomes a good example of the pack: the criteria and the examples with a
+   * known score stay as the owner confirmed them, so the confirmation holds
+   * and verifiers calibrated on the pack stay calibrated.
+   *
+   * @param def - A workflow whose standard is a pack
+   * @param teamId - The team
+   * @param input - The decision, who recorded it, and the run's score at the time
+   * @returns The kept decision, whether the piece became a good example, and the state after it
+   * @throws WorkflowStandardError `no-pack-needed`, or `nothing-to-confirm` when the team has no pack
+   */
+  async addFeedback(
+    def: WorkflowDefinition,
+    teamId: string,
+    input: Omit<StandardFeedback, 'id' | 'at' | 'packVersion'> & { keep?: boolean },
+  ): Promise<{ feedback: StandardFeedback; kept: boolean; state: WorkflowStandardState }> {
+    if (def.schemaVersion !== 2 || def.standard?.kind !== 'exemplars') {
+      throw new WorkflowStandardError('no-pack-needed', 'This workflow keeps no standard pack: the decision is kept with the run only');
+    }
+    const folder = await this.folderOf(def.id, teamId);
+    const file = path.join(folder, STANDARD_FILE_NAME);
+    const { keep, ...rest } = input;
+    const result = await withOperationLock(file, async () => {
+      const pack = await this.load(folder);
+      if (!pack) throw new WorkflowStandardError('nothing-to-confirm', 'This team has no standard pack for this workflow yet');
+      const at = this.now().toISOString();
+      const feedback: StandardFeedback = { ...rest, id: `fb-${this.now().getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, at, packVersion: pack.version };
+      const all = [...(await this.feedback(folder)), feedback].slice(-FEEDBACK_KEPT);
+      await mkdir(folder, { recursive: true });
+      await atomicWriteJson(path.join(folder, FEEDBACK_FILE_NAME), { schemaVersion: 1, feedback: all });
+
+      // A good example more. Not with `confirm: every-version` (it would undo the owner's yes),
+      // not for a decision an agent passed on, and not twice for the same link.
+      let kept = false;
+      const canKeep =
+        keep === true && !feedback.relayed && feedback.verdict === 'accepted' && !!feedback.title && !!feedback.ref &&
+        def.standard?.confirm !== 'every-version' && pack.exemplars.length < STANDARD_MAX_ITEMS && !pack.exemplars.some((e) => e.ref === feedback.ref);
+      if (canKeep) {
+        const ids = new Set([...pack.exemplars.map((e) => e.id), ...pack.anchors.map((a) => a.id), ...pack.criteria.map((c) => c.id)]);
+        let n = pack.exemplars.length + 1;
+        while (ids.has(`owner-${n}`)) n += 1;
+        const next: StandardPack = {
+          ...pack,
+          version: pack.version + 1,
+          exemplars: [...pack.exemplars, { id: `owner-${n}`, title: feedback.title!, ref: feedback.ref!, why: feedback.note || `Accepted by the owner on ${at.slice(0, 10)}.` }],
+          updatedAt: at,
+        };
+        await atomicWriteFile(file, stringifyYaml(next));
+        kept = true;
+        return { feedback, kept, from: pack.version, to: next.version };
+      }
+      return { feedback, kept, from: pack.version, to: pack.version };
+    });
+    // What the verifiers proved (their scores of the known examples) is unchanged: carry it to the new version.
+    if (result.kept) {
+      const calibration = path.join(folder, CALIBRATION_FILE_NAME);
+      await withOperationLock(calibration, async () => {
+        const attempts = await this.attempts(folder);
+        const carried = attempts.filter((a) => a.packVersion === result.from && a.passed).map((a) => ({ ...a, packVersion: result.to }));
+        if (carried.length > 0) await atomicWriteJson(calibration, { schemaVersion: 1, attempts: [...attempts, ...carried].slice(-CALIBRATION_ATTEMPTS_KEPT) });
+      });
+    }
+    return { feedback: result.feedback, kept: result.kept, state: await this.state(def, teamId) };
   }
 
   /**

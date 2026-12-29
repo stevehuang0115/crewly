@@ -5,6 +5,7 @@
  * - `POST /:teamId { objective }`: set one.
  * - `POST /:teamId/:goalId { objective?, status? }`: change one.
  * - `POST /:teamId/:goalId/results { title, target, baseline?, unit? }`: add a result.
+ * - `POST /:teamId/:goalId/confirm`: the owner's yes to the results an agent proposed.
  * - `POST /:teamId/:goalId/results/:resultId { current?, target? }`, or `{ remove: true }`.
  *
  * Writes are the owner's. An agent of the team may record where a result is
@@ -67,6 +68,11 @@ export function createTeamGoalsRouter(context: ApiContext, service: TeamGoalsSer
 	router.post('/:teamId/:goalId', async (req: Request, res: Response) => {
 		if (rejectNonOwner(req, res, OWNER_ONLY)) return;
 		await answer(res, async () => service.update((await team(req.params.teamId)).id, req.params.goalId, req.body ?? {}));
+	});
+
+	router.post('/:teamId/:goalId/confirm', async (req: Request, res: Response) => {
+		if (rejectNonOwner(req, res, OWNER_ONLY)) return;
+		await answer(res, async () => service.confirm((await team(req.params.teamId)).id, req.params.goalId, 'owner'));
 	});
 
 	router.post('/:teamId/:goalId/results', async (req: Request, res: Response) => {

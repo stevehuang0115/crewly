@@ -13,6 +13,7 @@
  *   crewly workflow standard <id> --team <teamId> --research       # ask the workflow's research agent for it
  *   crewly workflow standard <id> --team <teamId> --confirm        # the owner's yes
  *   crewly workflow standard <id> --team <teamId> --calibrate '{"a1": 62}'  # a verifier's scores of the known examples
+ *   crewly workflow owner-said <run id> --accepted|--rejected --note "<the owner's words>"  # pass the owner's decision on
  *
  * list, show, validate and install read files directly (no backend needed).
  * fit and run ask the running backend, which knows the teams.
@@ -55,6 +56,10 @@ export interface WorkflowOptions {
   score?: string;
   item?: string;
   note?: string;
+  /** owner-said: the owner accepted the work */
+  accepted?: boolean;
+  /** owner-said: the owner sent the work back */
+  rejected?: boolean;
   /** standard: a YAML file with criteria, exemplars and anchors to save */
   set?: string;
   /** standard: the owner confirms the pack */
@@ -414,6 +419,35 @@ export async function workflowCommand(
       return 0;
     }
 
+    case 'owner-said': {
+      if (!target || options.accepted === options.rejected || !options.note?.trim()) {
+        print(chalk.red('Use: crewly workflow owner-said <run id> --accepted | --rejected --note "<what the owner said, in their words>" [--item <which piece>]'));
+        return 1;
+      }
+      let res: { status: number; body: any };
+      try {
+        res = await deps.post(
+          `/api/workflows/runs/${encodeURIComponent(target)}/owner-verdict`,
+          { verdict: options.accepted ? 'accepted' : 'rejected', note: options.note.trim(), ...(options.item ? { item: options.item } : {}) },
+          port,
+        );
+      } catch (error) {
+        print(chalk.red(`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
+        return 1;
+      }
+      if (options.json) {
+        print(JSON.stringify(res.body, null, 2));
+        return res.status < 300 ? 0 : 1;
+      }
+      if (res.status >= 300) {
+        print(chalk.red(res.body?.error ?? `The backend answered ${res.status}`));
+        return 1;
+      }
+      print(chalk.green(`Kept with the run${res.body.data.standard ? " and beside the team's standard pack: later runs are briefed with it" : ''}.`));
+      if (res.body.data.standard?.feedback?.drift) print(chalk.yellow('The owner has now disagreed with the verifier more than once on this version of the pack. Have the criteria revised and confirmed again.'));
+      return 0;
+    }
+
     case 'wait':
       return workflowWait(target, { timeout: options.timeout }, {
         print,
@@ -423,7 +457,7 @@ export async function workflowCommand(
       });
 
     default:
-      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run | wait | standard | verdict`));
+      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run | wait | standard | verdict | owner-said`));
       return 1;
   }
 }

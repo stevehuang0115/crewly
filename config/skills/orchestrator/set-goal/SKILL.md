@@ -32,6 +32,15 @@ Set a project-level goal to guide team priorities and track progress. The
 goals log (`<project>/.crewly/goals/goals.md`) is append-only: to close a
 goal, append an entry with a `status` instead of editing the old one.
 
+## When the goal is a contract
+
+Once the owner has confirmed key results for a project, its goals log is the
+owner's: this skill answers `goal_locked` (HTTP 409) for that project. The goal
+is reached when the confirmed key results are measured at their targets, not
+when someone writes `reached`. To change what it is measured by, propose key
+results with `project-tickets key-results`; a new goal, or closing this one,
+is for the owner.
+
 ## Usage
 
 ```bash
