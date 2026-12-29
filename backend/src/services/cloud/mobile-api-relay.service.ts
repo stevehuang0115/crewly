@@ -154,12 +154,26 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/team-goals/', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}$/ },
   { method: 'POST', prefix: '/team-goals/', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}(\/[A-Za-z0-9._-]{1,128}(\/results(\/[A-Za-z0-9._-]{1,128})?)?)?$/ },
   // The owner edits a team from the portal: its name, description, the team above it, and who leads it.
-  // (Reading it is under GET /teams above.) Each entry pins the whole path: `PUT /teams/:id` (members, prompts, permission levels), start, stop and delete stay off the relay.
+  // (Reading it is under GET /teams above.) Each entry pins the whole path: `PUT /teams/:id` (members, prompts) and delete stay off the relay.
   { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/profile$/ },
   { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/lead$/ },
   // The owner starts one stopped agent, named by its session. The route is owner-only on the machine and
-  // runs the ordinary member start. Starting or stopping a whole team, and stopping a member, stay off the relay.
+  // runs the ordinary member start.
   { method: 'POST', prefix: '/teams/members/by-session/', pattern: /^\/teams\/members\/by-session\/[A-Za-z0-9._-]{1,128}\/start$/ },
+  // The owner's controls in the portal's team and agent panels (2026-12-28, the old dashboard's team page):
+  // stop one agent; start, stop, pause and resume a team; and how much an agent or a team may do without
+  // asking. Each pins the whole path, and the two level routes take that one field. Adding and removing
+  // members, prompts and runtimes stay off the relay.
+  { method: 'POST', prefix: '/teams/members/by-session/', pattern: /^\/teams\/members\/by-session\/[A-Za-z0-9._-]{1,128}\/(stop|permission-level)$/ },
+  { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/(start|stop|pause|resume|permission-level)$/ },
+  // This computer's five settings (default runtime, auto-update, how many agents at once, keep awake,
+  // the global permission level). `/settings` itself, with API keys and runtime commands, stays off.
+  { method: 'GET', prefix: '/settings/computer', exact: true },
+  { method: 'POST', prefix: '/settings/computer', exact: true },
+  // What the owner approved, what was blocked and what guards each outbound tool; and the log of who
+  // changed what. Reads only.
+  { method: 'GET', prefix: '/security/approvals', pattern: /^\/security\/approvals(\?days=(7|30))?$/ },
+  { method: 'GET', prefix: '/activity', pattern: /^\/activity(\?[A-Za-z0-9=&_.:%-]*)?$/ },
   { method: 'POST', prefix: '/slack/cloud/agents/sync' },
   // Crewly channels (rooms of agents from any team, matched to Slack
   // channels): the portal's menu lists them beside the teams. The list only —
