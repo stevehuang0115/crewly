@@ -8,6 +8,8 @@
  */
 
 import { remember, recall, recordLearning, getMyContext, supersedeMemory, recordCorrection, decideCorrection, listCorrections, setGoal } from './memory.controller.js';
+import { setCallerIdentity, type CallerIdentity } from '../../middleware/caller-identity.middleware.js';
+import { markOwner } from '../../middleware/caller-identity.testing.js';
 
 // Mock LoggerService before any imports that use it
 jest.mock('../../services/core/logger.service.js', () => ({
@@ -70,6 +72,12 @@ jest.mock('../../services/memory/goal-tracking.service.js', () => ({
   isGoalStatus: (v: unknown) => typeof v === 'string' && ['active', 'reached', 'superseded', 'cancelled'].includes(v.toLowerCase()),
 }));
 
+// The goal lock: open unless a test closes it
+const mockGoalLock = jest.fn();
+jest.mock('../../services/project-tickets/goal-lock.js', () => ({
+  goalLockOf: (...args: unknown[]) => mockGoalLock(...args),
+}));
+
 // Mock DailyLogService
 jest.mock('../../services/memory/daily-log.service.js', () => ({
   DailyLogService: {
@@ -123,6 +131,27 @@ describe('MemoryController', () => {
   // ========================= setGoal =========================
 
   describe('setGoal', () => {
+    beforeEach(() => {
+      mockGoalLock.mockReset().mockResolvedValue(null);
+    });
+
+    it('refuses an agent once the owner confirmed key results for the project, and still takes the owner', async () => {
+      mockSetGoal.mockResolvedValue(undefined);
+      mockGoalLock.mockResolvedValue({ projectId: 'p1', projectName: 'Flopost', confirmed: 2, message: 'The goal of Flopost is a contract' });
+      const agent = { body: { goal: 'Ship it', projectPath: '/p', status: 'reached' }, headers: {} } as any;
+      setCallerIdentity(agent, { kind: 'agent', via: 'agent-badge', session: 'flopost-pia' } as CallerIdentity);
+      await setGoal(agent, mockRes as any, mockNext);
+      expect(mockRes.status).toHaveBeenCalledWith(409);
+      expect(mockRes.json).toHaveBeenLastCalledWith({ success: false, error: 'The goal of Flopost is a contract', code: 'goal_locked' });
+      expect(mockSetGoal).not.toHaveBeenCalled();
+      expect(mockGoalLock.mock.calls[0][0]).toBe('/p');
+
+      const owner = { body: { goal: 'Ship it', projectPath: '/p' }, headers: {} } as any;
+      markOwner(owner);
+      await setGoal(owner, mockRes as any, mockNext);
+      expect(mockSetGoal).toHaveBeenCalledWith('/p', 'Ship it', undefined, undefined);
+    });
+
     it('rejects missing goal or projectPath', async () => {
       await setGoal({ body: { goal: 'Ship it' } } as any, mockRes as any, mockNext);
       expect(mockRes.status).toHaveBeenCalledWith(400);
