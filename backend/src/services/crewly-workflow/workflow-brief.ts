@@ -11,6 +11,7 @@
 
 import { skillRefOf, type WorkflowBundledSkill, type WorkflowDefinition, type WorkflowFit, type WorkflowRule, type WorkflowTier, type WorkflowStandardState } from './workflow.types.js';
 import { STANDARD_DEFAULT_CALIBRATION_ROUNDS, STANDARD_DEFAULT_TOLERANCE, renderStandardForBrief, standardChecksOf, standardMinimumsOf } from './workflow-standard.js';
+import { renderFeedbackForBrief } from './workflow-standard-feedback.js';
 
 function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -239,6 +240,7 @@ export function renderWorkflowBrief(def: WorkflowDefinition, ctx: WorkflowBriefC
   }
 
   lines.push(...renderStandardForBrief(def, ctx.standard));
+  lines.push(...renderFeedbackForBrief(def, ctx.standard?.feedback));
   if (ctx.runId && def.verifier.method === 'scored') {
     lines.push(
       '',

@@ -70,6 +70,51 @@ describe('WorkflowStandardStore', () => {
     expect(draft.pack?.version).toBe(3);
   });
 
+  it('keeps the owner\'s decisions beside the pack and says when the pack has drifted', async () => {
+    await expect(store.addFeedback(def, 'team-content', { runId: 'run-1', verdict: 'accepted', by: 'owner' })).rejects.toMatchObject({ code: 'nothing-to-confirm' });
+    await expect(store.addFeedback(contentWorkflow(), 'team-content', { runId: 'run-1', verdict: 'accepted', by: 'owner' })).rejects.toMatchObject({ code: 'no-pack-needed' });
+    await store.save(def, 'team-content', contentStandardPack(), 'team-ella');
+    await store.confirm(def, 'team-content', 'owner');
+    expect((await store.state(def, 'team-content')).feedback).toBeUndefined();
+
+    const first = await store.addFeedback(def, 'team-content', { runId: 'run-1', verdict: 'rejected', by: 'owner', score: 85, note: 'Slow start' });
+    expect(first.kept).toBe(false);
+    expect(first.feedback).toMatchObject({ runId: 'run-1', verdict: 'rejected', packVersion: 1, at: '2026-12-28T12:00:00.000Z' });
+    expect(first.state).toMatchObject({ state: 'ready', feedback: { rejected: 1, disagreements: 1, drift: false } });
+    // An agent passing the owner's words on is kept, and proves nothing.
+    await store.addFeedback(def, 'team-content', { runId: 'run-2', verdict: 'rejected', by: 'team-ella', relayed: true, score: 90, note: 'he said no' });
+    expect((await store.state(def, 'team-content')).feedback).toMatchObject({ rejected: 2, disagreements: 1, drift: false });
+    const third = await store.addFeedback(def, 'team-content', { runId: 'run-3', verdict: 'accepted', by: 'owner', score: 70 });
+    expect(third.state.feedback).toMatchObject({ accepted: 1, rejected: 2, disagreements: 2, drift: true });
+    expect(third.state.feedback?.latest.map((f) => f.runId)).toEqual(['run-3', 'run-2', 'run-1']);
+    // The pack itself did not move: still version 1, still confirmed.
+    expect(third.state.pack).toMatchObject({ version: 1, status: 'confirmed' });
+  });
+
+  it('makes an accepted piece a good example on the owner\'s word, keeping the confirmation and the calibration', async () => {
+    await store.save(def, 'team-content', contentStandardPack(), 'team-ella');
+    await store.confirm(def, 'team-content', 'owner');
+    expect((await store.calibrate(def, 'team-content', { 'an-high': 88, 'an-low': 62 }, 'team-vera')).passed).toBe(true);
+
+    const kept = await store.addFeedback(def, 'team-content', { runId: 'run-1', verdict: 'accepted', by: 'owner', title: 'Glasses video', ref: 'out/glasses.mp4', note: 'This is the tone', keep: true });
+    expect(kept.kept).toBe(true);
+    expect(kept.state).toMatchObject({ state: 'ready', canRun: true });
+    expect(kept.state.pack?.version).toBe(2);
+    expect(kept.state.pack?.exemplars[3]).toEqual({ id: 'owner-4', title: 'Glasses video', ref: 'out/glasses.mp4', why: 'This is the tone' });
+    expect(await store.calibrationOf(def, 'team-content')).toMatchObject({ packVersion: 2, calibrated: [{ by: 'team-vera' }] });
+
+    // The same link twice, a decision an agent passed on, and a piece without a link add no example.
+    expect((await store.addFeedback(def, 'team-content', { runId: 'run-2', verdict: 'accepted', by: 'owner', title: 'Again', ref: 'out/glasses.mp4', keep: true })).kept).toBe(false);
+    expect((await store.addFeedback(def, 'team-content', { runId: 'run-3', verdict: 'accepted', by: 'team-ella', relayed: true, title: 'Other', ref: 'out/other.mp4', keep: true })).kept).toBe(false);
+    expect((await store.addFeedback(def, 'team-content', { runId: 'run-4', verdict: 'accepted', by: 'owner', title: 'No link', keep: true })).kept).toBe(false);
+    expect((await store.state(def, 'team-content')).pack?.version).toBe(2);
+
+    // With `confirm: every-version` an added example would undo the owner's yes: it is not added.
+    const strict = contentWorkflowV2();
+    strict.standard!.confirm = 'every-version';
+    expect((await store.addFeedback(strict, 'team-content', { runId: 'run-5', verdict: 'accepted', by: 'owner', title: 'Strict', ref: 'out/strict.mp4', keep: true })).kept).toBe(false);
+  });
+
   it('saves what could be read of a thin pack and names what is missing', async () => {
     const thin = contentStandardPack();
     thin.anchors = [];

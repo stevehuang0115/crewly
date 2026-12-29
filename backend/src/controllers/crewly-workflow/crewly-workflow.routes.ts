@@ -12,16 +12,18 @@
  * - PUT  /:id/standard                `{ teamId, pack }` save the team's standard pack
  * - POST /:id/standard/research       `{ teamId }` ask the workflow's research agent for the pack
  * - POST /:id/standard/confirm        `{ teamId }` the owner's yes (owner only)
+ * - POST /runs/:runId/owner-verdict   `{ verdict, item?, title?, ref?, note?, keep? }` what the owner decided about the work
  *
  * @module controllers/crewly-workflow/crewly-workflow.routes
  */
 
 import { Router, type Request, type RequestHandler, type Response } from 'express';
-import { requireOwnerToken } from '../../middleware/caller-identity.middleware.js';
+import { isOwnerCaller, requireOwnerToken } from '../../middleware/caller-identity.middleware.js';
 import { WorkflowStandardError, type WorkflowStandardStore } from '../../services/crewly-workflow/workflow-standard.store.js';
 import { describeWorkflowRules } from '../../services/crewly-workflow/workflow-brief.js';
 import { getWorkflow, listWorkflows } from '../../services/crewly-workflow/workflow-loader.service.js';
-import { WorkflowRunError, type WorkflowRunService } from '../../services/crewly-workflow/workflow-run.service.js';
+import { WorkflowRunError, runScoreOf, type WorkflowRunService } from '../../services/crewly-workflow/workflow-run.service.js';
+import { readOwnerVerdict } from '../../services/crewly-workflow/workflow-standard-feedback.js';
 import { planTeamForWorkflow, type PlanRuntime } from '../../services/crewly-workflow/workflow-team-plan.js';
 import type { LoadedWorkflow } from '../../services/crewly-workflow/workflow.types.js';
 import type { Team } from '../../types/index.js';
@@ -46,6 +48,8 @@ export interface CrewlyWorkflowRouterDeps {
   askOwnerToConfirm?(input: StandardConfirmAsk): Promise<void>;
   /** Who is calling: an agent's session, `owner`, or undefined when unknown */
   callerOf?(req: Request): string | undefined;
+  /** Whether the caller is the owner (default: the caller's identity; tests pass their own). */
+  isOwner?(req: Request): boolean;
 }
 
 /** What the owner is shown when asked to confirm a team's standard pack. */
@@ -141,7 +145,17 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
           ready: fit.ready,
           inputs: def.inputs ?? [],
           steps: def.steps.map((s) => ({ id: s.id, agent: s.agent, does: s.does })),
-          ...(standard ? { standard: { state: standard.state, canRun: standard.canRun, problems: standard.problems } } : {}),
+          ...(standard
+            ? {
+                standard: {
+                  state: standard.state,
+                  canRun: standard.canRun,
+                  problems: standard.problems,
+                  ...(standard.pack ? { version: standard.pack.version, criteria: standard.pack.criteria.length, exemplars: standard.pack.exemplars.length, anchors: standard.pack.anchors.length } : {}),
+                  ...(standard.feedback ? { accepted: standard.feedback.accepted, rejected: standard.feedback.rejected, drift: standard.feedback.drift } : {}),
+                },
+              }
+            : {}),
         });
       }
       const runs = (await deps.runs.listRuns()).filter((r) => r.teamId === teamId).slice(0, TEAM_RUNS_SHOWN);
@@ -258,6 +272,60 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
         return;
       }
       res.status(500).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  /**
+   * POST /runs/:runId/owner-verdict — what the owner decided about a run's
+   * work: `{ verdict: accepted | rejected, item?, title?, ref?, note?, keep? }`.
+   * It is kept with the run and, when the workflow's standard is a pack,
+   * beside the pack, where every later run is briefed with it. An agent may
+   * pass the owner's words on (it must quote them in `note`); that is shown
+   * as passed on and proves nothing by itself.
+   */
+  router.post('/runs/:runId/owner-verdict', async (req, res) => {
+    try {
+      const run = (await deps.runs.listRuns()).find((r) => r.runId === req.params.runId);
+      if (!run) {
+        res.status(404).json({ success: false, error: `There is no workflow run "${req.params.runId}"` });
+        return;
+      }
+      const read = readOwnerVerdict(req.body);
+      if ('error' in read) {
+        res.status(400).json({ success: false, error: read.error });
+        return;
+      }
+      const owner = deps.isOwner ? deps.isOwner(req) : isOwnerCaller(req);
+      const session = deps.callerOf ? deps.callerOf(req) : undefined;
+      if (!owner && !read.value.note) {
+        res.status(400).json({ success: false, error: "note is required: quote what the owner said, so the decision can be checked against the owner's own words" });
+        return;
+      }
+      if (!owner && read.value.keep) {
+        res.status(403).json({ success: false, error: 'Only the owner adds a piece to the good examples of a standard pack' });
+        return;
+      }
+      const { keep, title, ref, ...decision } = read.value;
+      const by = owner ? 'owner' : session ?? 'unknown';
+      const updated = await deps.runs.recordOwnerVerdict(run.runId, { ...decision, by, ...(owner ? {} : { relayed: true }) });
+      const workflow = await get(run.workflowId).catch(() => undefined);
+      const def = workflow?.definition;
+      let kept = false;
+      let standard: unknown;
+      if (def && deps.standards && def.schemaVersion === 2 && def.standard?.kind === 'exemplars') {
+        const score = runScoreOf(run.verdicts);
+        const saved = await deps.standards
+          .addFeedback(def, run.teamId, { runId: run.runId, ...decision, by, ...(owner ? {} : { relayed: true }), ...(title ? { title } : {}), ...(ref ? { ref } : {}), ...(score !== undefined ? { score } : {}), keep })
+          .catch(() => null);
+        if (saved) {
+          kept = saved.kept;
+          standard = { state: saved.state.state, ...(saved.state.feedback ? { feedback: saved.state.feedback } : {}) };
+        }
+      }
+      res.json({ success: true, data: { runId: updated.runId, ownerVerdicts: updated.ownerVerdicts ?? [], kept, ...(standard ? { standard } : {}) } });
+    } catch (error) {
+      const status = error instanceof WorkflowRunError && error.code === 'run-not-found' ? 404 : 500;
+      res.status(status).json({ success: false, error: (error as Error).message });
     }
   });
 

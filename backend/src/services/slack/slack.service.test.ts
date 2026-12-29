@@ -55,6 +55,37 @@ jest.mock('@slack/bolt', () => ({
   LogLevel: { INFO: 'info' },
 }));
 
+// Every service that starts a health check or a reconnect is stopped after its test. Left running,
+// those real timers outlive this file and fire inside whichever suite the worker runs next, where
+// the torn-down module registry turns them into "WebClient is not a constructor".
+const startedServices = new Set<object>();
+
+beforeAll(() => {
+  const proto = SlackService.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+  for (const name of ['startHealthCheck', 'scheduleReconnect', 'attemptReconnect']) {
+    const original = proto[name];
+    proto[name] = function (this: object, ...args: unknown[]): unknown {
+      startedServices.add(this);
+      return original.apply(this, args);
+    };
+  }
+});
+
+afterEach(() => {
+  for (const service of startedServices) {
+    const internals = service as unknown as {
+      intentionalDisconnect: boolean;
+      cancelReconnectGrace(): void;
+      stopHealthCheck(): void;
+    };
+    // Also makes an attempt that is waiting out its backoff give up when it wakes.
+    internals.intentionalDisconnect = true;
+    internals.cancelReconnectGrace();
+    internals.stopHealthCheck();
+  }
+  startedServices.clear();
+});
+
 describe('SlackService', () => {
   const mockConfig: SlackConfig = {
     botToken: 'xoxb-test-token',
