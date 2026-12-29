@@ -58,12 +58,66 @@ describe('isAllowedMobileApiCall', () => {
     expect(isAllowedMobileApiCall('POST', '/teams/5ad0642a-66dd/profile')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/teams/5ad0642a-66dd/lead')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/teams/members/by-session/pa-aria-9/start')).toBe(true);
-    for (const path of ['/teams/members/by-session/pa-aria-9/stop', '/teams/members/by-session/a/b/start', '/teams/members/by-session//start', '/teams/members/by-session/pa-aria-9/start?x=1']) {
+    for (const path of ['/teams/members/by-session/pa-aria-9/delete', '/teams/members/by-session/a/b/start', '/teams/members/by-session//start', '/teams/members/by-session/pa-aria-9/start?x=1']) {
       expect(isAllowedMobileApiCall('POST', path)).toBe(false);
     }
-    for (const path of ['/teams', '/teams/a', '/teams/a/stop', '/teams/a/start', '/teams/a/archive', '/teams/a/members', '/teams/a/members/b/profile', '/teams/a/profile/x', '/teams/a/profile?x=1']) {
+    for (const path of ['/teams', '/teams/a', '/teams/a/archive', '/teams/a/members', '/teams/a/members/b/profile', '/teams/a/profile/x', '/teams/a/profile?x=1']) {
       expect(isAllowedMobileApiCall('POST', path)).toBe(false);
     }
+  });
+
+  it('allows the owner controls of a team and an agent, each by its whole path', () => {
+    for (const path of ['/teams/a/start', '/teams/a/stop', '/teams/a/pause', '/teams/a/resume', '/teams/a/permission-level', '/teams/members/by-session/pa-aria-9/stop', '/teams/members/by-session/pa-aria-9/permission-level']) {
+      expect(isAllowedMobileApiCall('POST', path)).toBe(true);
+    }
+    for (const path of ['/teams/a/stop/x', '/teams/a/b/stop', '/teams/a/stop?x=1', '/teams/a/members/b/stop', '/teams/a/members/b', '/teams/members/by-session/a/b/stop', '/teams/a/delete']) {
+      expect(isAllowedMobileApiCall('POST', path)).toBe(false);
+    }
+  });
+
+  it('allows the computer settings, and nothing else of the settings', () => {
+    expect(isAllowedMobileApiCall('GET', '/settings/computer')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/settings/computer')).toBe(true);
+    for (const path of ['/settings', '/settings/', '/settings/computer/x', '/settings/computer?x=1', '/settings/api-key/anthropic', '/settings/reset']) {
+      expect(isAllowedMobileApiCall('GET', path)).toBe(false);
+      expect(isAllowedMobileApiCall('POST', path)).toBe(false);
+    }
+  });
+
+  it('allows reading roles, and no change to one', () => {
+    expect(isAllowedMobileApiCall('GET', '/settings/roles')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/settings/roles/frontend-developer')).toBe(true);
+    for (const path of ['/settings/roles', '/settings/roles/x', '/settings/roles/x/skills', '/settings/roles/x/reset', '/settings/roles/x/set-default', '/settings/roles/refresh']) {
+      expect(isAllowedMobileApiCall('POST', path)).toBe(false);
+    }
+    for (const path of ['/settings/roles/x/has-override', '/settings/roles?search=a', '/settings/roles/../api-key']) {
+      expect(isAllowedMobileApiCall('GET', path)).toBe(false);
+    }
+  });
+
+  it('allows reading the approval history and the change log, and no write under them', () => {
+    expect(isAllowedMobileApiCall('GET', '/security/approvals')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/security/approvals?days=30')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/activity')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/activity?limit=50&action=team.paused')).toBe(true);
+    for (const path of ['/security/approvals?days=9999', '/security/approvals/x', '/security/audit', '/activity/x', '/activity?x=/../settings']) {
+      expect(isAllowedMobileApiCall('GET', path)).toBe(false);
+    }
+    expect(isAllowedMobileApiCall('POST', '/security/approvals')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/activity')).toBe(false);
+  });
+
+  it('allows connecting and disconnecting Telegram, Discord and Google Chat, and no sending as them', () => {
+    expect(isAllowedMobileApiCall('GET', '/messengers/status')).toBe(true);
+    for (const platform of ['telegram', 'discord', 'google-chat']) {
+      expect(isAllowedMobileApiCall('POST', `/messengers/${platform}/connect`)).toBe(true);
+      expect(isAllowedMobileApiCall('POST', `/messengers/${platform}/disconnect`)).toBe(true);
+      expect(isAllowedMobileApiCall('POST', `/messengers/${platform}/send`)).toBe(false);
+    }
+    for (const path of ['/messengers/slack/connect', '/messengers/slack/disconnect', '/messengers/google-chat/pull', '/messengers/google-chat/test-send', '/messengers/google-chat/reaction', '/messengers/telegram/connect/x', '/messengers/status/x']) {
+      expect(isAllowedMobileApiCall('POST', path)).toBe(false);
+    }
+    expect(isAllowedMobileApiCall('GET', '/messengers/google-chat/status')).toBe(false);
   });
 
   it('allows reading and setting agent avatars, and nothing else under that name', () => {
