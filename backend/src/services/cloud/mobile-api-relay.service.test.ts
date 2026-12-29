@@ -67,7 +67,7 @@ describe('isAllowedMobileApiCall', () => {
   });
 
   it('allows the owner controls of a team and an agent, each by its whole path', () => {
-    for (const path of ['/teams/a/start', '/teams/a/stop', '/teams/a/pause', '/teams/a/resume', '/teams/a/permission-level', '/teams/members/by-session/pa-aria-9/stop', '/teams/members/by-session/pa-aria-9/permission-level']) {
+    for (const path of ['/teams/a/start', '/teams/a/stop', '/teams/a/pause', '/teams/a/resume', '/teams/a/permission-level', '/teams/members/by-session/pa-aria-9/stop', '/teams/members/by-session/pa-aria-9/permission-level', '/teams/members/by-session/pa-aria-9/name']) {
       expect(isAllowedMobileApiCall('POST', path)).toBe(true);
     }
     for (const path of ['/teams/a/stop/x', '/teams/a/b/stop', '/teams/a/stop?x=1', '/teams/a/members/b/stop', '/teams/a/members/b', '/teams/members/by-session/a/b/stop', '/teams/a/delete']) {

@@ -166,7 +166,8 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // stop one agent; start, stop, pause and resume a team; and how much an agent or a team may do without
   // asking. Each pins the whole path, and the two level routes take that one field. Adding and removing
   // members, prompts and runtimes stay off the relay.
-  { method: 'POST', prefix: '/teams/members/by-session/', pattern: /^\/teams\/members\/by-session\/[A-Za-z0-9._-]{1,128}\/(stop|permission-level)$/ },
+  // `name` (2026-12-29) is what the agent is called, that one field: the route checks it and refuses a name another agent has.
+  { method: 'POST', prefix: '/teams/members/by-session/', pattern: /^\/teams\/members\/by-session\/[A-Za-z0-9._-]{1,128}\/(stop|permission-level|name)$/ },
   { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/(start|stop|pause|resume|permission-level)$/ },
   // This computer's five settings (default runtime, auto-update, how many agents at once, keep awake,
   // the global permission level). `/settings` itself, with API keys and runtime commands, stays off.

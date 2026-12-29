@@ -4,6 +4,8 @@
  * - `POST /api/teams/members/by-session/:sessionName/stop`: stop one agent
  * - `POST /api/teams/members/by-session/:sessionName/permission-level { level }`
  * - `POST /api/teams/:id/permission-level { level }`
+ * - `POST /api/teams/members/by-session/:sessionName/name { name }`: what an
+ *   agent is called (its session, and so its history, stays the same)
  *
  * `level` is `full`, `ask-risky` or `ask-all`; an empty string follows the
  * level above (the team's for an agent, the global one for a team). Each hands
@@ -37,6 +39,27 @@ export function parseLevel(body: unknown): string | null {
 	const level = (body as { level?: unknown } | null | undefined)?.level;
 	if (level === null) return '';
 	return typeof level === 'string' && PERMISSION_LEVEL_CHOICES.includes(level) ? level : null;
+}
+
+/** The longest name an agent can be given. */
+export const AGENT_NAME_MAX_CHARS = 40;
+
+/**
+ * Reads an agent's new name out of a request body: one line of 1 to
+ * {@link AGENT_NAME_MAX_CHARS} characters, without the signs that start a
+ * mention or a channel or Slack's markup.
+ *
+ * @param body - Request body
+ * @returns The name, trimmed, or null when it cannot be one
+ */
+export function parseAgentName(body: unknown): string | null {
+	const raw = (body as { name?: unknown } | null | undefined)?.name;
+	if (typeof raw !== 'string') return null;
+	const name = raw.replace(/\s+/g, ' ').trim();
+	if (!name || Array.from(name).length > AGENT_NAME_MAX_CHARS) return null;
+	// eslint-disable-next-line no-control-regex
+	if (/[@#<>|`*\u0000-\u001f\u007f]/.test(name)) return null;
+	return name;
 }
 
 /** A handler of the API, bound to its context. */
@@ -86,12 +109,12 @@ async function aimAtMember(ctx: ApiContext, req: Request, res: Response): Promis
 }
 
 /**
- * Builds the three handlers.
+ * Builds the four handlers.
  *
  * @param deps - The owner check and the dashboard's handlers (defaults: the real ones)
  * @returns The handlers, each to bind to the API context
  */
-export function createOwnerControls(deps: OwnerControlDeps = realDeps): { stopMemberBySession: Handler; setMemberLevelBySession: Handler; setTeamLevel: Handler } {
+export function createOwnerControls(deps: OwnerControlDeps = realDeps): { stopMemberBySession: Handler; setMemberLevelBySession: Handler; setTeamLevel: Handler; setMemberNameBySession: Handler } {
 	return {
 		async stopMemberBySession(this: ApiContext, req: Request, res: Response): Promise<void> {
 			if (refuse(deps, req, res)) return;
@@ -118,6 +141,24 @@ export function createOwnerControls(deps: OwnerControlDeps = realDeps): { stopMe
 			}
 			req.body = { permissionLevel: level };
 			await deps.updateTeam.call(this, req, res);
+		},
+		async setMemberNameBySession(this: ApiContext, req: Request, res: Response): Promise<void> {
+			if (refuse(deps, req, res)) return;
+			const name = parseAgentName(req.body);
+			if (name === null) {
+				res.status(400).json({ success: false, error: `name must be one line of 1 to ${AGENT_NAME_MAX_CHARS} characters without @ # < > | \` *`, code: 'bad_name' } as ApiResponse);
+				return;
+			}
+			const session = String(req.params.sessionName ?? '');
+			// Agents are addressed by name: two with one name on a computer could not be told apart.
+			const taken = (await this.storageService.getTeams()).some((t) => (t.members ?? []).some((m) => m.sessionName !== session && String(m.name ?? '').trim().toLowerCase() === name.toLowerCase()));
+			if (taken) {
+				res.status(409).json({ success: false, error: 'Another agent on this computer already has that name', code: 'name_taken' } as ApiResponse);
+				return;
+			}
+			if (!(await aimAtMember(this, req, res))) return;
+			req.body = { name };
+			await deps.updateMember.call(this, req, res);
 		},
 	};
 }
