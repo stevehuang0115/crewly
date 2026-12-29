@@ -309,7 +309,9 @@ program
   .option('--calibrate <json>', 'standard: a verifier\'s scores of the examples with a known score, as JSON')
   .option('--score <number>', 'verdict: the score a verifier gives a run\'s work')
   .option('--item <name>', 'verdict: which piece of work, when the run makes several')
-  .option('--note <text>', 'verdict: one line on why')
+  .option('--note <text>', 'verdict: one line on why; owner-said: what the owner said, in their words')
+  .option('--accepted', 'owner-said: the owner accepted the run\'s work')
+  .option('--rejected', 'owner-said: the owner sent the run\'s work back')
   .option('--confirm', 'standard: the owner confirms the pack')
   .option('--json', 'Print JSON')
   .action(async (action: string, target: string | undefined, options: WorkflowOptions) => {

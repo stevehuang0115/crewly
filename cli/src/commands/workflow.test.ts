@@ -123,6 +123,24 @@ describe('crewly workflow', () => {
     expect(await workflowCommand('run', 'content-production', { team: 't1', input: ['oops'] }, deps)).toBe(1);
   });
 
+  describe('owner-said', () => {
+    it('passes the owner\'s decision on with their words, and refuses one without them', async () => {
+      const post = jest.fn(async (..._args: any[]) => ({ status: 200, body: { success: true, data: { runId: 'wr-1', ownerVerdicts: [{}], kept: false, standard: { state: 'ready', feedback: { drift: true } } } } }));
+      expect(await workflowCommand('owner-said', 'wr-1', { rejected: true, note: ' Steve: the opening is slow ', item: 'video 1', port: '9999' }, { ...deps, post })).toBe(0);
+      expect(post.mock.calls[0][0]).toBe('/api/workflows/runs/wr-1/owner-verdict');
+      expect((post.mock.calls[0] as any[])[1]).toEqual({ verdict: 'rejected', note: 'Steve: the opening is slow', item: 'video 1' });
+      expect(out.join('\n')).toContain("Kept with the run and beside the team's standard pack");
+      expect(out.join('\n')).toContain('disagreed with the verifier more than once');
+      expect(await workflowCommand('owner-said', 'wr-1', { accepted: true }, { ...deps, post })).toBe(1);
+      expect(await workflowCommand('owner-said', 'wr-1', { accepted: true, rejected: true, note: 'x' }, { ...deps, post })).toBe(1);
+      expect(await workflowCommand('owner-said', 'wr-1', { note: 'x' }, { ...deps, post })).toBe(1);
+      expect(post).toHaveBeenCalledTimes(1);
+      const refused = jest.fn(async (..._args: any[]) => ({ status: 404, body: { success: false, error: 'There is no workflow run "wr-9"' } }));
+      expect(await workflowCommand('owner-said', 'wr-9', { accepted: true, note: 'ok' }, { ...deps, post: refused })).toBe(1);
+      expect(out.join('\n')).toContain('There is no workflow run "wr-9"');
+    });
+  });
+
   describe('verdict', () => {
     it('hands a verifier\'s score to Crewly and says what the run now scores', async () => {
       const post = jest.fn(async (..._args: any[]) => ({ status: 200, body: { success: true, data: { runId: 'wr-1', score: 87, verdicts: [{}, {}] } } }));

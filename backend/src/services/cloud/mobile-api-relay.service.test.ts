@@ -74,6 +74,8 @@ describe('isAllowedMobileApiCall', () => {
     for (const p of ['/team-goals/t1', '/team-goals/t1/g1', '/team-goals/t1/g1/results', '/team-goals/t1/g1/results/r1']) expect(isAllowedMobileApiCall('POST', p)).toBe(true);
     expect(isAllowedMobileApiCall('GET', '/team-goals/t1')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/team-goals/t1/g1/other')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/team-goals/t1/g1/confirm')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/team-goals/t1/confirm/confirm/x')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/missions')).toBe(false);
   });
 
@@ -528,6 +530,16 @@ describe('allowlist additions — Cloud Portal Marketplace', () => {
     expect(isAllowedMobileApiCall('GET', '/workflows/runs/0b1e7c52-aa10-4c1e-9c0e-1f2a3b4c5d6e')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/workflows/runs/0b1e7c52-aa10-4c1e-9c0e-1f2a3b4c5d6e/stop')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/workflows/content-production/run')).toBe(true);
+
+    // The standard: read it, confirm it, and say what the owner decided about a run. Saving and calibrating stay on the machine.
+    expect(isAllowedMobileApiCall('GET', '/workflows/content-production/standard?teamId=8f2c-team_1')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/workflows/content-production/standard/confirm')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/workflows/runs/0b1e7c52-aa10-4c1e-9c0e-1f2a3b4c5d6e/owner-verdict')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/workflows/content-production/standard')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/workflows/content-production/standard?teamId=t1&x=1')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/workflows/content-production/standard/calibrate')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/workflows/content-production/standard/research')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/workflows/runs/a/b/owner-verdict')).toBe(false);
 
     expect(isAllowedMobileApiCall('POST', '/workflows/content-production/plan')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/workflows/content-production/fit')).toBe(false);
