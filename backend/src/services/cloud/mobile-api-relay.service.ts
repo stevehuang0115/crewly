@@ -170,6 +170,9 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // the global permission level). `/settings` itself, with API keys and runtime commands, stays off.
   { method: 'GET', prefix: '/settings/computer', exact: true },
   { method: 'POST', prefix: '/settings/computer', exact: true },
+  // Roles, to read: the list and one role with its prompt. Agents write roles; creating, editing
+  // and deleting one stay on the machine.
+  { method: 'GET', prefix: '/settings/roles', pattern: /^\/settings\/roles(\/[A-Za-z0-9_-]{1,80})?$/ },
   // What the owner approved, what was blocked and what guards each outbound tool; and the log of who
   // changed what. Reads only.
   { method: 'GET', prefix: '/security/approvals', pattern: /^\/security\/approvals(\?days=(7|30))?$/ },

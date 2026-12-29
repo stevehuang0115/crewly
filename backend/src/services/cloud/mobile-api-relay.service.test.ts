@@ -78,9 +78,20 @@ describe('isAllowedMobileApiCall', () => {
   it('allows the computer settings, and nothing else of the settings', () => {
     expect(isAllowedMobileApiCall('GET', '/settings/computer')).toBe(true);
     expect(isAllowedMobileApiCall('POST', '/settings/computer')).toBe(true);
-    for (const path of ['/settings', '/settings/', '/settings/computer/x', '/settings/computer?x=1', '/settings/api-key/anthropic', '/settings/roles', '/settings/reset']) {
+    for (const path of ['/settings', '/settings/', '/settings/computer/x', '/settings/computer?x=1', '/settings/api-key/anthropic', '/settings/reset']) {
       expect(isAllowedMobileApiCall('GET', path)).toBe(false);
       expect(isAllowedMobileApiCall('POST', path)).toBe(false);
+    }
+  });
+
+  it('allows reading roles, and no change to one', () => {
+    expect(isAllowedMobileApiCall('GET', '/settings/roles')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/settings/roles/frontend-developer')).toBe(true);
+    for (const path of ['/settings/roles', '/settings/roles/x', '/settings/roles/x/skills', '/settings/roles/x/reset', '/settings/roles/x/set-default', '/settings/roles/refresh']) {
+      expect(isAllowedMobileApiCall('POST', path)).toBe(false);
+    }
+    for (const path of ['/settings/roles/x/has-override', '/settings/roles?search=a', '/settings/roles/../api-key']) {
+      expect(isAllowedMobileApiCall('GET', path)).toBe(false);
     }
   });
 
