@@ -32,7 +32,8 @@ describe('ticket-autopilot-trace', () => {
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-trace-'));
-    store = new TraceStore({ dir, indexFlushDelayMs: 5 });
+    // The traces are dated DAY1/DAY2, so the retention sweep must not use the real clock.
+    store = new TraceStore({ dir, indexFlushDelayMs: 5, now: () => DAY2 });
     setTraceStoreForTesting(store);
     setTraceContextForTesting(null);
   });
