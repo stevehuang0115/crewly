@@ -24,7 +24,7 @@ execution:
 
 # Record TL Verification
 
-For a repo with `"codePrs": true` in `config/hooks/destructive-git-guard/local-gates.json` (today: crewly-web), a PR with non-content files merges without CI only when (1) `record-local-gate` recorded a passing run at the PR head and (2) a team leader verified that same head. This skill is (2).
+For a repo with `"codePrs": true` in `config/hooks/destructive-git-guard/local-gates.json` (today: crewly-web and crewly-services), a PR with non-content files merges without CI only when (1) `record-local-gate` recorded a passing run at the PR head and (2) a team leader verified that same head. This skill is (2).
 
 ```bash
 bash config/skills/agent/core/record-tl-verification/execute.sh --repo stevehuang0115/crewly-web --pr 266 --summary "read the diff, gate green at head, behaviour checked"

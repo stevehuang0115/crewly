@@ -1,5 +1,5 @@
 {
-	"_comment": "Repos whose CI cannot run (private repos, GitHub Actions billing off). For these, `gh pr merge` of a CONTENT-ONLY PR is accepted when `record-local-gate` recorded a green local run at the PR head. A repo without an entry here gets no such path. gate = commands run in order in a fresh clone of the PR head; contentPaths = the files a content PR may touch (glob: ** crosses directories, * stays inside one); codePrs: true = a PR with other files may also merge, but only with a TL verification marker for its head.",
+	"_comment": "Repos whose CI cannot run (private repos, GitHub Actions billing off). For these, `gh pr merge` of a CONTENT-ONLY PR is accepted when `record-local-gate` recorded a green local run at the PR head. A repo without an entry here gets no such path. gate = commands run in order in a fresh clone of the PR head; contentPaths = the files a content PR may touch (glob: ** crosses directories, * stays inside one); codePrs: true = a PR with other files may also merge, but only with a TL verification marker for its head. crewly-services: added on the owner's decision D-838 (2026-12-29); every PR there needs the TL marker, so its contentPaths names a file that does not exist (an empty list would disable the entry). Its gate repeats the package pick of that repo's ci.yml: keep the two in step. Its .gate-loopback.cjs makes test servers that ask for a random port listen on 127.0.0.1 only: on a machine with other local servers, a port taken on 127.0.0.1 by one of them can otherwise be handed out again, and that server answers the test (random 404s).",
 	"stevehuang0115/crewly-web": {
 		"gate": [
 			"npm ci --ignore-scripts --no-audit --no-fund",
@@ -7,7 +7,20 @@
 			"npx vitest run --maxWorkers=2 --retry=1",
 			"npm run build"
 		],
-		"contentPaths": ["content/blog/**/*.md"],
+		"contentPaths": [
+			"content/blog/**/*.md"
+		],
+		"codePrs": true
+	},
+	"stevehuang0115/crewly-services": {
+		"gate": [
+			"ALL=\"shared auth relay search registry email apps payments tasks backup\"; F=\"$(gh api \"repos/stevehuang0115/crewly-services/compare/main...$(git rev-parse HEAD)\" --jq '.files[] | .filename, (.previous_filename // empty)')\" || exit 1; N=\"$(printf '%s\\n' \"$F\" | grep -c .)\"; [ \"$N\" -gt 0 ] || { echo \"no changed files found, refusing to pass\"; exit 1; }; P=\"\"; if [ \"$N\" -ge 300 ] || printf '%s\\n' \"$F\" | grep -qE '^(tsconfig\\.json|scripts/ci-package\\.sh|\\.github/workflows/ci\\.yml)$'; then P=\"$ALL\"; else for p in $ALL; do if printf '%s\\n' \"$F\" | grep -q \"^$p/\" || { [ \"$p\" = relay ] && printf '%s\\n' \"$F\" | grep -q '^auth/src/deps\\.ts$'; }; then P=\"$P $p\"; fi; done; fi; [ -n \"$P\" ] || P=\"$ALL\"; echo \"$N changed file(s); packages to check: $P\"; printf '%s\\n' $P > .gate-packages",
+			"if grep -qx apps .gate-packages; then V=\"$(node -p 'require(\"./apps/package.json\").devDependencies[\"playwright-core\"]')\" && PLAYWRIGHT_SKIP_BROWSER_GC=1 npx -y -p node@20 -p \"playwright-core@$V\" -- playwright-core install chromium-headless-shell webkit; fi",
+			"printf '%s\\n' 'const S=require(\"net\").Server.prototype,L=S._listen2;if(typeof L!==\"function\")throw new Error(\"gate-loopback: net.Server._listen2 is gone\");S._listen2=function(a,p,t,...r){return !a&&p===0?L.call(this,\"127.0.0.1\",0,4,...r):L.call(this,a,p,t,...r)}' > .gate-loopback.cjs; C=0; for p in $(cat .gate-packages); do echo \"== package $p\"; REQUIRE_BROWSER=1 NODE_OPTIONS=\"--require=$PWD/.gate-loopback.cjs\" npx -y -p node@20 -- bash scripts/ci-package.sh \"$p\" || exit 1; C=$((C+1)); done; [ \"$C\" -gt 0 ] || { echo \"no package checked\"; exit 1; }; echo \"$C package(s) checked\""
+		],
+		"contentPaths": [
+			".no-content-only-path"
+		],
 		"codePrs": true
 	}
 }
