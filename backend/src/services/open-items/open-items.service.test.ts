@@ -1972,3 +1972,84 @@ describe('a delivery already in the thread (TKT-168/169/170, 2026-12-04)', () =>
     expect(await h.service.closeDelivered('TKT-999')).toBe(0);
   });
 });
+
+describe('a post that restates the promise as still to come is not its delivery (CREW-2066)', () => {
+  const ELLA = 'crewly-marketing-ella-e6a6b8ea';
+  const DANA = 'crewly-marketing-dana-45506487';
+  // Both messages are the real ones, shortened.
+  const PROMISE =
+    '分工如下：\n1. *对比*：Dana 从我们自己真做过的活里挑一件，两种交代法各跑一遍。今天晚上 6 点（美东）前我把结果发在这里。\n' +
+    '2. *口播稿*：按真实结果写逐字稿，明天（周二）晚上 6 点（美东）前给你看。';
+  const OTHER_DELIVERABLE =
+    '对比跑完了：*两种交代法打平，都是 10 次全对。*\n*稿子怎么改（我的看法）*：别说“哪种更好”，改说交代清楚要什么。\n' +
+    '逐字稿按这个方向写，还是明天（周二）晚上 6 点（美东）前给你看。想换方向，直接在这里说。';
+  const SCRIPT =
+    '口播稿的逐字稿写好了，全文在这里：https://example.com/script\n按对比结果改过方向，请看。';
+
+  /** Ella's interim promise at 10:11 ET, with Dana's comparison as its child work. */
+  async function promised() {
+    const h = harness();
+    h.clock.now = new Date(Date.UTC(2026, 11, 28, 14, 11, 46));
+    const t = await ticket(h);
+    const child = kaiWork(h, t.id);
+    child.target = DANA;
+    await h.service.onAgentMessage({ ...msg(h, PROMISE, ELLA, 'promise'), metadata: { interim: true } });
+    const script = async () => (await h.requests.getById(t.id))!.openItems!.filter((i) => i.type === 'commitment' && i.text.includes('逐字稿'));
+    expect(await script()).toMatchObject([{ status: 'open', childWorkItemIds: [child.id] }]);
+    h.clock.now = new Date(h.clock.now.getTime() + 10 * MIN);
+    child.status = 'verified';
+    child.completedAt = new Date(h.clock.now.getTime() - 200).toISOString();
+    await h.service.onWorkItemSettled(child.id);
+    return { h, script };
+  }
+
+  it('posting a different deliverable leaves the promise open', async () => {
+    const { h, script } = await promised();
+    await h.service.onAgentMessage(msg(h, OTHER_DELIVERABLE, ELLA, 'comparison'));
+    await h.service.sweep();
+    const items = await script();
+    expect(items.filter((i) => i.status === 'delivered')).toEqual([]);
+    expect(items.filter((i) => i.status === 'open' || i.status === 'ready')).toHaveLength(1);
+    expect(h.closed.filter((c) => c.outcome === 'delivered')).toEqual([]);
+  });
+
+  it('posting the promised deliverable still closes it', async () => {
+    const { h, script } = await promised();
+    await h.service.onAgentMessage(msg(h, SCRIPT, ELLA, 'script'));
+    expect(await script()).toMatchObject([{ status: 'delivered' }]);
+    expect(h.closed.filter((c) => c.outcome === 'delivered')).toHaveLength(1);
+  });
+
+  const COMPARISON = '对比跑完了：两种交代法打平，都是 10 次全对。';
+  it.each([
+    ['the comparison and its link, script never mentioned', `${COMPARISON}细节在这里：https://example.com/compare`],
+    ['the comparison and an opinion on the script', `${COMPARISON}稿子的方向我建议改成交代清楚要什么。`],
+    ['the comparison and the promise repeated word for word', `${COMPARISON}\n*口播稿*：按真实结果写逐字稿，明天（周二）晚上 6 点（美东）前给你看。`],
+    ['the script still owed, no time given', `${COMPARISON}逐字稿按这个方向写，写好给你看。`],
+    ['the script postponed, next to the comparison link', '对比跑完了，两种打平：https://example.com/compare\n逐字稿按这个方向写，改到周三晚上 6 点（美东）前给你看。'],
+    ['the re-promise plus a comparison link', `${OTHER_DELIVERABLE}\n对比明细：https://example.com/compare`],
+  ])('leaves the script open after %s', async (_name, post) => {
+    const { h, script } = await promised();
+    await h.service.onAgentMessage(msg(h, post, ELLA, 'comparison'));
+    await h.service.sweep();
+    const items = await script();
+    expect(items.filter((i) => i.status === 'delivered')).toEqual([]);
+    expect(items.filter((i) => i.status === 'open' || i.status === 'ready').length).toBeGreaterThan(0);
+  });
+
+  it('closes on the script pasted inline, comparison recap included', async () => {
+    const { h, script } = await promised();
+    await h.service.onAgentMessage(
+      msg(h, '对比结果两种打平，逐字稿如下：\n大家好，今天聊一件我们自己做过的事：交代任务的时候，说清楚要什么就够了。', ELLA, 'inline'),
+    );
+    expect(await script()).toMatchObject([{ status: 'delivered' }]);
+  });
+
+  it('a delivery that carries the thing and announces the next round still closes it', async () => {
+    const { h, script } = await promised();
+    await h.service.onAgentMessage(
+      msg(h, '今天的逐字稿：https://example.com/script\n按真实结果写逐字稿，下一版周五晚上 6 点前给你看。', ELLA, 'round'),
+    );
+    expect((await script()).map((i) => i.status)).toContain('delivered');
+  });
+});

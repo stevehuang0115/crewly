@@ -53,6 +53,12 @@ describe('SlackService no_text reproduction', () => {
     mockPostMessage.mockResolvedValue({ ok: true, ts: '123.456' });
   });
 
+  // initialize() starts a real health-check timer; stop it so it cannot fire
+  // after this file's modules are torn down.
+  afterEach(async () => {
+    await service.disconnect();
+  });
+
   it('should send a default text if message.text is empty', async () => {
     // Current behavior: passes empty string to Slack API
     // We want to verify it sends SOMETHING non-empty

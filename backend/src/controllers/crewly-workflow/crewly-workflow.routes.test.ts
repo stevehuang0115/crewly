@@ -234,6 +234,58 @@ describe('workflow routes', () => {
       expect(confirmed.body.data.pack.confirmed.by).toBe('a1b2c3d4');
     });
 
+    it('keeps what the owner decided about a run with the run and beside the pack', async () => {
+      const recordOwnerVerdict = jest.fn().mockImplementation(async (runId: string, d: object) => ({ runId, ownerVerdicts: [{ ...d, at: 'now' }] }));
+      const listRuns = jest.fn().mockResolvedValue([{ runId: 'r9', workflowId: def.id, teamId: 't1', verdicts: [{ by: 'team-vera', score: 85, at: 'then' }] }, { runId: 'r1', workflowId: 'content-production', teamId: 't1' }]);
+      let owner = true;
+      const own = express();
+      own.use(express.json());
+      own.use(
+        '/api/workflows',
+        createCrewlyWorkflowRouter({
+          runs: { ...runs, listRuns, recordOwnerVerdict } as never,
+          list: async () => [],
+          get: async (id) => (id === def.id ? { id: def.id, source: 'local', file: '/w/workflow.yaml', definition: def, validation: validateWorkflow(def) } : loaded().find((w) => w.id === id)),
+          standards: new WorkflowStandardStore({ homeDir: home, now: () => new Date('2026-12-28T12:00:00.000Z') }),
+          callerOf: (req) => (typeof req.headers['x-test-caller'] === 'string' ? (req.headers['x-test-caller'] as string) : undefined),
+          isOwner: () => owner,
+          ownerOnly: (_req, _res, next) => next(),
+        }),
+      );
+      const url = '/api/workflows/runs/r9/owner-verdict';
+      await request(own).post(url).send({ verdict: 'maybe' }).expect(400);
+      await request(own).post('/api/workflows/runs/nope/owner-verdict').send({ verdict: 'accepted' }).expect(404);
+
+      // No pack yet: the decision is still kept with the run.
+      const early = await request(own).post(url).send({ verdict: 'rejected', note: 'Slow start' }).expect(200);
+      expect(early.body.data).toMatchObject({ runId: 'r9', kept: false, ownerVerdicts: [{ verdict: 'rejected', by: 'owner', note: 'Slow start' }] });
+      expect(early.body.data.standard).toBeUndefined();
+
+      await request(own).put(`/api/workflows/${def.id}/standard`).send({ teamId: 't1', pack: contentStandardPack(), by: 'team-ella' }).expect(200);
+      await request(own).post(`/api/workflows/${def.id}/standard/confirm`).send({ teamId: 't1' }).expect(200);
+      const sentBack = await request(own).post(url).send({ verdict: 'rejected', note: 'Slow start' }).expect(200);
+      expect(sentBack.body.data.standard).toMatchObject({ state: 'ready', feedback: { rejected: 1, disagreements: 1, drift: false, latest: [{ runId: 'r9', score: 85, by: 'owner', note: 'Slow start' }] } });
+      const kept = await request(own).post(url).send({ verdict: 'accepted', title: 'Glasses video', ref: 'out/glasses.mp4', keep: true }).expect(200);
+      expect(kept.body.data.kept).toBe(true);
+      const state = await request(own).get(`/api/workflows/${def.id}/standard?teamId=t1`).expect(200);
+      expect(state.body.data.pack.exemplars).toHaveLength(4);
+      expect(state.body.data.feedback).toMatchObject({ accepted: 1, rejected: 1 });
+
+      // An agent passes the owner's words on: it must quote them, it cannot add an example, and it is marked.
+      owner = false;
+      await request(own).post(url).set('x-test-caller', 'team-ella').send({ verdict: 'accepted' }).expect(400);
+      await request(own).post(url).set('x-test-caller', 'team-ella').send({ verdict: 'accepted', note: 'ok', title: 'x', ref: 'y', keep: true }).expect(403);
+      const relayed = await request(own).post(url).set('x-test-caller', 'team-ella').send({ verdict: 'accepted', note: 'Steve: ship it' }).expect(200);
+      expect(relayed.body.data.ownerVerdicts[0]).toMatchObject({ by: 'team-ella', relayed: true });
+      expect(relayed.body.data.standard.feedback.latest[0]).toMatchObject({ by: 'team-ella', relayed: true, note: 'Steve: ship it' });
+
+      // A workflow that keeps no pack: the run only.
+      owner = true;
+      const plain = await request(own).post('/api/workflows/runs/r1/owner-verdict').send({ verdict: 'accepted' }).expect(200);
+      expect(plain.body.data).toMatchObject({ runId: 'r1', kept: false });
+      expect(plain.body.data.standard).toBeUndefined();
+    });
+
     it('does not let anyone but the owner confirm', async () => {
       const url = `/api/workflows/${def.id}/standard`;
       await request(std).put(url).send({ teamId: 't1', pack: contentStandardPack() }).expect(200);
