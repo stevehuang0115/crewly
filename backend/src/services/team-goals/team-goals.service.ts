@@ -16,9 +16,10 @@ import * as path from 'path';
 import { getMissionsDir } from '../v3/mission-paths.js';
 import { KRTrackingService } from '../v3/kr-tracking.service.js';
 import { createMissionPolicy, isMissionExecutable, isValidMissionStatus, type Mission, type MissionStatus } from '../../types/v2/mission.types.js';
-import { computeKRProgress, type KeyResult, type KRStatus } from '../../types/v2/key-result.types.js';
+import { computeKRProgress, isKRConfirmed, type KeyResult, type KRStatus } from '../../types/v2/key-result.types.js';
 import { atomicWriteJson } from '../../utils/file-io.utils.js';
 import { TEAM_GOALS_CONSTANTS } from '../../constants.js';
+import { buildGoalContract } from '../project-tickets/ticket-autopilot-contract.js';
 
 /** One number a goal is followed by. */
 export interface TeamGoalResult {
@@ -32,6 +33,16 @@ export interface TeamGoalResult {
 	progress: number;
 	status: KRStatus;
 	updatedAt: string;
+	/** How it is accepted, when the goal is a contract: a number read somewhere, a check, or a workflow's verifier. */
+	accepted?: { kind: string; how: string };
+	/** The owner confirmed the target and how it is accepted. */
+	confirmed: boolean;
+	/** At its target on a measurement someone stands behind. */
+	reached: boolean;
+	/** At its target, but nobody Crewly knows measured it. */
+	unmeasured: boolean;
+	/** Who took the latest measurement. */
+	measuredBy?: string;
 }
 
 /** One goal of a team. */
@@ -44,6 +55,10 @@ export interface TeamGoal {
 	/** Average of its results (0–100); null when it has none. */
 	progress: number | null;
 	results: TeamGoalResult[];
+	/** Results that say how they are accepted and wait for the owner's yes. */
+	toConfirm: number;
+	/** Every confirmed result is reached (false without a confirmed result). */
+	reached: boolean;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -212,6 +227,23 @@ export class TeamGoalsService {
 		return this.shown(mission);
 	}
 
+	/**
+	 * The owner's yes to the results of a goal that say how they are accepted.
+	 *
+	 * @param teamId - The team
+	 * @param goalId - The goal
+	 * @param by - Who confirms
+	 * @returns The goal
+	 * @throws TeamGoalError when no result of the goal can be confirmed
+	 */
+	async confirm(teamId: string, goalId: string, by: string): Promise<TeamGoal> {
+		const mission = await this.need(teamId, goalId);
+		const waiting = (await this.results.listByMission(goalId)).filter((kr) => kr.verification && !isKRConfirmed(kr)).map((kr) => kr.id);
+		if (waiting.length === 0) throw new TeamGoalError('No result of this goal waits for a yes', 'invalid', 409);
+		await this.results.confirmForMission(goalId, by, waiting);
+		return this.shown(mission);
+	}
+
 	/** @param id - A goal's id (checked) @returns Its file */
 	private file(id: string): string {
 		return path.join(getMissionsDir(), `${id}.json`);
@@ -252,7 +284,8 @@ export class TeamGoalsService {
 	 */
 	private async shown(mission: Mission): Promise<TeamGoal> {
 		const rows = (await this.results.listByMission(mission.id)).sort((a: KeyResult, b: KeyResult) => a.createdAt.localeCompare(b.createdAt));
-		const results = rows.map((kr) => ({
+		const contract = new Map(buildGoalContract({ id: mission.id, objective: mission.objective }, rows).keyResults.map((kr) => [kr.id, kr]));
+		const results = rows.map((kr): TeamGoalResult => ({
 			id: kr.id,
 			title: kr.title,
 			unit: kr.unit === TEAM_GOALS_CONSTANTS.NO_UNIT ? '' : kr.unit,
@@ -262,7 +295,13 @@ export class TeamGoalsService {
 			progress: Math.round(computeKRProgress(kr)),
 			status: kr.status,
 			updatedAt: kr.updatedAt,
+			...(kr.verification ? { accepted: { kind: kr.verification.kind, how: kr.verification.how } } : {}),
+			confirmed: contract.get(kr.id)?.confirmed ?? false,
+			reached: contract.get(kr.id)?.reached ?? false,
+			unmeasured: contract.get(kr.id)?.unmeasured ?? false,
+			...(contract.get(kr.id)?.measuredBy ? { measuredBy: contract.get(kr.id)!.measuredBy } : {}),
 		}));
+		const agreed = results.filter((r) => r.confirmed);
 		return {
 			id: mission.id,
 			objective: mission.objective,
@@ -270,6 +309,8 @@ export class TeamGoalsService {
 			proposed: mission.status === 'active' && !isMissionExecutable(mission),
 			progress: results.length ? Math.round(results.reduce((sum, r) => sum + r.progress, 0) / results.length) : null,
 			results,
+			toConfirm: results.filter((r) => r.accepted && !r.confirmed).length,
+			reached: agreed.length > 0 && agreed.every((r) => r.reached),
 			createdAt: mission.createdAt,
 			updatedAt: mission.updatedAt ?? mission.createdAt,
 		};

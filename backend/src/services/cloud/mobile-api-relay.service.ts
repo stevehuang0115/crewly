@@ -153,6 +153,8 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // take any field, and can start planning and reviews.
   { method: 'GET', prefix: '/team-goals/', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}$/ },
   { method: 'POST', prefix: '/team-goals/', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}(\/[A-Za-z0-9._-]{1,128}(\/results(\/[A-Za-z0-9._-]{1,128})?)?)?$/ },
+  // The owner's yes to the key results an agent proposed for a goal (owner-only on the machine).
+  { method: 'POST', prefix: '/team-goals/', suffix: '/confirm', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}\/[A-Za-z0-9._-]{1,128}\/confirm$/ },
   // The owner edits a team from the portal: its name, description, the team above it, and who leads it.
   // (Reading it is under GET /teams above.) Each entry pins the whole path: `PUT /teams/:id` (members, prompts, permission levels), start, stop and delete stay off the relay.
   { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/profile$/ },
@@ -284,6 +286,12 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/workflows/runs/', pattern: /^\/workflows\/runs\/[A-Za-z0-9-]+$/ },
   { method: 'POST', prefix: '/workflows/runs/', suffix: '/stop', pattern: /^\/workflows\/runs\/[A-Za-z0-9-]+\/stop$/ },
   { method: 'POST', prefix: '/workflows/', suffix: '/run', pattern: /^\/workflows\/[a-z0-9][a-z0-9-]*\/run$/ },
+  // The standard a team's work is judged against: the owner reads the pack, confirms it
+  // (owner-only on the machine), and says what they decided about a run's work.
+  // Saving a pack and calibrating stay on the machine: those are the agents' part.
+  { method: 'GET', prefix: '/workflows/', pattern: /^\/workflows\/[a-z0-9][a-z0-9-]*\/standard\?teamId=[A-Za-z0-9._-]{1,128}$/ },
+  { method: 'POST', prefix: '/workflows/', suffix: '/standard/confirm', pattern: /^\/workflows\/[a-z0-9][a-z0-9-]*\/standard\/confirm$/ },
+  { method: 'POST', prefix: '/workflows/runs/', suffix: '/owner-verdict', pattern: /^\/workflows\/runs\/[A-Za-z0-9-]+\/owner-verdict$/ },
   // Marketplace app templates (specs/2026-10-08-app-templates.md): the owner
   // taps "Use this template" in the portal and picks this machine; it makes
   // the app (the orchestrator looks after it) and tells the orchestrator.
