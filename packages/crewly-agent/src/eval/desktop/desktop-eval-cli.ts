@@ -13,8 +13,9 @@
  * @module eval/desktop/desktop-eval-cli
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createCrewlyAgentDriver, createClaudeCodeDriver } from './desktop-eval-drivers.js';
 import { createRealMachine, runShell } from './desktop-eval-machine.js';
 import { createRecorder } from './desktop-eval-recorder.js';
@@ -201,6 +202,23 @@ export async function main(argv: string[]): Promise<number> {
   return exitCodeFor(results);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/**
+ * Whether this file is the script node was started with. Node resolves
+ * import.meta.url to the real path but leaves argv[1] as typed, so both sides
+ * are resolved: otherwise a start through a symlinked folder does nothing and
+ * exits 0.
+ *
+ * @returns true when run directly, false when imported
+ */
+function isMainModule(): boolean {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   main(process.argv.slice(2)).then((c) => process.exit(c));
 }
