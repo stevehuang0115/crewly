@@ -1,5 +1,5 @@
 import { spawnSync } from 'child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -429,6 +429,28 @@ process.exit(3);
 			record();
 			expect(merge(fakeGh({}), codeEnv()).status).toBe(0);
 			expect(merge(fakeGh({})).status).toBe(0);
+		});
+	});
+
+	describe('the shipped crewly-services entry (D-838)', () => {
+		const shipped = JSON.parse(readFileSync(join(__dirname, 'local-gates.json'), 'utf-8'))['stevehuang0115/crewly-services'];
+		const tl = (): void => {
+			writeFileSync(join(home, 'local-gates', 'o__r', `pr-42-${SHA}.tl.json`), JSON.stringify({ sha: SHA, verifier: 'tl-sam', gateRunner: 'dev-leo', summary: 'read the diff' }));
+		};
+
+		it.each([[['apps/src/config.ts']], [['README.md']]])('needs the record and the TL marker for %j', (files) => {
+			expect(merge(fakeGh({ files: [[files[0], '']] }), gateEnv(shipped)).status).toBe(2);
+			record();
+			const r = merge(fakeGh({ files: [[files[0], '']] }), gateEnv(shipped));
+			expect(r.status).toBe(2);
+			expect(r.stderr).toContain('no TL verification marker');
+			tl();
+			expect(merge(fakeGh({ files: [[files[0], '']] }), gateEnv(shipped)).status).toBe(0);
+		});
+
+		it('has gate commands that bash can parse', () => {
+			expect(shipped.gate.length).toBeGreaterThan(0);
+			for (const cmd of shipped.gate) expect(spawnSync('bash', ['-n', '-c', cmd]).status).toBe(0);
 		});
 	});
 });
