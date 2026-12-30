@@ -309,6 +309,8 @@ export function createAgentReplyHandler(deps: AgentReplyDeps = defaultDeps) {
             ...(delivery.heldFrom
               ? { heldFrom: delivery.heldFrom, note: `Posted to your DM with the owner instead of ${delivery.heldFrom}: it draws on someone's private data. When the owner says to share it there, run the same reply with --share.` }
               : {}),
+            // The owner is still waiting for this agent in another thread.
+            ...(delivery.owedElsewhere ? { stillWaiting: delivery.owedElsewhere } : {}),
           },
         });
         return;

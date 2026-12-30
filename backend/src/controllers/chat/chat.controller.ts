@@ -1192,6 +1192,8 @@ export async function agentResponse(
           ...(delivery.slackChannelId ? { slackChannelId: delivery.slackChannelId, messageTs: delivery.messageTs } : {}),
           ...(delivery.threadTs ? { threadTs: delivery.threadTs } : {}),
           via: delivery.destination.source,
+          // The owner is still waiting for this agent in another thread.
+          ...(delivery.owedElsewhere ? { stillWaiting: delivery.owedElsewhere } : {}),
         },
       });
       return;

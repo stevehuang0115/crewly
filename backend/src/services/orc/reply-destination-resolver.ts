@@ -211,6 +211,13 @@ export interface ReplyResolverDeps {
    */
   surfacedOwnerConversations?(session: string): string[];
   /**
+   * Threads of owner messages this agent must still answer (owner-message
+   * watchdog). Several messages reach an agent in one batch when it was
+   * busy; "the one given last" is then only the last of the batch, so a bare
+   * reply is not guessed while another thread is waiting. Omitted: unknown.
+   */
+  owedOwnerThreads?(session: string): OwedOwnerThread[];
+  /**
    * The agent's latest input (turn-trigger tracker). A bare reply after
    * another agent's message goes back to that agent; an owner turn origin
    * older than a dispatch is not guessed (crewly#1375). Omitted: unknown.
@@ -645,7 +652,60 @@ export async function resolveReplyDestination(input: ReplyResolveInput, deps: Re
       ignoredHints,
     };
   }
+  // The owner is also waiting in another thread: "given last" is only the
+  // last of a batch, and the answer to an earlier message of it landed in
+  // the last one's thread. Not guessed; the agent names the thread.
+  if (routed.kind === 'conversation' && routed.source === 'turn-origin') {
+    const elsewhere = otherOwedThreads(deps.owedOwnerThreads?.(session) ?? [], routed.conversationId, routed.thread);
+    if (elsewhere.length > 0) {
+      const command = (conversationId: string, thread: string | undefined, preview: string): string =>
+        `reply --conversation ${conversationId}${thread ? ` --thread ${thread}` : ''} "<message>"  (${JSON.stringify(preview.replace(/\s+/g, ' ').trim().slice(0, 60))})`;
+      const here = (deps.owedOwnerThreads?.(session) ?? []).find((o) => !elsewhere.includes(o));
+      return {
+        destination: {
+          kind: 'unresolved',
+          reason: `the owner is waiting for you in ${elsewhere.length + 1} threads — say which one this reply is for`,
+          fix: [command(routed.conversationId, routed.thread, here?.preview ?? "the owner's last message to you"), ...elsewhere.slice(0, 3).map((o) => command(o.conversationId, o.thread, o.preview))].join('; or '),
+        },
+        ignoredHints,
+      };
+    }
+  }
   return { destination: routed, ignoredHints };
+}
+
+/** An owner message an agent must still answer, by the thread it is in. */
+export interface OwedOwnerThread {
+  conversationId: string;
+  /** Slack thread key or chat thread id, when the message is in a thread */
+  thread?: string;
+  /** The owner's words, clipped */
+  preview: string;
+  receivedAt: number;
+}
+
+/**
+ * The owed owner messages that are NOT in the given thread. Two places are
+ * different when their conversations differ, or when both name a thread and
+ * the threads differ; where that cannot be told they count as the same, so a
+ * reply is refused only on a known second thread.
+ *
+ * @param owed - Messages the agent must still answer
+ * @param conversationId - The conversation a bare reply would go to
+ * @param thread - Its thread, when it has one
+ * @returns The messages waiting elsewhere, one per thread, oldest first
+ */
+export function otherOwedThreads(owed: readonly OwedOwnerThread[], conversationId: string, thread: string | undefined): OwedOwnerThread[] {
+  const seen = new Set<string>();
+  return [...owed]
+    .sort((a, b) => a.receivedAt - b.receivedAt)
+    .filter((o) => o.conversationId !== conversationId || (!!o.thread && !!thread && o.thread !== thread))
+    .filter((o) => {
+      const key = `${o.conversationId}\u0000${o.thread ?? ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 /**
