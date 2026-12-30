@@ -7,7 +7,7 @@
  * | kind          | credential                                                    |
  * |---------------|---------------------------------------------------------------|
  * | `agent`       | a valid agent badge, or (migration window) `X-Agent-Session`  |
- * | `relay-owner` | the in-memory relay credential (phone / portal over the relay) |
+ * | `relay-owner` | the in-memory relay credential (phone / portal over the relay), or the local IDE's (`via: 'local-ide'`) |
  * | `cloud`       | the in-memory cloud credential (Cloud-forwarded Slack)        |
  * | `scheduler`   | the scheduler credential a scheduled command's child carries  |
  * | `owner`       | the owner session cookie (+ CSRF on writes) or the API token  |
@@ -57,6 +57,7 @@ export type CallerVia =
   | 'legacy-header'
   | 'process-tree'
   | 'relay'
+  | 'local-ide'
   | 'cloud'
   | 'scheduler'
   | 'none';
@@ -194,6 +195,8 @@ function classify(req: IdentifiableRequest, peer?: PeerVerdict): CallerIdentity 
   // 3. The in-process forwarders.
   const internal = verifyInternalCredential(header(req, OWNER_AUTH_CONSTANTS.INTERNAL_HEADER));
   if (internal === 'relay') return { kind: 'relay-owner', via: 'relay' };
+  // The IDE this computer serves: the owner at the computer, with what the relay's owner may do.
+  if (internal === 'ide') return { kind: 'relay-owner', via: 'local-ide' };
   if (internal === 'cloud') return { kind: 'cloud', via: 'cloud' };
   if (internal === 'scheduler') return { kind: 'scheduler', via: 'scheduler', sender: schedulerSender(header(req, OWNER_AUTH_CONSTANTS.SCHEDULER_NAME_HEADER)) };
 

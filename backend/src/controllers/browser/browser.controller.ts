@@ -39,6 +39,7 @@ import {
 } from '../../services/browser/owner-browser-input.js';
 import { TaskPoolService } from '../../services/task-pool/task-pool.service.js';
 import { BROWSER_BRIDGE_CONSTANTS, BROWSER_LIVE_CONSTANTS, BROWSER_OWNER_INPUT_CONSTANTS, BROWSER_SESSION_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
+import { CloudSyncService } from '../../services/cloud/cloud-sync.service.js';
 import { LoggerService } from '../../services/core/logger.service.js';
 import { isOwnerCaller } from '../../middleware/caller-identity.middleware.js';
 
@@ -2330,11 +2331,18 @@ export async function askOwnerForBrowser(req: Request, res: Response): Promise<v
 		res.status(404).json({ success: false, error: 'no_browser_session', details: 'You have no browser session to hand over. Open the page first (bind-tab, navigate), then ask.' });
 		return;
 	}
-	const link = ownerAskLink(agentSession);
+	// This computer's relay queue: the link then opens on this computer whichever one the owner's portal used last.
+	let machine: string | null = null;
+	try {
+		machine = CloudSyncService.getInstance().getQueueId();
+	} catch {
+		machine = null;
+	}
+	const link = ownerAskLink(agentSession, machine);
 	let delivered = false;
 	let why: string | undefined;
 	try {
-		const result = await deliverOwnerAsk(agentSession, ownerAskMessage(reason, agentSession));
+		const result = await deliverOwnerAsk(agentSession, ownerAskMessage(reason, agentSession, machine));
 		delivered = result.ok;
 		why = result.error;
 	} catch (err) {

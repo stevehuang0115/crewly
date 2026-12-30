@@ -158,7 +158,7 @@ export async function localInstanceView(): Promise<Record<string, unknown>> {
  */
 export function startIdeLocalApiRelay(webPort: number): void {
   if (apiRelay) return;
-  apiRelay = new MobileApiRelayService({ cloudSync: getIdeLocalServices().relay, webPort });
+  apiRelay = new MobileApiRelayService({ cloudSync: getIdeLocalServices().relay, webPort, atComputer: true });
   apiRelay.start();
   logger.info('Local IDE relay: REST passthrough started');
   startChatRelayIfReady();
