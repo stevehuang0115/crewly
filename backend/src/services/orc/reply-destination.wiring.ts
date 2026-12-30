@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { SubAgentMessageQueue } from '../messaging/sub-agent-message-queue.service.js';
 import { ORCHESTRATOR_SESSION_NAME, PEOPLE_CONSTANTS, REPLY_ROUTING_CONSTANTS, TURN_TRIGGER_CONSTANTS } from '../../constants.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
-import { parseSlackThreadKey } from '../slack/slack-thread-key.js';
+import { formatSlackThreadKey, parseSlackThreadKey } from '../slack/slack-thread-key.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { AgentPromptReferenceService } from './agent-prompt-reference.service.js';
 import {
@@ -25,6 +25,7 @@ import {
   type ReplyResolverDeps,
 } from './reply-destination-resolver.js';
 import { noticeRefusedDecisionReply, type RefusedReplyNoticeDeps } from './refused-decision-reply-notice.js';
+import { owedElsewhereNote, OWED_ELSEWHERE_MAX_AGE_MS, type LandedPlace, type OwedOwnerMessage } from './owed-elsewhere-note.js';
 import { defaultWorkDestinationDeps, deliverToWorkDestination, type WorkDestinationDeps } from './work-item-destination.wiring.js';
 import { originOfWorkItem } from './work-item-destination.js';
 import { comparePostPlace, placeOfOwnerRoute, routeOfTrigger, type MessageRoute, type PostPlace, type RouteCheckOutcome } from './message-route.js';
@@ -66,6 +67,11 @@ export interface ReplyDeliveryDeps {
   resolver: ReplyResolverDeps;
   deliverToConversation: ConversationDeliver;
   workDestination: () => Promise<WorkDestinationDeps>;
+  /**
+   * Owner messages this agent still has to answer, for the note it gets
+   * when a reply lands in another thread. Omitted: no note.
+   */
+  owedOwnerMessages?: (session: string) => OwedOwnerMessage[];
   /**
    * The reply gate: the answer a different agent already gave to the
    * owner's latest message in this room thread, when it did
@@ -146,6 +152,8 @@ export type ReplyDelivery =
       agentSession?: string;
       /** The shared place the reply was held from when it went to the owner DM instead (crewly#969) */
       heldFrom?: string;
+      /** Set when the owner is still waiting for this agent in another thread (owed-elsewhere-note.ts) */
+      owedElsewhere?: string;
     }
   | { ok: false; error: string; destination: ReplyDestination; held?: boolean };
 
@@ -213,7 +221,62 @@ export async function deliverReply(input: DeliverReplyInput, deps?: ReplyDeliver
   }
   traceOutboundReply(clean, result);
   if (result.ok) await checkLandedRoute(clean, result, deps).catch(() => undefined);
+  if (result.ok && !result.agentSession && clean.interim !== true) {
+    const note = await owedElsewhereOf(clean.session, result, deps).catch(() => null);
+    if (note) return { ...result, owedElsewhere: note };
+  }
   return result;
+}
+
+/**
+ * The same note for a post an agent made straight into a conversation
+ * (`reply-channel`), which does not pass through {@link deliverReply}.
+ *
+ * @param session - The posting agent
+ * @param landed - Where the post landed
+ * @returns The note, or null (also when anything fails: a note is never worth an error)
+ */
+export async function owedElsewhereForPost(session: string, landed: LandedPlace): Promise<string | null> {
+  try {
+    const { getOwnerMessageWatchdog } = await import('../messaging/owner-message-watchdog.service.js');
+    const owed = getOwnerMessageWatchdog()?.owedBy(session) ?? [];
+    if (owed.length === 0) return null;
+    const note = owedElsewhereNote(session, landed, owed, Date.now());
+    if (note) logger.info('Told the agent the owner is still waiting for it in another thread', { session, landedIn: landed.conversationId ?? landed.slackChannelId, source: 'channel-post' });
+    return note;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The note for a reply that landed away from the thread where the owner is
+ * still waiting for its sender (owed-elsewhere-note.ts). The reply is never
+ * moved: the agent is told, with the command that reaches that thread.
+ *
+ * @param session - The replying agent
+ * @param delivery - Where the reply landed
+ * @param deps - Collaborators (default: the real ones)
+ * @returns The note, or null
+ */
+async function owedElsewhereOf(session: string, delivery: Extract<ReplyDelivery, { ok: true }>, deps?: ReplyDeliveryDeps): Promise<string | null> {
+  const d = deps ?? (await defaultReplyDeliveryDeps());
+  const owed = d.owedOwnerMessages?.(session) ?? [];
+  if (owed.length === 0) return null;
+  const dest = delivery.destination;
+  const note = owedElsewhereNote(
+    session,
+    {
+      ...(delivery.conversationId ? { conversationId: delivery.conversationId } : {}),
+      ...(dest.kind === 'conversation' && dest.thread ? { thread: dest.thread } : {}),
+      ...(delivery.slackChannelId ? { slackChannelId: delivery.slackChannelId } : {}),
+      ...(delivery.threadTs ? { threadTs: delivery.threadTs } : {}),
+    },
+    owed,
+    Date.now(),
+  );
+  if (note) logger.info('Told the agent the owner is still waiting for it in another thread', { session, landedIn: delivery.conversationId ?? delivery.slackChannelId, source: dest.source });
+  return note;
 }
 
 /** Route check outcomes since boot (the regression check of the routing invariant). */
@@ -1079,6 +1142,13 @@ export async function defaultReplyDeliveryDeps(): Promise<ReplyDeliveryDeps> {
       return isDelegatedInThread(await pool(), session, slackChannelId, threadTs, Date.now());
     },
     surfacedOwnerConversations: (session) => SubAgentMessageQueue.getInstance().surfacedUnansweredConversations(session),
+    owedOwnerThreads: (session) =>
+      (getOwnerMessageWatchdog()?.owedBy(session) ?? [])
+        .filter((e) => e.responsible === session && !!e.chatChannelId && Date.now() - e.receivedAt <= OWED_ELSEWHERE_MAX_AGE_MS)
+        .map((e) => {
+          const thread = e.slackChannelId && e.threadTs ? formatSlackThreadKey(e.slackChannelId, e.threadTs) : e.chatThreadId;
+          return { conversationId: e.chatChannelId as string, ...(thread ? { thread } : {}), preview: e.preview, receivedAt: e.receivedAt };
+        }),
     // What the agent answers: the latest input that names it, not a reminder
     // or notice delivered since (message-routing audit 2026-10-18).
     // An agent message already answered with send-message is not (crewly#1381).
@@ -1089,6 +1159,16 @@ export async function defaultReplyDeliveryDeps(): Promise<ReplyDeliveryDeps> {
   const chatLookup = await loadChatChannelLookup();
   return {
     resolver,
+    owedOwnerMessages: (session) =>
+      (getOwnerMessageWatchdog()?.owedBy(session) ?? []).map((e) => ({
+        responsible: e.responsible,
+        preview: e.preview,
+        receivedAt: e.receivedAt,
+        ...(e.slackChannelId ? { slackChannelId: e.slackChannelId } : {}),
+        ...(e.threadTs ? { threadTs: e.threadTs } : {}),
+        ...(e.chatChannelId ? { chatChannelId: e.chatChannelId } : {}),
+        ...(e.chatThreadId ? { chatThreadId: e.chatThreadId } : {}),
+      })),
     deliverToConversation: deliverAgentReplyToConversation,
     workDestination: defaultWorkDestinationDeps,
     answerAgent: defaultAnswerAgent,

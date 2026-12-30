@@ -319,6 +319,9 @@ out["channelId"] = os.environ["CHANNEL_ID"]
 cm = d.get("crossMachine") or {}
 if cm.get("note"):
     out["note"] = cm["note"]
+if d.get("stillWaiting"):
+    # The owner is waiting for you in another thread than this one.
+    out["stillWaiting"] = d["stillWaiting"]
 fh = d.get("fileHandoff") or {}
 if fh.get("attached"):
     out["filesSent"] = [a.get("fileName") for a in fh["attached"]]

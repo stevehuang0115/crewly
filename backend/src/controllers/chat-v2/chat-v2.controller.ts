@@ -1112,7 +1112,14 @@ export function createChatV2Controller(
             data: { ...persisted, slackDelivered: false },
           });
         } else {
-          res.status(201).json({ success: true, data: persisted, ...(fileHandoff ? { fileHandoff: { attached: fileHandoff.attached, failed: fileHandoff.failed } } : {}), ...(crossMachine ? { crossMachine } : {}) });
+          // The owner may still be waiting for this agent in another thread
+          // than the one it just posted in: it is told at once.
+          const poster = principalFromRequest(req).agentSession;
+          const stillWaiting =
+            poster && req.body?.interim !== true
+              ? await import('../../services/orc/reply-destination.wiring.js').then((w) => w.owedElsewhereForPost(poster, { conversationId: persisted!.channelId })).catch(() => null)
+              : null;
+          res.status(201).json({ success: true, data: persisted, ...(fileHandoff ? { fileHandoff: { attached: fileHandoff.attached, failed: fileHandoff.failed } } : {}), ...(crossMachine ? { crossMachine } : {}), ...(stillWaiting ? { stillWaiting } : {}) });
         }
       }
 
