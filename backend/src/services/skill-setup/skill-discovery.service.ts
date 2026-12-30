@@ -133,6 +133,27 @@ export interface SkillDiscoveryDeps {
 
 /** Directories under the bundled root that are not skills or not shipped. */
 const SKIP_DIRS = new Set(['_common', 'marketplace']);
+
+/**
+ * Whether a directory entry is a directory, or a link to one.
+ *
+ * A team keeps its skill in its own repository and links it into
+ * `~/.crewly/skills`. `Dirent.isDirectory()` is false for a link, so every
+ * such skill was skipped and no agent could find it.
+ *
+ * @param parent - Directory the entry is in
+ * @param entry - The entry
+ * @returns True for a directory or a link that leads to one
+ */
+function isDirOrLinkToDir(parent: string, entry: fs.Dirent): boolean {
+	if (entry.isDirectory()) return true;
+	if (!entry.isSymbolicLink()) return false;
+	try {
+		return fs.statSync(path.join(parent, entry.name)).isDirectory();
+	} catch {
+		return false; // a link that leads nowhere
+	}
+}
 /** Words that carry no capability meaning in a query. */
 const STOPWORDS = new Set([
 	'a', 'an', 'the', 'to', 'of', 'for', 'and', 'or', 'i', 'my', 'me', 'you', 'this', 'that', 'it', 'is', 'can', 'with',
@@ -651,7 +672,7 @@ export class SkillDiscoveryService {
 			return out;
 		}
 		for (const entry of entries) {
-			if (!entry.isDirectory() || SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+			if (!isDirOrLinkToDir(root, entry) || SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
 			const dir = path.join(root, entry.name);
 			const skill = this.readLocal(dir, source);
 			if (skill) {
@@ -666,7 +687,7 @@ export class SkillDiscoveryService {
 				continue;
 			}
 			for (const n of nested) {
-				if (!n.isDirectory() || SKIP_DIRS.has(n.name)) continue;
+				if (!isDirOrLinkToDir(dir, n) || SKIP_DIRS.has(n.name)) continue;
 				const s = this.readLocal(path.join(dir, n.name), source);
 				if (s) out.push(s);
 			}
