@@ -410,4 +410,41 @@ export interface WorkflowStandardState {
   /** Folder the pack is kept in. */
   folder?: string;
   pack?: StandardPack;
+  /** What the owner decided about finished work judged against this pack. */
+  feedback?: StandardFeedbackSummary;
+}
+
+/** The owner's decision on one finished piece of work, kept beside the pack. */
+export interface StandardFeedback {
+  id: string;
+  at: string;
+  runId: string;
+  verdict: 'accepted' | 'rejected';
+  /** `owner`, or the session of the agent that passed the owner's words on */
+  by: string;
+  /** Passed on by an agent: shown, but it does not count toward drift */
+  relayed?: boolean;
+  /** Which piece of work, when the run makes several */
+  item?: string;
+  title?: string;
+  /** Link or path of the piece */
+  ref?: string;
+  /** The owner's words */
+  note?: string;
+  /** The run's score when the owner decided */
+  score?: number;
+  /** Version of the pack the work was judged against */
+  packVersion: number;
+}
+
+/** The owner's decisions for one pack, summed up. */
+export interface StandardFeedbackSummary {
+  accepted: number;
+  rejected: number;
+  /** Times the owner and the verifier disagreed on the pack version in use */
+  disagreements: number;
+  /** The pack no longer measures what the owner means */
+  drift: boolean;
+  /** The newest decisions, newest first */
+  latest: StandardFeedback[];
 }

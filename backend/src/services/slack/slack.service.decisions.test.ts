@@ -48,8 +48,21 @@ const interaction = {
 };
 
 describe('SlackService decision-card transport', () => {
-  it('emits a Cloud-forwarded block_actions as an interaction, not a message', async () => {
+  // initialize() starts a real health-check timer. A service left running
+  // reconnects after this file's modules are torn down and fails whichever test
+  // the jest worker is running by then.
+  const services: SlackService[] = [];
+  const createService = (): SlackService => {
     const service = new SlackService();
+    services.push(service);
+    return service;
+  };
+  afterEach(async () => {
+    await Promise.all(services.splice(0).map((service) => service.disconnect()));
+  });
+
+  it('emits a Cloud-forwarded block_actions as an interaction, not a message', async () => {
+    const service = createService();
     await service.initialize(cloudConfig);
     const messages: unknown[] = [];
     const interactions: any[] = [];
@@ -71,7 +84,7 @@ describe('SlackService decision-card transport', () => {
   });
 
   it('drops a block_actions envelope without its payload', async () => {
-    const service = new SlackService();
+    const service = createService();
     await service.initialize(cloudConfig);
     const interactions: unknown[] = [];
     service.on('interaction', (e) => interactions.push(e));
@@ -80,7 +93,7 @@ describe('SlackService decision-card transport', () => {
   });
 
   it('emits reaction_added once per reaction (copies deduped) and never as a message', async () => {
-    const service = new SlackService();
+    const service = createService();
     await service.initialize(cloudConfig);
     const messages: unknown[] = [];
     const reactions: any[] = [];
@@ -101,7 +114,7 @@ describe('SlackService decision-card transport', () => {
   });
 
   it('ignores reactions made by its own bot', async () => {
-    const service = new SlackService();
+    const service = createService();
     await service.initialize(cloudConfig);
     (service as any).cachedBotUserId = 'UBOT';
     const reactions: unknown[] = [];
@@ -113,7 +126,7 @@ describe('SlackService decision-card transport', () => {
   it('Socket Mode: decision buttons and reactions reach the same events', async () => {
     boltHandlers.actions = [];
     boltHandlers.events = {};
-    const service = new SlackService();
+    const service = createService();
     await service.initialize({ botToken: 'xoxb-t', appToken: 'xapp-t', signingSecret: 's', socketMode: true } as SlackConfig);
     const interactions: any[] = [];
     const reactions: any[] = [];

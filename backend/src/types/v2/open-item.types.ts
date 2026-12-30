@@ -82,6 +82,8 @@ export interface RequestOpenItem {
   leadNotifiedAt?: string;
   /** Commitment: made in an interim note; the agent's next substantive reply in the thread delivers it */
   fromInterim?: boolean;
+  /** The other promises the same message made (a commitment's siblings): the line each was made on. */
+  siblingTexts?: string[];
   /** Commitment: when a restart reminder was sent for it (ISO); sent at most once, and it counts as the nudge */
   restartRemindedAt?: string;
   /** Commitment: when the owner was told it is late (ISO) */

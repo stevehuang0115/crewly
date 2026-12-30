@@ -153,13 +153,37 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // take any field, and can start planning and reviews.
   { method: 'GET', prefix: '/team-goals/', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}$/ },
   { method: 'POST', prefix: '/team-goals/', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}(\/[A-Za-z0-9._-]{1,128}(\/results(\/[A-Za-z0-9._-]{1,128})?)?)?$/ },
+  // The owner's yes to the key results an agent proposed for a goal (owner-only on the machine).
+  { method: 'POST', prefix: '/team-goals/', suffix: '/confirm', pattern: /^\/team-goals\/[A-Za-z0-9._-]{1,128}\/[A-Za-z0-9._-]{1,128}\/confirm$/ },
   // The owner edits a team from the portal: its name, description, the team above it, and who leads it.
-  // (Reading it is under GET /teams above.) Each entry pins the whole path: `PUT /teams/:id` (members, prompts, permission levels), start, stop and delete stay off the relay.
+  // (Reading it is under GET /teams above.) Each entry pins the whole path: `PUT /teams/:id` (members, prompts) and delete stay off the relay.
   { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/profile$/ },
   { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/lead$/ },
   // The owner starts one stopped agent, named by its session. The route is owner-only on the machine and
-  // runs the ordinary member start. Starting or stopping a whole team, and stopping a member, stay off the relay.
+  // runs the ordinary member start.
   { method: 'POST', prefix: '/teams/members/by-session/', pattern: /^\/teams\/members\/by-session\/[A-Za-z0-9._-]{1,128}\/start$/ },
+  // The owner's controls in the portal's team and agent panels (2026-12-28, the old dashboard's team page):
+  // stop one agent; start, stop, pause and resume a team; and how much an agent or a team may do without
+  // asking. Each pins the whole path, and the two level routes take that one field. Adding and removing
+  // members, prompts and runtimes stay off the relay.
+  { method: 'POST', prefix: '/teams/members/by-session/', pattern: /^\/teams\/members\/by-session\/[A-Za-z0-9._-]{1,128}\/(stop|permission-level)$/ },
+  { method: 'POST', prefix: '/teams/', pattern: /^\/teams\/[A-Za-z0-9_-]+\/(start|stop|pause|resume|permission-level)$/ },
+  // This computer's five settings (default runtime, auto-update, how many agents at once, keep awake,
+  // the global permission level). `/settings` itself, with API keys and runtime commands, stays off.
+  { method: 'GET', prefix: '/settings/computer', exact: true },
+  { method: 'POST', prefix: '/settings/computer', exact: true },
+  // Roles, to read: the list and one role with its prompt. Agents write roles; creating, editing
+  // and deleting one stay on the machine.
+  { method: 'GET', prefix: '/settings/roles', pattern: /^\/settings\/roles(\/[A-Za-z0-9_-]{1,80})?$/ },
+  // What the owner approved, what was blocked and what guards each outbound tool; and the log of who
+  // changed what. Reads only.
+  { method: 'GET', prefix: '/security/approvals', pattern: /^\/security\/approvals(\?days=(7|30))?$/ },
+  { method: 'GET', prefix: '/activity', pattern: /^\/activity(\?[A-Za-z0-9=&_.:%-]*)?$/ },
+  // Telegram, Discord and Google Chat: whether each is connected, connecting one with its bot token
+  // or webhook, and disconnecting it. Slack is connected through Cloud, and sending as one of them
+  // (`/:platform/send`) stays off.
+  { method: 'GET', prefix: '/messengers/status', exact: true },
+  { method: 'POST', prefix: '/messengers/', pattern: /^\/messengers\/(telegram|discord|google-chat)\/(connect|disconnect)$/ },
   { method: 'POST', prefix: '/slack/cloud/agents/sync' },
   // Crewly channels (rooms of agents from any team, matched to Slack
   // channels): the portal's menu lists them beside the teams. The list only —
@@ -284,6 +308,12 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/workflows/runs/', pattern: /^\/workflows\/runs\/[A-Za-z0-9-]+$/ },
   { method: 'POST', prefix: '/workflows/runs/', suffix: '/stop', pattern: /^\/workflows\/runs\/[A-Za-z0-9-]+\/stop$/ },
   { method: 'POST', prefix: '/workflows/', suffix: '/run', pattern: /^\/workflows\/[a-z0-9][a-z0-9-]*\/run$/ },
+  // The standard a team's work is judged against: the owner reads the pack, confirms it
+  // (owner-only on the machine), and says what they decided about a run's work.
+  // Saving a pack and calibrating stay on the machine: those are the agents' part.
+  { method: 'GET', prefix: '/workflows/', pattern: /^\/workflows\/[a-z0-9][a-z0-9-]*\/standard\?teamId=[A-Za-z0-9._-]{1,128}$/ },
+  { method: 'POST', prefix: '/workflows/', suffix: '/standard/confirm', pattern: /^\/workflows\/[a-z0-9][a-z0-9-]*\/standard\/confirm$/ },
+  { method: 'POST', prefix: '/workflows/runs/', suffix: '/owner-verdict', pattern: /^\/workflows\/runs\/[A-Za-z0-9-]+\/owner-verdict$/ },
   // Marketplace app templates (specs/2026-10-08-app-templates.md): the owner
   // taps "Use this template" in the portal and picks this machine; it makes
   // the app (the orchestrator looks after it) and tells the orchestrator.
@@ -299,6 +329,19 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'GET', prefix: '/system/update-status' },
   { method: 'POST', prefix: '/system/upgrade' },
   { method: 'POST', prefix: '/system/restart' },
+  // Logins (the portal's Limits page): see every runtime's logins, add a
+  // subscription login, sign one in (the page shows the link and takes the
+  // code), cancel a sign-in and remove a login, for an owner who is not at
+  // this machine. Owner-only routes. API keys stay at the machine: their
+  // routes are not here, and the add route refuses a key from the relay. A
+  // pasted code travels in the body, which is never logged.
+  { method: 'GET', prefix: '/system/runtime-fallback', exact: true },
+  { method: 'POST', prefix: '/system/runtime-fallback/claude-accounts', exact: true },
+  { method: 'POST', prefix: '/system/runtime-fallback/claude-accounts/', pattern: /^\/system\/runtime-fallback\/claude-accounts\/[A-Za-z0-9._-]{1,64}\/(login|remove)$/ },
+  { method: 'POST', prefix: '/system/runtime-fallback/runtime-accounts', exact: true },
+  { method: 'POST', prefix: '/system/runtime-fallback/runtime-accounts/', pattern: /^\/system\/runtime-fallback\/runtime-accounts\/[a-z-]{1,32}\/[A-Za-z0-9._-]{1,64}\/(login|remove)$/ },
+  { method: 'GET', prefix: '/system/runtime-fallback/logins/', pattern: /^\/system\/runtime-fallback\/logins\/[a-z-]{1,32}\/[A-Za-z0-9._-]{1,64}$/ },
+  { method: 'POST', prefix: '/system/runtime-fallback/logins/', pattern: /^\/system\/runtime-fallback\/logins\/[a-z-]{1,32}\/[A-Za-z0-9._-]{1,64}(\/code|\/cancel)?$/ },
   // Talk voice (#1074): the portal records a short clip and this machine
   // transcribes it with whisper.cpp; the text goes back to the phone for the
   // owner to check before anything is sent. Owner-only routes; audio is

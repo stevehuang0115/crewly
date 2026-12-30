@@ -524,7 +524,8 @@ describe('TicketAutopilotService', () => {
 
     beforeEach(async () => {
       traceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crewly-ap-traces-'));
-      store = new TraceStore({ dir: traceDir, indexFlushDelayMs: 5 });
+      // The traces are dated on the suite's fixed clock, so the retention sweep must use it too.
+      store = new TraceStore({ dir: traceDir, indexFlushDelayMs: 5, now: () => clock });
       setTraceStoreForTesting(store);
       setTraceContextForTesting(null);
       setTraceAnalysisForTesting(null);

@@ -14,6 +14,7 @@ import {
 import {
   UpdateSettingsInput,
   CrewlySettings,
+  GeneralSettings,
   maskApiKeysSettings,
   isValidApiKeyProvider,
   ApiKeyProvider,
@@ -219,6 +220,67 @@ router.put('/', ownerGate, async (req: Request, res: Response, next: NextFunctio
         error: error.message,
         validationErrors: error.errors,
       });
+    }
+    next(error);
+  }
+});
+
+/**
+ * The few settings of this computer the owner changes from the portal. The
+ * rest of `general` (runtime commands, timeouts) and every API key stay on
+ * the machine: `PUT /api/settings` is not carried by the relay.
+ */
+export const COMPUTER_SETTING_KEYS = ['defaultRuntime', 'autoUpdate', 'maxConcurrentAgents', 'keepAwakeOnPower', 'agentPermissionLevel'] as const;
+
+/**
+ * Keeps only the computer settings of an object.
+ *
+ * @param from - Any object (the stored general settings, or a request body)
+ * @returns Those of the five keys it has
+ */
+export function pickComputerSettings(from: unknown): Partial<GeneralSettings> {
+  const out: Record<string, unknown> = {};
+  if (from && typeof from === 'object') {
+    for (const key of COMPUTER_SETTING_KEYS) {
+      const value = (from as Record<string, unknown>)[key];
+      if (value !== undefined) out[key] = value;
+    }
+  }
+  return out as Partial<GeneralSettings>;
+}
+
+/**
+ * GET /api/settings/computer
+ * The five computer settings, and nothing else of the settings file.
+ */
+router.get('/computer', ownerGate, async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const settings = await getSettingsService().getSettings();
+    res.json({ success: true, data: pickComputerSettings(settings.general) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * POST /api/settings/computer
+ * Changes any of the five computer settings. Owner-only; other fields in the
+ * body are dropped, and the usual validation applies.
+ */
+router.post('/computer', ownerGate, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const change = pickComputerSettings(req.body);
+    if (Object.keys(change).length === 0) {
+      return res.status(400).json({ success: false, error: 'Nothing to change', code: 'nothing_to_change' });
+    }
+    const settingsService = getSettingsService();
+    const before = await settingsService.getSettings();
+    const settings = await settingsService.updateSettings({ general: change });
+    logSettingsChange(req, 'settings.updated', 'computer', before, settings);
+    res.json({ success: true, data: pickComputerSettings(settings.general) });
+  } catch (error) {
+    if (error instanceof SettingsValidationError) {
+      return res.status(400).json({ success: false, error: error.message, validationErrors: error.errors });
     }
     next(error);
   }

@@ -16,8 +16,9 @@
 // alone. Symbolic links are never followed. Exit 0 = done (or dry run),
 // 2 = the folder does not look like a check-up, 1 = usage.
 // =============================================================================
-import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, lstatSync, unlinkSync, rmdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, lstatSync, unlinkSync, rmdirSync, realpathSync } from 'node:fs';
 import { join, resolve, relative, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /** Where the check-up team writes each kind of file, relative to the project (`--dir`). */
 export const DEFAULT_LAYOUT = {
@@ -335,5 +336,21 @@ function main(argv) {
   }, result.failed.length ? 2 : 0);
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
-if (isMain) main(process.argv.slice(2));
+/**
+ * Whether this file is the script node was started with. Node resolves
+ * import.meta.url to the real path but leaves argv[1] as typed, so both sides
+ * are resolved: otherwise a start through a symlinked folder does nothing and
+ * exits 0.
+ *
+ * @returns {boolean} true when run directly, false when imported
+ */
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) main(process.argv.slice(2));

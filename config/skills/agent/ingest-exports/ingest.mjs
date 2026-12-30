@@ -16,8 +16,9 @@
  * 2 when some file could not be read at all, 1 on a usage error.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, realpathSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 /** Schema version written into every output file. */
 const SCHEMA_VERSION = '1.0';
@@ -363,6 +364,23 @@ function main(argv) {
   process.exit(failed ? 2 : 0);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === new URL(import.meta.url).pathname) {
+/**
+ * Whether this file is the script node was started with. Node resolves
+ * import.meta.url to the real path but leaves argv[1] as typed, so both sides
+ * are resolved: otherwise a start through a symlinked folder does nothing and
+ * exits 0.
+ *
+ * @returns {boolean} true when run directly, false when imported
+ */
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
   main(process.argv.slice(2));
 }
