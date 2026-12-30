@@ -104,6 +104,7 @@ export function createTeamRouter(context: ApiContext): Router {
   const ownerControls = createOwnerControls();
   router.post('/members/by-session/:sessionName/stop', invalidateCache(teamsCacheKeys), ownerControls.stopMemberBySession.bind(context));
   router.post('/members/by-session/:sessionName/permission-level', invalidateCache(teamsCacheKeys), ownerControls.setMemberLevelBySession.bind(context));
+  router.post('/members/by-session/:sessionName/name', invalidateCache(teamsCacheKeys), ownerControls.setMemberNameBySession.bind(context));
   router.post('/:id/permission-level', invalidateCache(teamsCacheKeys), ownerControls.setTeamLevel.bind(context));
   router.post('/:teamId/members/:memberId/start', startTeamMember.bind(context));
   router.post('/:teamId/members/:memberId/stop', stopTeamMember.bind(context));
