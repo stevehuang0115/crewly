@@ -32,6 +32,7 @@ import { getCrewlyHomePath } from '../core/crewly-home.utils.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { noteHarnessWrite } from '../trace/turn-origin.js';
+import { deliveryMessageId } from '../trace/delivery-log.js';
 import {
 	forgetInputLedger,
 	harnessPastesSinceOutsideInput,
@@ -173,8 +174,39 @@ export class SessionCommandHelper {
 		helper: SessionCommandHelper;
 	}>();
 
-	/** Sessions a sendMessage is typing into right now (the watcher keeps off) */
-	private static readonly inFlight = new Set<string>();
+	/**
+	 * Per session: the last queued use of its input box. An entry means the box
+	 * is being typed into or waited for, so the watcher keeps off.
+	 */
+	private static readonly inputQueues = new Map<string, Promise<void>>();
+
+	/**
+	 * Run `task` as the only user of a session's input box. Calls for one
+	 * session run one at a time, in the order made; other sessions are not
+	 * affected; a task that fails releases the box like one that succeeds.
+	 * Without this a delivery finds another's paste in the box and submits it
+	 * while that delivery is still waiting to see it, which then redelivers
+	 * (CREW-1570). Not reentrant: a task must call the private unlocked forms.
+	 *
+	 * @param sessionName - The session
+	 * @param task - What to do with the box
+	 * @returns What `task` returns
+	 * @throws Whatever `task` throws
+	 */
+	private static async withInputBox<T>(sessionName: string, task: () => Promise<T>): Promise<T> {
+		const queues = SessionCommandHelper.inputQueues;
+		const previous = queues.get(sessionName) ?? Promise.resolve();
+		let release: () => void = () => {};
+		const tail = previous.then(() => new Promise<void>((resolve) => { release = resolve; }));
+		queues.set(sessionName, tail);
+		await previous;
+		try {
+			return await task();
+		} finally {
+			release();
+			if (queues.get(sessionName) === tail) queues.delete(sessionName);
+		}
+	}
 
 	/** When each session last had a repaint requested (see readInputBoxSettled) */
 	private static readonly lastRepaintAt = new Map<string, number>();
@@ -298,7 +330,7 @@ export class SessionCommandHelper {
 	static async watchOwnPastes(): Promise<void> {
 		const sessions = new Set<string>([...SessionCommandHelper.ownPastes.keys(), ...sessionsWithHarnessPastes()]);
 		for (const sessionName of sessions) {
-			if (SessionCommandHelper.inFlight.has(sessionName)) continue;
+			if (SessionCommandHelper.inputQueues.has(sessionName)) continue;
 			const helper = SessionCommandHelper.ownPastes.get(sessionName)?.helper ?? SessionCommandHelper.lastHelper;
 			if (!helper) continue;
 			try {
@@ -459,20 +491,19 @@ export class SessionCommandHelper {
 	 * @throws TuiInputGuardError when the box is unreadable or not ours
 	 */
 	async sendMessage(sessionName: string, message: string): Promise<void> {
-		SessionCommandHelper.inFlight.add(sessionName);
-		try {
-			await this.sendMessageGuarded(sessionName, message);
-			noteInputDelivered(sessionName, SessionCommandHelper.now());
-		} catch (err) {
-			// Feeds the circuit breaker that stops redelivery storms against a
-			// box that stays someone else's (crewly#1028).
-			if (err instanceof TuiInputGuardError) {
-				noteInputRefused(sessionName, { state: err.reading.state, inputLength: err.reading.text.length }, SessionCommandHelper.now());
+		await SessionCommandHelper.withInputBox(sessionName, async () => {
+			try {
+				await this.sendMessageGuarded(sessionName, message);
+				noteInputDelivered(sessionName, SessionCommandHelper.now());
+			} catch (err) {
+				// Feeds the circuit breaker that stops redelivery storms against a
+				// box that stays someone else's (crewly#1028).
+				if (err instanceof TuiInputGuardError) {
+					noteInputRefused(sessionName, { state: err.reading.state, inputLength: err.reading.text.length }, SessionCommandHelper.now());
+				}
+				throw err;
 			}
-			throw err;
-		} finally {
-			SessionCommandHelper.inFlight.delete(sessionName);
-		}
+		});
 	}
 
 	/**
@@ -483,9 +514,11 @@ export class SessionCommandHelper {
 	 */
 	private async sendMessageGuarded(sessionName: string, message: string): Promise<void> {
 		const session = this.getSessionOrThrow(sessionName);
+		const messageId = deliveryMessageId(message);
 
 		this.logger.debug('Sending message to session', {
 			sessionName,
+			messageId,
 			messageLength: message.length,
 			isMultiLine: message.includes('\n'),
 		});
@@ -511,6 +544,8 @@ export class SessionCommandHelper {
 			if (!before.ownPasteMarker) {
 				this.logger.info('Not pasting: an earlier paste of ours may still render in the input box — holding this message', {
 					sessionName,
+					messageId,
+					pendingMessageId: deliveryMessageId(pending.message),
 					pendingForMs: SessionCommandHelper.now() - pending.pastedAt,
 					sameMessage: pending.message === message,
 				});
@@ -525,8 +560,8 @@ export class SessionCommandHelper {
 			// Only when certain: a guessed match could be another message, and
 			// treating this delivery as done would lose this one.
 			const sameMessage = !before.ownPasteAmbiguous && (before.ownPasteMessages ?? []).includes(message);
-			this.logger.warn('An earlier paste of ours is still in the input box — submitting it', { sessionName, sameMessage, pastes: before.ownPasteMessages?.length ?? 1 });
-			const outcome = await this.ensureOwnPasteSubmitted(sessionName);
+			this.logger.warn('An earlier paste of ours is still in the input box — submitting it', { sessionName, messageId, pastedMessageIds: (before.ownPasteMessages ?? []).map(deliveryMessageId), sameMessage, pastes: before.ownPasteMessages?.length ?? 1 });
+			const outcome = await this.submitOwnPaste(sessionName);
 			if (sameMessage && outcome === 'submitted') return;
 			// Do not paste on top of what we just submitted: hold this message
 			// until the box has settled (it may still be clearing, or our Enter
@@ -535,11 +570,12 @@ export class SessionCommandHelper {
 		}
 		if (before.state === 'ours' && !before.ownPasteMarker) {
 			// Our own earlier paste of this very message: safe to clear.
-			before = await this.clearInputBox(sessionName, message, before);
+			before = await this.clearBox(sessionName, message, before);
 		}
 		if (before.state !== 'empty') {
 			this.logger.warn('Not typing into the input box: it is unreadable or holds text the harness did not write', {
 				sessionName,
+				messageId,
 				state: before.state,
 				layout: before.layout,
 				inputPreview: before.text.slice(0, 80),
@@ -591,6 +627,7 @@ export class SessionCommandHelper {
 		if (after.state !== 'ours') {
 			this.logger.warn('Input box does not hold exactly our text after the paste — not pressing Enter, not clearing', {
 				sessionName,
+				messageId,
 				state: after.state,
 				layout: after.layout,
 				inputPreview: after.text.slice(0, 80),
@@ -611,6 +648,7 @@ export class SessionCommandHelper {
 
 		this.logger.debug('Message sent with Enter key', {
 			sessionName,
+			messageId,
 			messageLength: message.length,
 			pasteDelay: scaledDelay,
 			layout: after.layout,
@@ -662,10 +700,11 @@ export class SessionCommandHelper {
 		const session = this.getSessionOrThrow(sessionName);
 		this.logger.warn('Our paste was collapsed into markers that do not add up to it — clearing it and delivering the message by file reference', {
 			sessionName,
+			messageId: deliveryMessageId(message),
 			messageLength: message.length,
 			inputPreview: current.text.slice(0, 80),
 		});
-		const cleared = await this.clearInputBox(sessionName, message, current);
+		const cleared = await this.clearBox(sessionName, message, current);
 		if (cleared.state !== 'empty') throw new TuiInputGuardError('before-submit', cleared);
 		// The collapsed paste is gone: nothing may submit it later.
 		SessionCommandHelper.forgetOwnPaste(sessionName);
@@ -683,13 +722,13 @@ export class SessionCommandHelper {
 			after = this.readInputBox(sessionName, pointer, 'after-paste');
 		}
 		if (after.state !== 'ours') {
-			this.logger.warn('The file-reference line did not show as pasted — not pressing Enter', { sessionName, state: after.state });
+			this.logger.warn('The file-reference line did not show as pasted — not pressing Enter', { sessionName, messageId: deliveryMessageId(message), state: after.state });
 			throw new TuiInputGuardError('before-submit', after);
 		}
 		noteHarnessWrite(sessionName);
 		session.write('\r');
 		await delay(SESSION_COMMAND_DELAYS.KEY_DELAY);
-		this.logger.info('Delivered a collapsed message by file reference', { sessionName, messageLength: message.length });
+		this.logger.info('Delivered a collapsed message by file reference', { sessionName, messageId: deliveryMessageId(message), messageLength: message.length });
 	}
 
 	/**
@@ -703,6 +742,16 @@ export class SessionCommandHelper {
 	 *   it), or `stuck` (still there after one Enter — not delivered)
 	 */
 	async ensureOwnPasteSubmitted(sessionName: string): Promise<'clear' | 'submitted' | 'stuck'> {
+		return SessionCommandHelper.withInputBox(sessionName, () => this.submitOwnPaste(sessionName));
+	}
+
+	/**
+	 * The body of {@link ensureOwnPasteSubmitted}; the caller holds the box.
+	 *
+	 * @param sessionName - The session
+	 * @returns As {@link ensureOwnPasteSubmitted}
+	 */
+	private async submitOwnPaste(sessionName: string): Promise<'clear' | 'submitted' | 'stuck'> {
 		const reading = this.readInputBox(sessionName, '', 'recovery');
 		if (!reading.ownPasteMarker) return 'clear';
 		const session = this.getSessionOrThrow(sessionName);
@@ -717,10 +766,10 @@ export class SessionCommandHelper {
 		keepHarnessPastes(sessionName, (p) => !messages.includes(p.message));
 		keepShownMarkers(sessionName, (m) => !messages.includes(m.message));
 		if (after.state !== 'empty' && after.state !== 'unknown' && after.text.trim() === reading.text.trim()) {
-			this.logger.warn('Our pasted message is still in the input box after Enter — not delivered', { sessionName });
+			this.logger.warn('Our pasted message is still in the input box after Enter — not delivered', { sessionName, messageIds: messages.map(deliveryMessageId) });
 			return 'stuck';
 		}
-		this.logger.info('Submitted our own paste whose Enter had been lost', { sessionName, pastes: messages.length });
+		this.logger.info('Submitted our own paste whose Enter had been lost', { sessionName, messageIds: messages.map(deliveryMessageId), pastes: messages.length });
 		SessionCommandHelper.stuckSince.delete(sessionName);
 		if (messages.length > 0 && reading.ownPasteAmbiguous) {
 			// Which of our same-shaped pastes this was is a guess: dropping the
@@ -728,6 +777,7 @@ export class SessionCommandHelper {
 			// Keep the queue as it is — a possible duplicate beats a loss.
 			this.logger.warn('Submitted a paste of ours that matched more than one queued message by shape — leaving their queued copies (a duplicate is possible, a loss is not)', {
 				sessionName,
+				messageIds: messages.map(deliveryMessageId),
 				guessed: messages.length,
 			});
 		} else if (messages.length > 0) {
@@ -745,7 +795,7 @@ export class SessionCommandHelper {
 	 */
 	static resetOwnPasteMarkersForTesting(): void {
 		SessionCommandHelper.ownPastes.clear();
-		SessionCommandHelper.inFlight.clear();
+		SessionCommandHelper.inputQueues.clear();
 		SessionCommandHelper.stuckSince.clear();
 		SessionCommandHelper.unreadableReads.clear();
 		SessionCommandHelper.unreadableExcerpts.clear();
@@ -1094,7 +1144,23 @@ export class SessionCommandHelper {
 	 * @param current - A reading just taken (saves one re-read)
 	 * @returns The final reading (`empty` when cleared)
 	 */
-	async clearInputBox(sessionName: string, message: string, current?: TuiInputReading): Promise<TuiInputReading> {
+	async clearInputBox(sessionName: string, message: string): Promise<TuiInputReading> {
+		return SessionCommandHelper.withInputBox(sessionName, async () => {
+			// Read again now that the box is ours: the caller's look may be stale.
+			const reading = this.readInputBox(sessionName, message, 'before-write');
+			return reading.state === 'ours' ? this.clearBox(sessionName, message, reading) : reading;
+		});
+	}
+
+	/**
+	 * Clear the input box; the caller holds it.
+	 *
+	 * @param sessionName - The session
+	 * @param message - The harness's message, to size the clearing
+	 * @param current - The box as just read
+	 * @returns The last reading
+	 */
+	private async clearBox(sessionName: string, message: string, current?: TuiInputReading): Promise<TuiInputReading> {
 		const session = this.getSessionOrThrow(sessionName);
 		let reading = current ?? this.readInputBox(sessionName, message, 'before-write');
 		if (reading.state === 'empty' || reading.state === 'unknown') return reading;
@@ -1124,10 +1190,22 @@ export class SessionCommandHelper {
 	 * @returns The reading; Enter was pressed only when its state is `ours`
 	 */
 	async submitIfInputIsOurs(sessionName: string, message: string): Promise<TuiInputReading> {
+		return SessionCommandHelper.withInputBox(sessionName, () => this.submitIfOurs(sessionName, message));
+	}
+
+	/**
+	 * The body of {@link submitIfInputIsOurs}; the caller holds the box.
+	 *
+	 * @param sessionName - The session
+	 * @param message - The message the harness wrote
+	 * @returns As {@link submitIfInputIsOurs}
+	 */
+	private async submitIfOurs(sessionName: string, message: string): Promise<TuiInputReading> {
 		const reading = this.readInputBox(sessionName, message, 'recovery');
 		if (reading.state !== 'ours') {
 			this.logger.debug('Not pressing Enter — input box does not hold our text', {
 				sessionName,
+				messageId: deliveryMessageId(message),
 				state: reading.state,
 			});
 			return reading;

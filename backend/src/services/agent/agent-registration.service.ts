@@ -7298,7 +7298,7 @@ Loop until done, blocked, or explicitly reassigned:
 					const box = sessionHelper.readInputBox(sessionName, message, 'before-write');
 					// Not our earlier paste(s) still waiting to be submitted (ledger):
 					// those are someone's messages, submitted on the next attempt.
-					if (box.state === 'ours' && !box.ownPasteMarker) await sessionHelper.clearInputBox(sessionName, message, box);
+					if (box.state === 'ours' && !box.ownPasteMarker) await sessionHelper.clearInputBox(sessionName, message);
 				}
 				await delay(SESSION_COMMAND_DELAYS.CLEAR_COMMAND_DELAY);
 
