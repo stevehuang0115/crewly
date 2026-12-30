@@ -87,6 +87,9 @@ describe('classifyCallerSync', () => {
   it('the relay and cloud credentials', () => {
     expect(classifyCallerSync(req(relayAuthHeaders())).kind).toBe('relay-owner');
     expect(classifyCallerSync(req(internalCredentialHeaders('cloud'))).kind).toBe('cloud');
+    // The IDE the computer serves: the relay's owner, known to be at the computer.
+    expect(classifyCallerSync(req(internalCredentialHeaders('ide')))).toMatchObject({ kind: 'relay-owner', via: 'local-ide' });
+    expect(classifyCallerSync(req(relayAuthHeaders())).via).toBe('relay');
     expect(classifyCallerSync(req({ 'x-crewly-internal': 'relay.forged' })).kind).toBe('anonymous');
   });
 

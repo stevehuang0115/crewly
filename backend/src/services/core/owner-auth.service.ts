@@ -25,7 +25,7 @@ import { OWNER_AUTH_CONSTANTS } from '../../constants.js';
 import { encodeSessionHeader } from '../../utils/session-header.utils.js';
 
 /** Purposes an internal credential can carry. */
-export type InternalCredentialPurpose = 'relay' | 'cloud' | 'scheduler';
+export type InternalCredentialPurpose = 'relay' | 'cloud' | 'scheduler' | 'ide';
 
 /** A verified owner session. */
 export interface OwnerSession {
@@ -180,7 +180,7 @@ export function verifyCsrfToken(sessionId: string, token: string | null | undefi
 /**
  * The credential an in-process forwarder presents on its loopback calls.
  *
- * @param purpose - `relay` (phone / portal REST), `cloud` (Cloud-forwarded Slack envelopes) or `scheduler` (a scheduled command's child process)
+ * @param purpose - `relay` (phone / portal REST), `cloud` (Cloud-forwarded Slack envelopes), `scheduler` (a scheduled command's child process) or `ide` (the IDE this computer serves to its own owner)
  * @returns Header value
  */
 export function mintInternalCredential(purpose: InternalCredentialPurpose): string {
@@ -198,7 +198,7 @@ export function verifyInternalCredential(value: string | null | undefined): Inte
   const dot = value.indexOf('.');
   if (dot <= 0) return null;
   const purpose = value.slice(0, dot);
-  if (purpose !== 'relay' && purpose !== 'cloud' && purpose !== 'scheduler') return null;
+  if (purpose !== 'relay' && purpose !== 'cloud' && purpose !== 'scheduler' && purpose !== 'ide') return null;
   return safeEqual(value, mintInternalCredential(purpose)) ? purpose : null;
 }
 

@@ -347,8 +347,8 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		}
 	});
 
-	router.put('/system/runtime-fallback/settings', async (req: Request, res: Response) => {
-		if (!ensureOwnerCaller(req, res, 'PUT /system/runtime-fallback/settings')) return;
+	const saveSettings = async (req: Request, res: Response): Promise<void> => {
+		if (!ensureOwnerCaller(req, res, `${req.method} /system/runtime-fallback/settings`)) return;
 		const fallback = deps.fallback();
 		if (!fallback) {
 			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
@@ -366,7 +366,10 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 			}
 			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
 		}
-	});
+	};
+	router.put('/system/runtime-fallback/settings', saveSettings);
+	// The IDE's relay carries GET and POST only.
+	router.post('/system/runtime-fallback/settings', saveSettings);
 
 	/**
 	 * Start the phone sign-in of an account and answer with the snapshot.
@@ -577,8 +580,9 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const { runtime, name } = params;
 		const apiKey: unknown = req.body?.apiKey;
 		const hasKey = typeof apiKey === 'string' && apiKey.trim().length > 0;
-		// A key is typed at the computer: the portal reaches this route over the relay for sign-ins only.
-		if (hasKey && getCallerIdentity(req).kind === 'relay-owner') {
+		// A key is typed at the computer (its own IDE counts): the portal reaches this route over the relay for sign-ins only.
+		const caller = getCallerIdentity(req);
+		if (hasKey && caller.kind === 'relay-owner' && caller.via !== 'local-ide') {
 			res.status(400).json({ success: false, error: 'Add an API key on the computer itself (its Runtimes page).' });
 			return;
 		}

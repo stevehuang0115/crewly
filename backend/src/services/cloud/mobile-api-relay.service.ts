@@ -399,16 +399,30 @@ function ownerTokenHeader(): Record<string, string> {
 }
 
 /**
+ * What only the IDE this computer serves may call, on top of
+ * {@link MOBILE_API_ALLOWLIST}: an API key and the order logins are used in.
+ * A key typed there goes from the owner's browser to this backend and no
+ * further; over the Cloud relay it would pass through the Cloud, so these
+ * stay off it. Each entry pins the whole path.
+ */
+export const AT_COMPUTER_ALLOWLIST: ReadonlyArray<{ method: 'POST'; pattern: RegExp }> = [
+  { method: 'POST', pattern: /^\/system\/runtime-fallback\/claude-accounts\/[A-Za-z0-9._-]{1,64}\/api-key$/ },
+  { method: 'POST', pattern: /^\/system\/runtime-fallback\/settings$/ },
+];
+
+/**
  * Check a request against {@link MOBILE_API_ALLOWLIST}. Also rejects path
  * traversal (`..`), protocol-relative tricks, and non-`/`-rooted paths.
  *
  * @param method - HTTP method of the proxied request.
  * @param path - Path under `/api`.
+ * @param atComputer - The caller is the IDE this computer serves, not the Cloud relay.
  * @returns true when the request may be proxied.
  */
-export function isAllowedMobileApiCall(method: string, path: string): boolean {
+export function isAllowedMobileApiCall(method: string, path: string, atComputer = false): boolean {
   if (method !== 'GET' && method !== 'POST') return false;
   if (!path.startsWith('/') || path.includes('..') || path.startsWith('//')) return false;
+  if (atComputer && AT_COMPUTER_ALLOWLIST.some((e) => e.method === method && e.pattern.test(path))) return true;
   return MOBILE_API_ALLOWLIST.some(
     (e) => e.method === method && (e.exact ? path === e.prefix : path.startsWith(e.prefix)) && (e.suffix === undefined || (path.endsWith(e.suffix) && path.length > e.prefix.length + e.suffix.length)) && (e.pattern === undefined || e.pattern.test(path)),
   );
@@ -426,6 +440,12 @@ export interface MobileApiRelayOptions {
   logger?: ComponentLogger;
   /** Override fetch for tests. */
   fetchImpl?: typeof fetch;
+  /**
+   * This relay is the one inside the backend, for the IDE the computer serves
+   * to its own owner: {@link AT_COMPUTER_ALLOWLIST} applies and calls carry
+   * the `ide` credential instead of the relay's.
+   */
+  atComputer?: boolean;
 }
 
 /**
@@ -438,6 +458,7 @@ export class MobileApiRelayService {
   private readonly webPort: number;
   private readonly logger: ComponentLogger;
   private readonly fetchImpl: typeof fetch;
+  private readonly atComputer: boolean;
   private handler: ((msg: MobileRelayIncomingMessage) => void) | null = null;
 
   constructor(options: MobileApiRelayOptions) {
@@ -446,6 +467,7 @@ export class MobileApiRelayService {
     this.logger =
       options.logger ?? LoggerService.getInstance().createComponentLogger('MobileApiRelay');
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.atComputer = options.atComputer === true;
   }
 
   /** Attach the relay listener. Idempotent. */
@@ -504,7 +526,7 @@ export class MobileApiRelayService {
 
     const method = String(payload.method ?? '');
     const path = String(payload.path ?? '');
-    if (!isAllowedMobileApiCall(method, path)) {
+    if (!isAllowedMobileApiCall(method, path, this.atComputer)) {
       this.logger.warn('api_request blocked by allowlist', { method, path: pathForLog(path) });
       await reply(403, { success: false, error: `not allowed: ${method} ${path}` });
       return;
@@ -527,7 +549,7 @@ export class MobileApiRelayService {
           // The relay credential (#999): in memory only, so no agent can
           // present it. It makes the call `relay-owner` without the process
           // check a raw API token from this machine gets.
-          ...internalCredentialHeaders('relay'),
+          ...internalCredentialHeaders(this.atComputer ? 'ide' : 'relay'),
         },
         ...(method === 'POST' && payload.body !== undefined
           ? { body: JSON.stringify(payload.body) }

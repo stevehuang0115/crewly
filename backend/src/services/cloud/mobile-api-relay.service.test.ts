@@ -245,6 +245,29 @@ describe('isAllowedMobileApiCall', () => {
 });
 
 describe('MobileApiRelayService', () => {
+  it('refuses the order over the Cloud relay and carries it for the IDE the computer serves', async () => {
+    const body = { runtimeChains: { 'claude-code': ['claude-code@work', 'claude-code'] } };
+    const far = makeSync();
+    const farFetch = jest.fn() as unknown as typeof fetch;
+    new MobileApiRelayService({ cloudSync: far.sync, webPort: 8787, fetchImpl: farFetch, logger: SILENT }).start();
+    far.emit({ type: 'api_request', from: 'phone-1', payload: { id: 'r1', method: 'POST', path: '/system/runtime-fallback/settings', body } });
+    await flush();
+    expect(farFetch).not.toHaveBeenCalled();
+    expect((far.sent[0].payload as { status: number }).status).toBe(403);
+
+    const near = makeSync();
+    const nearFetch = jest.fn().mockResolvedValue(new Response(JSON.stringify({ success: true, data: {} }), { status: 200 })) as unknown as typeof fetch;
+    new MobileApiRelayService({ cloudSync: near.sync, webPort: 8787, fetchImpl: nearFetch, logger: SILENT, atComputer: true }).start();
+    near.emit({ type: 'api_request', from: 'browser-1', payload: { id: 'r2', method: 'POST', path: '/system/runtime-fallback/settings', body } });
+    await flush();
+    const call = (nearFetch as unknown as jest.Mock).mock.calls[0];
+    expect(call[0]).toBe('http://127.0.0.1:8787/api/system/runtime-fallback/settings');
+    expect(JSON.parse(call[1].body)).toEqual(body);
+    // The IDE's own credential, not the relay's: the computer can tell its owner is at it.
+    expect(String(call[1].headers['x-crewly-internal'])).toMatch(/^ide\./);
+    expect((near.sent[0].payload as { status: number }).status).toBe(200);
+  });
+
   it('proxies an allowed GET to the local API and replies api_response', async () => {
     const { sync, sent, emit } = makeSync();
     const fetchImpl = jest.fn().mockResolvedValue(
@@ -723,5 +746,16 @@ describe('isAllowedMobileApiCall — runtime logins (portal Limits page)', () =>
     expect(isAllowedMobileApiCall('POST', '/system/runtime-smoke-test')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/work/code/extra')).toBe(false);
     expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback/settings')).toBe(false);
+  });
+
+  it('lets the IDE the computer serves save a key and the order, and nothing else new', () => {
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/work/api-key', true)).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/settings', true)).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback/settings', true)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/settings/extra', true)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/a/b/api-key', true)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/antigravity-api-key', true)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-smoke-test', true)).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/../settings', true)).toBe(false);
   });
 });
