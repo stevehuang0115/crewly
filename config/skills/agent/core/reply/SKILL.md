@@ -154,3 +154,17 @@ between the two `EOF` lines arrives exactly as written.
 - A card that should not exist (it picked up a line that was not a question for the owner): withdraw
   it at once — `ask-owner --withdraw D-12 --reason "not a question for you"` (`ask-owner --mine`
   lists your open cards). The card closes and loses its buttons.
+
+## When the owner is waiting in more than one thread
+
+One reply goes to one thread. When the owner has asked you something in two
+threads and you have answered neither:
+
+- a bare `reply "<message>"` is refused, and the error lists the command for
+  each waiting thread with the owner's words next to it — pick the one this
+  reply answers;
+- a reply that names its place is posted there as you asked. If the owner is
+  still waiting for you in another thread, the result carries `stillWaiting`
+  with their words and the command for that thread. Read it: if what you just
+  posted was the answer to that question, the owner has not seen it where they
+  asked, so answer there as well.

@@ -1948,6 +1948,27 @@ router.post('/attach', async (req: Request, res: Response, next: NextFunction) =
       return;
     }
 
+    // A team may have registered a check for files that leave one of its
+    // folders (an unscored draft film went out by hand, 2026-12-29). A check
+    // set to refuse stops the file here; one set to warn lets it through and
+    // the warning rides on the answer.
+    const { runOutboundFileChecks } = await import('../../services/outbound/outbound-file-check.service.js');
+    const verdict = await runOutboundFileChecks(String(filePath)).catch(() => ({ ok: true as const, warnings: [] as string[] }));
+    if (!verdict.ok) {
+      res.status(422).json({
+        success: false,
+        code: 'file_check_refused',
+        check: verdict.check,
+        error: `File NOT sent: ${verdict.refusal}`,
+      });
+      return;
+    }
+    if (verdict.warnings.length > 0) {
+      const send = res.json.bind(res);
+      res.json = ((body: unknown) =>
+        send(body && typeof body === 'object' && (body as { success?: unknown }).success === true ? { ...(body as object), warnings: verdict.warnings } : body)) as typeof res.json;
+    }
+
     // A chat channel is mirrored to Slack in one of two ways, and an agent
     // has no idea which it is in: a team channel the whole team shares, or a
     // one-to-one DM with its own bot. Try both rather than making the agent

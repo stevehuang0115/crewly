@@ -1,8 +1,9 @@
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
-import { checkWorkflowInputs, WorkflowRunError, WorkflowRunService, type WorkflowRunDeps } from './workflow-run.service.js';
-import { contentTeam, contentWorkflow, member } from './workflow-test-fixtures.js';
+import { checkWorkflowInputs, WorkflowRunError, WorkflowRunService, type WorkflowRunDeps, runScoreOf } from './workflow-run.service.js';
+import { confirmedPartOf, readStandardContent, standardStateOf } from './workflow-standard.js';
+import { contentStandardPack, contentTeam, contentWorkflow, contentWorkflowV2, member } from './workflow-test-fixtures.js';
 
 describe('WorkflowRunService', () => {
   let home: string;
@@ -296,6 +297,94 @@ describe('WorkflowRunService', () => {
       await service.stop(second.runId);
       requests.delete(second.requestId);
       expect((await service.view(second.runId))?.events?.map((e) => e.kind)).toEqual(['brief', 'stopped']);
+    });
+  });
+
+  describe('the standard', () => {
+    it('does not start a version 2 run without a confirmed pack, and creates nothing', async () => {
+      deps.standard = async () => ({ state: 'draft', canRun: false, problems: ['The owner has not confirmed this standard pack yet.'] });
+      const error = await service.start(contentWorkflowV2(), 'team-content', inputs).catch((e) => e);
+      expect(error).toBeInstanceOf(WorkflowRunError);
+      expect(error.code).toBe('standard-not-ready');
+      expect(error.message).toBe('The team "Marketing" has no confirmed standard for this workflow yet. The owner has not confirmed this standard pack yet.');
+      expect(error.standard.state).toBe('draft');
+      expect(created).toEqual([]);
+      expect(sent).toEqual([]);
+    });
+
+    it('does not start one either when nothing here can read packs', async () => {
+      await expect(service.start(contentWorkflowV2(), 'team-content', inputs)).rejects.toMatchObject({ code: 'standard-not-ready' });
+    });
+
+    it('starts with a confirmed pack, puts it in the brief and keeps its version with the run', async () => {
+      const def = contentWorkflowV2();
+      const content = readStandardContent(def, contentStandardPack());
+      const base = { schemaVersion: 1 as const, workflowId: def.id, teamId: 'team-content', version: 4, status: 'confirmed' as const, criteria: content.criteria, exemplars: content.exemplars, anchors: content.anchors, updatedAt: '2026-12-19T12:00:00.000Z' };
+      const stored = { ...base, confirmed: { version: 4, by: 'owner', at: '2026-12-19T13:00:00.000Z', ...confirmedPartOf(base) } };
+      deps.standard = async (d) => standardStateOf(d, stored, now, '/packs/team-content/content-with-standard');
+      const { run, brief } = await service.start(def, 'team-content', inputs);
+      expect(run.standardVersion).toBe(4);
+      expect(brief).toContain('## The standard: what good is');
+      expect(brief).toContain('version 4, confirmed by the owner on 2026-12-19');
+      expect(brief).toContain('## Calibration: the verifier proves its scores first');
+      expect(created[0].description).toContain('## The standard: what good is');
+    });
+
+    it('keeps a calibrated verifier\'s verdict with the run, scores the run, and passes the score on', async () => {
+      const def = contentWorkflowV2();
+      const content = readStandardContent(def, contentStandardPack());
+      const base = { schemaVersion: 1 as const, workflowId: def.id, teamId: 'team-content', version: 4, status: 'confirmed' as const, criteria: content.criteria, exemplars: content.exemplars, anchors: content.anchors, updatedAt: '2026-12-19T12:00:00.000Z' };
+      const stored = { ...base, confirmed: { version: 4, by: 'owner', at: '2026-12-19T13:00:00.000Z', ...confirmedPartOf(base) } };
+      deps.standard = async (d) => standardStateOf(d, stored, now, '/packs/team-content/content-with-standard');
+      const heard: Array<{ runId: string; score: number; by: string }> = [];
+      deps.calibrated = async () => ['team-vera', 'team-otto'];
+      deps.onVerdict = async ({ run, score, by }) => void heard.push({ runId: run.runId, score, by });
+      const { run, brief } = await service.start(def, 'team-content', inputs);
+      expect(brief).toContain('## Verdicts go through Crewly');
+      expect(brief).toContain(`crewly workflow verdict ${run.runId} --score <score>`);
+
+      await expect(service.recordVerdict(run.runId, def, { score: 84 }, 'team-nobody')).rejects.toMatchObject({ code: 'not-calibrated' });
+      await expect(service.recordVerdict(run.runId, def, { score: 'high' }, 'team-vera')).rejects.toMatchObject({ code: 'bad-input', message: 'score must be a number' });
+      await expect(service.recordVerdict(run.runId, def, { score: 1000 }, 'team-vera')).rejects.toMatchObject({ code: 'bad-input' });
+      await expect(service.recordVerdict('no-such-run', def, { score: 84 }, 'team-vera')).rejects.toMatchObject({ code: 'run-not-found' });
+      expect(heard).toEqual([]);
+
+      expect((await service.recordVerdict(run.runId, def, { score: 84, item: ' video 1 ', note: 'Strong hook.' }, 'team-vera')).score).toBe(84);
+      expect((await service.recordVerdict(run.runId, def, { score: 90, item: 'video 1' }, 'team-otto')).score).toBe(87);
+      // A verifier's later verdict on the same piece replaces its earlier one in the score.
+      const last = await service.recordVerdict(run.runId, def, { score: 80, item: 'video 1' }, 'team-vera');
+      expect(last.score).toBe(85);
+      expect(last.run.verdicts).toHaveLength(3);
+      expect(last.run.verdicts?.[0]).toMatchObject({ by: 'team-vera', score: 84, item: 'video 1', note: 'Strong hook.' });
+      expect((await service.listRuns())[0].verdicts).toHaveLength(3);
+      expect(heard).toEqual([
+        { runId: run.runId, score: 84, by: 'team-vera' },
+        { runId: run.runId, score: 87, by: 'team-otto' },
+        { runId: run.runId, score: 85, by: 'team-vera' },
+      ]);
+    });
+
+    it('scores a run over its pieces, and hears anyone where the workflow keeps no pack', async () => {
+      expect(runScoreOf(undefined)).toBeUndefined();
+      expect(runScoreOf([{ by: 'a', score: 80, at: '', item: 'x' }, { by: 'b', score: 90, at: '', item: 'x' }, { by: 'a', score: 70, at: '', item: 'y' }])).toBe(77.5);
+      const { run } = await service.start(contentWorkflow(), 'team-content', inputs);
+      expect((await service.recordVerdict(run.runId, contentWorkflow(), { score: 88 }, 'team-anyone')).score).toBe(88);
+    });
+
+    it('asks nothing of a version 1 workflow', async () => {
+      const { run, brief } = await service.start(contentWorkflow(), 'team-content', inputs);
+      expect(run.standardVersion).toBeUndefined();
+      expect(brief).not.toContain('## The standard');
+    });
+
+    it('asks the research agent for the pack', async () => {
+      deps.standard = async () => ({ state: 'missing', canRun: false, problems: ['This team has no standard pack for this workflow yet.'] });
+      const asked = await service.requestStandard(contentWorkflowV2(), 'team-content', '/packs/x');
+      expect(asked).toEqual({ agentId: 'planner', memberName: 'Ella', sessionName: 'team-ella', delivered: true });
+      expect(sent).toHaveLength(1);
+      expect(sent[0].session).toBe('team-ella');
+      expect(sent[0].message).toContain('# Find the standard for "Content production with a judge"');
+      await expect(service.requestStandard(contentWorkflow(), 'team-content', '/packs/x')).rejects.toMatchObject({ code: 'bad-input' });
     });
   });
 });

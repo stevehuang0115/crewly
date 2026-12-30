@@ -405,7 +405,9 @@ export type ReplanSkipReason =
   | 'replanned_today'
   | 'replan_too_soon'
   | 'waiting_on_dated_work'
-  | 'backed_off';
+  | 'backed_off'
+  // Every key result the owner confirmed is reached (specs/2026-12-28-goal-contract.md)
+  | 'goal_reached';
 
 /** Outcome of {@link decideReplan}. */
 export type ReplanDecision = { action: 'replan' } | { action: 'skip'; reason: ReplanSkipReason };

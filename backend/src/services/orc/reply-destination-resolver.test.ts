@@ -4,10 +4,12 @@ import type { PromptReference } from './agent-prompt-reference.service.js';
 import {
   fixCommand,
   latestInputOf,
+  otherOwedThreads,
   resolveReplyDestination,
   threadOfMessage,
   validateHints,
   type LatestInput,
+  type OwedOwnerThread,
   type ReplyResolverDeps,
   type ResolverChatMessage,
   type ResolverDecision,
@@ -38,6 +40,7 @@ interface World {
   lastDelivered?: string;
   surfaced?: string[];
   latest?: LatestInput | null;
+  owedThreads?: OwedOwnerThread[];
 }
 
 function deps(w: World = {}): ReplyResolverDeps {
@@ -65,6 +68,7 @@ function deps(w: World = {}): ReplyResolverDeps {
     ownerDm: async () => (w.dm === undefined ? 'dm-owen' : w.dm),
     surfacedOwnerConversations: () => w.surfaced ?? [],
     latestInput: () => w.latest ?? null,
+    owedOwnerThreads: () => w.owedThreads ?? [],
     now: () => NOW,
   };
 }
@@ -173,6 +177,51 @@ describe('resolveReplyDestination — order', () => {
   it('6. a mid-turn owner message in the same conversation does not block the turn-origin reply', async () => {
     const r = await resolveReplyDestination({ session: 'owen' }, deps({ origin: mktOrigin, owes: true, surfaced: ['room-mkt'], latest: { kind: 'owner', conversationId: 'room-mkt', at: NOW - 1 * MIN } }));
     expect(r.destination).toEqual(expect.objectContaining({ kind: 'conversation', conversationId: 'room-mkt', source: 'turn-origin' }));
+  });
+
+  // Thread audit 2026-12-30: a busy agent gets its waiting messages as one
+  // batch; "the owner message given last" is only the last of that batch.
+  it('6. the owner is waiting in two threads after a batch: a bare reply is not guessed', async () => {
+    const owedThreads: OwedOwnerThread[] = [
+      { conversationId: 'room-ce', thread: `${PRO_CE}:${PRO_CE_TS}`, preview: 'Why can you not publish it yourself?', receivedAt: NOW - 3 * MIN },
+      { conversationId: 'room-mkt', preview: 'ok, go with A', receivedAt: NOW - 1 * MIN },
+    ];
+    const r = await resolveReplyDestination({ session: 'owen' }, deps({ origin: mktOrigin, owes: true, owedThreads, latest: { kind: 'owner', conversationId: 'room-mkt', at: NOW - 1 * MIN } }));
+    expect(r.destination.kind).toBe('unresolved');
+    if (r.destination.kind === 'unresolved') {
+      expect(r.destination.reason).toContain('2 threads');
+      expect(r.destination.fix).toContain(`reply --conversation room-ce --thread ${PRO_CE}:${PRO_CE_TS} "<message>"  ("Why can you not publish it yourself?")`);
+      expect(r.destination.fix).toContain('reply --conversation room-mkt');
+      expect(r.destination.fix).toContain('"ok, go with A"');
+    }
+  });
+
+  it('6. several owed messages in the one thread being answered do not block the bare reply', async () => {
+    const owedThreads: OwedOwnerThread[] = [
+      { conversationId: 'room-mkt', preview: 'first', receivedAt: NOW - 3 * MIN },
+      { conversationId: 'room-mkt', preview: 'and one more thing', receivedAt: NOW - 1 * MIN },
+    ];
+    const r = await resolveReplyDestination({ session: 'owen' }, deps({ origin: mktOrigin, owes: true, owedThreads, latest: { kind: 'owner', conversationId: 'room-mkt', at: NOW - 1 * MIN } }));
+    expect(r.destination).toEqual(expect.objectContaining({ kind: 'conversation', conversationId: 'room-mkt', source: 'turn-origin' }));
+  });
+
+  it('6. a reply that names its thread is never held back by what is owed elsewhere', async () => {
+    const owedThreads: OwedOwnerThread[] = [{ conversationId: 'room-ce', thread: `${PRO_CE}:${PRO_CE_TS}`, preview: 'q', receivedAt: NOW - 3 * MIN }];
+    const r = await resolveReplyDestination({ session: 'owen', hints: { conversationId: 'room-mkt', thread: `${MKT}:1790890000.000100` } }, deps({ origin: mktOrigin, owes: true, owedThreads, latest: { kind: 'owner', conversationId: 'room-mkt', at: NOW - 1 * MIN } }));
+    expect(r.destination).toEqual(expect.objectContaining({ kind: 'conversation', conversationId: 'room-mkt', source: 'hint' }));
+  });
+
+  it('otherOwedThreads: another conversation or another named thread, once per thread, oldest first', () => {
+    const owed: OwedOwnerThread[] = [
+      { conversationId: 'b', thread: 't2', preview: 'late', receivedAt: 30 },
+      { conversationId: 'a', thread: 't1', preview: 'same thread', receivedAt: 5 },
+      { conversationId: 'a', thread: 't9', preview: 'other thread', receivedAt: 20 },
+      { conversationId: 'a', preview: 'thread unknown', receivedAt: 25 },
+      { conversationId: 'b', thread: 't2', preview: 'early', receivedAt: 10 },
+    ];
+    expect(otherOwedThreads(owed, 'a', 't1').map((o) => o.preview)).toEqual(['early', 'other thread']);
+    expect(otherOwedThreads(owed, 'a', undefined).map((o) => o.preview)).toEqual(['early']);
+    expect(otherOwedThreads([], 'a', 't1')).toEqual([]);
   });
 
   // Message-routing audit 2026-10-18: this used to name only the conversation

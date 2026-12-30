@@ -1501,6 +1501,13 @@ describe('classifyIntent — Chinese keywords', () => {
 });
 
 describe('generateRequestTitle', () => {
+  it('reads a link as its site, never cut in the middle, and keeps a few first words with the line after', () => {
+    const slack = '这个呢\n<https://www.xiaohongshu.com/discovery/item/6b24b3700000000004037800?app_platform=ios&amp;app_version=9.59.1&amp;share_from_user_hidden=true>';
+    expect(generateRequestTitle(slack, 'other')).toBe('[Request] 这个呢 xiaohongshu.com');
+    expect(generateRequestTitle('看看 <https://example.com/a/b|the plan> 行不行', 'other')).toBe('[Request] 看看 the plan 行不行');
+    expect(generateRequestTitle('Check https://docs.example.org/very/long/path/that/goes/on/and/on/for/a/while/index.html please', 'other')).toBe('[Request] Check docs.example.org please');
+  });
+
   it('does not end the title at a dot inside a name, a version or an address', () => {
     const long = ' 这个域名我已经买了，在 Mini 的那台电脑 Chrome 里有登录 Cloudflare';
     const more = '\n里面你可以设置对应的 DNS，设置好以后把截图发给我看一下就可以了，谢谢，有问题随时告诉我';

@@ -185,6 +185,22 @@ describe('SessionStatePersistence', () => {
 			await fs.rm(persistence.lastConversationsFile(), { force: true });
 		});
 
+		it('forgetConversation drops the stored and the remembered conversation (CREW-1983)', async () => {
+			const options = { cwd: '/home/user/video', command: 'agy' };
+			persistence.registerSession('wren', options, RUNTIME_TYPES.ANTIGRAVITY_CLI);
+			persistence.updateSessionId('wren', 'conv-wedged');
+			persistence.unregisterSession('wren');
+			persistence.registerSession('wren', options, RUNTIME_TYPES.ANTIGRAVITY_CLI);
+			persistence.updateSessionId('wren', 'conv-wedged');
+
+			persistence.forgetConversation('wren');
+
+			expect(persistence.getSessionId('wren')).toBeUndefined();
+			const remembered = JSON.parse(await fs.readFile(persistence.lastConversationsFile(), 'utf-8'));
+			expect(remembered.wren).toBeUndefined();
+			await fs.rm(persistence.lastConversationsFile(), { force: true });
+		});
+
 		it('should handle unregistering non-existent session gracefully', () => {
 			expect(() => {
 				persistence.unregisterSession('non-existent');

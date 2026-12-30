@@ -368,6 +368,29 @@ _cap_skill_output() {
     '{truncated: true, bytes: $bytes, file: $file, head: $head, hint: $hint}'
 }
 
+# Percent-encode the bytes of an endpoint that a URL cannot carry (anything but
+# printable ASCII, and the space), so a session name in Chinese or with accents
+# can sit in a path. ASCII, including existing %XX escapes, is left alone.
+_crewly_url_escape() {
+  local LC_ALL=C
+  local s="$1" out="" c hex i
+  if [[ "$s" != *[!\!-~]* ]]; then
+    printf '%s' "$s"
+    return 0
+  fi
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    if [[ "$c" == [\!-~] ]]; then
+      out+="$c"
+    else
+      # bash 3.2 reports high bytes as negative numbers: keep the last two digits
+      printf -v hex '%02X' "'$c"
+      out+="%${hex: -2}"
+    fi
+  done
+  printf '%s' "$out"
+}
+
 # -----------------------------------------------------------------------------
 # api_call METHOD endpoint [json_body]
 #
@@ -379,7 +402,7 @@ _cap_skill_output() {
 # -----------------------------------------------------------------------------
 api_call() {
   local method="$1" endpoint="$2" body="${3:-}"
-  local url="${CREWLY_API_URL}/api${endpoint}"
+  local url="${CREWLY_API_URL}/api$(_crewly_url_escape "$endpoint")"
   _prune_skill_output
   local args=(-s -w '\n%{http_code}' -X "$method")
   local body_on_stdin=0

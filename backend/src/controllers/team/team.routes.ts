@@ -29,6 +29,8 @@ import {
   archiveTeam,
   setTeamLeadHandler
 } from './team.controller.js';
+import { createStartMemberBySession } from './member-start-by-session.controller.js';
+import { createOwnerControls } from './owner-controls.controller.js';
 import { setTeamCharter } from './team-charter.controller.js';
 import { exportTeam, importTeam } from './team-export.controller.js';
 import { getTeamLeadShare, recordLeadSelfWork } from './team-lead-share.controller.js';
@@ -96,6 +98,14 @@ export function createTeamRouter(context: ApiContext): Router {
   router.delete('/:teamId/members/:memberId', invalidateCache(teamsCacheKeys), deleteTeamMember.bind(context));
 
   // Team member lifecycle
+  // The owner starts a stopped agent by its session name (the portal, over the relay).
+  router.post('/members/by-session/:sessionName/start', createStartMemberBySession().bind(context));
+  // The owner stops one agent, and sets how much an agent or a team may do without asking (the portal, over the relay).
+  const ownerControls = createOwnerControls();
+  router.post('/members/by-session/:sessionName/stop', invalidateCache(teamsCacheKeys), ownerControls.stopMemberBySession.bind(context));
+  router.post('/members/by-session/:sessionName/permission-level', invalidateCache(teamsCacheKeys), ownerControls.setMemberLevelBySession.bind(context));
+  router.post('/members/by-session/:sessionName/name', invalidateCache(teamsCacheKeys), ownerControls.setMemberNameBySession.bind(context));
+  router.post('/:id/permission-level', invalidateCache(teamsCacheKeys), ownerControls.setTeamLevel.bind(context));
   router.post('/:teamId/members/:memberId/start', startTeamMember.bind(context));
   router.post('/:teamId/members/:memberId/stop', stopTeamMember.bind(context));
 

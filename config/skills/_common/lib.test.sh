@@ -439,6 +439,11 @@ assert_eq "reply-channel split content: exit code 2" "2" "$RC_RC"
 AF_RC=$(CREWLY_SESSION_NAME=t bash "$SCRIPT_DIR/../agent/core/attach-file/execute.sh" --channel C1 --path /x --comment a b c 2>&1 | tail -1 || true)
 assert_contains "attach-file split comment: LAST line is the JSON error" '"success":false' "$AF_RC"
 
+# ---- Non-Latin session names in URL paths are percent-encoded ----
+ESC=$(bash -c 'source "$1/lib.sh"; _crewly_url_escape "/terminal/王-José 1/write?x=%E7&y=*"' _ "$SCRIPT_DIR" 2>&1 || true)
+assert_eq "url escape: non-ASCII and spaces encoded, ASCII and %XX untouched" \
+  "/terminal/%E7%8E%8B-Jos%C3%A9%201/write?x=%E7&y=*" "$ESC"
+
 echo ""
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
 

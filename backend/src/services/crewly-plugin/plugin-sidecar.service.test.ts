@@ -95,6 +95,19 @@ describe('publishSidecar', () => {
     expect(calls.setOwner).toEqual([{ appId: 'app-1', spec: 'team:Product' }]);
   });
 
+  it('a screen that links the kit gets the kit published beside it; its own copy wins', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kit-'));
+    await mkdir(path.join(dir, 'ui', 'crewly-kit'), { recursive: true });
+    await writeFile(path.join(dir, 'ui', 'index.html'), '<link rel="stylesheet" href="crewly-kit/crewly-kit.css"><script src="crewly-kit/crewly-kit.js"></script>');
+    await writeFile(path.join(dir, 'ui', 'crewly-kit', 'crewly-kit.css'), 'body{color:red}');
+    const { deps, calls } = makeDeps();
+    await publishSidecar(deps, MANIFEST, dir, { ownerTeam: "Product" });
+    const files = calls.publish[0].input.files as Array<{ path: string; contentBase64: string }>;
+    expect(files.map((f) => f.path).sort()).toEqual(['crewly-kit/crewly-kit.css', 'crewly-kit/crewly-kit.js', 'index.html']);
+    expect(Buffer.from(files.find((f) => f.path === 'crewly-kit/crewly-kit.css')!.contentBase64, 'base64').toString()).toBe('body{color:red}');
+    expect(Buffer.from(files.find((f) => f.path === 'crewly-kit/crewly-kit.js')!.contentBase64, 'base64').toString()).toContain('window.CrewlyKit');
+  });
+
   it('signed out: makes no Apps call and says to sign in', async () => {
     const dir = await makeInstall();
     const { deps, calls } = makeDeps({ signedIn: false });
@@ -236,6 +249,22 @@ describe('syncSidecars', () => {
 
     const third = await syncSidecars(deps, s.store);
     expect(third.published).toEqual([]);
+    expect(calls.publish).toHaveLength(1);
+  });
+
+  it('a screen published with an older kit goes up again by itself, once', async () => {
+    const { deps, calls } = makeDeps();
+    const rec = await pendingRecord({ publishPending: undefined, pluginAppId: 'app-9' });
+    await writeFile(path.join(rec.installPath, 'ui', 'index.html'), '<link rel="stylesheet" href="crewly-kit/crewly-kit.css">');
+    const s = store([rec]);
+
+    expect((await syncSidecars(deps, s.store)).published).toEqual(['video-studio']);
+    expect(calls.publish).toHaveLength(1);
+    expect(calls.publish[0].input.appId).toBe('app-9');
+    expect(calls.publish[0].input.files.map((f: { path: string }) => f.path)).toContain('crewly-kit/crewly-kit.css');
+    expect(s.state.items[0].kitStamp).toMatch(/^[0-9a-f]{16}$/);
+
+    expect((await syncSidecars(deps, s.store)).published).toEqual([]);
     expect(calls.publish).toHaveLength(1);
   });
 

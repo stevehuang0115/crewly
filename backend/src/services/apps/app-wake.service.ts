@@ -163,6 +163,11 @@ export interface AppWakeServiceDeps {
   logger?: ComponentLogger;
 }
 
+/** Key of one write the owner made on this computer's own IDE. */
+function localWriteKey(appId: string, collection: string, docId: string, rev: number | undefined): string {
+  return [appId, collection, docId, rev === undefined ? 'deleted' : `rev:${rev}`].join('\u0000');
+}
+
 interface ChangesPage {
   changes: AppChange[];
   seq: number;
@@ -288,6 +293,8 @@ export class AppWakeService {
   private myInstance: string | null | undefined = undefined;
   /** Current mention-inbox read; one that missed its deadline discards its result */
   private mentionToken: symbol | null = null;
+  /** Writes the owner made on this computer's own IDE, until the feed shows them: key → when it is forgotten (ms) */
+  private readonly localOwnerWrites = new Map<string, number>();
 
   constructor(private readonly deps: AppWakeServiceDeps) {
     this.now = deps.now ?? (() => Date.now());
@@ -791,6 +798,33 @@ export class AppWakeService {
    * publisher was gone and 38 owner changes were retried for hours, the
    * counter reset by every restart).
    */
+  /**
+   * The owner changed app data on this computer's own IDE (a plugin's screen
+   * shown by the local backend). The write goes to Cloud with this computer's
+   * token, which the change feed reports as an agent's; noting it here makes
+   * the feed's copy count as the owner's, so the team is told exactly as when
+   * the owner writes in the Cloud's own screen.
+   *
+   * @param appId - The app
+   * @param write - The document written; `rev` as Cloud stored it (absent for a delete)
+   */
+  noteLocalOwnerWrite(appId: string, write: { collection: string; docId: string; rev?: number; deleted?: boolean }): void {
+    const now = this.now();
+    for (const [key, until] of this.localOwnerWrites) if (until <= now) this.localOwnerWrites.delete(key);
+    while (this.localOwnerWrites.size >= C.LOCAL_OWNER_WRITES_MAX) this.localOwnerWrites.delete(this.localOwnerWrites.keys().next().value as string);
+    this.localOwnerWrites.set(localWriteKey(appId, write.collection, write.docId, write.deleted ? undefined : write.rev), now + C.LOCAL_OWNER_WRITE_TTL_MS);
+  }
+
+  /** Whether this change is one the owner made on this computer's own IDE; a match is used once. */
+  private takeLocalOwnerWrite(appId: string, change: AppChange): boolean {
+    if (this.localOwnerWrites.size === 0 || !change.collection || !change.docId) return false;
+    const key = localWriteKey(appId, change.collection, change.docId, change.op === 'delete' ? undefined : change.rev);
+    const until = this.localOwnerWrites.get(key);
+    if (until === undefined) return false;
+    this.localOwnerWrites.delete(key);
+    return until > this.now();
+  }
+
   private async recipientFor(app: AppRegistryEntry, change: AppChange): Promise<{ session: string | null; activate: boolean; gonePublisher?: string }> {
     const publisher = app.agentSession ?? null;
     const named = change.kind === 'event' && change.event?.type === 'ask' ? change.event.agent : undefined;
@@ -807,6 +841,11 @@ export class AppWakeService {
   }
 
   private async handle(app: AppRegistryEntry, change: AppChange): Promise<void> {
+    // Written by the owner on this computer's own IDE: it went up with this
+    // computer's token, so the feed does not say "owner"; it is the owner's all the same.
+    if (change.kind === 'data' && change.actor?.kind !== 'owner' && change.actor?.kind !== 'visitor' && this.takeLocalOwnerWrite(app.appId, change)) {
+      change = { ...change, actor: { kind: 'owner' } };
+    }
     // The owner's changes and anonymous visitors' submissions wake; any agent
     // write (its own included) does not.
     const visitor = change.actor?.kind === 'visitor';

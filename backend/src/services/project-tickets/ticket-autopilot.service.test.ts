@@ -19,7 +19,9 @@ import type { OwnerDecision } from '../../types/decision.types.js';
 import { TraceStore, setTraceStoreForTesting } from '../trace/trace-store.js';
 import { setTraceContextForTesting } from '../trace/trace-context.service.js';
 import { setTraceAnalysisForTesting } from '../trace/trace-analysis.service.js';
-import type { AutopilotRetroDeps } from './ticket-autopilot.service.js';
+import type { AutopilotContractDeps, AutopilotRetroDeps } from './ticket-autopilot.service.js';
+import type { KeyResult } from '../../types/v2/key-result.types.js';
+import { buildGoalContract, viewContract } from './ticket-autopilot-contract.js';
 import { applyRetroGapDecision } from './ticket-autopilot-retro.js';
 import { notePausedTeam, resetTeamPauseRegistryForTesting } from '../team/team-pause.registry.js';
 
@@ -522,7 +524,8 @@ describe('TicketAutopilotService', () => {
 
     beforeEach(async () => {
       traceDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crewly-ap-traces-'));
-      store = new TraceStore({ dir: traceDir, indexFlushDelayMs: 5 });
+      // The traces are dated on the suite's fixed clock, so the retention sweep must use it too.
+      store = new TraceStore({ dir: traceDir, indexFlushDelayMs: 5, now: () => clock });
       setTraceStoreForTesting(store);
       setTraceContextForTesting(null);
       setTraceAnalysisForTesting(null);
@@ -1353,6 +1356,150 @@ describe('TicketAutopilotService', () => {
         const st = await svc.getStatus('p-ce', owner);
         expect(st.stopReason).toBe('daily_replan_cap');
         expect(st.stopReasonText).toContain("today's goal replan limit is reached");
+      });
+
+      describe('the goal as a contract of confirmed key results (specs/2026-12-28-goal-contract.md)', () => {
+        const HOW = 'Plausible, /feed, unique visitors over the last 7 days';
+        let krs: KeyResult[];
+        let proposed: Array<{ by: string; teamId: string; titles: string[] }>;
+        let confirmedCalls: Array<{ missionId: string; by: string; only?: readonly string[] }>;
+        let cards: Array<{ title: string; question: string; body: string[]; confirmLabel: string; declineLabel: string }>;
+
+        const kr = (id: string, extra: Partial<KeyResult> = {}): KeyResult => ({
+          id,
+          missionId: 'goal-1',
+          title: `Result ${id}`,
+          metricType: 'number',
+          baseline: 0,
+          target: 100,
+          current: 0,
+          unit: 'visitors',
+          status: 'not_started',
+          measurementSource: 'manual',
+          linkedWorkItemIds: [],
+          measurements: [],
+          createdAt: '',
+          updatedAt: '',
+          verification: { kind: 'metric', how: HOW },
+          ...extra,
+        });
+        const confirmedKr = (id: string, value: number, by = 'ce-qa'): KeyResult =>
+          kr(id, {
+            confirmed: { by: 'owner', at: '2026-09-30T00:00:00.000Z', target: 100, how: HOW },
+            current: value,
+            measurements: value > 0 ? [{ value, measuredAt: '2026-09-30T01:00:00.000Z', source: 'measure-kr-skill', by }] : [],
+          });
+
+        beforeEach(() => {
+          krs = [];
+          proposed = [];
+          confirmedCalls = [];
+          cards = [];
+          const contract: AutopilotContractDeps = {
+            viewOf: async (_project, tickets) => viewContract([buildGoalContract({ id: 'goal-1', objective: 'Grow the feed' }, krs, tickets)]),
+            propose: async (_project, proposal, by, teamId) => {
+              proposed.push({ by, teamId, titles: proposal.keyResults.map((k) => k.title) });
+              krs = proposal.keyResults.map((k, i) => kr(`${String(i + 1).repeat(8)}-new`, { title: k.title, baseline: k.baseline, target: k.target, unit: k.unit, verification: k.verification }));
+              return { missionId: 'goal-1', objective: 'Grow the feed', keyResults: krs };
+            },
+            confirm: async (missionId, by, only) => {
+              confirmedCalls.push({ missionId, by, only });
+              return only?.length ?? krs.length;
+            },
+            askOwner: async (input) => {
+              cards.push(input);
+              return { id: `d-${cards.length}` };
+            },
+          };
+          Object.assign((svc as unknown as { deps: Record<string, unknown> }).deps, { contract });
+        });
+
+        it('with no confirmed key results the replan asks for them first, and tickets still need only a metric', async () => {
+          await enable();
+          await svc.onMemberIdle('ce-dev');
+          const [wi] = replans();
+          expect(wi.briefMarkdown).toContain('## First: key results');
+          expect(wi.briefMarkdown).toContain('key-results --project p-ce --json');
+          expect(wi.briefMarkdown!.indexOf('## First: key results')).toBeLessThan(wi.briefMarkdown!.indexOf('## How to open them'));
+          expect(wi.metadata).toMatchObject({ contractState: 'needs-key-results' });
+          wi.status = 'running';
+          await wf.create('p-ce', { title: 'Feed card 9', metric: 'weekly /feed visitors → +150' }, lead);
+        });
+
+        it('with confirmed key results the brief lists them, and a replan ticket must name one', async () => {
+          krs = [confirmedKr('aaaaaaaa-1', 60), confirmedKr('bbbbbbbb-1', 20)];
+          await enable();
+          await svc.onMemberIdle('ce-dev');
+          const [wi] = replans();
+          expect(wi.briefMarkdown).toContain('## Key results: what "done" is');
+          expect(wi.briefMarkdown).toContain('**Plan toward `KR bbbbbbbb` first: it is the furthest behind.**');
+          expect(wi.metadata).toMatchObject({ contractState: 'active', keyResultId: 'bbbbbbbb-1' });
+          wi.status = 'running';
+          await expect(wf.create('p-ce', { title: 'Feed card 9', metric: 'weekly /feed visitors → +150' }, lead)).rejects.toMatchObject({
+            status: 400,
+            message: expect.stringContaining('Open key results: KR bbbbbbbb (Result bbbbbbbb-1); KR aaaaaaaa (Result aaaaaaaa-1).'),
+          });
+          await expect(wf.create('p-ce', { title: 'Feed card 9' }, lead)).rejects.toMatchObject({ status: 400 });
+          const ok = await wf.create('p-ce', { title: 'Feed card 9', metric: 'KR bbbbbbbb: +30 visitors' }, lead);
+          expect(ok.description).toContain('Metric: KR bbbbbbbb: +30 visitors');
+          // The owner and other members are never checked.
+          await wf.create('p-ce', { title: 'Owner idea' }, owner);
+          await wf.create('p-ce', { title: 'Dev idea' }, dev);
+        });
+
+        it('every confirmed key result reached: no replan, and the owner is told once', async () => {
+          krs = [confirmedKr('aaaaaaaa-1', 100), confirmedKr('bbbbbbbb-1', 130, 'owner')];
+          await enable();
+          const [ev] = await svc.onMemberIdle('ce-dev');
+          expect(ev.replan).toEqual({ action: 'skip', reason: 'goal_reached' });
+          expect(replans()).toHaveLength(0);
+          expect(notices.filter((n) => n.title === 'Goal reached: CE')).toHaveLength(1);
+          expect(notices.find((n) => n.title === 'Goal reached: CE')!.message).toContain('• Result aaaaaaaa-1: 100 visitors (target 100), measured by ce-qa');
+          advance(6 * HOUR);
+          await svc.onMemberIdle('ce-dev');
+          expect(notices.filter((n) => n.title === 'Goal reached: CE')).toHaveLength(1);
+          expect(replans()).toHaveLength(0);
+        });
+
+        it('a key result at target on a value nobody measured is not reached: planning goes on', async () => {
+          krs = [kr('aaaaaaaa-1', { confirmed: { by: 'owner', at: '2026-09-30T00:00:00.000Z', target: 100, how: HOW }, current: 100 })];
+          await enable();
+          const [ev] = await svc.onMemberIdle('ce-dev');
+          expect(ev.replan).toEqual({ action: 'replan' });
+          expect(replans()[0].briefMarkdown).toContain('at target, but nobody measured it (use measure-kr)');
+          expect(notices.filter((n) => n.title === 'Goal reached: CE')).toHaveLength(0);
+        });
+
+        it('the lead proposes key results: saved, the owner gets one card, and only an explicit Confirm confirms', async () => {
+          const body = { keyResults: [{ title: 'Weekly /feed visitors', baseline: 120, target: 400, unit: 'visitors', verify: { kind: 'metric', how: HOW } }] };
+          await expect(svc.proposeKeyResults('p-ce', body, dev)).rejects.toMatchObject({ status: 403 });
+          await expect(svc.proposeKeyResults('p-ce', { keyResults: [] }, lead)).rejects.toMatchObject({ status: 400 });
+          const res = await svc.proposeKeyResults('p-ce', body, lead);
+          expect(res).toMatchObject({ missionId: 'goal-1', asked: true, decisionId: 'd-1' });
+          expect(proposed).toEqual([{ by: 'ce-owen', teamId: 't-ce', titles: ['Weekly /feed visitors'] }]);
+          expect(cards).toHaveLength(1);
+          expect(cards[0]).toMatchObject({ title: 'Key results for CE', confirmLabel: 'Confirm', declineLabel: 'Not these' });
+          expect(cards[0].body[0]).toContain('*Weekly /feed visitors*: 120 → 400 visitors');
+          const options = [{ key: 'a', label: 'Confirm' }, { key: 'b', label: 'Not these' }];
+          // A card that ran out of time confirms nothing, and the proposer is told.
+          await svc.onContractDecision({ id: 'd-1', status: 'defaulted', chosenKey: 'b', options } as unknown as OwnerDecision);
+          expect(confirmedCalls).toEqual([]);
+          expect([...pool.items.values()].filter((w) => w.type === 'notify' && w.target === 'ce-owen' && w.title === 'Key results not confirmed: CE')).toHaveLength(1);
+          // Proposed again and confirmed.
+          const again = await svc.proposeKeyResults('p-ce', body, lead);
+          await svc.onContractDecision({ id: again.decisionId, status: 'resolved', chosenKey: 'a', options } as unknown as OwnerDecision);
+          expect(confirmedCalls).toEqual([{ missionId: 'goal-1', by: 'owner', only: ['11111111-new'] }]);
+          // Answered twice: nothing more happens.
+          await svc.onContractDecision({ id: again.decisionId, status: 'resolved', chosenKey: 'a', options } as unknown as OwnerDecision);
+          expect(confirmedCalls).toHaveLength(1);
+        });
+
+        it('key results the owner proposes are confirmed at once, with no card', async () => {
+          const res = await svc.proposeKeyResults('p-ce', { keyResults: [{ title: 'Videos published', baseline: 0, target: 12, unit: 'videos', verify: { kind: 'check', how: 'Count on the channel page' } }] }, owner);
+          expect(res.asked).toBe(false);
+          expect(cards).toHaveLength(0);
+          expect(confirmedCalls).toEqual([{ missionId: 'goal-1', by: 'owner', only: ['11111111-new'] }]);
+        });
       });
 
       describe('idle and empty replans at once (specs/2026-10-04-autopilot-speed-modes.md §1)', () => {

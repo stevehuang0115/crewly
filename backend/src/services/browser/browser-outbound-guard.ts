@@ -258,15 +258,19 @@ export function isSubmitKey(key: string): boolean {
 }
 
 /**
- * Whether typed text submits: it contains a newline, or the call asks to
- * press Enter / submit after typing.
+ * Whether typed text submits: it is typed key by key and contains a newline,
+ * or the call asks to press Enter / submit after typing.
  *
  * @param params - `type` / `fill` / `insertText` params
+ * @param tool - Which of the three (default `type`, the strict one)
  * @returns True when the call submits
  */
-export function typedTextSubmits(params: Record<string, unknown> | undefined): boolean {
+export function typedTextSubmits(params: Record<string, unknown> | undefined, tool = 'type'): boolean {
 	const text = [params?.text, params?.value].filter((v): v is string => typeof v === 'string').join('');
-	if (/[\r\n]/.test(text)) return true;
+	// Only `type` presses keys, so only there a newline is an Enter. `fill` and
+	// `insertText` put the text in as a whole: a newline stays a line break in
+	// the field (a multi-line description is not a submit).
+	if (tool === 'type' && /[\r\n]/.test(text)) return true;
 	return ['submit', 'pressEnter', 'enter', 'sendEnter'].some((k) => params?.[k] === true);
 }
 
@@ -388,7 +392,7 @@ export function matchOutbound(
 		case 'type':
 		case 'fill':
 		case 'insertText':
-			return typedTextSubmits(params) ? 'submitting typed text' : null;
+			return typedTextSubmits(params, tool) ? 'submitting typed text' : null;
 		case 'executeJs':
 		case 'executeScript': {
 			const code = typeof params?.code === 'string' ? params.code : '';

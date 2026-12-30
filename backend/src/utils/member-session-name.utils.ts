@@ -9,8 +9,14 @@
  * @module utils/member-session-name.utils
  */
 
+import { validateSessionName } from './security.js';
+
 /**
  * Derive a member's session name: `<team-slug>-<member-slug>-<id[0:8]>`.
+ *
+ * The result always passes {@link validateSessionName}: a character it refuses
+ * (punctuation, symbols, invisible characters) becomes `-`, and a name that is
+ * too long is cut before the id. A name that already passes is unchanged.
  *
  * @param teamName - The team's display name
  * @param memberName - The member's display name
@@ -23,7 +29,19 @@
 export function deriveMemberSessionName(teamName: string, memberName: string, memberId: string): string {
   const teamSlug = (teamName ?? '').toLowerCase().replace(/\s+/g, '-');
   const memberSlug = (memberName ?? '').toLowerCase().replace(/\s+/g, '-');
-  return `${teamSlug}-${memberSlug}-${(memberId ?? '').substring(0, 8)}`;
+  const shortId = (memberId ?? '').substring(0, 8);
+  const name = `${teamSlug}-${memberSlug}-${shortId}`;
+  if (validateSessionName(name).isValid) return name;
+
+  // By code point, so a cut never splits a surrogate pair.
+  const chars = Array.from(
+    `${teamSlug}-${memberSlug}`
+      .replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+      .replace(/[^\p{L}\p{M}\p{N}_-]/gu, '-')
+      .replace(/^\p{M}+/u, ''),
+  );
+  while (chars.length > 0 && !validateSessionName(`${chars.join('')}-${shortId}`).isValid) chars.pop();
+  return `${chars.join('')}-${shortId}`;
 }
 
 /**

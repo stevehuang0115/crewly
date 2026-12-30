@@ -48,6 +48,7 @@ import {
 	type TraceRootKind,
 } from './trace.types.js';
 import { getTurnTriggerTracker } from './turn-trigger.js';
+import { dispatchedOwnerWords } from '../../utils/owner-words.utils.js';
 import { getAgentAskLedger } from '../messaging/agent-ask-ledger.service.js';
 
 /** How a delivered message reached the turn. */
@@ -632,7 +633,8 @@ export class TraceContext {
 				// notice, a digest — is not part of the run the session was on, so
 				// later calls and usage must not be billed to it.
 				this.setCurrent(session, null, now);
-				if (kind === 'owner_message') this.pending.set(session, { summary: safeSummary(text), at: now });
+				// The run is named by what the owner wrote, not by the background delivered with it.
+				if (kind === 'owner_message') this.pending.set(session, { summary: safeSummary(dispatchedOwnerWords(text) || text), at: now });
 				return null;
 			}
 			const next = traceId ?? traces[0];

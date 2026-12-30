@@ -19,7 +19,7 @@ import { checkForUpdate, printUpdateNotification } from '../utils/version-check.
 import { selfInstallArgs } from '../utils/self-install.js';
 import { killZombieProcesses } from '../utils/process-cleanup.js';
 import { createChildShutdownHandler, resolveShutdownBudgetMs } from '../utils/safe-shutdown.js';
-import { shouldOpenDashboard, dashboardHint } from '../utils/open-dashboard.js';
+import { shouldOpenDashboard, dashboardHint, resolveOpenUrl } from '../utils/open-dashboard.js';
 import { shouldRespawnBackend } from '../utils/backend-respawn.js';
 import { hasExited, terminateBackendChild, waitForBackendReady } from '../utils/backend-startup.js';
 import { clearShutdownMarker, hasShutdownMarker, stopLegacySupervisor } from '../utils/shutdown-marker.js';
@@ -105,7 +105,7 @@ export async function startCommand(options: StartOptions) {
 			console.log(chalk.yellow('⚠️  Crewly is already running'));
 			if (openBrowser) {
 				console.log(chalk.blue('🌐 Opening dashboard...'));
-				await open(`http://localhost:${webPort}`);
+				await open(await resolveOpenUrl(webPort));
 			} else if (!headless) {
 				console.log(chalk.cyan(dashboardHint(webPort)));
 			}
@@ -129,7 +129,7 @@ export async function startCommand(options: StartOptions) {
 		// 6. Open the dashboard only on explicit opt-in (otherwise a hint is printed below)
 		if (openBrowser) {
 			console.log(chalk.blue('🌐 Opening dashboard...'));
-			await open(`http://localhost:${webPort}`);
+			await open(await resolveOpenUrl(webPort));
 		}
 
 		// Check if any agent skills are available (bundled or marketplace)

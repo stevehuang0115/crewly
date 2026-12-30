@@ -1,6 +1,6 @@
 import { describeWorkflowRules, formatMinutes, renderWorkflowBrief } from './workflow-brief.js';
 import { checkWorkflowFit } from './workflow-fit.js';
-import { contentTeam, contentWorkflow } from './workflow-test-fixtures.js';
+import { contentTeam, contentWorkflow, contentWorkflowV2 } from './workflow-test-fixtures.js';
 
 describe('formatMinutes', () => {
   it('reads as a person would say it', () => {
@@ -69,4 +69,19 @@ describe('renderWorkflowBrief', () => {
     const fit = await checkWorkflowFit(def, contentTeam(), { skillStatus: async (ref) => ({ ...ref, state: 'have' }) });
     expect(renderWorkflowBrief(def, { inputs: { topic: 'T' }, fit })).toContain('(`platform`): (not given)');
   });
+
+describe('the standard in the rules', () => {
+  it('says that Crewly holds a run back until the pack is confirmed, and how the judge proves its scores', () => {
+    const rules = describeWorkflowRules(contentWorkflowV2());
+    const byId = Object.fromEntries(rules.map((r) => [r.id, r]));
+    expect(byId['standard']).toEqual({
+      id: 'standard',
+      text: 'A run starts only when this team has a standard pack you confirmed: the criteria, at least 3 good examples and 2 examples with a known score.',
+      keptBy: 'crewly',
+    });
+    expect(byId['calibration'].text).toBe('Before judging new work, the judge scores the examples with a known score and must land within 5 of each, in at most 2 tries; otherwise you are asked.');
+    expect(byId['cite'].keptBy).toBe('agents');
+    expect(describeWorkflowRules(contentWorkflow()).map((r) => r.id)).not.toContain('standard');
+  });
+});
 });

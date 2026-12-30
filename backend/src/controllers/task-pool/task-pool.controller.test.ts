@@ -986,6 +986,24 @@ describe('TaskPoolController', () => {
     });
   });
 
+  // CREW-2018: a second copy of a reviewer completed the same verify item and
+  // the answer was success, leaving "rejected" with an acceptance summary.
+  describe('completeItem on a review item that already has a verdict (CREW-2018)', () => {
+    it('refuses with 409 naming the verdict, and writes nothing', async () => {
+      const review = { id: 'wi-v', type: 'verify', status: 'done', target: 'sam', metadata: { verifyOf: 'wi-src' }, output: { verdict: 'rejected', completedBy: 'sam' } };
+      mockService.findWorkItem.mockImplementation(async (id: string) => (id === 'wi-v' ? review : { id: 'wi-src', status: 'rejected' }));
+      mockService.setOutput.mockReset();
+      mockService.completeItem.mockReset();
+      const res = mockRes();
+      await completeItem(mockReq({ params: { workItemId: 'wi-v' }, body: { agentId: 'sam', result: { summary: 'all good, accepted' } } }), res);
+
+      expect(res.status).toHaveBeenCalledWith(409);
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: false, code: 'verdict_already_recorded', verdict: 'rejected' }));
+      expect(mockService.setOutput).not.toHaveBeenCalled();
+      expect(mockService.completeItem).not.toHaveBeenCalled();
+    });
+  });
+
   // CREW-947: completing a rejected original used to fail with a bare
   // "invalid status transition rejected -> done_by_worker".
   describe('completeItem on a rejected item (CREW-947)', () => {

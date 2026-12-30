@@ -82,7 +82,7 @@ import { delay } from '../../utils/async.utils.js';
 import { buildRuntimeModelFlags, isSafeSkillRuntimeFlag } from '../../utils/runtime-model-flags.utils.js';
 import { buildRemoteMcpLaunchFlags } from '../connector/remote-mcp-launch.service.js';
 import { claudeUnpinnedModel, effectiveMemberModelId, fallbackRuntimeModelId } from '../../utils/member-default-model.utils.js';
-import { canMemberDelegate, getLeadSubordinates } from '../../utils/team.utils.js';
+import { canMemberDelegate, findLeadSessionFor, getLeadSubordinates } from '../../utils/team.utils.js';
 import { stripToolCallMarkup } from '../../utils/tool-call-markup.utils.js';
 import { stripNotifyMarkup } from '../../utils/notify-markup.utils.js';
 import { appendIncompleteNotice } from '../../utils/incomplete-turn.utils.js';
@@ -1030,6 +1030,16 @@ export class AgentRegistrationService {
 
 	private createAntigravityStreamRuntime(): AntigravityStreamRuntimeService {
 		return new AntigravityStreamRuntimeService(this.projectRoot);
+	}
+
+	/**
+	 * Tell every stream runtime that the server is exiting, so that ending its
+	 * process is not treated as a crash and restarted (CREW-2018).
+	 */
+	prepareRuntimesForServerExit(): void {
+		for (const runtime of this.inProcessRuntimes.values()) {
+			(runtime as { prepareForServerExit?: () => void }).prepareForServerExit?.();
+		}
 	}
 
 	/**
@@ -2773,8 +2783,26 @@ export class AgentRegistrationService {
 	}
 
 	/**
-	 * Load registration prompt from config files (with caching to prevent file I/O contention)
+	 * Tell an agent's lead (else the orchestrator) that replacing its hung
+	 * conversation did not help (CREW-1983). Queued when delivery fails.
+	 *
+	 * @param sessionName - The agent that keeps stalling
 	 */
+	private async tellLeadAgentKeepsStalling(sessionName: string): Promise<void> {
+		try {
+			const lead = findLeadSessionFor(await this.storageService.getTeams(), sessionName) ?? ORCHESTRATOR_SESSION_NAME;
+			if (lead === sessionName) return;
+			const text = `[SYSTEM] ${sessionName} is still hanging: Antigravity turns time out even in a fresh conversation. It needs a look (model, login, or a file it reads).`;
+			const result = await this.sendMessageToAgent(lead, text);
+			if (!result.success) SubAgentMessageQueue.getInstance().enqueue(lead, text);
+		} catch (error) {
+			this.logger.warn('Could not tell the lead about a stalling Antigravity agent', {
+				sessionName,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+
 	/**
 	 * The `{{MEMBER_SKILLS_JSON}}` value for a session: the member's declared
 	 * skills, else its reported capabilities, else `[]`. Storage failures
@@ -2792,6 +2820,9 @@ export class AgentRegistrationService {
 		}
 	}
 
+	/**
+	 * Load registration prompt from config files (with caching to prevent file I/O contention)
+	 */
 	private async loadRegistrationPrompt(
 		role: string,
 		sessionName: string,
@@ -4270,9 +4301,14 @@ Loop until done, blocked, or explicitly reassigned:
 			if (!sessionExists) {
 				// Session doesn't exist, go directly to creating a new session
 				this.logger.info('Session does not exist, will create new session', { sessionName });
-			} else if (forceRecreate) {
-				// Skip recovery, kill immediately (used during server startup for stale sessions)
-				this.logger.info('Session exists but forceRecreate is set, killing for clean restart', { sessionName });
+			} else if (forceRecreate || (!this.registrationFlows.has(sessionName) && this.isRuntimeGone(sessionName, sessionHelper))) {
+				// Skip recovery, kill immediately: stale sessions at server startup, and
+				// a bare shell left by an exited runtime, whose recent output would
+				// otherwise read as a mid-turn agent (CREW-1995).
+				this.logger.info('Session exists but forceRecreate is set or its runtime has exited, killing for clean restart', {
+					sessionName,
+					forceRecreate,
+				});
 				try {
 					// D2(a) (2026-09-21): the previous incarnation's RuntimeExitMonitor
 					// entry must go BEFORE the kill. It resolves the child by session
@@ -4728,6 +4764,28 @@ Loop until done, blocked, or explicitly reassigned:
 								});
 							} catch {
 								// Persistence unavailable
+							}
+						},
+						onConversationDropped: (_conversationId, { repeat }) => {
+							// The fresh conversation hung as well: a new one will not fix it.
+							if (repeat === 2) void this.tellLeadAgentKeepsStalling(sessionName);
+							try {
+								getSessionStatePersistence().forgetConversation(sessionName);
+							} catch {
+								// Persistence unavailable
+							}
+						},
+						loadFreshKickoff: async () => {
+							// A replaced conversation knows nothing: tell it who it is.
+							try {
+								const prompt = await this.loadRegistrationPrompt(role, sessionName, config.memberId, runtimeType);
+								return `${ANTIGRAVITY_CONSTANTS.WEDGED_CONVERSATION_NOTE}\n\n${prompt}`;
+							} catch (err) {
+								this.logger.warn('Failed to load the role prompt for the replacement Antigravity conversation', {
+									sessionName,
+									error: err instanceof Error ? err.message : String(err),
+								});
+								return ANTIGRAVITY_CONSTANTS.WEDGED_CONVERSATION_NOTE;
 							}
 						},
 						onRecycled: (recycledSession) => {
@@ -6123,6 +6181,26 @@ Loop until done, blocked, or explicitly reassigned:
 			return true;
 		}
 		return this.isAgentWorkingNow(sessionName, quietMs);
+	}
+
+	/**
+	 * Whether a terminal session is positively known to have lost its runtime.
+	 * In-process and stream runtimes have no terminal process and never read as
+	 * gone; neither does a backend that cannot check, or a check that fails.
+	 *
+	 * @param sessionName - The session
+	 * @param sessionHelper - Helper whose backend owns the session
+	 * @returns True only on a confirmed exit
+	 */
+	private isRuntimeGone(sessionName: string, sessionHelper: SessionCommandHelper): boolean {
+		if (this.inProcessRuntimes.has(sessionName)) return false;
+		try {
+			const backend =
+				typeof sessionHelper.getBackend === 'function' ? sessionHelper.getBackend() : getSessionBackendSync();
+			return backend?.isRuntimeConfirmedGone?.(sessionName) === true;
+		} catch {
+			return false;
+		}
 	}
 
 	/**

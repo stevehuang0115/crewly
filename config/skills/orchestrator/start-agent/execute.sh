@@ -12,4 +12,9 @@ MEMBER_ID=$(printf '%s' "$INPUT" | jq -r '.memberId // empty')
 require_param "teamId" "$TEAM_ID"
 require_param "memberId" "$MEMBER_ID"
 
-api_call POST "/teams/${TEAM_ID}/members/${MEMBER_ID}/start"
+FRESH=$(printf '%s' "$INPUT" | jq -r '.freshSession // false')
+if [ "$FRESH" = "true" ]; then
+  api_call POST "/teams/${TEAM_ID}/members/${MEMBER_ID}/start" '{"freshSession":true}'
+else
+  api_call POST "/teams/${TEAM_ID}/members/${MEMBER_ID}/start"
+fi

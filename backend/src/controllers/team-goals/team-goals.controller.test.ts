@@ -9,6 +9,7 @@ import type { ApiContext } from '../types.js';
 import { setCallerIdentity, type CallerIdentity } from '../../middleware/caller-identity.middleware.js';
 import { markOwner } from '../../middleware/caller-identity.testing.js';
 import { MissionContextService } from '../../services/memory/mission-context.service.js';
+import { KRTrackingService } from '../../services/v3/kr-tracking.service.js';
 import { createTeamGoalsRouter } from './team-goals.controller.js';
 
 describe('team goals', () => {
@@ -57,6 +58,27 @@ describe('team goals', () => {
 		expect((await post(`/t1/${id}`, { status: 'completed' })).body.data.status).toBe('completed');
 		expect((await request(app()).get('/t1')).body.data).toHaveLength(1);
 		expect((await request(app()).get('/t2')).body.data).toEqual([]);
+	});
+
+	it("shows how a result is accepted, and takes the owner's yes to it", async () => {
+		const id = (await post('/t1', { objective: 'Publish weekly' })).body.data.id as string;
+		await KRTrackingService.getInstance().create({ missionId: id, title: 'Videos out', metricType: 'number', baseline: 0, target: 4, unit: 'videos', measurementSource: 'manual', verification: { kind: 'check', how: 'Open the channel and count this month' } } as never);
+		await post(`/t1/${id}/results`, { title: 'Plain number', target: 10 });
+		const before = (await request(app()).get('/t1')).body.data[0];
+		expect(before).toMatchObject({ toConfirm: 1, reached: false });
+		const shown = before.results.find((r: { title: string }) => r.title === 'Videos out');
+		expect(shown).toMatchObject({ accepted: { kind: 'check', how: 'Open the channel and count this month' }, confirmed: false, reached: false });
+		expect(before.results.find((r: { title: string }) => r.title === 'Plain number')).toMatchObject({ confirmed: false });
+
+		who = 'flopost-pia';
+		expect((await post(`/t1/${id}/confirm`, {})).status).toBe(403);
+		who = 'owner';
+		const after = (await post(`/t1/${id}/confirm`, {})).body.data;
+		expect(after.toConfirm).toBe(0);
+		expect(after.results.find((r: { title: string }) => r.title === 'Videos out')).toMatchObject({ confirmed: true, reached: false });
+		// Nothing left to say yes to.
+		expect((await post(`/t1/${id}/confirm`, {})).status).toBe(409);
+		expect((await post('/t2/' + id + '/confirm', {})).status).toBe(404);
 	});
 
 	it('starts nothing by itself: a goal has no review schedule', async () => {

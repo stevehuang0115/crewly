@@ -39,6 +39,11 @@ describe('agent-message-envelope', () => {
     expect(wrapAgentMessage(text, ATLAS)).toBe(text);
   });
 
+  it('reads back a sender whose session name has non-Latin letters', () => {
+    const lead = { session: '王律师增长团队-lead-4c55a743' };
+    expect(parseAgentMessageSender(wrapAgentMessage('hi', lead))).toBe(lead.session);
+  });
+
   it('reads the sender back from a delivered header', () => {
     expect(parseAgentMessageSender(wrapAgentMessage('hi', ATLAS))).toBe('think-tank-atlas-b4e166f6');
     expect(parseAgentMessageSender('hi')).toBeUndefined();

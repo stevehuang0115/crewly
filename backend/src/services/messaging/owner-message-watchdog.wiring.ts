@@ -177,7 +177,7 @@ export function loginHintFor(runtimeType: string | null | undefined): LoginHint 
  * @returns The text to deliver
  */
 export function buildNudgeMessage(entry: OwnerMessageEntry, waitedMinutes: number, opts: { withHeader?: boolean } = {}): string {
-  const identity = /^[A-Za-z0-9._-]+$/.test(entry.responsible) ? `CREWLY_SESSION_NAME=${entry.responsible} ` : '';
+  const identity = /^[\p{L}\p{M}\p{N}._-]+$/u.test(entry.responsible) ? `CREWLY_SESSION_NAME=${entry.responsible} ` : '';
   const replyCmd = `${identity}bash ${AGENT_REPLY_CONSTANTS.SKILL_PATH} "<your reply>"`;
   const noneCmd = `${identity}bash ${AGENT_REPLY_CONSTANTS.SKILL_PATH} --none`;
   const withHeader = opts.withHeader ?? true;

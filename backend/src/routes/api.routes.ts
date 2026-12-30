@@ -60,6 +60,7 @@ import { createBundleRouter } from '../controllers/bundle/bundle.routes.js';
 import { createReconcilerRouter } from '../controllers/reconciler/reconciler.routes.js';
 import { createSubagentsRouter } from '../controllers/subagents/subagents.routes.js';
 import { createWorktreeJanitorRouter } from '../controllers/worktree-janitor/worktree-janitor.routes.js';
+import { createCleanupRouter } from '../controllers/cleanup/cleanup.routes.js';
 import { createTeamHealthRouter } from '../controllers/team-health/team-health.routes.js';
 import { createUsageLedgerRouter } from '../controllers/usage-ledger/usage-ledger.routes.js';
 import { registerUsageBreakdownRoutes } from '../controllers/usage/usage-breakdown.controller.js';
@@ -84,6 +85,11 @@ import { createCrewlyWorkflowRouter } from '../controllers/crewly-workflow/crewl
 import { stopTeamMemberGracefully } from '../controllers/team/team.controller.js';
 import { getHarnessService } from '../services/harness/harness.service.js';
 import { WorkflowRunService } from '../services/crewly-workflow/workflow-run.service.js';
+import { WorkflowStandardStore } from '../services/crewly-workflow/workflow-standard.store.js';
+import { GoalContractStore } from '../services/project-tickets/goal-contract.store.js';
+import { DecisionService } from '../services/decisions/decision.service.js';
+import { readAgentSessionHeader } from '../utils/agent-caller.utils.js';
+import { STANDARD_CARD_KIND, askOwnerAboutStandard, onStandardCardSettled, type StandardCardDeps } from '../services/crewly-workflow/workflow-standard-card.js';
 import { getSlackService } from '../services/slack/slack.service.js';
 import { CronTaskService } from '../services/workflow/cron-task.service.js';
 import { createWorkflowCronStarter } from '../services/crewly-workflow/workflow-cron.js';
@@ -315,6 +321,8 @@ export function createApiRoutes(apiController: ApiController): Router {
 
   // Worktree janitor: dry-run listing (GET /worktrees) and manual pass (POST /run)
   router.use('/worktree-janitor', createWorktreeJanitorRouter());
+  // The owner's storage page: what was cleaned, what could be, the trash, the rules
+  router.use('/cleanup', createCleanupRouter());
 
   // Team-Health-Watchdog (THW) — Layer 4 liveness aggregator routes
   router.use('/team-health', createTeamHealthRouter());
@@ -362,7 +370,28 @@ export function createApiRoutes(apiController: ApiController): Router {
   // Crewly Workflows (specs/2026-12-20-crewly-workflow-v1.md): files that say how
   // several agents work together. A run is one Request handed to the decomposer.
   {
+    // Folders of the projects a team works on: where its skills and its standard packs live.
+    const teamProjectPaths = async (team: { id: string; projectIds?: string[] }): Promise<string[]> => {
+      const projects = await apiController.storageService.getProjects();
+      return projects.filter((p) => team.projectIds?.includes(p.id) || Boolean(p.teams?.[team.id])).map((p) => p.path);
+    };
+    const workflowStandards = new WorkflowStandardStore({
+      projectPathsOf: async (teamId) => {
+        const team = (await apiController.storageService.getTeams()).find((t) => t.id === teamId);
+        return team ? teamProjectPaths(team) : [];
+      },
+    });
     const workflowRuns = new WorkflowRunService({
+      standard: (def, teamId) => workflowStandards.state(def, teamId),
+      calibrated: async (def, teamId) => (await workflowStandards.calibrationOf(def, teamId)).calibrated.map((c) => c.by),
+      // A run's score goes into the key results accepted by that workflow (specs/2026-12-28-workflow-calibration.md).
+      onVerdict: async ({ run, score, by }) => {
+        const team = (await apiController.storageService.getTeams()).find((t) => t.id === run.teamId);
+        if (!team) return [];
+        const projects = await apiController.storageService.getProjects();
+        const projectIds = projects.filter((p) => team.projectIds?.includes(p.id) || Boolean(p.teams?.[team.id])).map((p) => p.id);
+        return new GoalContractStore().recordWorkflowScore(projectIds, run, score, by);
+      },
       getTeam: async (teamId) => (await apiController.storageService.getTeams()).find((t) => t.id === teamId),
       createRequest: (input) => RequestService.getInstance().create(input),
       getRequest: (id) => RequestService.getInstance().getById(id),
@@ -375,10 +404,35 @@ export function createApiRoutes(apiController: ApiController): Router {
           if (member.agentStatus !== 'inactive') await stopTeamMemberGracefully(context, team, member);
         }
       },
-      fit: createMachineFitDeps(async (team) => {
-        const projects = await apiController.storageService.getProjects();
-        return projects.filter((p) => team.projectIds?.includes(p.id) || Boolean(p.teams?.[team.id])).map((p) => p.path);
-      }),
+      fit: createMachineFitDeps(teamProjectPaths),
+    });
+    // The owner's card for a pack that has just become complete (specs/2026-12-28-workflow-calibration.md).
+    const standardCardDeps: StandardCardDeps = {
+      ask: async (input) => {
+        const decisions = DecisionService.getInstance();
+        if (!decisions) throw new Error('Decision cards are not running');
+        return decisions.askSystem({
+          kind: STANDARD_CARD_KIND,
+          system: { key: input.key, defaultIsDecline: true },
+          title: input.title,
+          question: input.question,
+          body: input.body,
+          options: input.options,
+          default: input.default,
+          deadline: input.deadline,
+        });
+      },
+      cancelWhere: async (filter, note) => (await DecisionService.getInstance()?.cancelWhere(filter, note)) ?? 0,
+      workflow: async (id) => (await getWorkflow(id, await workflowDirs()))?.definition ?? undefined,
+      state: (def, teamId) => workflowStandards.state(def, teamId),
+      confirm: (def, teamId, by) => workflowStandards.confirm(def, teamId, by),
+      teamName: async (teamId) => (await apiController.storageService.getTeams()).find((t) => t.id === teamId)?.name,
+    };
+    DecisionService.registerKindHandler(STANDARD_CARD_KIND, {
+      onSettled: async (d) => {
+        await onStandardCardSettled(standardCardDeps, d).catch(() => 'unknown');
+        return null;
+      },
     });
     workflowRuns.startDeadlineWatch();
     // What the agents of a run write to each other is part of its replay.
@@ -405,6 +459,9 @@ export function createApiRoutes(apiController: ApiController): Router {
       '/workflows',
       createCrewlyWorkflowRouter({
         runs: workflowRuns,
+        standards: workflowStandards,
+        callerOf: (req) => readAgentSessionHeader(req) || undefined,
+        askOwnerToConfirm: (input) => askOwnerAboutStandard(standardCardDeps, input),
         list: async () => listWorkflows(await workflowDirs()),
         get: async (id) => getWorkflow(id, await workflowDirs()),
         teams: () => apiController.storageService.getTeams(),

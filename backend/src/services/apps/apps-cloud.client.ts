@@ -132,19 +132,19 @@ export class AppsCloudClient {
    * than `maxBytes` is refused.
    *
    * @param path - Path under `/api/apps/v1`
-   * @param opts - `maxBytes` cap, timeout
+   * @param opts - `maxBytes` cap, timeout; `asOwner` for the owner's own routes (no instance header)
    * @returns Bytes, Content-Type and the response headers
    * @throws AppsCloudError as {@link request}, or `too_large`
    */
-  async download(path: string, opts: { maxBytes: number; timeoutMs?: number; agent?: string }): Promise<{ data: Buffer; contentType: string; headers: Headers }> {
+  async download(path: string, opts: { maxBytes: number; timeoutMs?: number; agent?: string; asOwner?: boolean }): Promise<{ data: Buffer; contentType: string; headers: Headers }> {
     if (!this.isAvailable()) {
       throw new AppsCloudError(409, C.ERROR_CODES.NOT_LOGGED_IN, 'This machine is not signed in to Crewly Cloud. Run `crewly cloud login`.');
     }
-    const instanceId = await this.deps.instanceId();
-    if (!instanceId) {
+    const instanceId = opts.asOwner ? '' : ((await this.deps.instanceId()) ?? '');
+    if (!opts.asOwner && !instanceId) {
       throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, 'This machine has no Crewly Cloud instance id yet. Sign in to Crewly Cloud and try again in a minute.');
     }
-    const reqOpts: AppsRequestOptions = { ...(opts.agent ? { agent: opts.agent } : {}), ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) };
+    const reqOpts: AppsRequestOptions = { ...(opts.agent ? { agent: opts.agent } : {}), ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.asOwner ? { asOwner: true } : {}) };
     let res = await this.send('GET', path, reqOpts, instanceId);
     if (res.status === 401 && (await this.cloud.tryRefreshToken().catch(() => false))) {
       res = await this.send('GET', path, reqOpts, instanceId);

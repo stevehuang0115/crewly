@@ -75,6 +75,7 @@ import { testApiKey } from '../settings/settings.controller.js';
 import type { HarnessId } from '../../services/harness/harness.types.js';
 import { getApiToken } from '../../services/core/api-token.service.js';
 import { ensureOwnerCaller } from './system-control.controller.js';
+import { getCallerIdentity } from '../../middleware/caller-identity.middleware.js';
 import { getRuntimeFallbackService, type RuntimeFallbackService } from '../../services/runtime-fallback/runtime-fallback.service.js';
 import { RuntimeFallbackSettingsError, type RuntimeFallbackSettings } from '../../services/runtime-fallback/runtime-fallback.types.js';
 import { LocalSmokeApi, RuntimeSmokeTestService } from '../../services/runtime-fallback/runtime-smoke-test.service.js';
@@ -346,8 +347,8 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		}
 	});
 
-	router.put('/system/runtime-fallback/settings', async (req: Request, res: Response) => {
-		if (!ensureOwnerCaller(req, res, 'PUT /system/runtime-fallback/settings')) return;
+	const saveSettings = async (req: Request, res: Response): Promise<void> => {
+		if (!ensureOwnerCaller(req, res, `${req.method} /system/runtime-fallback/settings`)) return;
 		const fallback = deps.fallback();
 		if (!fallback) {
 			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
@@ -365,7 +366,10 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 			}
 			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
 		}
-	});
+	};
+	router.put('/system/runtime-fallback/settings', saveSettings);
+	// The IDE's relay carries GET and POST only.
+	router.post('/system/runtime-fallback/settings', saveSettings);
 
 	/**
 	 * Start the phone sign-in of an account and answer with the snapshot.
@@ -465,7 +469,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		await signInAccount(res, name, 202);
 	});
 
-	router.delete('/system/runtime-fallback/claude-accounts/:name', async (req: Request, res: Response) => {
+	const removeClaudeAccount = async (req: Request, res: Response): Promise<void> => {
 		if (!ensureOwnerCaller(req, res, 'DELETE /system/runtime-fallback/claude-accounts/:name')) return;
 		const fallback = deps.fallback();
 		const accounts = deps.accounts?.();
@@ -506,7 +510,10 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		} catch (err) {
 			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
 		}
-	});
+	};
+	router.delete('/system/runtime-fallback/claude-accounts/:name', removeClaudeAccount);
+	// The same over the relay, which carries GET and POST only (the portal's Limits page).
+	router.post('/system/runtime-fallback/claude-accounts/:name/remove', removeClaudeAccount);
 
 	/**
 	 * Validate `:runtime` / `:name` (or body fields) of a runtime-account route.
@@ -573,6 +580,12 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const { runtime, name } = params;
 		const apiKey: unknown = req.body?.apiKey;
 		const hasKey = typeof apiKey === 'string' && apiKey.trim().length > 0;
+		// A key is typed at the computer (its own IDE counts): the portal reaches this route over the relay for sign-ins only.
+		const caller = getCallerIdentity(req);
+		if (hasKey && caller.kind === 'relay-owner' && caller.via !== 'local-ide') {
+			res.status(400).json({ success: false, error: 'Add an API key on the computer itself (its Runtimes page).' });
+			return;
+		}
 		if (runtime === RUNTIME_TYPES.CREWLY_AGENT || (runtime === RUNTIME_TYPES.CODEX_CLI && hasKey)) {
 			const fallback = deps.fallback();
 			const accounts = deps.runtimeAccounts?.();
@@ -631,7 +644,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		await signInRuntimeAccount(res, params.runtime, params.name, 202);
 	});
 
-	router.delete('/system/runtime-fallback/runtime-accounts/:runtime/:name', async (req: Request, res: Response) => {
+	const removeRuntimeAccount = async (req: Request, res: Response): Promise<void> => {
 		if (!ensureOwnerCaller(req, res, 'DELETE /system/runtime-fallback/runtime-accounts/:runtime/:name')) return;
 		const fallback = deps.fallback();
 		const accounts = deps.runtimeAccounts?.();
@@ -659,7 +672,10 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		} catch (err) {
 			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
 		}
-	});
+	};
+	router.delete('/system/runtime-fallback/runtime-accounts/:runtime/:name', removeRuntimeAccount);
+	// The same over the relay, which carries GET and POST only (the portal's Limits page).
+	router.post('/system/runtime-fallback/runtime-accounts/:runtime/:name/remove', removeRuntimeAccount);
 
 	/**
 	 * The login a dashboard sign-in is for, from the route (`claude-code`,
@@ -749,12 +765,15 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 	});
 
 	// Cancel a dashboard sign-in.
-	router.delete('/system/runtime-fallback/logins/:runtime/:name', (req: Request, res: Response) => {
+	const cancelLogin = (req: Request, res: Response): void => {
 		if (!ensureOwnerCaller(req, res, 'DELETE /system/runtime-fallback/logins')) return;
 		const p = loginParams(req, res);
 		if (!p) return;
 		res.json({ success: true, data: p.logins.cancel(p.harnessId, p.account) });
-	});
+	};
+	router.delete('/system/runtime-fallback/logins/:runtime/:name', cancelLogin);
+	// The same over the relay, which carries GET and POST only (the portal's Limits page).
+	router.post('/system/runtime-fallback/logins/:runtime/:name/cancel', cancelLogin);
 
 	// The Gemini API key Antigravity CLI falls back to when its Google login
 	// runs out of quota (pay per use). Never echoed back or logged.

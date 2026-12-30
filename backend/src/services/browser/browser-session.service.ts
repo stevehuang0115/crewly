@@ -51,7 +51,7 @@ import {
 
 /**
  * Whether an action does something to the page (as opposed to reading it):
- * a click, a selection, a file, a submitting key, or a script that acts
+ * a click, a selection, a submitting key, or a script that acts
  * beyond writing text (writing text is the draft itself).
  *
  * @param tool - Browser tool
@@ -59,7 +59,9 @@ import {
  * @returns True when it acts
  */
 function actsOnPage(tool: string, params?: Record<string, unknown>): boolean {
-	if (tool === 'click' || tool === 'selectOption' || tool === 'setFileInput') return true;
+	// Choosing a file is not here: it adds to the draft and cannot be the step
+	// that sends it. The owner is asked at the step that does, with the draft shown.
+	if (tool === 'click' || tool === 'selectOption') return true;
 	if (tool === 'executeJs' || tool === 'executeScript') {
 		const code = typeof params?.code === 'string' ? params.code : '';
 		if (!scriptActs(code)) return /click|submit|press|dispatch/i.test(String(params?.operation ?? ''));

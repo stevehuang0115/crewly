@@ -4,6 +4,13 @@ import { classifyTurnTrigger, TurnTriggerTracker } from './turn-trigger.js';
 const NOW = Date.UTC(2026, 9, 14, 12, 0, 0);
 
 describe('classifyTurnTrigger', () => {
+	it('keeps a non-Latin sender name on a relayed result', () => {
+		expect(classifyTurnTrigger('[RESULT] From 王律师增长团队-lead-4c55a743')).toMatchObject({
+			triggerKind: 'delegated_result',
+			textSender: '王律师增长团队-lead-4c55a743',
+		});
+	});
+
 	it.each([
 		['[CHAT:conv-1] <owner@#content-team> please draft it', 'owner_message'],
 		['[CREWLY-DISPATCH] WorkItem wi-123456 queued for you', 'dispatch'],

@@ -83,6 +83,16 @@ Crewly could not tell which thread the file answers. The file is **never**
 posted at the channel's top level instead: run it again with `--work-item <id>`
 (from your `[CREWLY-DISPATCH]`), `--to <message id>` or `--ticket <id>`.
 
+`{"success":false,"code":"file_check_refused","check":"…","error":"File NOT sent: …"}` —
+the team that owns the file's folder has a check for files leaving it, and the
+check says this one is not ready. The error carries its reason. Do what it
+says (finish, score or mark the file), then attach again. Do not copy the file
+elsewhere to get around it.
+
+A success with `"warnings":["The check … says this file is not ready: …"]`
+means the file went, but the same check would not have passed it. Tell the
+receiver what the warning says.
+
 `{"success":false,"error":"not_a_slack_channel"}` — that chat channel is not
 mirrored to Slack. Nothing to attach to; reply with text.
 
@@ -91,3 +101,26 @@ out first, then attach it.
 
 `{"success":false,"error":"slack_not_connected"}` — Slack is down for this
 instance. Say so; do not fall back to a link without saying why.
+
+
+## A check for files leaving your team's folders
+
+A team with a quality line can have every file checked before it leaves its
+folders. Put one JSON file in `~/.crewly/outbound-checks/`:
+
+```json
+{
+  "paths": ["~/my-team/work"],
+  "extensions": ["mp4", "mov"],
+  "command": ["~/.crewly/skills/my-skill/execute.sh", "check"],
+  "mode": "warn"
+}
+```
+
+The command runs with the file's path as its last argument. Exit 0 lets the
+file go. Any other exit means "not ready", and the reason is the `why` (or
+`reason`) of the JSON it prints. `mode` is `warn` (the file goes, the sender is
+told) or `refuse`; with `"refuseFrom": "2027-01-05"` a refusing check only
+warns until that day. Leave out `extensions` to cover every file. A check that
+cannot be run never stops a file. Changing a check from `warn` to `refuse` is
+the owner's decision.

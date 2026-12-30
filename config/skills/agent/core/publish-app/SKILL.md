@@ -39,6 +39,9 @@ execution:
 
 # Publish App
 
+> **App or plugin?** An app stands on its own at its own address, and can be shared. When the owner asks for a **plugin**, or for a screen inside Crewly where they and the team work through something together (approving work, triaging, following up), do not publish an app: build a plugin and use `offer-plugin`.
+
+
 **Before building a new app, run `find-app-template "<what it should do>"`.**
 If a Marketplace template fits, start from it (`use-app-template <id> --dir ./<dir>`),
 adapt it, and tell the owner in one line which template you started from.

@@ -1070,6 +1070,25 @@ export function rememberLastConversation(file: string, sessionName: string, entr
 }
 
 /**
+ * Drop a session's remembered conversation.
+ *
+ * @param file - JSON file
+ * @param sessionName - Session
+ */
+export function forgetLastConversation(file: string, sessionName: string): void {
+  try {
+    const all = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, LastConversationEntry>;
+    if (!(sessionName in all)) return;
+    delete all[sessionName];
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(all), 'utf-8');
+    fs.renameSync(tmp, file);
+  } catch {
+    // no file, or unreadable: nothing to forget
+  }
+}
+
+/**
  * Read a stopped session's remembered conversation.
  *
  * @param file - JSON file

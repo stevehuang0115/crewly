@@ -147,6 +147,37 @@ jobs:
           & "$rt\npm\claude.cmd" --version
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      # The same IDE as Crewly Cloud, on this computer: it arrives by itself and its pages answer.
+      - name: The IDE arrives and opens
+        shell: pwsh
+        run: |
+          $ide = $null
+          for ($i = 0; $i -lt 36; $i++) {
+            try { $s = Invoke-RestMethod -Uri http://127.0.0.1:8787/api/ide/status -TimeoutSec 4; $d = if ($s.data) { $s.data } else { $s }; if ($d.available) { $ide = $d; break } } catch { }
+            Start-Sleep -Seconds 5
+          }
+          if (-not $ide) { 'the IDE did not arrive on this computer'; exit 1 }
+          "IDE $($ide.version) at $($ide.url)"
+          $page = Invoke-WebRequest -Uri "http://127.0.0.1:8787$($ide.url)" -UseBasicParsing -TimeoutSec 20
+          if ($page.StatusCode -ne 200 -or $page.Content -notmatch '<html') { "the IDE's page answered $($page.StatusCode)"; exit 1 }
+          # Open it in the app and keep a picture of it.
+          Get-Process Crewly -ErrorAction SilentlyContinue | Stop-Process -Force
+          $env:CREWLY_DESKTOP_SCREENSHOT = "$env:RUNNER_TEMP\ide-screen.png"
+          $env:CREWLY_DESKTOP_OPEN = $ide.url
+          Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Programs\crewly\Crewly.exe')
+          for ($i = 0; $i -lt 24; $i++) { if (Test-Path -LiteralPath $env:CREWLY_DESKTOP_SCREENSHOT) { break }; Start-Sleep -Seconds 5 }
+          if (-not (Test-Path -LiteralPath $env:CREWLY_DESKTOP_SCREENSHOT)) { 'the app did not show the IDE'; exit 1 }
+          $log = Join-Path $env:LOCALAPPDATA 'Crewly\desktop.log'
+          if (Test-Path -LiteralPath $log) { Get-Content $log -Tail 6 }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ide-screen
+          path: ${{ runner.temp }}/ide-screen.png
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Logs
         if: always()
         shell: pwsh

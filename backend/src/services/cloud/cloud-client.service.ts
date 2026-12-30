@@ -385,6 +385,10 @@ export class CloudClientService {
         error: err instanceof Error ? err.message : String(err),
       });
     });
+
+    // This is how every restart and every Google sign-in connects: work that
+    // waits for a connection (plugin screens to publish again) starts here too.
+    this.notifyConnected();
   }
 
   /**

@@ -566,7 +566,9 @@ export class SkillCatalogService {
     const skills: LoadedSkill[] = [];
 
     for (const entry of entries) {
-      if (!entry.isDirectory()) {
+      // A skill linked in from a team's repository is a skill too:
+      // `isDirectory()` is false for a link, so those were all left out.
+      if (!entry.isDirectory() && !(await this.isLinkToDirectory(skillsRootDir, entry))) {
         continue;
       }
 
@@ -604,6 +606,22 @@ export class SkillCatalogService {
 
     skills.sort((a, b) => a.definition.name.localeCompare(b.definition.name));
     return skills;
+  }
+
+  /**
+   * Whether a directory entry is a link that leads to a directory.
+   *
+   * @param parent - Directory the entry is in
+   * @param entry - The entry
+   * @returns True for a link to a directory; false for anything else, or a link that leads nowhere
+   */
+  private async isLinkToDirectory(parent: string, entry: { name: string; isSymbolicLink?: () => boolean }): Promise<boolean> {
+    if (typeof entry.isSymbolicLink !== 'function' || !entry.isSymbolicLink()) return false;
+    try {
+      return (await fs.stat(path.join(parent, entry.name))).isDirectory();
+    } catch {
+      return false;
+    }
   }
 
   /**

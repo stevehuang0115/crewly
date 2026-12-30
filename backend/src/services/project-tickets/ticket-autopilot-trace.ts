@@ -48,6 +48,11 @@ export const AUTOPILOT_ACTIONS = [
   // Stalled work: an idle assignee's in-progress ticket re-briefed or released
   'stalled_redeliver',
   'stalled_release',
+  // specs/2026-12-28-goal-contract.md
+  'key_results_proposed',
+  'key_results_decided',
+  'goal_reached',
+  'goal_stale',
 ] as const;
 /** One autopilot step. */
 export type AutopilotAction = (typeof AUTOPILOT_ACTIONS)[number];

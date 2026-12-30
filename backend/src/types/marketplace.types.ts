@@ -97,12 +97,16 @@ export interface InstalledItemRecord {
   plugin?: string;
   /** Crewly Apps id of a plugin's sidecar, once it is published. */
   pluginAppId?: string;
+  /** Which Crewly plugin kit was published beside the sidecar (unset when the screen does not link the kit). */
+  kitStamp?: string;
   /** True while a sidecar publish still has to be retried (offline or signed out). */
   publishPending?: boolean;
   /** Why the sidecar is not published (signed out, offline, or the Apps error); cleared on success. */
   publishError?: string;
   /** Team that receives the sidecar's changes, as chosen at install (name or id). */
   ownerTeam?: string;
+  /** True once the owner picked the team themselves: it is then never moved to the team that made the plugin. */
+  ownerChosen?: boolean;
   /** Shown on the plugin page, e.g. "owner team removed, changes go to X". */
   ownerNotice?: string;
   /** True while no team can receive the sidecar's changes (they stay queued as app data). */

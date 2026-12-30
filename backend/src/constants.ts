@@ -167,6 +167,16 @@ export const TICKET_AUTOPILOT_CONSTANTS = {
 	RETRO_CLASSES: ['agent_judgment', 'missing_skill', 'harness_gap', 'owner_dependency'] as readonly string[],
 	/** Decision kind of the one card that approves a retro's harness-gap tickets */
 	RETRO_DECISION_KIND: 'retro_harness_gaps',
+	/** Decision kind of the card that asks the owner to confirm a goal's key results (specs/2026-12-28-goal-contract.md) */
+	CONTRACT_DECISION_KIND: 'goal_key_results',
+	CONTRACT_CONFIRM_LABEL: 'Confirm',
+	CONTRACT_DECLINE_LABEL: 'Not these',
+	/** How long the key results card waits before it settles as "not these" */
+	CONTRACT_DECISION_DEADLINE_MS: 7 * 24 * 60 * 60 * 1000,
+	/** Most key results one proposal carries */
+	CONTRACT_MAX_PROPOSED: 6,
+	/** Goal replans in a row with no confirmed key result moving before the owner is told */
+	CONTRACT_STALE_REPLANS: 2,
 	/** How long the owner has to answer it (the default, Skip, applies after) */
 	RETRO_DECISION_DEADLINE_MS: 48 * 60 * 60 * 1000,
 	/** Option labels of that card */
@@ -923,8 +933,8 @@ export const AGENT_STATUS_HOOK_CONSTANTS = {
 	MAX_IDENTIFIER_LENGTH: 64,
 	/** Sessions whose latest hook signal is kept in memory (oldest dropped past this). */
 	MAX_TRACKED_SESSIONS: 500,
-	/** Accepted X-Agent-Session header value. */
-	SESSION_NAME_PATTERN: /^[A-Za-z0-9._-]{1,128}$/,
+	/** Accepted X-Agent-Session header value (letters and digits of any script). */
+	SESSION_NAME_PATTERN: /^[\p{L}\p{M}\p{N}._-]{1,128}$/u,
 } as const;
 
 /**
@@ -5400,6 +5410,11 @@ export const ANTIGRAVITY_EFFORT_LEVELS: readonly string[] = ['low', 'medium', 'h
  * `GEMINI_API_KEY` in the environment).
  */
 export const ANTIGRAVITY_CONSTANTS = {
+	/** Inactivity recycles of one conversation, with no completed turn between, before it is abandoned */
+	MAX_CONVERSATION_STALLS: 2,
+	/** Put in front of the role prompt when a wedged conversation is replaced */
+	WEDGED_CONVERSATION_NOTE:
+		'Your previous conversation kept hanging and was dropped, so this is a fresh one. Check your active WorkItems and tickets and continue the unfinished work from there.',
 	/** Binary name on PATH (the installer puts it in ~/.local/bin) */
 	BINARY: 'agy',
 	/**
@@ -6744,6 +6759,10 @@ export const CREWLY_APPS_CONSTANTS = {
 	/** Change poller cadence and per-app error backoff ceiling */
 	POLL_INTERVAL_MS: 30_000,
 	POLL_MAX_BACKOFF_MS: 5 * 60_000,
+	/** A write the owner made on this computer's own IDE is waited for in the change feed this long (ms). */
+	LOCAL_OWNER_WRITE_TTL_MS: 15 * 60_000,
+	/** Most such writes remembered at once; the oldest is forgotten. */
+	LOCAL_OWNER_WRITES_MAX: 500,
 	/** One change-feed request may take at most this long (one slow app never stalls the rest) */
 	POLL_REQUEST_TIMEOUT_MS: 20_000,
 	/** Apps polled at the same time */
@@ -7241,6 +7260,8 @@ export const CLOUD_SYNC_CONSTANTS = {
 	ERROR_RECOVERY_INTERVAL_MS: 60_000,
 	/** Maximum error recovery attempts before entering auth_expired terminal state */
 	MAX_ERROR_RECOVERY_ATTEMPTS: 5,
+	/** The most message ids one poll carries as acknowledgements (`?ack=`): well inside the relay's cap, and a short address. */
+	MAX_ACKS_PER_POLL: 50,
 	/** Cloud Sync API endpoints (relative to cloudUrl) — must match web project routes at /api/v1/relay/* */
 	ENDPOINTS: {
 		/** Device heartbeat/handshake — POST to Cloud Relay (registers device + updates metadata) */
@@ -10116,6 +10137,42 @@ export const USAGE_BREAKDOWN_CONSTANTS = {
 	NO_TEAM_KEY: '(no-team)',
 	/** Row key that sums the rows past {@link MAX_ROWS} */
 	OTHER_KEY: '(other)',
+	/**
+	 * by=task: the category of a task, from what its run was started by (the
+	 * trace's root kind). A kind not listed is a ticket.
+	 */
+	TASK_CATEGORY_BY_ROOT: {
+		request: 'request',
+		owner_message: 'conversation',
+		unsolicited: 'agent_started',
+		ticket: 'ticket',
+		triage: 'ticket',
+	} as Readonly<Record<string, string>>,
+	TASK_CATEGORY_DEFAULT: 'ticket',
+	/**
+	 * by=task: the category of usage no ticket claimed, from what started the
+	 * turn (`UsageFact.cause`, a turn-trigger kind). A cause not listed, or
+	 * none, is {@link UNTRACKED_CATEGORY}.
+	 */
+	NO_TICKET_CATEGORY_BY_CAUSE: {
+		scheduled: 'scheduled',
+		owner_message: 'conversation',
+		agent_message: 'coordination',
+		delegated_result: 'coordination',
+		status: 'coordination',
+		dispatch: 'coordination',
+		redelivery: 'coordination',
+		follow_up: 'follow_up',
+		owner_report_due: 'follow_up',
+		follow_through: 'follow_up',
+		stale_item: 'follow_up',
+		decision: 'follow_up',
+		restart: 'restart',
+		app_change: 'system',
+		system: 'system',
+	} as Readonly<Record<string, string>>,
+	/** Category of usage whose start nothing recorded (older facts, and usage the ledger never saw) */
+	UNTRACKED_CATEGORY: 'untracked',
 	/** Runtimes Crewly has no token source for: their agents are listed as reporting no counts */
 	NO_COUNT_RUNTIMES: ['opencode-cli'] as readonly string[],
 	/** How long one answer is kept (ms): pages switch groupings back and forth */
@@ -12821,4 +12878,179 @@ export const AGENT_AVATAR_CONSTANTS = {
 	TEAM_KEY_PREFIX: 'team.',
 	/** Most avatars kept on one machine. */
 	MAX_AGENTS: 1000,
+} as const;
+
+/**
+ * The IDE on this computer's own Crewly (no Crewly Cloud): the IDE's static
+ * build is served by this backend, and what it asks Crewly Cloud for is
+ * answered here under {@link IDE_LOCAL_CONSTANTS.PREFIX} with the Cloud's
+ * paths and shapes (services/ide-local, controllers/ide-local).
+ */
+export const IDE_LOCAL_CONSTANTS = {
+	/** Where the Cloud's API paths are answered on this backend. */
+	PREFIX: '/cloud-compat',
+	/** The owner's picture, kept from Crewly Cloud for the IDE this backend serves. */
+	AVATAR: {
+		/** Folder under CREWLY_HOME: the picture and what is known about it. */
+		DIR: 'owner-avatar',
+		/** The picture's bytes. */
+		FILE: 'picture',
+		/** What is known about it: whose, version, type, when asked. */
+		META_FILE: 'picture.json',
+		/** Largest picture taken (bytes): what the IDE itself accepts; the Cloud's own cap is 64 KB. */
+		MAX_BYTES: 96 * 1024,
+		/** The only content types taken. */
+		TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+		/** The Cloud is asked again this long after the last answer (ms). */
+		REFRESH_MS: 24 * 60 * 60_000,
+		/** After a failed ask, the next one waits this long (ms). */
+		RETRY_MS: 10 * 60_000,
+		/** How long one ask may take (ms). */
+		TIMEOUT_MS: 10_000,
+		/** Where the Cloud serves it. */
+		CLOUD_PATH: '/api/cloud/me/avatar',
+	},
+	/** The live channel of the browser view, served to the IDE by this backend. */
+	LIVE: {
+		/** WebSocket path under {@link PREFIX}: where the Cloud relay's socket is answered. */
+		PATH: '/relay',
+		/** A socket that has not registered by then is closed (ms). */
+		REGISTER_TIMEOUT_MS: 5_000,
+		/** Sockets open at once. */
+		MAX_SOCKETS: 16,
+		/** Largest message a viewer may send (bytes): taps, keys and short text. */
+		MAX_MESSAGE_BYTES: 65_536,
+	},
+	/** Connections this computer reports to the IDE (Slack, Google). */
+	CONNECTIONS: {
+		/** A read of the Google accounts is good for this long (ms), so a page that reloads does not ask the Cloud again. */
+		GOOGLE_TTL_MS: 60_000,
+		/** Where a connection that needs a Crewly Cloud account is made. */
+		CLOUD_PAGE: 'https://crewlyai.com/portal',
+	},
+	/** A plugin's screen shown by this backend (under {@link PREFIX}). */
+	PLUGIN_SCREEN: {
+		/** Path of the screens, under the prefix: `<PATH>/<appId>/<key>/…`. */
+		PATH: '/plugin-screen',
+		/** A screen that was opened stays usable this long (ms). */
+		TTL_MS: 12 * 60 * 60 * 1000,
+		/** Most open screens remembered; the oldest is closed. */
+		MAX_OPEN: 64,
+		/** Bytes of a screen's key. */
+		KEY_BYTES: 24,
+		/** Largest JSON body a screen may send (bytes), as the Apps service takes. */
+		MAX_BODY_BYTES: 1024 * 1024,
+		/** Folder of the page around a screen and the script inside it, under the package root. */
+		ASSET_DIR: 'config/plugin-screen',
+		/** Document ids a screen may name. */
+		DOC_ID_PATTERN: /^[A-Za-z0-9_.:-]{1,128}$/,
+	},
+	/** Folder of the IDE's static build, under the package root. */
+	DEFAULT_DIR: 'ide',
+	/** Overrides the folder of the IDE's static build. */
+	DIR_ENV: 'CREWLY_IDE_DIR',
+	/** URL prefixes that are the IDE's alone: a path under one that is not a file is a 404, never the dashboard. */
+	OWN_PREFIXES: ['/portal', '/_next'] as readonly string[],
+	/** Files under CREWLY_HOME (kept in this folder). */
+	HOME_DIR: 'ide-local',
+	/** The HS256 secret of local sessions (mode 600). */
+	SECRET_FILE: 'session-secret',
+	/** The IDE's preferences (`/api/cloud/ui-prefs`). */
+	UI_PREFS_FILE: 'ui-prefs.json',
+	/** Bytes of the session secret. */
+	SECRET_BYTES: 48,
+	/** `iss` of a local session token. */
+	TOKEN_ISSUER: 'crewly-local',
+	/** `client` claim (the Cloud's portal sign-in carries the same). */
+	TOKEN_CLIENT: 'portal',
+	/** Prefix of the stable local user id (`sub`); the rest comes from this computer's device id. */
+	USER_ID_PREFIX: 'local-',
+	/** Lifetime of an access token (s): 30 days, the owner cookie's own lifetime. */
+	ACCESS_TTL_S: 30 * 24 * 60 * 60,
+	/** Lifetime of a refresh token (s). */
+	REFRESH_TTL_S: 90 * 24 * 60 * 60,
+	/** `expiresIn` reported by `/api/cloud/refresh` (s). */
+	REFRESH_EXPIRES_IN_S: 30 * 24 * 60 * 60,
+	/** Plan reported for the local owner. */
+	PLAN: 'local',
+	/** Most message ids one `/queue/poll` acknowledges (`?ack=`); the Cloud relay's own ceiling. */
+	MAX_ACKS_PER_POLL: 100,
+	/** Longest a `/queue/poll` is held open (ms); the Cloud relay's own ceiling. */
+	MAX_LONG_POLL_MS: 25_000,
+	/** Most undelivered messages kept for one browser queue; the oldest are dropped. */
+	MAX_QUEUE_MESSAGES: 500,
+	/** A browser queue nobody polled or registered for this long is forgotten (ms). */
+	QUEUE_IDLE_MS: 10 * 60 * 1000,
+	/** Most browser queues kept; the idlest is dropped. */
+	MAX_QUEUES: 32,
+	/** Relay queue ids, as the Cloud relay accepts them. */
+	QUEUE_ID_PATTERN: /^[A-Za-z0-9._:-]{1,128}$/,
+	/** Largest preferences document (UTF-8 bytes of its JSON), as on the Cloud. */
+	UI_PREFS_MAX_BYTES: 64 * 1024,
+	/** Allowed top-level preference keys, as on the Cloud. */
+	UI_PREFS_KEY_PATTERN: /^[a-z][a-zA-Z0-9.]{0,63}$/,
+	/** How far the IDE has read each conversation, relative to {@link HOME_DIR}. */
+	READS_FILE: 'conversation-reads.json',
+	/** Messages older than this are not loaded into the local conversation store (days). */
+	CONVERSATION_WINDOW_DAYS: 90,
+	/** Most messages the local conversation store holds; the oldest are dropped. */
+	MAX_CONVERSATION_MESSAGES: 50_000,
+	/** Rows read from the chat database per step when loading the store. */
+	CONVERSATION_LOAD_PAGE: 500,
+	/** Default and largest timeline page, as on the Cloud. */
+	PAGE_DEFAULT: 50,
+	PAGE_MAX: 200,
+	/** Length of an agent's last-message preview, as on the Cloud. */
+	PREVIEW_CHARS: 140,
+	/** Longest message text kept; longer is cut and flagged `truncated`, as on the Cloud. */
+	MAX_TEXT_CHARS: 64 * 1024,
+	/** Longest message the owner can send from the IDE, as on the Cloud. */
+	TALK_MAX_TEXT_CHARS: 8000,
+	/** Events in one `/conversations/stream` answer, as on the Cloud. */
+	STREAM_PAGE: 200,
+	/** `/conversations/stream` polls held open at once; more are answered 429, as on the Cloud. */
+	MAX_HELD_STREAMS: 4,
+	/** Deletions and inbox changes remembered for `/conversations/stream`. */
+	MAX_STREAM_EVENTS: 2000,
+	/** Where the IDE's pages start. */
+	HOME_URL: '/portal/next/home',
+	/** Paths that mean "the IDE": answered with a redirect to {@link HOME_URL} when an IDE is installed. */
+	HOME_ALIASES: ['/portal', '/portal/home'] as readonly string[],
+	/** Folder of downloaded IDE versions, under CREWLY_HOME (`<version>/` each, and the pointer file). */
+	BUNDLE_DIR: 'ide',
+	/** Which downloaded version is in use (written atomically). */
+	BUNDLE_POINTER_FILE: 'current.json',
+	/** The file every IDE build has; a folder without it is not an IDE. */
+	BUNDLE_REQUIRED_FILE: 'portal/next/home.html',
+	/** The build's own description (`{ name, version, builtAt }`). */
+	BUNDLE_INFO_FILE: 'ide.json',
+	/** `name` of the manifest. */
+	BUNDLE_NAME: 'crewly-ide',
+	/** Top folder of the tarball. */
+	BUNDLE_TOP_DIR: 'ide',
+	/** Where the site publishes the current IDE build. */
+	MANIFEST_URL: 'https://crewlyai.com/ide/manifest.json',
+	/** Overrides {@link MANIFEST_URL}. */
+	MANIFEST_URL_ENV: 'CREWLY_IDE_MANIFEST_URL',
+	/** `0` turns downloading the IDE off. */
+	UPDATE_ENV: 'CREWLY_IDE_UPDATE',
+	/** Largest tarball ever downloaded (bytes). */
+	BUNDLE_MAX_BYTES: 100 * 1024 * 1024,
+	/** Largest manifest read (bytes). */
+	MANIFEST_MAX_BYTES: 64 * 1024,
+	/** Largest unpacked build (bytes) and most entries. */
+	BUNDLE_MAX_UNPACKED_BYTES: 400 * 1024 * 1024,
+	BUNDLE_MAX_ENTRIES: 20000,
+	/** Time allowed for the manifest and for the tarball (ms). */
+	MANIFEST_TIMEOUT_MS: 15_000,
+	BUNDLE_TIMEOUT_MS: 5 * 60_000,
+	/**
+	 * First check after the backend starts, then one an hour (ms). Once a day left a
+	 * computer that stays on a day behind every fix to the IDE; the check reads one
+	 * small file and downloads only when the version changed.
+	 */
+	UPDATE_START_DELAY_MS: 3_000,
+	UPDATE_INTERVAL_MS: 60 * 60_000,
+	/** How long the resolved IDE folder is remembered between requests (ms). */
+	RESOLVE_TTL_MS: 5_000,
 } as const;

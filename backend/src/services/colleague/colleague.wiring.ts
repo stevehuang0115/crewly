@@ -87,7 +87,7 @@ async function localAgents(): Promise<DirectoryEntry[]> {
 }
 
 /** Deliver text to a local agent: now when it runs, queued (and the agent started) when it is down. */
-function deliverLocal(session: string, text: string): Promise<{ success: boolean; queued?: boolean; error?: string }> {
+export function deliverLocal(session: string, text: string): Promise<{ success: boolean; queued?: boolean; error?: string }> {
   return deliverToLocalAgent(registration, session, text, COLLEAGUE_MESSAGE_CONSTANTS.LIVE_READY_WAIT_MS);
 }
 

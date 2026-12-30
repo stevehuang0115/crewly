@@ -262,6 +262,30 @@ An explicit `--daily-budget` (and boosts) and `--replans-per-day <0-12>`
 (0 = off) override the speed's. A new goal / OKR or a new ticket lifts the
 wait after an empty replan.
 
+### Key results: what "done" is
+
+A goal counts as reached when its **key results** are, and only key results
+the owner confirmed count. Each one is a number with a baseline, a target and
+a way to check it that does not depend on whoever does the work (`metric`: a
+number read from somewhere; `check`: something run or opened; `workflow`: a
+Crewly Workflow's verifier scores the work).
+
+```bash
+# Where they stand (anyone leading the project)
+bash execute.sh key-results --project P
+# Propose them (team lead). The owner gets ONE card to confirm.
+bash execute.sh key-results --project P --json '{"objective":"Grow the feed","keyResults":[
+  {"title":"Weekly /feed visitors","baseline":120,"target":400,"unit":"visitors",
+   "verify":{"kind":"metric","how":"Plausible, /feed, unique visitors over the last 7 days"}}]}'
+```
+
+Once key results are confirmed, every ticket of a goal replan names the one
+it moves: `--metric "KR 1a2b3c4d: +80 weekly visitors"`. A key result
+measured by someone who worked on it does not count until a member who did
+not takes the measurement (`measure-kr`), and when all are reached the
+autopilot stops planning and tells the owner. Proposing again replaces the
+unconfirmed ones; confirmed ones stay.
+
 **Self-review**: at the speed's cadence the lead gets one short
 `autopilot_self_review` WorkItem (skipped when nothing changed and nobody is
 idle, never for a paused team or over the budget). File it, then complete the

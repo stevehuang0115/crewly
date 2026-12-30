@@ -20,6 +20,8 @@ import { UserProfileService } from '../../services/memory/user-profile.service.j
 import { MemorySupersessionService } from '../../services/memory/memory-supersession.service.js';
 import { LoggerService } from '../../services/core/logger.service.js';
 import { getTaskTimingService } from '../../services/ai/self-improvement/task-timing.service.js';
+import { isOwnerCaller } from '../../middleware/caller-identity.middleware.js';
+import { goalLockOf, type GoalLock } from '../../services/project-tickets/goal-lock.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('MemoryController');
 
@@ -426,11 +428,33 @@ export async function listCorrections(req: Request, res: Response, next: NextFun
 }
 
 /**
+ * Whether this caller is kept from writing the project's goals log. The
+ * owner never is. A lock that cannot be worked out is no lock: the log stays
+ * writable, as it was before key results could be confirmed.
+ *
+ * @param req - The request (for who is calling)
+ * @param projectPath - The project folder
+ * @returns The lock, or null
+ */
+async function goalLockFor(req: Request, projectPath: string): Promise<GoalLock | null> {
+  try {
+    if (isOwnerCaller(req)) return null;
+    return await goalLockOf(projectPath, {
+      projects: async () => (await import('../../services/core/storage.service.js')).StorageService.getInstance().getProjects(),
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
  * POST /api/memory/goals
  *
  * Set or append a project goal. `status` (`reached`, `superseded`,
  * `cancelled`, `active`) closes or re-labels a goal by appending an entry
  * with that word in its heading; `reached` is a retro milestone (#985).
+ * A project whose owner confirmed key results takes goal entries from the
+ * owner only: anyone else gets 409 `goal_locked`.
  *
  * @param req - Express request with body: { goal, projectPath, setBy?, status? }
  * @param res - Express response returning { success }
@@ -446,6 +470,14 @@ export async function setGoal(req: Request, res: Response, next: NextFunction): 
     }
     if (status !== undefined && !isGoalStatus(status)) {
       res.status(400).json({ success: false, error: `Unknown status "${String(status)}"; use one of ${Object.values(MEMORY_CONSTANTS.GOAL_STATUSES).join(', ')}` });
+      return;
+    }
+
+    // A goal the owner turned into a contract is the owner's to change (specs/2026-12-29-owner-feedback-and-goal-lock.md).
+    const lock = await goalLockFor(req, String(projectPath));
+    if (lock) {
+      logger.info('Goal write refused: the goal is a contract', { projectId: lock.projectId, setBy });
+      res.status(409).json({ success: false, error: lock.message, code: 'goal_locked' });
       return;
     }
 

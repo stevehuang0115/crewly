@@ -461,6 +461,56 @@ export function carriesPromisedThing(promise: string, message: Pick<OpenItemsCha
   );
 }
 
+/** Words on a line that hand a thing over: a link, a file, "here it is", or a colon with the content below. */
+const HANDS_OVER = /https?:\/\/|\[file uploaded:|写好了|写完了|做好了|如下|见下|全文|附上|见附件|(?:在|放)(?:这里|下面)|[：:][*_\s]*$|\bhere(?:'s| is)\b|\battached\b|\bbelow\b|\bis ready\b/i;
+
+/** Words that make a line about later, unless it links the thing. */
+const STILL_LATER = /给你看|前发|稍后|之后发|晚点|\bwill\b|\blater\b|\btomorrow\b/i;
+
+/** Time and filler character pairs that any two messages may share. */
+const COMMON_PAIRS = new Set(['今天', '明天', '后天', '晚上', '上午', '下午', '中午', '美东', '我们', '你们', '他们', '自己', '一个', '一件', '这里', '这个', '那个', '什么', '可以', '一下', '给你', '你看', '周一', '周二', '周三', '周四', '周五', '周六', '周日']);
+
+/** The topic words of a text: adjacent Chinese character pairs and Latin words of 4+ letters. */
+function topicTerms(s: string): Set<string> {
+  const terms = new Set<string>((s.toLowerCase().match(/[a-z]{4,}/g) ?? []));
+  for (const run of s.match(/[\u4e00-\u9fff]{2,}/g) ?? []) {
+    for (let i = 0; i + 1 < run.length; i++) {
+      const pair = run.slice(i, i + 2);
+      if (!COMMON_PAIRS.has(pair)) terms.add(pair);
+    }
+  }
+  return terms;
+}
+
+/**
+ * Whether a post is the delivery of another promise the same message made and
+ * not of this one (CREW-2066). It fits a sibling (two or more topic words that
+ * only the sibling has) and has no line that names this promise's thing and
+ * hands it over. A promise that names no deliverable is left to the other rules.
+ *
+ * @param item - The promise being checked
+ * @param message - The post
+ * @returns True when the post delivers a sibling only
+ */
+export function deliversSiblingOnly(
+  item: Pick<RequestOpenItem, 'text' | 'siblingTexts'>,
+  message: Pick<OpenItemsChatMessage, 'content' | 'metadata'>,
+): boolean {
+  if (!item.siblingTexts?.length || message.metadata?.[REPLY_ROUTING_CONSTANTS.DELIVERS_TICKET_METADATA_KEY]) return false;
+  const own = item.text.toLowerCase();
+  const things = DELIVERABLE_FAMILIES.filter((f) => f.some((w) => own.includes(w))).flat();
+  if (things.length === 0) return false;
+  const post = topicTerms(message.content ?? '');
+  const ownTerms = topicTerms(item.text);
+  const fitsSibling = item.siblingTexts.some((s) => [...topicTerms(s)].filter((w) => !ownTerms.has(w) && post.has(w)).length >= 2);
+  if (!fitsSibling) return false;
+  return !(message.content ?? '').split('\n').some((line) => {
+    const l = line.toLowerCase();
+    if (!things.some((w) => l.includes(w)) || !HANDS_OVER.test(line)) return false;
+    return /https?:\/\//i.test(line) || !STILL_LATER.test(line);
+  });
+}
+
 /**
  * Whether a post plausibly fulfils a promise (specs/2026-10-02-harness-owned-routing.md §5):
  * the harness marked it as the ticket's delivery; or, for a promise of a
@@ -1015,6 +1065,11 @@ export class OpenItemsService {
     });
     const out: PlannedOpenItem[] = [];
     for (const [i, c] of found.commitments.entries()) {
+      const others = found.commitments
+        .filter((o) => o !== c && questionSimilarity(o.text, c.text) < OPEN_ITEMS_CONSTANTS.SAME_QUESTION_SIMILARITY)
+        // The whole line: its label ("*Comparison*: …") says what the promise is about.
+        .map((o) => message.content.split('\n').find((l) => l.includes(o.text))?.trim() ?? o.text);
+      const siblings = others.length > 0 ? { siblingTexts: others } : {};
       if (c.waitsOnOwner) {
         // Conditional on the owner: no due time, no follow-up, no nudges until they say yes.
         // Same message asks a question ("你看这样写行吗？你点头后我就…"): the card the
@@ -1028,13 +1083,14 @@ export class OpenItemsService {
             type: 'commitment',
             text: c.text,
             status: 'waiting_owner',
+            ...siblings,
             ...(sibling ? { gateItemId: sibling } : {}),
             ...(gate ? { gateDecisionId: gate.id } : {}),
           },
         });
         continue;
       }
-      out.push({ item: { ...base('commitment', i + 1), type: 'commitment', text: c.text, due: c.due.toISOString(), dueSource: c.dueSource } });
+      out.push({ item: { ...base('commitment', i + 1), type: 'commitment', text: c.text, due: c.due.toISOString(), dueSource: c.dueSource, ...siblings } });
     }
     let qi = 0;
     let where: QuestionPlace | undefined;
@@ -1333,6 +1389,8 @@ export class OpenItemsService {
     if (message.senderType !== 'agent' || isInterim(message)) return false;
     const at = message.createdAt ?? this.now().getTime();
     if (at <= Date.parse(item.createdAt)) return false;
+    // "I will still show it to you tomorrow" is not the delivery (CREW-2066).
+    if (deliversSiblingOnly(item, message) || this.restatesAsStillToCome(item, message, at)) return false;
     const children = item.childWorkItemIds ?? [];
     if (children.length > 0) {
       const childTargets = new Set(pool.filter((w) => children.includes(w.id)).map((w) => w.target));
@@ -1371,6 +1429,32 @@ export class OpenItemsService {
     return extractOpenItems(message.content, { now: new Date(at) }).commitments.some(
       (c) => questionSimilarity(c.text, item.text) < OPEN_ITEMS_CONSTANTS.SAME_QUESTION_SIMILARITY,
     );
+  }
+
+  /**
+   * Whether a post says the promised thing is still to come: it makes the same
+   * promise again with a time in the future. Such a post can pass the delivery
+   * tests (it names the same kind of thing) while handing over something else —
+   * a comparison result that ends "the script is still coming tomorrow"
+   * (CREW-2066). A post the harness marked as the ticket's delivery counts, and
+   * so does one that carries the promised thing and names a later round of it.
+   * A word-for-word repeat is a quote above the delivery ("…结论在下面"), not a
+   * new statement about when it will come.
+   *
+   * @param item - The open commitment
+   * @param message - The post
+   * @param at - When it was posted (ms)
+   * @returns True when the promise is still owed
+   */
+  private restatesAsStillToCome(item: RequestOpenItem, message: OpenItemsChatMessage, at: number): boolean {
+    if (message.metadata?.[REPLY_ROUTING_CONSTANTS.DELIVERS_TICKET_METADATA_KEY]) return false;
+    const owed = item.due ? Date.parse(item.due) : Number.POSITIVE_INFINITY;
+    return extractOpenItems(message.content, { now: new Date(at) }).commitments.some((c) => {
+      const due = c.dueSource === 'text' && c.due ? c.due.getTime() : NaN;
+      const alike = questionSimilarity(c.text, item.text);
+      if (!(due > at) || alike < OPEN_ITEMS_CONSTANTS.SAME_QUESTION_SIMILARITY || alike === 1) return false;
+      return due <= owed || !carriesPromisedThing(item.text, message);
+    });
   }
 
   /**

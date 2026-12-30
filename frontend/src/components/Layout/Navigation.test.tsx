@@ -285,6 +285,21 @@ describe('Navigation — version line', () => {
     expect(chip).toHaveAttribute('href', '/settings?tab=system');
   });
 
+  it('links to the new Crewly screens only when this computer has them', async () => {
+    const byUrl = (ide: unknown) =>
+      vi.fn((url: string) => Promise.resolve(url === '/api/ide/status' ? { ok: true, json: async () => ide } : healthResponse({ version: '1.20.55', updateAvailable: false })));
+    global.fetch = byUrl({ available: true, version: '1.0.413', url: '/portal/next/home' }) as unknown as typeof fetch;
+    const { unmount } = renderWithProviders(<Navigation />);
+    const link = await screen.findByTestId('try-new-crewly-link');
+    expect(link).toHaveTextContent('Try the new Crewly');
+    expect(link).toHaveAttribute('href', '/portal/next/home');
+    unmount();
+    global.fetch = byUrl({ available: false, version: null, url: null }) as unknown as typeof fetch;
+    renderWithProviders(<Navigation />);
+    expect(await screen.findByText('v1.20.55')).toBeInTheDocument();
+    expect(screen.queryByTestId('try-new-crewly-link')).not.toBeInTheDocument();
+  });
+
   it('shows no chip when up to date', async () => {
     global.fetch = vi.fn().mockResolvedValue(healthResponse({ version: '1.20.55', latestVersion: '1.20.55', updateAvailable: false }));
     renderWithProviders(<Navigation />);

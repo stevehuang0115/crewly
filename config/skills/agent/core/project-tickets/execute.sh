@@ -107,6 +107,12 @@ Usage:
                                                               harness_gap | owner_dependency
   bash execute.sh retro     --week YYYY-Www --summary "…" [--problem … …]
                                                               Orchestrator: file the weekly cross-team retro.
+  bash execute.sh key-results --project P [--json '{"objective":"…","keyResults":[…]}']
+                                                              Read where the goal's key results stand, or
+                                                              (team lead) propose them: each with title,
+                                                              baseline, target, unit and verify {kind, how}.
+                                                              The owner confirms them on one card; only
+                                                              confirmed key results count.
   bash execute.sh self-review --project P --gap "…" [--moved "…"] --next-bet "…"
                                                               Team lead: file the autopilot self-review (gap to
                                                               the target, what moved it, the next bet)
@@ -123,7 +129,7 @@ HAS_DESCRIPTION=0
 QUESTION=""; CLEAR=""; OPTIONS_JSON="[]"; DEFAULT_OPT=""; DEADLINE=""; SENSITIVE=""; CHECKED=""; AP_ENABLED=""; AP_DRIVER=""; AP_BUDGET=""; AP_MAX=""
 AP_RETRO=""; AP_REPLANS=""; AP_REPLAN_TTL=""; DAYS=""; LABEL=""; DAY=""; WEEK=""; SUMMARY=""; PROBLEMS_JSON="[]"
 DEFER_UNTIL=""; AP_SKIP=""; HOLD=""; HAS_HOLD=0
-METRIC=""; AP_SPEED=""; GAP=""; MOVED=""; NEXT_BET=""
+METRIC=""; AP_SPEED=""; GAP=""; MOVED=""; NEXT_BET=""; KR_JSON=""
 
 if [[ $# -gt 0 && ${1:0:1} == '{' ]]; then
   J="$1"; shift
@@ -228,6 +234,7 @@ while [[ $# -gt 0 ]]; do
     --metric)        [ $# -ge 2 ] || error_exit "--metric requires \"<goal metric> → <expected effect>\""; METRIC="$2"; shift 2 ;;
     --speed|--speed-mode)
                      [ $# -ge 2 ] || error_exit "--speed requires rush, normal, chill or default"; AP_SPEED="$2"; shift 2 ;;
+    --json)          [ $# -ge 2 ] || error_exit "--json requires a JSON object";  KR_JSON="$2"; shift 2 ;;
     --gap)           [ $# -ge 2 ] || error_exit "--gap requires a value";         GAP="$2"; shift 2 ;;
     --moved)         [ $# -ge 2 ] || error_exit "--moved requires a value";       MOVED="$2"; shift 2 ;;
     --next-bet)      [ $# -ge 2 ] || error_exit "--next-bet requires a value";    NEXT_BET="$2"; shift 2 ;;
@@ -401,7 +408,18 @@ case "$ACTION" in
     BODY=$(jq -n --arg g "$GAP" --arg m "$MOVED" --arg n "$NEXT_BET" '{gap: $g, nextBet: $n} + (if $m != "" then {moved: $m} else {} end)')
     api_call POST "/project-ticket-autopilot/$(enc "$PROJECT")/self-review" "$BODY" | jq '{success, selfReview: .data, error}'
     ;;
+  key-results)
+    require_param "project" "$PROJECT"
+    if [ -z "$KR_JSON" ]; then
+      api_call GET "/project-ticket-autopilot/$(enc "$PROJECT")/key-results" \
+        | jq '{success, state: .data.state, next: (.data.next | if . == null then null else {id: .shortId, title, current, target, unit} end), keyResults: [.data.goals[]?.keyResults[]? | {id: .shortId, missionId, krId: .id, title, current, target, unit, progress, confirmed, reached, selfMeasured, unmeasured, acceptedBy: .verification.how}], error}'
+    else
+      printf '%s' "$KR_JSON" | jq -e 'type == "object"' >/dev/null 2>&1 || error_exit "--json must be a JSON object with objective and keyResults"
+      api_call POST "/project-ticket-autopilot/$(enc "$PROJECT")/key-results" "$KR_JSON" \
+        | jq '{success, goal: .data.objective, proposed: [.data.keyResults[]? | {id: .id[0:8], title, baseline, target, unit}], ownerAsked: .data.asked, error}'
+    fi
+    ;;
   *)
-    error_exit "Unknown action: $ACTION (use list | show | create | update | claim | release | assign | log | link | ask-owner | autopilot | stats | runs | retro | self-review)"
+    error_exit "Unknown action: $ACTION (use list | show | create | update | claim | release | assign | log | link | ask-owner | autopilot | stats | runs | retro | key-results | self-review)"
     ;;
 esac

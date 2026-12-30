@@ -20,8 +20,9 @@
 //   node analyse.mjs --in <ingest out folder> [--out <folder>] [--as-of YYYY-MM-DD]
 //                    [--assume hourlyValue=40] [--assume lapsedDays=60] ...
 // =============================================================================
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, statSync, realpathSync } from 'node:fs';
 import { join, basename, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SCHEMA_VERSION = '1.0';
 const DAY_MS = 86_400_000;
@@ -600,4 +601,21 @@ function main(argv) {
   process.exit(problems.length ? 2 : 0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main(process.argv.slice(2));
+/**
+ * Whether this file is the script node was started with. Node resolves
+ * import.meta.url to the real path but leaves argv[1] as typed, so both sides
+ * are resolved: otherwise a start through a symlinked folder does nothing and
+ * exits 0.
+ *
+ * @returns {boolean} true when run directly, false when imported
+ */
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) main(process.argv.slice(2));

@@ -24,6 +24,8 @@ import {
   submitTicketAutopilotRetro,
   submitTicketAutopilotWeeklyRetro,
   submitTicketAutopilotSelfReview,
+  getTicketAutopilotKeyResults,
+  proposeTicketAutopilotKeyResults,
   transitionProjectTicket,
   updateProjectTicket,
 } from './project-tickets.controller.js';
@@ -101,5 +103,8 @@ export function createTicketAutopilotRouter(): Router {
   router.get('/:project/runs', getTicketAutopilotRuns);
   router.post('/:project/retro', submitTicketAutopilotRetro);
   router.post('/:project/self-review', submitTicketAutopilotSelfReview);
+  // specs/2026-12-28-goal-contract.md: the goal's key results
+  router.get('/:project/key-results', getTicketAutopilotKeyResults);
+  router.post('/:project/key-results', proposeTicketAutopilotKeyResults);
   return router;
 }

@@ -8,14 +8,22 @@
  * - GET  /:id         one workflow: file, validation report, rules in plain words
  * - POST /:id/fit     `{ teamId }` compare with a team
  * - POST /:id/run     `{ teamId, inputs }` start a run
+ * - GET  /:id/standard?teamId=        where the team's standard stands
+ * - PUT  /:id/standard                `{ teamId, pack }` save the team's standard pack
+ * - POST /:id/standard/research       `{ teamId }` ask the workflow's research agent for the pack
+ * - POST /:id/standard/confirm        `{ teamId }` the owner's yes (owner only)
+ * - POST /runs/:runId/owner-verdict   `{ verdict, item?, title?, ref?, note?, keep? }` what the owner decided about the work
  *
  * @module controllers/crewly-workflow/crewly-workflow.routes
  */
 
-import { Router, type Request, type Response } from 'express';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
+import { isOwnerCaller, requireOwnerToken } from '../../middleware/caller-identity.middleware.js';
+import { WorkflowStandardError, type WorkflowStandardStore } from '../../services/crewly-workflow/workflow-standard.store.js';
 import { describeWorkflowRules } from '../../services/crewly-workflow/workflow-brief.js';
 import { getWorkflow, listWorkflows } from '../../services/crewly-workflow/workflow-loader.service.js';
-import { WorkflowRunError, type WorkflowRunService } from '../../services/crewly-workflow/workflow-run.service.js';
+import { WorkflowRunError, runScoreOf, type WorkflowRunService } from '../../services/crewly-workflow/workflow-run.service.js';
+import { readOwnerVerdict } from '../../services/crewly-workflow/workflow-standard-feedback.js';
 import { planTeamForWorkflow, type PlanRuntime } from '../../services/crewly-workflow/workflow-team-plan.js';
 import type { LoadedWorkflow } from '../../services/crewly-workflow/workflow.types.js';
 import type { Team } from '../../types/index.js';
@@ -29,6 +37,31 @@ export interface CrewlyWorkflowRouterDeps {
   runtimes?: () => Promise<PlanRuntime[]>;
   /** Every team, for `POST /:id/plan`. */
   teams?: () => Promise<Team[]>;
+  /** The standard packs. Without it the standard routes answer 501. */
+  standards?: WorkflowStandardStore;
+  /** Guards the owner's confirmation (default: the owner gate; tests pass their own). */
+  ownerOnly?: RequestHandler;
+  /**
+   * Ask the owner to confirm a pack that has just become complete (one card
+   * per pack version). Absent = the owner confirms with the CLI.
+   */
+  askOwnerToConfirm?(input: StandardConfirmAsk): Promise<void>;
+  /** Who is calling: an agent's session, `owner`, or undefined when unknown */
+  callerOf?(req: Request): string | undefined;
+  /** Whether the caller is the owner (default: the caller's identity; tests pass their own). */
+  isOwner?(req: Request): boolean;
+}
+
+/** What the owner is shown when asked to confirm a team's standard pack. */
+export interface StandardConfirmAsk {
+  workflowId: string;
+  workflowName: string;
+  teamId: string;
+  version: number;
+  by: string;
+  criteria: string[];
+  exemplars: number;
+  anchors: number;
 }
 
 /** The part of a workflow shown in a list. */
@@ -104,7 +137,26 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
         const def = workflow.definition;
         if (!def || !workflow.validation.valid) continue;
         const fit = await deps.runs.fit(def, teamId, workflow.bundledSkills);
-        workflows.push({ id: workflow.id, name: def.name, description: def.description ?? '', ready: fit.ready, inputs: def.inputs ?? [], steps: def.steps.map((s) => ({ id: s.id, agent: s.agent, does: s.does })) });
+        const standard = await Promise.resolve().then(() => deps.runs.standardOf(def, teamId)).catch(() => null);
+        workflows.push({
+          id: workflow.id,
+          name: def.name,
+          description: def.description ?? '',
+          ready: fit.ready,
+          inputs: def.inputs ?? [],
+          steps: def.steps.map((s) => ({ id: s.id, agent: s.agent, does: s.does })),
+          ...(standard
+            ? {
+                standard: {
+                  state: standard.state,
+                  canRun: standard.canRun,
+                  problems: standard.problems,
+                  ...(standard.pack ? { version: standard.pack.version, criteria: standard.pack.criteria.length, exemplars: standard.pack.exemplars.length, anchors: standard.pack.anchors.length } : {}),
+                  ...(standard.feedback ? { accepted: standard.feedback.accepted, rejected: standard.feedback.rejected, drift: standard.feedback.drift } : {}),
+                },
+              }
+            : {}),
+        });
       }
       const runs = (await deps.runs.listRuns()).filter((r) => r.teamId === teamId).slice(0, TEAM_RUNS_SHOWN);
       res.json({ success: true, data: { teamId, workflows, runs } });
@@ -198,6 +250,86 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
   });
 
   /**
+   * POST /runs/:runId/verdict — a verifier hands in its score of a run's
+   * work `{ score, item?, note? }`. Who judges comes from the caller.
+   */
+  router.post('/runs/:runId/verdict', async (req, res) => {
+    try {
+      const run = (await deps.runs.listRuns()).find((r) => r.runId === req.params.runId);
+      const workflow = run ? await get(run.workflowId) : undefined;
+      if (!run || !workflow?.definition) {
+        res.status(404).json({ success: false, error: run ? `The workflow "${run.workflowId}" of this run can no longer be read` : `There is no workflow run "${req.params.runId}"` });
+        return;
+      }
+      const body = req.body as { by?: unknown };
+      const by = (deps.callerOf ? deps.callerOf(req) : undefined) ?? (typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 120) : 'unknown');
+      const { run: updated, score } = await deps.runs.recordVerdict(run.runId, workflow.definition, req.body, by);
+      res.json({ success: true, data: { runId: updated.runId, score, verdicts: updated.verdicts ?? [] } });
+    } catch (error) {
+      if (error instanceof WorkflowRunError) {
+        const status = error.code === 'run-not-found' ? 404 : error.code === 'not-calibrated' || error.code === 'run-closed' ? 409 : 400;
+        res.status(status).json({ success: false, error: error.message, code: error.code });
+        return;
+      }
+      res.status(500).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  /**
+   * POST /runs/:runId/owner-verdict — what the owner decided about a run's
+   * work: `{ verdict: accepted | rejected, item?, title?, ref?, note?, keep? }`.
+   * It is kept with the run and, when the workflow's standard is a pack,
+   * beside the pack, where every later run is briefed with it. An agent may
+   * pass the owner's words on (it must quote them in `note`); that is shown
+   * as passed on and proves nothing by itself.
+   */
+  router.post('/runs/:runId/owner-verdict', async (req, res) => {
+    try {
+      const run = (await deps.runs.listRuns()).find((r) => r.runId === req.params.runId);
+      if (!run) {
+        res.status(404).json({ success: false, error: `There is no workflow run "${req.params.runId}"` });
+        return;
+      }
+      const read = readOwnerVerdict(req.body);
+      if ('error' in read) {
+        res.status(400).json({ success: false, error: read.error });
+        return;
+      }
+      const owner = deps.isOwner ? deps.isOwner(req) : isOwnerCaller(req);
+      const session = deps.callerOf ? deps.callerOf(req) : undefined;
+      if (!owner && !read.value.note) {
+        res.status(400).json({ success: false, error: "note is required: quote what the owner said, so the decision can be checked against the owner's own words" });
+        return;
+      }
+      if (!owner && read.value.keep) {
+        res.status(403).json({ success: false, error: 'Only the owner adds a piece to the good examples of a standard pack' });
+        return;
+      }
+      const { keep, title, ref, ...decision } = read.value;
+      const by = owner ? 'owner' : session ?? 'unknown';
+      const updated = await deps.runs.recordOwnerVerdict(run.runId, { ...decision, by, ...(owner ? {} : { relayed: true }) });
+      const workflow = await get(run.workflowId).catch(() => undefined);
+      const def = workflow?.definition;
+      let kept = false;
+      let standard: unknown;
+      if (def && deps.standards && def.schemaVersion === 2 && def.standard?.kind === 'exemplars') {
+        const score = runScoreOf(run.verdicts);
+        const saved = await deps.standards
+          .addFeedback(def, run.teamId, { runId: run.runId, ...decision, by, ...(owner ? {} : { relayed: true }), ...(title ? { title } : {}), ...(ref ? { ref } : {}), ...(score !== undefined ? { score } : {}), keep })
+          .catch(() => null);
+        if (saved) {
+          kept = saved.kept;
+          standard = { state: saved.state.state, ...(saved.state.feedback ? { feedback: saved.state.feedback } : {}) };
+        }
+      }
+      res.json({ success: true, data: { runId: updated.runId, ownerVerdicts: updated.ownerVerdicts ?? [], kept, ...(standard ? { standard } : {}) } });
+    } catch (error) {
+      const status = error instanceof WorkflowRunError && error.code === 'run-not-found' ? 404 : 500;
+      res.status(status).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  /**
    * POST /:id/plan — which teams could run the workflow now, and the team
    * Crewly would make for it from the signed-in coding tools. Changes nothing.
    */
@@ -237,11 +369,125 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
       res.status(201).json({ success: true, data: { run, fit } });
     } catch (error) {
       if (error instanceof WorkflowRunError) {
-        const status = error.code === 'team-not-found' ? 404 : error.code === 'not-ready' ? 409 : 400;
-        res.status(status).json({ success: false, error: error.message, code: error.code, ...(error.fit ? { data: { fit: error.fit } } : {}) });
+        const status = error.code === 'team-not-found' ? 404 : error.code === 'not-ready' || error.code === 'standard-not-ready' ? 409 : 400;
+        const data = { ...(error.fit ? { fit: error.fit } : {}), ...(error.standard ? { standard: error.standard } : {}) };
+        res.status(status).json({ success: false, error: error.message, code: error.code, ...(Object.keys(data).length ? { data } : {}) });
         return;
       }
       res.status(500).json({ success: false, error: (error as Error).message });
+    }
+  });
+
+  // ----- the standard: what good is, per team -----
+
+  /** Answers a standard route's error with the status its code calls for. */
+  const standardFailed = (res: Response, error: unknown): void => {
+    if (error instanceof WorkflowStandardError) {
+      const status = error.code === 'nothing-to-confirm' ? 404 : error.code === 'not-complete' || error.code === 'not-confirmed' || error.code === 'out-of-tries' ? 409 : 400;
+      res.status(status).json({ success: false, error: error.message, code: error.code, ...(error.state ? { data: error.state } : {}) });
+      return;
+    }
+    if (error instanceof WorkflowRunError) {
+      const status = error.code === 'team-not-found' ? 404 : error.code === 'not-ready' ? 409 : 400;
+      res.status(status).json({ success: false, error: error.message, code: error.code });
+      return;
+    }
+    res.status(500).json({ success: false, error: (error as Error).message });
+  };
+
+  /** The workflow, the team id and the store of a standard route, or null once it has answered. */
+  const standardOf = async (req: Request, res: Response, teamId: string | null) => {
+    if (!deps.standards) {
+      res.status(501).json({ success: false, error: 'Standard packs are not available here' });
+      return null;
+    }
+    if (!teamId) {
+      res.status(400).json({ success: false, error: 'teamId is required' });
+      return null;
+    }
+    const workflow = await runnable(req, res);
+    if (!workflow?.definition) return null;
+    return { workflow, def: workflow.definition, teamId, store: deps.standards };
+  };
+
+  router.get('/:id/standard', async (req, res) => {
+    try {
+      const teamId = typeof req.query.teamId === 'string' && req.query.teamId.trim() ? req.query.teamId.trim() : null;
+      const at = await standardOf(req, res, teamId);
+      if (!at) return;
+      const [state, calibration] = await Promise.all([at.store.state(at.def, at.teamId), at.store.calibrationOf(at.def, at.teamId)]);
+      res.json({ success: true, data: { ...state, calibration } });
+    } catch (error) {
+      standardFailed(res, error);
+    }
+  });
+
+  // A verifier hands in its scores of the examples with a known score.
+  // Crewly compares and keeps the record; who scored comes from the caller.
+  router.post('/:id/standard/calibrate', async (req, res) => {
+    try {
+      const at = await standardOf(req, res, teamIdOf(req));
+      if (!at) return;
+      const body = req.body as { scores?: unknown; by?: unknown };
+      // The caller's own identity when the request carries one; what the command line says otherwise.
+      const by = (deps.callerOf ? deps.callerOf(req) : undefined) ?? (typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 120) : 'unknown');
+      res.json({ success: true, data: await at.store.calibrate(at.def, at.teamId, body.scores, by) });
+    } catch (error) {
+      standardFailed(res, error);
+    }
+  });
+
+  // Anyone on the machine may put a pack together, an agent included: that is
+  // the research. Only the owner's confirmation makes it count.
+  router.put('/:id/standard', async (req, res) => {
+    try {
+      const at = await standardOf(req, res, teamIdOf(req));
+      if (!at) return;
+      const body = req.body as { pack?: unknown; by?: unknown };
+      const by = typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 120) : 'unknown';
+      const saved = await at.store.save(at.def, at.teamId, body.pack, by);
+      // Complete and waiting only for the owner: one card (best-effort; the CLI still confirms).
+      let ownerAsked = false;
+      if (saved.state === 'draft' && saved.pack && deps.askOwnerToConfirm) {
+        ownerAsked = await deps
+          .askOwnerToConfirm({
+            workflowId: at.def.id,
+            workflowName: at.def.name,
+            teamId: at.teamId,
+            version: saved.pack.version,
+            by,
+            criteria: saved.pack.criteria.map((c) => `${c.name} (${c.weight})`),
+            exemplars: saved.pack.exemplars.length,
+            anchors: saved.pack.anchors.length,
+          })
+          .then(() => true)
+          .catch(() => false);
+      }
+      res.json({ success: true, data: { ...saved, ownerAsked } });
+    } catch (error) {
+      standardFailed(res, error);
+    }
+  });
+
+  router.post('/:id/standard/research', async (req, res) => {
+    try {
+      const at = await standardOf(req, res, teamIdOf(req));
+      if (!at) return;
+      const folder = await at.store.folderOf(at.def.id, at.teamId);
+      res.json({ success: true, data: await deps.runs.requestStandard(at.def, at.teamId, folder, at.workflow.bundledSkills) });
+    } catch (error) {
+      standardFailed(res, error);
+    }
+  });
+
+  router.post('/:id/standard/confirm', deps.ownerOnly ?? requireOwnerToken, async (req, res) => {
+    try {
+      const at = await standardOf(req, res, teamIdOf(req));
+      if (!at) return;
+      const by = typeof res.locals.ownerTokenFingerprint === 'string' ? res.locals.ownerTokenFingerprint : 'owner';
+      res.json({ success: true, data: await at.store.confirm(at.def, at.teamId, by) });
+    } catch (error) {
+      standardFailed(res, error);
     }
   });
 

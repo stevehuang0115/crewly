@@ -19,6 +19,7 @@
  */
 
 import { OPEN_ITEMS_CONSTANTS, TICKET_CONSTANTS } from '../../constants.js';
+import { ownerWords } from '../../utils/owner-words.utils.js';
 import { ACTIVE_OPEN_ITEM_STATUSES } from '../../types/v2/open-item.types.js';
 import type { Request, UpdateRequestInput } from '../../types/v2/request.types.js';
 import { formatTicketNumber, parseReviewReply, ticketNeedsReview, type TicketDiscussionEntry } from '../../types/v2/ticket.types.js';
@@ -400,15 +401,18 @@ export function latestAsk(ticket: Pick<Request, 'discussion' | 'reply'>): { text
       !/^(?:stale|reject|auto-accept)-/.test(d.ref) &&
       Date.parse(d.at) <= until,
   );
+  // What the owner wrote: a discussion entry is the agent's copy, with the lines
+  // Crewly adds about files (where they are, which skill reads them).
+  const words = said.map((d) => ownerWords(d.text));
   const letters = (text: string): number => text.replace(/[^\p{L}\p{N}]+/gu, '').length;
   let end = said.length - 1;
-  while (end >= 0 && letters(said[end].text) < LATEST_ASK_MIN_LETTERS) end -= 1;
+  while (end >= 0 && letters(words[end]) < LATEST_ASK_MIN_LETTERS) end -= 1;
   if (end < 0) return null;
   let start = end;
   while (start > 0 && Date.parse(said[start].at) - Date.parse(said[start - 1].at) <= LATEST_ASK_JOIN_MS) start -= 1;
-  const text = said
+  const text = words
     .slice(start, end + 1)
-    .map((d) => d.text.trim())
+    .map((w) => w.trim())
     .filter(Boolean)
     .join('\n');
   return { text, at: said[end].at };

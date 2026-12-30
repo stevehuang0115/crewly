@@ -171,5 +171,19 @@ printf '{"nope":1}' > "$T/tl3.json"; mkdir -p "$T/tl3"; cp "$T/tl3.json" "$T/tl3
 bash "$EXEC" --log-step intake --start --out "$T/tl3" >/dev/null 2>&1; check "broken timelog exits 2" "$?" "2"
 bash "$EXEC" --breaks "$T/an/breaks.json" --out "$T/tl3" >/dev/null 2>&1; check "report with broken timelog exits 2" "$?" "2"
 
+# Regression (symlinked folder): node resolves the module path to its real one, argv[1] stays as typed,
+# so the script used to do nothing and exit 0. The links and the copy below have a space in their path.
+ln -s "$HERE/.." "$T/linked skills"
+mkdir -p "$T/real skills"; cp -R "$HERE" "$HERE/../ingest-exports" "$HERE/../checkup-analyse" "$HERE/../checkup-report" "$T/real skills/" 2>/dev/null
+for ROOT in "$T/linked skills" "$(cd "$T/real skills" && pwd -P)"; do
+  WAY="${ROOT##*/}"
+  OUT="$(bash "$ROOT/checkup-report/execute.sh" --breaks "$T/an/breaks.json" --out "$T/out $WAY")"
+  check "$WAY: builds the report" "$(printf '%s' "$OUT" | jq -r '.success')" "true"
+  check "$WAY: writes report-doc.json" "$([ -f "$T/out $WAY/report-doc.json" ] && echo yes || echo no)" "yes"
+  IMPORTED="$(MOD="$ROOT/checkup-report/report.mjs" node -e 'import(require("url").pathToFileURL(process.env.MOD).href)' 2>&1)"; RC=$?
+  check "$WAY: import exits 0" "$RC" "0"
+  check "$WAY: import does not run main" "$IMPORTED" ""
+done
+
 echo "checkup-report: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

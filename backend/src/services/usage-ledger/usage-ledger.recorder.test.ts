@@ -100,6 +100,23 @@ describe('UsageLedgerRecorder', () => {
 			expect(all.find((f) => f.kind === 'unit.meta')).toMatchObject({ unitId: '~none:writer-1', title: '(no ticket) writer-1' });
 		});
 
+		it('says what started the turn on usage no ticket claimed, and not on a ticket\'s', async () => {
+			const causes: Record<string, string> = { 'writer-1': 'scheduled' };
+			const withCause = new UsageLedgerRecorder({ store, directory, context: () => ctx, now: () => clock, cause: (session) => causes[session] });
+			withCause.noteUsage('writer-1', event());
+			causes['writer-1'] = 'agent_message';
+			withCause.noteUsage('writer-1', event());
+			const a = trace('TKT-1: a');
+			withCause.noteUsage('writer-1', event({ traceId: a }));
+			await withCause.flush();
+			const us = (await facts()).filter((f) => f.kind === 'usage') as Array<{ unitId: string; cause?: string }>;
+			expect(us.map((u) => [u.unitId, u.cause])).toEqual([
+				['~none:writer-1', 'scheduled'],
+				['~none:writer-1', 'agent_message'],
+				[a, undefined],
+			]);
+		});
+
 		it('trusts a trace id already stamped on the event', async () => {
 			const a = trace('TKT-1: a');
 			recorder.noteUsage('writer-1', event({ traceId: a }));

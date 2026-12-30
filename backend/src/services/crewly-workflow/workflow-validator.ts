@@ -23,12 +23,16 @@ const SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 const TOP_LEVEL_KEYS = new Set([
   'schemaVersion', 'id', 'name', 'description', 'version', 'author', 'category', 'tags', 'crewly',
-  'inputs', 'outputs', 'agents', 'steps', 'decomposer', 'verifier', 'rework', 'stop', 'humanGates',
+  'inputs', 'outputs', 'agents', 'steps', 'decomposer', 'verifier', 'standard', 'calibration', 'rework', 'stop', 'humanGates',
 ]);
 const AGENT_KEYS = new Set(['id', 'role', 'description', 'canDelegate', 'needs', 'count']);
 const NEEDS_KEYS = new Set(['skills', 'tools', 'connectors', 'model', 'runtime']);
 const STEP_KEYS = new Set(['id', 'agent', 'does', 'consumes', 'produces', 'next', 'forEach', 'timeout']);
-const VERIFIER_KEYS = new Set(['method', 'agent', 'step', 'skill', 'scale', 'tiers', 'checks', 'passPolicy', 'independence']);
+const VERIFIER_KEYS = new Set(['method', 'agent', 'step', 'skill', 'scale', 'tiers', 'checks', 'passPolicy', 'independence', 'cite']);
+const STANDARD_KEYS = new Set(['kind', 'checks', 'sources', 'scope', 'min', 'research', 'confirm', 'refreshDays']);
+const STANDARD_CHECK_KEYS = new Set(['id', 'says', 'verify']);
+const STANDARD_EXEMPLAR_ONLY = ['sources', 'scope', 'min', 'research', 'confirm', 'refreshDays'];
+const CALIBRATION_KEYS = new Set(['tolerance', 'maxRounds', 'onFail']);
 const TIER_KEYS = new Set(['id', 'from', 'below', 'action', 'then', 'flag']);
 const REWORK_KEYS = new Set(['maxRounds', 'carry', 'onExhausted', 'escalateTo']);
 const STOP_KEYS = new Set(['maxMinutes', 'stallMinutes', 'onStall', 'onFail']);
@@ -43,6 +47,10 @@ const MOVED_FIELDS: Record<string, string> = {
 
 /** Largest number of rework rounds a workflow may declare. */
 export const WORKFLOW_MAX_REWORK_ROUNDS = 20;
+/** Most tries at calibration a workflow may declare. */
+export const WORKFLOW_MAX_CALIBRATION_ROUNDS = 10;
+/** Fewest examples with a known score a pack may be asked for: one above the bar and one below it. */
+export const WORKFLOW_MIN_ANCHORS = 2;
 /** Longest run a workflow may declare, in minutes (7 days). */
 export const WORKFLOW_MAX_RUN_MINUTES = 7 * 24 * 60;
 
@@ -122,7 +130,8 @@ export function validateWorkflow(raw: unknown): WorkflowValidationResult {
   unknownKeys(raw, TOP_LEVEL_KEYS, '');
 
   // ----- header -----
-  if (raw.schemaVersion !== 1) err('schemaVersion', 'must be 1');
+  if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) err('schemaVersion', 'must be 1 or 2');
+  const v2 = raw.schemaVersion === 2;
   if (!isText(raw.id) || !SLUG.test(raw.id)) err('id', 'must be a slug: lowercase letters, digits and dashes');
   if (!isText(raw.name)) err('name', 'is required');
   if (!isText(raw.description)) err('description', 'is required: the one line a person reads in the list');
@@ -348,7 +357,9 @@ export function validateWorkflow(raw: unknown): WorkflowValidationResult {
     }
 
     if (method === 'checklist') {
-      if (textList(verifier.checks, 'verifier.checks').length === 0) err('verifier.checks', 'at least one check is required');
+      if (v2) {
+        if (verifier.checks !== undefined) err('verifier.checks', 'in a version 2 file the checks are stated once, in standard.checks');
+      } else if (textList(verifier.checks, 'verifier.checks').length === 0) err('verifier.checks', 'at least one check is required');
       if (verifier.passPolicy !== undefined && verifier.passPolicy !== 'all' && verifier.passPolicy !== 'majority') {
         err('verifier.passPolicy', 'must be all or majority');
       }
@@ -369,6 +380,103 @@ export function validateWorkflow(raw: unknown): WorkflowValidationResult {
           }
         }
       }
+    }
+  }
+
+  // ----- standard and calibration (version 2) -----
+  const method = isObj(verifier) ? verifier.method : undefined;
+  const standard = raw.standard;
+  if (!v2) {
+    if (raw.schemaVersion === 1) {
+      if (standard !== undefined) err('standard', 'needs schemaVersion: 2');
+      if (raw.calibration !== undefined) err('calibration', 'needs schemaVersion: 2');
+      if (isObj(verifier) && verifier.cite !== undefined) err('verifier.cite', 'needs schemaVersion: 2');
+      warn('standard', 'this workflow states no standard: the verifier judges without a stated measure of what good is. A version 2 file must state one.');
+    }
+  } else if (!isObj(standard)) {
+    err('standard', 'is required: what good is, stated before any work starts (kind: checks or kind: exemplars)');
+  } else {
+    unknownKeys(standard, STANDARD_KEYS, 'standard');
+    const kind = standard.kind;
+    if (kind !== 'checks' && kind !== 'exemplars') err('standard.kind', 'must be checks or exemplars');
+
+    if (kind === 'checks') {
+      if (method === 'scored') err('standard.kind', 'a scored verifier needs kind: exemplars (a list of checks has no score)');
+      for (const key of STANDARD_EXEMPLAR_ONLY) if (standard[key] !== undefined) err(`standard.${key}`, 'applies only to kind: exemplars');
+      if (raw.calibration !== undefined) err('calibration', 'applies only to a standard of kind: exemplars');
+      const checkIds = new Set<string>();
+      if (!Array.isArray(standard.checks) || standard.checks.length === 0) err('standard.checks', 'at least one check is required');
+      (Array.isArray(standard.checks) ? standard.checks : []).forEach((check, i) => {
+        const at = `standard.checks[${i}]`;
+        if (!isObj(check)) return err(at, 'must be a mapping with id, says and verify');
+        examined.standardChecks = (examined.standardChecks ?? 0) + 1;
+        unknownKeys(check, STANDARD_CHECK_KEYS, at);
+        if (!isText(check.id) || !SLUG.test(check.id)) err(`${at}.id`, 'must be a slug');
+        else if (checkIds.has(check.id)) err(`${at}.id`, `"${check.id}" is used twice`);
+        else checkIds.add(check.id);
+        if (!isText(check.says)) err(`${at}.says`, 'is required: what must be true');
+        if (!isText(check.verify)) err(`${at}.verify`, 'is required: how the verifier finds out (the command to run, the file to read)');
+      });
+    }
+
+    if (kind === 'exemplars') {
+      if (method !== 'scored') err('standard.kind', 'kind: exemplars needs a scored verifier; a checklist or a person uses kind: checks');
+      if (standard.checks !== undefined) err('standard.checks', 'applies only to kind: checks');
+      const sources = textList(standard.sources, 'standard.sources');
+      if (sources.length === 0) err('standard.sources', 'is required: owner, research, or both in the order to try them');
+      sources.forEach((source, i) => {
+        if (source !== 'owner' && source !== 'research') err(`standard.sources[${i}]`, 'must be owner or research');
+      });
+      const research = standard.research;
+      if (sources.includes('research')) {
+        if (!isObj(research)) err('standard.research', 'is required when research is a source: which agent finds the standard, and what it does');
+        else {
+          for (const key of Object.keys(research)) if (key !== 'agent' && key !== 'does') err(`standard.research.${key}`, 'unknown field');
+          if (!isText(research.agent) || !agents.has(research.agent)) err('standard.research.agent', `"${String(research.agent)}" is not one of the agents`);
+          else if (isObj(verifier) && research.agent === verifier.agent) err('standard.research.agent', 'the verifier does not pick its own standard: name another agent');
+          if (!isText(research.does)) err('standard.research.does', 'is required: what the agent does to find the standard');
+        }
+      } else if (research !== undefined) {
+        err('standard.research', 'applies only when research is one of the sources');
+      }
+      if (standard.scope !== undefined && standard.scope !== 'team') err('standard.scope', 'must be team');
+      if (standard.min !== undefined) {
+        if (!isObj(standard.min)) err('standard.min', 'must be a mapping');
+        else {
+          for (const key of Object.keys(standard.min)) if (key !== 'exemplars' && key !== 'anchors') err(`standard.min.${key}`, 'unknown field');
+          if (standard.min.exemplars !== undefined && !isCount(standard.min.exemplars)) err('standard.min.exemplars', 'must be a whole number, 1 or more');
+          if (standard.min.anchors !== undefined && !isCount(standard.min.anchors, WORKFLOW_MIN_ANCHORS)) {
+            err('standard.min.anchors', `must be a whole number, ${WORKFLOW_MIN_ANCHORS} or more (one above the bar and one below it)`);
+          }
+        }
+      }
+      if (standard.confirm !== undefined && standard.confirm !== 'first-version' && standard.confirm !== 'every-version') {
+        err('standard.confirm', 'must be first-version or every-version');
+      }
+      if (standard.refreshDays !== undefined && !isCount(standard.refreshDays)) err('standard.refreshDays', 'must be whole days, 1 or more');
+
+      const calibration = raw.calibration;
+      if (calibration !== undefined) {
+        if (!isObj(calibration)) err('calibration', 'must be a mapping');
+        else {
+          unknownKeys(calibration, CALIBRATION_KEYS, 'calibration');
+          const tolerance = calibration.tolerance;
+          if (tolerance !== undefined && (typeof tolerance !== 'number' || tolerance < 0)) err('calibration.tolerance', 'must be 0 or more');
+          const band = isObj(verifier) && isObj(verifier.independence) ? verifier.independence.noiseBand : undefined;
+          if (typeof tolerance === 'number' && typeof band === 'number' && band > 0 && tolerance > band * 2) {
+            err('calibration.tolerance', `is more than twice the noise band (${band}): a tolerance that wide calibrates nothing`);
+          }
+          if (calibration.maxRounds !== undefined && (!isCount(calibration.maxRounds) || calibration.maxRounds > WORKFLOW_MAX_CALIBRATION_ROUNDS)) {
+            err('calibration.maxRounds', `must be a whole number from 1 to ${WORKFLOW_MAX_CALIBRATION_ROUNDS}`);
+          }
+          if (calibration.onFail !== undefined && calibration.onFail !== 'ask-owner' && calibration.onFail !== 'fail') err('calibration.onFail', 'must be ask-owner or fail');
+        }
+      }
+    }
+
+    if (isObj(verifier) && verifier.cite !== undefined) {
+      if (typeof verifier.cite !== 'boolean') err('verifier.cite', 'must be true or false');
+      else if (method === 'human') err('verifier.cite', 'does not apply when a person is the verifier');
     }
   }
 

@@ -493,6 +493,8 @@ export class WorktreeJanitorService {
 	/**
 	 * @param options - Injectable dependencies; defaults use the live backend
 	 */
+	private passListener: ((summary: JanitorRunSummary) => void | Promise<void>) | null = null;
+
 	constructor(options: WorktreeJanitorOptions = {}) {
 		this.opts = options;
 		this.notifier = options.notifyOwner ?? null;
@@ -516,6 +518,16 @@ export class WorktreeJanitorService {
 	 */
 	setAgentNotifier(notifier: ((sessionName: string, message: string) => Promise<boolean>) | null): void {
 		this.agentNotifier = notifier;
+	}
+
+	/**
+	 * Called after every real pass with its summary (the cleanup service keeps
+	 * its record and empties expired trash there). One listener; null removes it.
+	 *
+	 * @param listener - Receives the pass summary; its errors are ignored
+	 */
+	setPassListener(listener: ((summary: JanitorRunSummary) => void | Promise<void>) | null): void {
+		this.passListener = listener;
 	}
 
 	/**
@@ -768,6 +780,12 @@ export class WorktreeJanitorService {
 		if (!summary.dryRun && !summary.disabled) {
 			this.lastSummary = summary;
 			this.lastPassAt = this.now();
+			if (this.passListener) {
+				// The cleanup record, trash expiry and the owner's "without asking" rules.
+				void Promise.resolve()
+					.then(() => this.passListener?.(summary))
+					.catch(() => undefined);
+			}
 		}
 		return summary;
 	}

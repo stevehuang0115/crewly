@@ -99,7 +99,9 @@ describe('PromptAssemblyService', () => {
 			expect(names).toContain('model-tiers');
 			// Team roster for the orchestrator (specs/2026-10-10-team-roster.md)
 			expect(names).toContain('team-roster');
-			expect(names.length).toBe(29);
+			// Team soul (specs/2026-12-28-team-soul.md)
+			expect(names).toContain('team_soul');
+			expect(names.length).toBe(30);
 		});
 
 		it('should use default token budget of 28000', () => {

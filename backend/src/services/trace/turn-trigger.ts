@@ -169,7 +169,7 @@ function workItemOf(text: string): { workItemId?: string } {
 }
 
 /** `[RESULT] From <session>` — a delegate's result relayed to its delegator. */
-const RESULT_RE = /^\s*\[RESULT\] From ([a-z0-9][a-z0-9_-]*)/;
+const RESULT_RE = /^\s*\[RESULT\] From ([\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*)/u;
 
 /** `[Message from colleague <name> …]` — an agent on another computer (colleague-framing.ts). */
 const COLLEAGUE_RE = /^\s*\[Message from colleague /;

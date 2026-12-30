@@ -32,6 +32,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { REMOTE_MCP_CONSTANTS, ENV_CONSTANTS, OWNER_AUTH_CONSTANTS } from '../../constants.js';
+import { SESSION_HEADER_PCT_PREFIX } from '../../utils/session-header.utils.js';
 
 const C = REMOTE_MCP_CONSTANTS;
 
@@ -64,6 +65,8 @@ const SESSION_FILE = ${JSON.stringify(C.ANTIGRAVITY_SESSION_FILE)};
 const runtimeDir = process.argv[2] || '';
 const session = process.env[${JSON.stringify(ENV_CONSTANTS.CREWLY_SESSION_NAME)}] || '';
 const badge = process.env[${JSON.stringify(OWNER_AUTH_CONSTANTS.AGENT_BADGE_ENV)}] || '';
+// A header cannot carry characters outside latin1: same form as session-header.utils.ts.
+const sessionHeader = /^[\\x20-\\x7e]*$/.test(session) ? session : ${JSON.stringify(SESSION_HEADER_PCT_PREFIX)} + encodeURIComponent(session);
 
 function log(message) {
   process.stderr.write('[crewly-connections] ' + message + '\\n');
@@ -100,7 +103,7 @@ function stateOf(server) {
 
 async function post(server, payload, timeoutMs) {
   const st = stateOf(server);
-  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'X-Agent-Session': session, 'X-Agent-Badge': badge };
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', 'X-Agent-Session': sessionHeader, 'X-Agent-Badge': badge };
   if (st.sessionId) headers['Mcp-Session-Id'] = st.sessionId;
   if (payload.method !== 'initialize' && st.protocolVersion) headers['MCP-Protocol-Version'] = st.protocolVersion;
   const res = await fetch(server.url, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(timeoutMs) });

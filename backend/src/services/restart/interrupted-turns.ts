@@ -61,6 +61,13 @@ interface InterruptedTurnsFile {
 	turns: InterruptedTurnEntry[];
 }
 
+/**
+ * Messages this server process has written to the file and will resume after
+ * the restart: `<session>\0<text>` → copies. Only shutdown saves, so it lives
+ * exactly as long as the exiting process (CREW-2018).
+ */
+const savedForResume = new Map<string, number>();
+
 /** Outcome of loading the file. */
 export interface LoadedInterruptedTurns {
 	/** Entries young enough to resume */
@@ -129,8 +136,6 @@ export interface ResumeSummary {
 	skipped: number;
 	failed: number;
 }
-
-const SOURCE_VALUES: ReadonlySet<string> = new Set(Object.values(MESSAGE_SOURCES));
 
 /**
  * Default location of the interrupted-turns file.
@@ -272,7 +277,31 @@ export function saveInterruptedTurns(filePath: string, turns: readonly InFlightT
 	}
 	if (merged.length === 0) return 0;
 	writeInterruptedTurns(filePath, merged, reason);
+	for (const e of incoming) {
+		// A copy too old to be resumed is not one: leave the message to the queue.
+		if (e.kind === 'work' || Date.now() - e.deliveredAt > SAFE_RESTART.INTERRUPTED_TURN_MAX_AGE_MS) continue;
+		const k = `${e.sessionName}\u0000${e.text}`;
+		savedForResume.set(k, (savedForResume.get(k) ?? 0) + 1);
+	}
 	return merged.length;
+}
+
+/**
+ * Whether this message is already saved to be resumed after the restart. Each
+ * saved copy can be claimed once. Its turn failing now (the server ends the
+ * agent process after the save) must not store it a second time.
+ *
+ * @param sessionName - The agent
+ * @param text - The message of the failed turn
+ * @returns True when the caller must not keep its own copy
+ */
+export function claimSavedForResume(sessionName: string, text: string): boolean {
+	const k = `${sessionName}\u0000${text}`;
+	const left = savedForResume.get(k) ?? 0;
+	if (left === 0) return false;
+	if (left === 1) savedForResume.delete(k);
+	else savedForResume.set(k, left - 1);
+	return true;
 }
 
 /**
@@ -390,7 +419,7 @@ export function planCommitmentNotes(
 function isQueueEntry(entry: InterruptedTurnEntry): entry is InterruptedTurnEntry & { source: MessageSource; conversationId: string; originalContent: string } {
 	return (
 		typeof entry.source === 'string' &&
-		SOURCE_VALUES.has(entry.source) &&
+		(Object.values(MESSAGE_SOURCES) as string[]).includes(entry.source) &&
 		entry.source !== MESSAGE_SOURCES.SYSTEM_EVENT &&
 		typeof entry.conversationId === 'string' &&
 		entry.conversationId.length > 0 &&

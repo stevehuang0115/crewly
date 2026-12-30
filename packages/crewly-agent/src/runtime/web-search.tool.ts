@@ -16,6 +16,7 @@
 import { z } from 'zod';
 import type { ToolDefinition } from './types.js';
 import { CloudNotLoggedInError, type CloudConfig } from './cloud-config.js';
+import { encodeSessionHeader } from './session-header.js';
 
 const SEARCH_PATH = '/api/v1/search';
 /** The local backend's proxy for Cloud search (it holds the Cloud token; agents never see it). */
@@ -92,7 +93,7 @@ export function createWebSearchTool(deps: WebSearchDeps = {}): ToolDefinition {
       } else {
         // Through the backend, identified by this agent's session + badge.
         url = `${apiBaseUrl}${BACKEND_SEARCH_PATH}`;
-        if (env.CREWLY_SESSION_NAME) headers['X-Agent-Session'] = env.CREWLY_SESSION_NAME;
+        if (env.CREWLY_SESSION_NAME) headers['X-Agent-Session'] = encodeSessionHeader(env.CREWLY_SESSION_NAME);
         if (env.CREWLY_AGENT_BADGE) headers['X-Agent-Badge'] = env.CREWLY_AGENT_BADGE;
       }
 

@@ -204,6 +204,31 @@ describe('AppWakeService', () => {
     expect(registry.apps.get(ID)?.cursor).toBe(3);
   });
 
+  it("counts a write the owner made on this computer's own IDE as the owner's, once, and no other write of that document", async () => {
+    registry.add(ID);
+    svc.noteLocalOwnerWrite(ID, { collection: 'items', docId: 'x', rev: 1 });
+    svc.noteLocalOwnerWrite(ID2, { collection: 'items', docId: 'x', rev: 1 });
+    cloud.push(ID, { ...agentData('dev-ella'), rev: 3 });
+    cloud.push(ID, agentData('dev-ella'));
+    cloud.push(ID, agentData('dev-ella'));
+    await svc.tick();
+    await jest.advanceTimersByTimeAsync(2 * MIN);
+
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver.mock.calls[0][1]).toContain('Data changes by the owner (1): items/x set (rev 1)');
+  });
+
+  it('forgets a local owner write that the feed never showed in time', async () => {
+    registry.add(ID);
+    svc.noteLocalOwnerWrite(ID, { collection: 'items', docId: 'x', rev: 1 });
+    await jest.advanceTimersByTimeAsync(CREWLY_APPS_CONSTANTS.LOCAL_OWNER_WRITE_TTL_MS + 1);
+    cloud.push(ID, agentData('dev-ella'));
+    await svc.tick();
+    await jest.advanceTimersByTimeAsync(10 * MIN);
+
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
   it("never wakes for agent writes, the agent's own included", async () => {
     registry.add(ID);
     cloud.push(ID, agentData('dev-ella'));

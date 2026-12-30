@@ -9,6 +9,7 @@
  */
 
 import { CREWLY_AGENT_DEFAULTS, type ApiCallResult } from './types.js';
+import { encodeSessionHeader } from './session-header.js';
 
 /**
  * HTTP client for the Crewly backend REST API.
@@ -94,7 +95,7 @@ export class CrewlyApiClient {
         'Content-Type': 'application/json',
       };
       if (this.sessionName) {
-        headers['X-Agent-Session'] = this.sessionName;
+        headers['X-Agent-Session'] = encodeSessionHeader(this.sessionName);
       }
       // The agent badge (#999): the credential behind X-Agent-Session. The
       // harness puts it in this process's environment at launch.

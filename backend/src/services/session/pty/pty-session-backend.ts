@@ -803,6 +803,17 @@ export class PtySessionBackend implements ISessionBackend {
 	}
 
 	/**
+	 * Whether a session's shell is positively known to have no runtime left.
+	 * Delegates to PtySession.isRuntimeConfirmedGone().
+	 *
+	 * @param name - Name of the session to check
+	 * @returns false for an unknown session or when the check could not tell
+	 */
+	isRuntimeConfirmedGone(name: string): boolean {
+		return this.sessions.get(name)?.isRuntimeConfirmedGone() ?? false;
+	}
+
+	/**
 	 * Get the number of active sessions.
 	 *
 	 * @returns Number of active sessions

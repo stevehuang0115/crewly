@@ -338,8 +338,19 @@ curl -s -X POST "$CREWLY_API_URL/api/browser-scripts" -H 'Content-Type: applicat
   permission to stop thinking about what a click does.
 - Never enter passwords, card numbers, or other credentials — ask the user to
   do it themselves in their own window.
-- Avoid clicking elements that raise native `alert()` / `confirm()` dialogs:
-  they block the extension until dismissed by hand.
+- **Native dialogs are answered for you and reported** (extension 0.4.34+).
+  The result of the action carries `dialogs: [{type, message, answer}]`.
+  - `alert()` is closed.
+  - `confirm()` / `prompt()` is cancelled unless you say otherwise on the
+    action that opens it: `--on-dialog accept` (and `--prompt-text "..."`).
+    Read the question in `dialogs` first if you did not expect it, then repeat
+    the action with the answer you want.
+  - "Leave site? Changes you made may not be saved": the page **stays**, and
+    `navigate` fails saying so. Save or submit what is on the page, then go on.
+    Only when the unsaved input really does not matter, repeat with
+    `--discard-changes`.
+  - A page frozen by a dialog left open earlier is released by your next action
+    on that tab.
 - **Close the tabs you opened when the task is done**: run
   `bash execute.sh -a done` (same as `unbind-tab`) as the last browser step.
   Abandoned tabs pile up in the owner's Chrome and slow their machine. It only

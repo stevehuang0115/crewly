@@ -13,7 +13,7 @@
 //   node report.mjs --log-step intake --start --out ./checkup-data          # per-step time log → timelog.json
 //   node report.mjs --log-step intake --end --out ./checkup-data
 // =============================================================================
-import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, statSync, realpathSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -278,4 +278,21 @@ function main(argv) {
   out(result, 0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main(process.argv.slice(2));
+/**
+ * Whether this file is the script node was started with. Node resolves
+ * import.meta.url to the real path but leaves argv[1] as typed, so both sides
+ * are resolved: otherwise a start through a symlinked folder does nothing and
+ * exits 0.
+ *
+ * @returns {boolean} true when run directly, false when imported
+ */
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) main(process.argv.slice(2));

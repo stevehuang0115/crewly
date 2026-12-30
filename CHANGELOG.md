@@ -6,6 +6,10 @@ User-visible changes. Newest first.
 
 ### Fixed
 
+- **Check-up skills no longer do nothing when run through a symlinked folder.** `ingest-exports`, `checkup-analyse`, `checkup-report`, `checkup-end` (and the desktop eval CLI) exited 0 with no output when started through a symlink, or from a path with a space.
+- A promise is no longer closed as delivered by a post that says the promised thing is still coming ("the script is still tomorrow at 6pm") while handing over something else, or that delivers another promise made in the same message (CREW-2066).
+- A stream agent (`claude -p`, `agy`) left running by a restart is ended before its conversation is resumed, and a second verdict on a review item is refused with the recorded one (CREW-2018). Not covered on Windows.
+- **A Claude Code login that runs out of credit is recognised again.** The CLI now prints "Credit balance is too low", which Crewly did not match: it retried on the empty login and did not move the agent to your next one.
 - **Claude Code agents in stream-json mode can claim tasks again.** They have no terminal session, so the liveness check read them as down: claims were refused with `agent_not_active`, and a stream-json orchestrator showed as offline.
 
 ### Changed
@@ -21,6 +25,8 @@ User-visible changes. Newest first.
 
 ### Added
 
+- **PRs can merge in crewly-services without GitHub CI (approved under D-838).** GitHub Actions cannot start there, so its PRs could not merge. The repo now has a local-gate entry: `record-local-gate` runs its CI's typecheck and tests for the changed packages in a fresh clone of the PR head, and a team leader must record a marker for that same head. Every PR there needs both. A check that really failed still blocks.
+- **Crewly for Mac, as an app (first build).** `Crewly-arm64.dmg` (Apple Silicon) and `Crewly-x64.dmg` (Intel): drag Crewly to Applications and open it. It carries Node.js, jq and Crewly with its native modules, so nothing else has to be installed. Crewly runs while the app is open and stops when you quit it; a Crewly that already runs on port 8787 is opened as it is and left running. The app is not signed with an Apple developer certificate yet, so the first open needs **System Settings → Privacy & Security → Open Anyway**; the README has the steps.
 - **Team leads now get their usage audit automatically.** Once a week, and when a team's last 24 hours use more than twice its 7-day daily average, the lead gets a `[USAGE AUDIT]` message to run the `usage-audit` skill (a stopped lead gets it on its next start; it is never started for this). Turn it off in Settings → General ("Weekly usage audit for team leads") or with `CREWLY_USAGE_AUDIT_REMINDERS=0`.
 - **The usage audit shows how a team coordinates.** Who messages whom, a hub member most messages pass through, messages per completed work item, and a new `status-relay` finding: short messages that only point at or report state already in a shared file (a publish queue, a review list). Its proposals name the members, the file and the tokens, e.g. "have Otto check publish-queue.md every 30 minutes instead of Wren messaging per row". How stages hand off is the lead's to change; which stages exist stays the owner's.
 - **Adopted audit proposals are followed up.** `usage-audit --adopt <id>` records a change with its baseline; every later audit shows baseline vs now per day and flags one that got worse. The lead sends the owner one short line about what changed, or nothing.

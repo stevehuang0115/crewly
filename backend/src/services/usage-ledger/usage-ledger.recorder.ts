@@ -22,6 +22,7 @@
 import { eventCostUsd, eventTokens, type TokenUsageEvent } from '../monitoring/token-usage.service.js';
 import { getTraceContext, type TraceContext } from '../trace/trace-context.service.js';
 import type { TraceEvent } from '../trace/trace.types.js';
+import { getTurnTriggerTracker } from '../trace/turn-trigger.js';
 import { setRequestObserver, setUsageObserver, type RequestMeta } from './ledger-hooks.js';
 import { cleanText, cut, EXCERPT_MAX, TITLE_MAX, titleFromSummary } from './excerpt.js';
 import type { TeamLookup } from './team-directory.js';
@@ -51,6 +52,8 @@ export interface RecorderDeps {
 	context?: () => TraceContext;
 	now?: () => number;
 	flushIntervalMs?: number;
+	/** What started the session's current turn, at its root (default: the turn-trigger tracker) */
+	cause?: (session: string) => string | undefined;
 }
 
 /**
@@ -141,10 +144,12 @@ export class UsageLedgerRecorder {
 		const costUsd = eventCostUsd(event);
 		const info = this.deps.directory.lookup(session);
 		const hour = hourStart(when);
+		// Usage no ticket claimed still says what the turn was for (a schedule, a message, a reminder).
+		const cause = units[0].startsWith(UNTICKETED_PREFIX) ? this.causeOf(session) : undefined;
 		for (const unitId of units) {
 			this.ensureUnit(unitId, when);
 			this.noteAgent(unitId, session, when);
-			const key = [unitId, session, event.model, hour, share].join('|');
+			const key = [unitId, session, event.model, hour, share, cause ?? ''].join('|');
 			const fact =
 				this.usage.get(key) ??
 				({
@@ -165,6 +170,7 @@ export class UsageLedgerRecorder {
 					budget: 0,
 					costUsd: 0,
 					attribution: 'recorded',
+					...(cause ? { cause } : {}),
 				} satisfies UsageFact);
 			fact.events += 1;
 			fact.input += tokens.input;
@@ -293,6 +299,23 @@ export class UsageLedgerRecorder {
 			...(info?.project ? { project: info.project } : {}),
 			attribution: 'recorded',
 		});
+	}
+
+	/**
+	 * What started the session's current turn, at its root: an agent message
+	 * sent on from a turn the owner started counts as the owner's. Never throws.
+	 *
+	 * @param session - Agent session
+	 * @returns A turn-trigger kind, or undefined when nothing recent is known
+	 */
+	private causeOf(session: string): string | undefined {
+		try {
+			if (this.deps.cause) return this.deps.cause(session) || undefined;
+			const trigger = getTurnTriggerTracker().trigger(session, this.now());
+			return trigger ? trigger.rootKind || trigger.triggerKind : undefined;
+		} catch {
+			return undefined;
+		}
 	}
 
 	/**

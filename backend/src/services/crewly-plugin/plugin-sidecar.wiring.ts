@@ -26,6 +26,37 @@ async function loadTeams(): Promise<StoredTeam[]> {
 }
 
 /**
+ * The team an agent works in.
+ *
+ * @param session - The agent's session name
+ * @returns The team's id (its name when it has none), or null when no live team has that agent
+ */
+export async function teamOfSession(session: string): Promise<string | null> {
+  const team = (await loadTeams()).find((t) => !t.archived && ((t.members ?? []) as Array<{ sessionName?: string }>).some((m) => m.sessionName === session));
+  return team ? (team.id ?? team.name ?? null) : null;
+}
+
+/**
+ * Tell a team something, through its lead (a member when it has no lead).
+ * Waits in the queue when that agent is busy or stopped.
+ *
+ * @param teamRef - Team id or name
+ * @param text - What to tell it
+ * @returns True when it was delivered or queued
+ */
+export async function tellTeam(teamRef: string, text: string): Promise<boolean> {
+  const team = (await loadTeams()).find((t) => !t.archived && (t.id === teamRef || t.name === teamRef));
+  if (!team) return false;
+  const members = (team.members ?? []) as Array<{ id: string; sessionName?: string }>;
+  const leads = getTeamLeadIds(team);
+  const to = members.find((m) => leads.includes(m.id) && m.sessionName) ?? members.find((m) => m.sessionName);
+  if (!to?.sessionName) return false;
+  const { deliverLocal } = await import('../colleague/colleague.wiring.js');
+  const res = await deliverLocal(to.sessionName, text);
+  return res.success;
+}
+
+/**
  * The default sidecar dependencies.
  *
  * `fallbackTeam` is the id of the first team that is not archived and has a leader, or

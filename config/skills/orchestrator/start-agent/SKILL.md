@@ -38,6 +38,7 @@ bash config/skills/orchestrator/start-agent/execute.sh '{"teamId":"team-uuid","m
 |-----------|----------|-------------|
 | `teamId` | Yes | The team's UUID |
 | `memberId` | Yes | The member's UUID within the team |
+| `freshSession` | No | `true` starts on a new conversation instead of resuming the stored one. For an agent whose conversation is wedged; stop it first (a running agent answers 409) |
 
 ## Output
 

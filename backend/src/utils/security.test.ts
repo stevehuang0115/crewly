@@ -357,6 +357,24 @@ describe('Security Utilities', () => {
 	});
 
 	describe('validateSessionName', () => {
+		it.each([
+			'王律师增长团队-lead-4c55a743',
+			'José-lead-1'.normalize('NFC'),
+			'José-lead-1'.normalize('NFD'),
+			'Команда_2',
+			'दल-प्रमुख',
+		])('should accept a non-Latin name %s', (name) => {
+			expect(validateSessionName(name).isValid).toBe(true);
+		});
+
+		it.each([
+			'', 'a'.repeat(101), '王'.repeat(67), 'a b', 'a\u3000b', 'a/b', 'a\\b', '..', 'a..b', 'a.b', "a'b", 'a"b',
+			'a;b', 'a|b', 'a$b', 'a`b', 'a@b', 'a#b', 'a!b', 'a\u0000b', 'a\u001bb', 'a\nb', 'a\rb', 'a\n', 'a\u2028b',
+			'a\u200Bb', 'a\u200Db', 'a\u202Eb', 'a\u2066b', 'a\uFEFFb', 'a\uFE0Fb', 'a\u3164b', '\u0301a', 'a\u2215b', 'a\uFF0Fb', 'a\uD800b',
+		])('should reject %j', (name) => {
+			expect(validateSessionName(name).isValid).toBe(false);
+		});
+
 		it('should accept valid session names', () => {
 			expect(validateSessionName('my-session').isValid).toBe(true);
 			expect(validateSessionName('session_123').isValid).toBe(true);
@@ -394,7 +412,7 @@ describe('Security Utilities', () => {
 
 		it('should provide descriptive error messages', () => {
 			const result = validateSessionName('invalid name!');
-			expect(result.error).toContain('alphanumeric');
+			expect(result.error).toContain('letters');
 			expect(result.error).toContain('hyphens');
 			expect(result.error).toContain('underscores');
 		});

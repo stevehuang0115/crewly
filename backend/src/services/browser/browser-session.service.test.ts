@@ -580,6 +580,16 @@ describe('BrowserSessionService', () => {
 					expect(service.authorize('ella', 'executeJs', { code }, { url: LINKEDIN_URL }).allow).toBe(false);
 				});
 
+				it('one card for one edit: a multi-line description and a chosen file are part of the draft, only the step that sends is held', () => {
+					const STUDIO = 'https://studio.youtube.com/channel/UC123/editing/profile';
+					const about = 'Videos for readers.\n\nSources and dates on every one.';
+					expect(service.authorize('vera', 'fill', { selector: 'div#textbox[aria-label*="Tell viewers"]', value: about }, { url: STUDIO })).toEqual({ allow: true });
+					expect(service.authorize('vera', 'setFileInput', { selector: 'input[type=file]', paths: ['/tmp/banner.png'] }, { url: STUDIO })).toEqual({ allow: true });
+					const held = service.authorize('vera', 'click', { selector: 'ytcp-button#publish-button' }, { url: STUDIO });
+					expect(held.allow).toBe(false);
+					expect(service.getSession('vera')?.pending?.draftText).toBe(about);
+				});
+
 				it('a draft written with a script counts as a draft; writing it is allowed, the next click is held', () => {
 					const write = "document.querySelector('.ql-editor').innerText = 'Agree.'";
 					expect(service.authorize('ella', 'executeJs', { code: write }, { url: LINKEDIN_URL })).toEqual({ allow: true });

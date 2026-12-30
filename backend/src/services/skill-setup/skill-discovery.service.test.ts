@@ -194,6 +194,26 @@ describe('SkillDiscoveryService', () => {
 		expect(own?.officialReason).toBe('created on this machine, not from a registry');
 	});
 
+	it('finds a skill that is linked into the folder from a team repository, and ignores a link that leads nowhere', async () => {
+		const user = path.join(tmp, 'user-linked');
+		fs.mkdirSync(user, { recursive: true });
+		const real = writeSkill(path.join(tmp, 'team-repo'), 'order-film', undefined, 'name: order-film\ndescription: Order a film from the video team\ntags:\n  - film\n  - order');
+		fs.symlinkSync(real, path.join(user, 'order-film'), 'dir');
+		fs.symlinkSync(path.join(tmp, 'gone'), path.join(user, 'broken'), 'dir');
+		const svc = new SkillDiscoveryService({
+			bundledRoot: path.join(tmp, 'bundled'),
+			installedRoot: path.join(tmp, 'installed'),
+			userRoot: user,
+			fetchRegistry: async () => {
+				throw new Error('offline');
+			},
+			loadManifest: async () => ({ schemaVersion: 1, items: [] }),
+			runner: stubRunner(true),
+		});
+		const { candidates } = await svc.find('order a film');
+		expect(candidates.map((c) => c.id)).toContain('order-film');
+	});
+
 	it('finds a bundled skill with no registry at all, and reports its setup state', async () => {
 		const { candidates, registryAvailable } = await service(new Error('offline')).find('voice message');
 		expect(registryAvailable).toBe(false);
