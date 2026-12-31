@@ -1,7 +1,6 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { USAGE_AUDIT_CONSTANTS as C } from '../../constants.js';
 import { firstLineTime, readPromptTurns, seekToTime, TurnFolder } from './audit-transcript.reader.js';
 
 const T0 = Date.parse('2026-11-30T00:00:00Z');
@@ -16,6 +15,27 @@ const U = (context: number, output = 10) => ({ input_tokens: 0, cache_read_input
 
 describe('audit-transcript.reader', () => {
 	describe('TurnFolder', () => {
+		const saved = process.env.CREWLY_CLAUDE_AUTOCOMPACT_WINDOW;
+		beforeEach(() => {
+			process.env.CREWLY_CLAUDE_AUTOCOMPACT_WINDOW = '150000';
+		});
+		afterEach(() => {
+			if (saved === undefined) delete process.env.CREWLY_CLAUDE_AUTOCOMPACT_WINDOW;
+			else process.env.CREWLY_CLAUDE_AUTOCOMPACT_WINDOW = saved;
+		});
+
+		it('counts context as avoidable only above the size agents compact at', () => {
+			const over = (): number => {
+				const f = new TurnFolder('s1', T0, T0 + 3_600_000);
+				f.add(user(1, 'do it'));
+				f.add(call(2, 'm1', U(160_000)));
+				return f.turns[0].contextOver;
+			};
+			expect(over()).toBe(10_000);
+			process.env.CREWLY_CLAUDE_AUTOCOMPACT_WINDOW = '250000';
+			expect(over()).toBe(0);
+		});
+
 		it('charges every model call to the prompt before it, once per message id', () => {
 			const f = new TurnFolder('s1', T0, T0 + 3_600_000);
 			f.add(user(1, '[CHAT:x] do it'));
@@ -34,7 +54,7 @@ describe('audit-transcript.reader', () => {
 				firstCallTokens: 150_010,
 				toolUses: 1,
 				contextSum: 310_000,
-				contextOver: 310_000 - 2 * C.CONTEXT_TARGET_TOKENS,
+				contextOver: 10_000,
 			});
 		});
 

@@ -1242,6 +1242,19 @@ export const CLAUDE_CODE_CONTEXT = {
 	MIN_AUTO_COMPACT_WINDOW: 100_000,
 	MAX_AUTO_COMPACT_WINDOW: 1_000_000,
 	ENV_OVERRIDE: 'CREWLY_CLAUDE_AUTOCOMPACT_WINDOW',
+	/**
+	 * Keeps `claude --resume` from stopping on a menu ("This session is 9h 45m
+	 * old and 207.1k tokens … Resume from summary / Resume full session"). It
+	 * shows for a large, old conversation that has a summary saved beside it
+	 * (`precompact.json`); nobody is there to answer, so the agent did not
+	 * start (2026-12-31, after the window went from 150k to 250k). Claude
+	 * Code's docs do not list these variables: checked on 2.1.358 by resuming
+	 * the same conversation with and without them (either one is enough).
+	 */
+	RESUME_ENV: {
+		CLAUDE_CODE_RESUME_TOKEN_THRESHOLD: '100000000',
+		CLAUDE_CODE_RESUME_THRESHOLD_MINUTES: '100000000',
+	} as Readonly<Record<string, string>>,
 } as const;
 
 /**
@@ -9611,8 +9624,14 @@ export const USAGE_AUDIT_CONSTANTS = {
 	BATCH_WINDOW_MS: 30 * 60 * 1000,
 	/** Messages one hand-off (sender → recipient on a work item) needs: the hand-off and the result */
 	MESSAGES_PER_HOP: 2,
-	/** Context per model call above which the excess is counted as avoidable (tokens); matches the CREWLY_CLAUDE_AUTOCOMPACT_WINDOW the owner set (150k) */
-	CONTEXT_TARGET_TOKENS: 150_000,
+	/**
+	 * Context per model call above which the excess is counted as avoidable
+	 * (tokens): the size agents compact at, so raising that setting does not
+	 * turn normal calls into findings.
+	 */
+	get CONTEXT_TARGET_TOKENS(): number {
+		return claudeAutoCompactWindow() ?? CLAUDE_CODE_CONTEXT.DEFAULT_AUTO_COMPACT_WINDOW;
+	},
 	/** Examples kept per finding */
 	MAX_EXAMPLES: 3,
 	/** Characters of an example excerpt */

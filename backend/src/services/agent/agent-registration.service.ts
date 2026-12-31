@@ -68,6 +68,7 @@ import {
 	WORKTREE_JANITOR_CONSTANTS,
 	SPEND_CAP_CONSTANTS,
 	RUNTIME_INPUT_SAFETY,
+	CLAUDE_CODE_CONTEXT,
 	TUI_INPUT_GUARD,
 	INPUT_BLOCKED_RETRY_CONSTANTS,
 	USAGE_LIMIT_STATE_CONSTANTS,
@@ -3774,7 +3775,7 @@ Loop until done, blocked, or explicitly reassigned:
 			// Moved onto the fallback Gemini API key (antigravity-cli@api): only this session gets it.
 			...(agyFallbackKey ? { [ENV_CONSTANTS.GEMINI_API_KEY]: agyFallbackKey } : {}),
 			// No predicted "user" text in the input box (2026-10-03 incident).
-			...(runtimeType === RUNTIME_TYPES.CLAUDE_CODE ? RUNTIME_INPUT_SAFETY.CLAUDE_CODE_ENV : {}),
+			...(runtimeType === RUNTIME_TYPES.CLAUDE_CODE ? { ...RUNTIME_INPUT_SAFETY.CLAUDE_CODE_ENV, ...CLAUDE_CODE_CONTEXT.RESUME_ENV } : {}),
 			[ENV_CONSTANTS.CREWLY_SESSION_NAME]: sessionName,
 			// The agent's credential (#999): every skill sends it, and a request
 			// carrying it is this agent — never the owner.
