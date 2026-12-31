@@ -229,6 +229,7 @@ export function createDecisionService(input: DecisionWiringInput): DecisionServi
     actionPlaceOf: async ({ asker, workItemId, actingSince }) => {
       const item = workItemId ? (await TaskPoolService.getInstance().getAllItems()).find((wi) => wi.id === workItemId) : undefined;
       if (!item?.requestId) return null;
+      const { RequestService } = await import('../v3/request.service.js');
       const request = await RequestService.getInstance().getById(item.requestId);
       const startedAt = Date.parse(item.startedAt ?? item.createdAt);
       const ownerWroteAt = getOwnerThreadSentinel()?.ownerWroteAt(asker);

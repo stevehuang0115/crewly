@@ -998,7 +998,8 @@ describe('actingSince', () => {
 		let now = 1_000_000;
 		const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
 		try {
-			const service = new BrowserSessionService();
+			BrowserSessionService.resetInstance();
+			const service = BrowserSessionService.getInstance();
 			expect(service.actingSince('grace')).toBeUndefined();
 			service.authorize('grace', 'navigate', { url: 'https://example.com' });
 			now += 5 * 60_000;
