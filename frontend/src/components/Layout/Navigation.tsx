@@ -28,6 +28,7 @@ import { NAV_GROUPS, isNavActive, type NavItem } from './nav-items';
 import { NAV_BADGE_LABEL, NavBadge, useNavBadgeCounts } from './NavBadges';
 import { PinnedFavoritesSection } from './PinnedFavorites';
 import { openGoTo } from '../Today/GoToPalette';
+import { CrewlyMark } from './CrewlyMark';
 
 // =============================================================================
 // Sub-components
@@ -99,7 +100,7 @@ export const Navigation: React.FC = () => {
 			<div className="flex items-center justify-between px-4 py-3 border-b border-border-soft">
 				<div className="flex items-center">
 					<div className="p-1">
-						<img src="/logo/crewly-icon.svg" alt="Crewly" className="h-6 w-6 cw-logo" />
+						<CrewlyMark className="h-6 w-6" />
 					</div>
 					{showLabels && (
 						<div className="ml-2.5 leading-none">

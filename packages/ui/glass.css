@@ -8,7 +8,7 @@
  *   .cw-glass-strong  windows, menus, toasts, the dock: stays legible over content
  *   .cw-glass-warn    decisions waiting on the owner
  *   .cw-bar           sidebar / header / phone tab bar (add your own border-side width, e.g. border-r)
- *   .cw-logo          the Crewly mark, inverted to white except on the light theme
+ *   .cw-logo-on-*     the Crewly mark: one drawing per theme, only one shown
  *   .cw-kind-<kind>   the colour of a step kind chip (read edit run find browse delegate think)
  *
  * Old Safari (iOS 12): the SOLID colour is declared first and is what those
@@ -88,14 +88,16 @@
     }
   }
 
-  /* The white Crewly mark on dark themes (the svg is black); as-is on light */
-  .cw-logo {
-    -webkit-filter: invert(1);
-    filter: invert(1);
+  /* The Crewly mark ships as two drawings (the red dot must keep its colour,
+     so it cannot be inverted by a filter): dark themes show one, light the other */
+  .cw-logo-on-light {
+    display: none;
   }
-  [data-theme='light'] .cw-logo {
-    -webkit-filter: none;
-    filter: none;
+  [data-theme='light'] .cw-logo-on-light {
+    display: block;
+  }
+  [data-theme='light'] .cw-logo-on-dark {
+    display: none;
   }
 
   /* A dotted work surface (the canvas floor) */
