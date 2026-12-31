@@ -172,9 +172,9 @@ describe('runtime-fallback routes', () => {
 			expect(claude.status).toBe(201);
 			expect(setApiKey).toHaveBeenCalledWith('work', 'sk-ant-secret-value');
 			expect(JSON.stringify(claude.body)).not.toContain('secret-value');
-			const codex = await request(server).post(`${base}/runtime-accounts`).set(relay).send({ runtime: 'codex-cli', name: 'api', sealedKey: await sealForTests(box, 'codex-cli', 'api', 'sk-codex') });
+			const codex = await request(server).post(`${base}/runtime-accounts`).set(relay).send({ runtime: 'codex-cli', name: 'paid', sealedKey: await sealForTests(box, 'codex-cli', 'paid', 'sk-codex') });
 			expect(codex.status).toBe(201);
-			expect(setCodexApiKey).toHaveBeenCalledWith('api', 'sk-codex');
+			expect(setCodexApiKey).toHaveBeenCalledWith('paid', 'sk-codex');
 			expect((await request(server).post(`${base}/antigravity-api-key`).set(relay).send({ sealedKey: await sealForTests(box, 'antigravity-cli', '', 'AIza-x') })).status).toBe(200);
 			expect(set).toHaveBeenCalledWith('AIza-x');
 			setApiKey.mockClear();
@@ -185,7 +185,7 @@ describe('runtime-fallback routes', () => {
 		it('refuses a key in the open, and gives an agent nothing to seal with', async () => {
 			const { server, setApiKey, setCodexApiKey, set } = setup();
 			const relay = relayAuthHeaders();
-			for (const [path, body] of [['claude-accounts/work/api-key', {}], ['runtime-accounts', { runtime: 'codex-cli', name: 'api' }], ['antigravity-api-key', {}]] as const) {
+			for (const [path, body] of [['claude-accounts/work/api-key', {}], ['runtime-accounts', { runtime: 'codex-cli', name: 'paid' }], ['antigravity-api-key', {}]] as const) {
 				const res = await request(server).post(`${base}/${path}`).set(relay).send({ ...body, apiKey: 'sk-open' });
 				expect(res.status).toBe(400);
 				expect(res.body.error).toContain('encrypted');
