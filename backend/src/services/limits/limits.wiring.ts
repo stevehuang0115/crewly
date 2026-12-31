@@ -76,8 +76,8 @@ export function getLimitsBudgetsStore(): LimitsBudgetsStore {
 	return new LimitsBudgetsStore(getCrewlyHomePath());
 }
 
-/** Last view, with the time it was built. */
-let cached: { at: number; view: Promise<LimitsView> } | null = null;
+/** Last view, with the time it was built and the fallback state it shows. */
+let cached: { at: number; revision: number; view: Promise<LimitsView> } | null = null;
 
 /** Forget the cached view (a limit changed; tests). */
 export function clearLimitsCache(): void {
@@ -86,15 +86,17 @@ export function clearLimitsCache(): void {
 
 /**
  * The Limits view, built at most once per {@link LIMITS_CONSTANTS.VIEW_CACHE_MS}:
- * pages poll it, and each build reads a few files.
+ * pages poll it, and each build reads a few files. A changed order, login or
+ * switch makes a new one at once: the page asks again right after a change.
  *
  * @returns The view
  * @throws LimitsNotReadyError while the backend is starting
  */
 export async function limitsView(): Promise<LimitsView> {
-	if (cached && Date.now() - cached.at < LIMITS_CONSTANTS.VIEW_CACHE_MS) return cached.view;
 	const fallback = getRuntimeFallbackService();
 	if (!fallback) throw new LimitsNotReadyError('Crewly is still starting.');
+	const revision = fallback.revision();
+	if (cached && cached.revision === revision && Date.now() - cached.at < LIMITS_CONSTANTS.VIEW_CACHE_MS) return cached.view;
 	const home = getCrewlyHomePath();
 	const service = new LimitsService({
 		snapshot: () => fallback.snapshot(),
@@ -111,6 +113,6 @@ export async function limitsView(): Promise<LimitsView> {
 		cached = null; // a failed build is not kept
 		throw err;
 	});
-	cached = { at: Date.now(), view };
+	cached = { at: Date.now(), revision, view };
 	return view;
 }
