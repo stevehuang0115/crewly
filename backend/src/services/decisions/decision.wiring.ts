@@ -232,6 +232,7 @@ export function createDecisionService(input: DecisionWiringInput): DecisionServi
     handOffChange: (d) =>
       handOffRecurringChange(d, {
         listSchedules: () => recurringSchedules(TriggerEngine.getInstance().list('active')),
+        teamOf: async (session) => teamOfSession(session, await input.getTeams()),
         assign: async (schedule, brief, decision) => {
           const wi = createWorkItem({
             type: 'delegate',
