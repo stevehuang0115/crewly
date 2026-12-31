@@ -4784,6 +4784,8 @@ export const BROWSER_TARGET_CONSTANTS = {
 export const BROWSER_APPROVAL_CONSTANTS = {
 	/** Pending held actions under CREWLY_HOME */
 	STORE_FILENAME: 'browser-pending-actions.json',
+	/** Browser calls further apart than this belong to two stretches of work (ms) */
+	STRETCH_GAP_MS: 10 * 60 * 1000,
 	/** The owner has this long to answer; then the answer is No (ms) */
 	DEADLINE_MS: 2 * 60 * 60 * 1000,
 	/** After a restart, how long a held action may wait for its tab to come back (ms) */

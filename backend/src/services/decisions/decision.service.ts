@@ -213,6 +213,12 @@ export interface DecisionServiceDeps {
    */
   belongsToTurn?: (session: string, place: DecisionSlackPlace) => Promise<boolean>;
   /**
+   * The owner thread an action the asker is held on is about: that of the
+   * work item it is on (request-place.ts `actionPlace`). Null: placed as other
+   * cards are.
+   */
+  actionPlaceOf?: (input: { asker: string; workItemId?: string; actingSince?: number }) => Promise<{ slackChannelId: string; threadTs: string } | null>;
+  /**
    * A card went up (`posted`) or its decision reached an end state
    * (`settled`: resolved, defaulted, parked, expired, cancelled). The
    * owner-thread sentinel says so in the thread that waits on the asker.
@@ -334,6 +340,8 @@ export interface PrebuiltAsk {
   source?: DecisionSource;
   /** When the agent asked it (ISO) */
   askedAt?: string;
+  /** Since when the agent has been acting without a longer pause (kind `browser_action`; epoch ms) */
+  actingSince?: number;
 }
 
 /** Where a skipped question must not be asked again ({@link DecisionService.findSkipped}). */
@@ -771,8 +779,8 @@ export class DecisionService {
 
   /**
    * Ask a question Crewly built itself (e.g. a held browser action). The card
-   * goes where an ask-owner card without a ticket goes: the thread of the
-   * agent's current work item, else its team channel — from its own bot.
+   * goes where an ask-owner card without a ticket goes ({@link placeFor}); a
+   * held action goes to the thread of the agent's current work item first.
    *
    * @param ask - The prebuilt question
    * @returns The stored decision (with `card`, or `postError`; retried on the tick)
@@ -793,6 +801,13 @@ export class DecisionService {
     const teamId = await this.deps.teamOf(ask.asker).catch(() => undefined);
     const workItemId = await this.deps.currentWorkItemId?.(ask.asker).catch(() => undefined);
     const askerName = await this.deps.displayName?.(ask.asker).catch(() => undefined);
+    // A held action belongs to the work in hand, not to whichever owner thread
+    // the agent happens to owe an answer in.
+    const place =
+      ask.place ??
+      (ask.kind === 'browser_action'
+        ? await this.deps.actionPlaceOf?.({ asker: ask.asker, ...(workItemId ? { workItemId } : {}), ...(ask.actingSince !== undefined ? { actingSince: ask.actingSince } : {}) }).catch(() => null)
+        : null);
     const decision = await this.deps.store.create({
       kind: ask.kind,
       question: ask.question,
@@ -812,7 +827,7 @@ export class DecisionService {
       ...(ask.title ? { title: ask.title } : {}),
       ...(ask.body?.length ? { body: ask.body } : {}),
       ...(ask.ownerLanguage ? { ownerLanguage: ask.ownerLanguage } : {}),
-      ...(ask.place ? { place: ask.place } : {}),
+      ...(place ? { place } : {}),
       ...(ask.requestRef ? { requestRef: ask.requestRef } : {}),
       ...(ask.source ? { source: ask.source } : {}),
       ...(ask.askedAt ? { askedAt: ask.askedAt } : {}),
@@ -1025,7 +1040,8 @@ export class DecisionService {
   /**
    * Where the card goes — always the conversation the question belongs to:
    *
-   * 1. the thread the question was asked in (`place`: reply questions);
+   * 1. the thread the question was asked in (`place`: reply questions), or
+   *    the work's own thread for a held browser / desktop action;
    * 2. the owner thread the asker owes right now (the owner is waiting there);
    * 3. the ticket's thread, when it has one;
    * 4. the thread of the asker's current work;

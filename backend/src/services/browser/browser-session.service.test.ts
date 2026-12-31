@@ -992,3 +992,24 @@ describe('a search is not held', () => {
 		expect(s.authorize(A, 'pressKey', { key: 'Enter' }, { url: 'https://example.com/checkout' }).allow).toBe(false);
 	});
 });
+
+describe('actingSince', () => {
+	it('is when this stretch of browser use began: a pause ends it, waiting for the owner does not', () => {
+		let now = 1_000_000;
+		const clock = jest.spyOn(Date, 'now').mockImplementation(() => now);
+		try {
+			BrowserSessionService.resetInstance();
+			const service = BrowserSessionService.getInstance();
+			expect(service.actingSince('grace')).toBeUndefined();
+			service.authorize('grace', 'navigate', { url: 'https://example.com' });
+			now += 5 * 60_000;
+			service.authorize('grace', 'screenshot');
+			expect(service.actingSince('grace')).toBe(1_000_000);
+			now += 11 * 60_000;
+			service.authorize('grace', 'screenshot');
+			expect(service.actingSince('grace')).toBe(now);
+		} finally {
+			clock.mockRestore();
+		}
+	});
+});

@@ -6,6 +6,7 @@ User-visible changes. Newest first.
 
 ### Fixed
 
+- **A browser approval card goes to the thread of the work it is about.** While an agent worked in the browser on one request and the owner wrote to it in another thread, its "waiting for your OK" cards landed in that other thread. They now follow the request of the work item in hand, and no pointer to them is posted elsewhere. A delegation that names its request (`--request-id`) carries that request's thread, not the one of the delegator's latest message.
 - **An agent with a long conversation starts again after a rest.** Claude Code asked whether to resume a large, old conversation from a summary; nobody was there to answer, so the agent stayed down. Crewly now starts it without that menu, with the whole conversation.
 - The usage audit counts context as avoidable above the size agents compact at (`CREWLY_CLAUDE_AUTOCOMPACT_WINDOW`), not above a fixed 150k.
 - **A message is no longer sent to an agent twice when two deliveries to it overlap.** Deliveries to one agent's input box now run one at a time, so one can no longer submit another's half-finished paste.

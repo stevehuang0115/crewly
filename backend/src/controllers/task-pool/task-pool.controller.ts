@@ -596,8 +596,10 @@ export async function addItem(req: Request, res: Response): Promise<void> {
       const meta = (workItem.metadata ?? {}) as Record<string, unknown>;
       if (!isMessageRoute(meta[MESSAGE_ROUTE_CONSTANTS.PARENT_ROUTE_METADATA_KEY])) {
         try {
-          const { currentRouteOf } = await import('../../services/orc/reply-destination.wiring.js');
-          const route = await currentRouteOf(creatorSession);
+          const { currentRouteOf, routeOfRequest } = await import('../../services/orc/reply-destination.wiring.js');
+          // The request the delegator named says where the work came from; its
+          // latest message may be about something else (2026-12-31).
+          const route = (workItem.requestId ? await routeOfRequest(workItem.requestId) : null) ?? (await currentRouteOf(creatorSession));
           if (route) workItem = { ...workItem, metadata: { ...meta, [MESSAGE_ROUTE_CONSTANTS.PARENT_ROUTE_METADATA_KEY]: route } };
         } catch {
           // The parent route is a courtesy for the result relay: never block a delegation over it.

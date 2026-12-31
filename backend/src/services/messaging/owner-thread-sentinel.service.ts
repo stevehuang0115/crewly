@@ -40,8 +40,8 @@ export interface SlackThreadRef {
 
 /** What happened to an agent that may leave an owner thread waiting. */
 export type SentinelEvent =
-  /** A decision / approval card the agent waits on was posted (`place`: where it went) */
-  | { kind: 'card_posted'; decisionId: string; question: string; link?: string; place?: SlackThreadRef; browser?: boolean }
+  /** A decision / approval card the agent waits on was posted (`place`: where it went; `ownThread`: that is the thread of the work it is about) */
+  | { kind: 'card_posted'; decisionId: string; question: string; link?: string; place?: SlackThreadRef; browser?: boolean; ownThread?: boolean }
   /** The card expired before the owner answered (`browser`: a held browser action) */
   | { kind: 'card_expired'; decisionId: string; question: string; link?: string; browser?: boolean; why?: string }
   /** No answer even after a re-ask: the card is parked */
@@ -596,6 +596,18 @@ export class OwnerThreadSentinelService {
   }
 
   /**
+   * When the owner last wrote in the thread `agent` owes right now
+   * ({@link ownerThreadFor}).
+   *
+   * @param agent - The agent
+   * @returns Epoch ms, or undefined when it owes none or the time is unknown
+   */
+  ownerWroteAt(agent: string): number | undefined {
+    const place = this.ownerThreadFor(agent);
+    return place ? this.entries.get(threadKey(place))?.ownerAt : undefined;
+  }
+
+  /**
    * Agents an owner thread waits on: a promised follow-up, an unanswered
    * owner message, or an open card (boot restore treats them as work in hand).
    *
@@ -699,6 +711,12 @@ export class OwnerThreadSentinelService {
   /** Threads that get a line for this event. */
   private async targetsFor(agent: string, event: SentinelEvent): Promise<OwnerThreadEntry[]> {
     const now = this.now();
+    if (event.kind === 'card_posted' && event.ownThread && event.place) {
+      // It is where it belongs: the other threads the agent owes are about
+      // something else, and a line there would only mix the two.
+      const e = this.ensure(event.place, agent);
+      return e.agent === agent || !owes(e, now) ? [Object.assign(e, { agent })] : [];
+    }
     if (event.kind === 'work_blocked' && event.thread) {
       const e = this.ensure(event.thread, agent);
       e.agent = agent;

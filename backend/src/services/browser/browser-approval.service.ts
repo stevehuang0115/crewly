@@ -7,7 +7,7 @@
  * 1. persists the hold under CREWLY_HOME ({@link HeldActionStore});
  * 2. asks the owner with a Slack decision card (kind `browser_action`,
  *    "Let it" / "No", never auto-approved) posted by the agent's own bot in
- *    the thread of the work item it is on;
+ *    the thread of the work item it is on (request-place.ts `actionPlace`);
  * 3. applies the answer, whichever place it came from — the card's button,
  *    a reaction, a thread reply (批准 / 可以 / yes, 不行 / no), the decisions
  *    dashboard, or the Browser page of the dashboard / portal — to the one
@@ -58,7 +58,7 @@ export interface BrowserApprovalDecisions {
 /** Collaborators. */
 export interface BrowserApprovalDeps {
 	store: HeldActionStore;
-	sessions: Pick<BrowserSessionService, 'getSession' | 'resolvePending' | 'restorePending'>;
+	sessions: Pick<BrowserSessionService, 'getSession' | 'resolvePending' | 'restorePending'> & Partial<Pick<BrowserSessionService, 'actingSince'>>;
 	/** The decision service, once it runs */
 	decisions: () => BrowserApprovalDecisions | null;
 	/** Whether a card can be posted now (decision service up, Slack connected) */
@@ -250,6 +250,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 		const pending = session.pending;
 		if (!pending) return undefined;
 		const bound = this.deps.boundTabOf?.(session.agentSession);
+		const actingSince = this.deps.sessions.actingSince?.(session.agentSession);
 		const paramTab = typeof params?.tabId === 'number' ? params.tabId : undefined;
 		const action: HeldBrowserAction = {
 			pendingId: pending.id,
@@ -264,6 +265,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 			...(typeof (paramTab ?? session.tabId ?? bound?.tabId) === 'number' ? { tabId: (paramTab ?? session.tabId ?? bound?.tabId) as number } : {}),
 			...(bound?.instanceId ? { instanceId: bound.instanceId } : {}),
 			raisedAt: pending.raisedAt,
+			...(actingSince !== undefined ? { actingSince } : {}),
 			...(pending.draftText ? { draftText: pending.draftText } : {}),
 			...(pending.fingerprint ? { fingerprint: pending.fingerprint } : {}),
 			...(pending.taskSite ? { taskSite: pending.taskSite } : {}),
@@ -318,6 +320,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 			deadline: new Date(action.raisedAt + BROWSER_APPROVAL_CONSTANTS.DEADLINE_MS),
 			sensitive: 'browser_action',
 			browser: subject,
+			...(action.actingSince !== undefined ? { actingSince: action.actingSince } : {}),
 		});
 		const linked = await this.deps.store.update(action.pendingId, (a) => (a.status === 'pending' ? { decisionId: decision.id, agentName } : null));
 		if (!linked) {

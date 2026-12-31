@@ -53,6 +53,8 @@ export interface HeldBrowserAction {
 	instanceId?: string;
 	/** When it was held (epoch ms) */
 	raisedAt: number;
+	/** Since when the agent had been using the browser without a longer pause (epoch ms) */
+	actingSince?: number;
 	/** Text the action would put out, shown on the card */
 	draftText?: string;
 	/** `PendingConfirmation.fingerprint`: an approval admits only this action */

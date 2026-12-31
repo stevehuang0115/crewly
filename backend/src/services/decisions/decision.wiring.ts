@@ -29,6 +29,7 @@ import { TicketThreadStore, setTicketThreadStore, getTicketThreadStore } from '.
 import { belongsToTurn, chatRefOfSlackPlace, pickTicketAsker, teamOfSession, trackedClosedReason, type TrackedState } from './decision-routing.js';
 import { SLACK_AGENT_DM_CONSTANTS } from '../../constants.js';
 import { getTurnTriggerTracker } from '../trace/turn-trigger.js';
+import { actionPlace, slackPlaceOfThreadRef } from '../orc/request-place.js';
 import { peekChatV2Service } from '../chat-v2/chat-v2.singleton.js';
 import { handOffRecurringChange, recurringSchedules } from './recurring-change-handoff.js';
 import { TriggerEngine } from '../v3/trigger-engine.service.js';
@@ -223,6 +224,20 @@ export function createDecisionService(input: DecisionWiringInput): DecisionServi
       return belongsToTurn(place, getTurnTriggerTracker().askingTrigger(session), {
         ownChannel: mappings.find((m) => m.teamId === teamId)?.slackChannelId ?? null,
         conversationOf: (slackChannelId) => teamChannels?.findBySlackChannelId(slackChannelId)?.chatChannelId,
+      });
+    },
+    actionPlaceOf: async ({ asker, workItemId, actingSince }) => {
+      const item = workItemId ? (await TaskPoolService.getInstance().getAllItems()).find((wi) => wi.id === workItemId) : undefined;
+      if (!item?.requestId) return null;
+      const { RequestService } = await import('../v3/request.service.js');
+      const request = await RequestService.getInstance().getById(item.requestId);
+      const startedAt = Date.parse(item.startedAt ?? item.createdAt);
+      const ownerWroteAt = getOwnerThreadSentinel()?.ownerWroteAt(asker);
+      return actionPlace({
+        workThread: slackPlaceOfThreadRef(request?.origin?.threadRef),
+        ...(Number.isFinite(startedAt) ? { workStartedAt: startedAt } : {}),
+        ...(ownerWroteAt !== undefined ? { ownerWroteAt } : {}),
+        ...(actingSince !== undefined ? { actingSince } : {}),
       });
     },
     onCardEvent: (d, what) => {

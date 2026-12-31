@@ -131,6 +131,14 @@ describe('triggers', () => {
     expect(h.posts[0].text).toContain('|Approve here>');
   });
 
+  it('a card in the thread of its own work leaves the other threads the agent owes alone (2026-12-31)', async () => {
+    const h = make();
+    promised(h);
+    const place = { slackChannelId: 'C0CONTENT', threadTs: '1798515213.243359' };
+    expect(await h.sentinel.noteBlocking(ATLAS, { kind: 'card_posted', decisionId: 'D-916', question: 'Atlas wants to click "Upload"', place, browser: true, ownThread: true })).toBe(0);
+    expect(h.posts).toHaveLength(0);
+  });
+
   it('card posted IN the owner thread → no extra line (the card is the status)', async () => {
     const h = make();
     promised(h);
