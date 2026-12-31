@@ -18,6 +18,10 @@
  *   the Gemini API key Antigravity CLI falls back to when its Google login
  *   runs out of quota (`antigravity-cli@api`, pay per use), and put that
  *   target in the fallback order right after Antigravity CLI
+ *   (`POST` does the same: the relay carries GET and POST only)
+ * - `GET /api/system/runtime-fallback/key-box` — the public key a page seals an
+ *   API key with. Over the Cloud relay a key is taken sealed only: every
+ *   route that takes `apiKey` takes `sealedKey` instead (sealed-key-box.ts)
  * - `DELETE /api/system/runtime-fallback/antigravity-api-key` — forget it
  *   (and take `antigravity-cli@api` out of every fallback order)
  *
@@ -71,6 +75,7 @@ import {
 	RuntimeAccountError,
 	type RuntimeAccountInfo,
 } from '../../services/harness/runtime-accounts.js';
+import { getSealedKeyBox, SealedKeyError } from '../../services/harness/sealed-key-box.js';
 import { testApiKey } from '../settings/settings.controller.js';
 import type { HarnessId } from '../../services/harness/harness.types.js';
 import { getApiToken } from '../../services/core/api-token.service.js';
@@ -85,6 +90,27 @@ import {
 	reportRuntimeTermsScreen,
 	type RuntimeTermsConsentService,
 } from '../../services/runtime-terms/runtime-terms-consent.service.js';
+
+/** A key was sent in the open over the Cloud relay. */
+const SEALED_ONLY = 'From here an API key is sent encrypted only. Reload the page and try again.';
+
+/**
+ * The API key a request carries: sealed by the page for this process, or in
+ * the open from the computer itself. In the open over the Cloud relay it is
+ * refused, so no page can get used to sending one that way.
+ *
+ * @param req - Request (`body.sealedKey` or `body.apiKey`)
+ * @param runtime - Runtime the key is for
+ * @param name - Login the key is for; empty for a runtime's single key
+ * @returns The key as sent (unchecked), or undefined when there is none
+ * @throws SealedKeyError with words for the owner
+ */
+function keyOf(req: Request, runtime: string, name: string): unknown {
+	if (req.body?.sealedKey !== undefined) return getSealedKeyBox().open(req.body.sealedKey, runtime, name);
+	const caller = getCallerIdentity(req);
+	if (req.body?.apiKey && caller.kind === 'relay-owner' && caller.via !== 'local-ide') throw new SealedKeyError(SEALED_ONLY);
+	return req.body?.apiKey;
+}
 
 /** The owner's other Claude Code accounts (issue #942). */
 export interface ClaudeAccountsDeps {
@@ -439,13 +465,13 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 			return;
 		}
 		try {
-			await accounts.setApiKey(name, req.body?.apiKey);
+			await accounts.setApiKey(name, keyOf(req, RUNTIME_TYPES.CLAUDE_CODE, name));
 			fallback.invalidateAvailability?.();
 			// A saved key is this account's sign-in: re-check an out-of-credit mark, off the request.
 			void Promise.resolve(fallback.onAccountLogin?.(name)).catch(() => undefined);
 			res.status(201).json({ success: true, data: await fullSnapshot(fallback, deps) });
 		} catch (err) {
-			if (err instanceof HarnessApiKeyError) {
+			if (err instanceof HarnessApiKeyError || err instanceof SealedKeyError) {
 				res.status(400).json({ success: false, error: err.message });
 				return;
 			}
@@ -578,14 +604,14 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const params = accountParams(res, req.body?.runtime, req.body?.name);
 		if (!params) return;
 		const { runtime, name } = params;
-		const apiKey: unknown = req.body?.apiKey;
-		const hasKey = typeof apiKey === 'string' && apiKey.trim().length > 0;
-		// A key is typed at the computer (its own IDE counts): the portal reaches this route over the relay for sign-ins only.
-		const caller = getCallerIdentity(req);
-		if (hasKey && caller.kind === 'relay-owner' && caller.via !== 'local-ide') {
-			res.status(400).json({ success: false, error: 'Add an API key on the computer itself (its Runtimes page).' });
+		let apiKey: unknown;
+		try {
+			apiKey = keyOf(req, runtime, name);
+		} catch (err) {
+			res.status(400).json({ success: false, error: err instanceof SealedKeyError ? err.message : 'Could not read the API key.' });
 			return;
 		}
+		const hasKey = typeof apiKey === 'string' && apiKey.trim().length > 0;
 		if (runtime === RUNTIME_TYPES.CREWLY_AGENT || (runtime === RUNTIME_TYPES.CODEX_CLI && hasKey)) {
 			const fallback = deps.fallback();
 			const accounts = deps.runtimeAccounts?.();
@@ -777,7 +803,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 
 	// The Gemini API key Antigravity CLI falls back to when its Google login
 	// runs out of quota (pay per use). Never echoed back or logged.
-	router.put('/system/runtime-fallback/antigravity-api-key', async (req: Request, res: Response) => {
+	const saveAntigravityKey = async (req: Request, res: Response): Promise<void> => {
 		if (!ensureOwnerCaller(req, res, 'PUT /system/runtime-fallback/antigravity-api-key')) return;
 		const fallback = deps.fallback();
 		const key = deps.antigravityApiKey?.();
@@ -786,9 +812,9 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 			return;
 		}
 		try {
-			await key.set(req.body?.apiKey);
+			await key.set(keyOf(req, RUNTIME_TYPES.ANTIGRAVITY_CLI, ''));
 		} catch (err) {
-			if (err instanceof HarnessApiKeyError) {
+			if (err instanceof HarnessApiKeyError || err instanceof SealedKeyError) {
 				res.status(400).json({ success: false, error: err.message });
 				return;
 			}
@@ -807,6 +833,15 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		} catch (err) {
 			res.status(500).json({ success: false, error: err instanceof Error ? err.message : String(err) });
 		}
+	};
+	router.put('/system/runtime-fallback/antigravity-api-key', saveAntigravityKey);
+	// The same over the relay, which carries GET and POST only.
+	router.post('/system/runtime-fallback/antigravity-api-key', saveAntigravityKey);
+
+	// What a page seals an API key with. Public by nature; owner-only like the rest here.
+	router.get('/system/runtime-fallback/key-box', (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'GET /system/runtime-fallback/key-box')) return;
+		res.json({ success: true, data: getSealedKeyBox().publicBox() });
 	});
 
 	router.delete('/system/runtime-fallback/antigravity-api-key', async (req: Request, res: Response) => {
