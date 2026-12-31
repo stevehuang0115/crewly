@@ -1120,6 +1120,14 @@ describe('AgentRegistrationService', () => {
 				expect(codexEnv.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION).toBeUndefined();
 			});
 
+			it('keeps a large, old Claude Code conversation from stopping on the resume menu (2026-12-31)', () => {
+				const claudeEnv = (service as any).buildAgentIdentityEnv('s', 'developer', '/p', RUNTIME_TYPES.CLAUDE_CODE);
+				expect(Number(claudeEnv.CLAUDE_CODE_RESUME_TOKEN_THRESHOLD)).toBeGreaterThan(1_000_000);
+				expect(Number(claudeEnv.CLAUDE_CODE_RESUME_THRESHOLD_MINUTES)).toBeGreaterThan(60 * 24 * 365);
+				const codexEnv = (service as any).buildAgentIdentityEnv('s', 'developer', '/p', RUNTIME_TYPES.CODEX_CLI);
+				expect(codexEnv.CLAUDE_CODE_RESUME_TOKEN_THRESHOLD).toBeUndefined();
+			});
+
 			it('Claude Code spawn env carries no CLAUDE_CODE_OAUTH_TOKEN once no token is stored (Crewly never injects a Claude sign-in token)', () => {
 				// Nothing stored: even a token in Crewly's own process env is not passed on by the harness env.
 				const env = (service as any).buildAgentIdentityEnv('s', 'developer', '/p', RUNTIME_TYPES.CLAUDE_CODE);
