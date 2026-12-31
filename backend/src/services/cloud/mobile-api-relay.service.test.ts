@@ -739,9 +739,16 @@ describe('isAllowedMobileApiCall — runtime logins (portal Limits page)', () =>
     expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/work/cancel')).toBe(true);
   });
 
-  it('keeps API keys, settings and smoke tests at the machine', () => {
-    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/work/api-key')).toBe(false);
-    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/antigravity-api-key')).toBe(false);
+  it('carries an API key (sealed: the routes refuse one in the open) and what to seal it with', () => {
+    expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback/key-box')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/work/api-key')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/antigravity-api-key')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback/key-box/x')).toBe(false);
+    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/antigravity-api-key/x')).toBe(false);
+    expect(isAllowedMobileApiCall('GET', '/settings/api-key/anthropic')).toBe(false);
+  });
+
+  it('keeps settings and smoke tests at the machine', () => {
     expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/settings')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/system/runtime-smoke-test')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/logins/claude-code/work/code/extra')).toBe(false);
@@ -754,7 +761,6 @@ describe('isAllowedMobileApiCall — runtime logins (portal Limits page)', () =>
     expect(isAllowedMobileApiCall('GET', '/system/runtime-fallback/settings', true)).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/settings/extra', true)).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/a/b/api-key', true)).toBe(false);
-    expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/antigravity-api-key', true)).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/system/runtime-smoke-test', true)).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/claude-accounts/../settings', true)).toBe(false);
   });

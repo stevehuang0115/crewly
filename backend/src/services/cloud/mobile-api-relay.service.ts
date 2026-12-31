@@ -333,12 +333,14 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   // Logins (the portal's Limits page): see every runtime's logins, add a
   // subscription login, sign one in (the page shows the link and takes the
   // code), cancel a sign-in and remove a login, for an owner who is not at
-  // this machine. Owner-only routes. API keys stay at the machine: their
-  // routes are not here, and the add route refuses a key from the relay. A
-  // pasted code travels in the body, which is never logged.
+  // this machine. Owner-only routes. An API key comes sealed for this
+  // process (key-box, sealed-key-box.ts): the routes refuse one in the open
+  // from the relay. The body, a pasted code included, is never logged.
   { method: 'GET', prefix: '/system/runtime-fallback', exact: true },
   { method: 'POST', prefix: '/system/runtime-fallback/claude-accounts', exact: true },
-  { method: 'POST', prefix: '/system/runtime-fallback/claude-accounts/', pattern: /^\/system\/runtime-fallback\/claude-accounts\/[A-Za-z0-9._-]{1,64}\/(login|remove)$/ },
+  { method: 'POST', prefix: '/system/runtime-fallback/claude-accounts/', pattern: /^\/system\/runtime-fallback\/claude-accounts\/[A-Za-z0-9._-]{1,64}\/(login|remove|api-key)$/ },
+  { method: 'GET', prefix: '/system/runtime-fallback/key-box', exact: true },
+  { method: 'POST', prefix: '/system/runtime-fallback/antigravity-api-key', exact: true },
   { method: 'POST', prefix: '/system/runtime-fallback/runtime-accounts', exact: true },
   { method: 'POST', prefix: '/system/runtime-fallback/runtime-accounts/', pattern: /^\/system\/runtime-fallback\/runtime-accounts\/[a-z-]{1,32}\/[A-Za-z0-9._-]{1,64}\/(login|remove)$/ },
   { method: 'GET', prefix: '/system/runtime-fallback/logins/', pattern: /^\/system\/runtime-fallback\/logins\/[a-z-]{1,32}\/[A-Za-z0-9._-]{1,64}$/ },
@@ -401,13 +403,10 @@ function ownerTokenHeader(): Record<string, string> {
 
 /**
  * What only the IDE this computer serves may call, on top of
- * {@link MOBILE_API_ALLOWLIST}: an API key and the order logins are used in.
- * A key typed there goes from the owner's browser to this backend and no
- * further; over the Cloud relay it would pass through the Cloud, so these
- * stay off it. Each entry pins the whole path.
+ * {@link MOBILE_API_ALLOWLIST}: the order logins are used in. Each entry
+ * pins the whole path.
  */
 export const AT_COMPUTER_ALLOWLIST: ReadonlyArray<{ method: 'POST'; pattern: RegExp }> = [
-  { method: 'POST', pattern: /^\/system\/runtime-fallback\/claude-accounts\/[A-Za-z0-9._-]{1,64}\/api-key$/ },
   { method: 'POST', pattern: /^\/system\/runtime-fallback\/settings$/ },
 ];
 

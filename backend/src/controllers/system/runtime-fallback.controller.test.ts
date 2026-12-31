@@ -8,7 +8,8 @@ import request from 'supertest';
 import { registerRuntimeFallbackRoutes, type RuntimeFallbackControllerDeps } from './runtime-fallback.controller.js';
 import { RuntimeFallbackSettingsError } from '../../services/runtime-fallback/runtime-fallback.types.js';
 import { OwnerLoginInputError } from '../../services/harness/harness-relogin.service.js';
-import { ownerUnlessAgentForTests } from '../../middleware/caller-identity.testing.js';
+import { agentAuthHeaders, ownerUnlessAgentForTests, relayAuthHeaders } from '../../middleware/caller-identity.testing.js';
+import { sealForTests } from '../../services/harness/sealed-key-box.testing.js';
 
 function app(deps: RuntimeFallbackControllerDeps): express.Express {
 	const a = express();
@@ -144,6 +145,53 @@ describe('runtime-fallback routes', () => {
 			expect(updateSettings).toHaveBeenCalledWith({ chain: ['antigravity-cli'], memberChains: { m1: null } });
 			expect(key.clear).toHaveBeenCalled();
 			expect(res.body.data.antigravityApiKey).toBe(false);
+		});
+	});
+
+	describe('an API key from the portal, over the Cloud relay', () => {
+		const base = '/api/system/runtime-fallback';
+		const setup = () => {
+			const setApiKey = jest.fn(async () => undefined);
+			const setCodexApiKey = jest.fn(async () => undefined);
+			const set = jest.fn(async () => undefined);
+			const server = app({
+				...deps,
+				fallback: () => ({ ...fallback, addToChains: jest.fn(), invalidateAvailability: jest.fn() }),
+				accounts: () => ({ list: () => [], ensure: jest.fn(), remove: jest.fn(), setApiKey, startLogin: jest.fn() as never }),
+				runtimeAccounts: () => ({ list: () => [], ensure: jest.fn(), remove: jest.fn(), startLogin: jest.fn() as never, setCodexApiKey, setProfile: jest.fn(async () => undefined) }),
+				antigravityApiKey: () => ({ has: () => true, set, clear: jest.fn() }),
+			});
+			return { server, setApiKey, setCodexApiKey, set };
+		};
+
+		it('takes a sealed key for each runtime, opened for that login only', async () => {
+			const { server, setApiKey, setCodexApiKey, set } = setup();
+			const relay = relayAuthHeaders();
+			const box = (await request(server).get(`${base}/key-box`).set(relay)).body.data;
+			const claude = await request(server).post(`${base}/claude-accounts/work/api-key`).set(relay).send({ sealedKey: await sealForTests(box, 'claude-code', 'work', 'sk-ant-secret-value') });
+			expect(claude.status).toBe(201);
+			expect(setApiKey).toHaveBeenCalledWith('work', 'sk-ant-secret-value');
+			expect(JSON.stringify(claude.body)).not.toContain('secret-value');
+			const codex = await request(server).post(`${base}/runtime-accounts`).set(relay).send({ runtime: 'codex-cli', name: 'api', sealedKey: await sealForTests(box, 'codex-cli', 'api', 'sk-codex') });
+			expect(codex.status).toBe(201);
+			expect(setCodexApiKey).toHaveBeenCalledWith('api', 'sk-codex');
+			expect((await request(server).post(`${base}/antigravity-api-key`).set(relay).send({ sealedKey: await sealForTests(box, 'antigravity-cli', '', 'AIza-x') })).status).toBe(200);
+			expect(set).toHaveBeenCalledWith('AIza-x');
+			setApiKey.mockClear();
+			expect((await request(server).post(`${base}/claude-accounts/other/api-key`).set(relay).send({ sealedKey: await sealForTests(box, 'claude-code', 'work', 'sk-ant-secret-value') })).status).toBe(400);
+			expect(setApiKey).not.toHaveBeenCalled();
+		});
+
+		it('refuses a key in the open, and gives an agent nothing to seal with', async () => {
+			const { server, setApiKey, setCodexApiKey, set } = setup();
+			const relay = relayAuthHeaders();
+			for (const [path, body] of [['claude-accounts/work/api-key', {}], ['runtime-accounts', { runtime: 'codex-cli', name: 'api' }], ['antigravity-api-key', {}]] as const) {
+				const res = await request(server).post(`${base}/${path}`).set(relay).send({ ...body, apiKey: 'sk-open' });
+				expect(res.status).toBe(400);
+				expect(res.body.error).toContain('encrypted');
+			}
+			for (const fn of [setApiKey, setCodexApiKey, set]) expect(fn).not.toHaveBeenCalled();
+			expect((await request(server).get(`${base}/key-box`).set(agentAuthHeaders('dev-1'))).status).toBe(403);
 		});
 	});
 
