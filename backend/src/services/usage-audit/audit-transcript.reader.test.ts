@@ -1,7 +1,6 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { USAGE_AUDIT_CONSTANTS as C } from '../../constants.js';
 import { firstLineTime, readPromptTurns, seekToTime, TurnFolder } from './audit-transcript.reader.js';
 
 const T0 = Date.parse('2026-11-30T00:00:00Z');
