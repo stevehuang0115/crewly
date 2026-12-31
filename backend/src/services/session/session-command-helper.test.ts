@@ -1640,3 +1640,118 @@ describe('unreadable input ladder: repaint → enlarge → read again (2026-10-0
 		expect(SessionCommandHelper.unreadableReadCount('ella-5')).toBe(2);
 	});
 });
+
+describe('one delivery at a time per input box (CREW-1570)', () => {
+	const RULE = '─'.repeat(100);
+	/** A Claude Code box per session: paste fills it, Enter submits it. */
+	let boxes: Map<string, { text: string; submitted: string[]; losePastes: number }>;
+	let helper: SessionCommandHelper;
+	let defaultRenderWait: number;
+	/** Time the queue has waited between attempts (the paste record's clock). */
+	let waited = 0;
+
+	const box = (name: string) => {
+		let b = boxes.get(name);
+		if (!b) boxes.set(name, (b = { text: '', submitted: [], losePastes: 0 }));
+		return b;
+	};
+	const write = (name: string, data: string) => {
+		const b = box(name);
+		if (data.startsWith('\x1b[200~')) {
+			if (b.losePastes > 0) b.losePastes--;
+			else b.text += data.slice(6, -6);
+		} else if (data === '\r' && b.text) {
+			b.submitted.push(b.text);
+			b.text = '';
+		}
+	};
+	/** What the queue does with a refused delivery: send the same message again. */
+	const deliver = async (message: string, name = 's1') => {
+		for (let attempt = 0; attempt < 3; attempt++) {
+			try {
+				await helper.sendMessage(name, message);
+				return true;
+			} catch {
+				// Retried later, as a queued message is: after the unseen paste has expired.
+				waited += TUI_INPUT_GUARD.OWN_PASTE_PENDING_MAX_MS + 1;
+				await new Promise((resolve) => setTimeout(resolve, 3000));
+			}
+		}
+		return false;
+	};
+
+	beforeEach(() => {
+		boxes = new Map();
+		const backend = {
+			getSession: jest.fn((name: string) => ({ name, write: (data: string) => write(name, data) })),
+			sessionExists: jest.fn().mockReturnValue(true),
+			captureOutput: jest.fn().mockReturnValue(''),
+			captureInputView: jest.fn((name: string) => ({
+				lines: [RULE, `❯ ${box(name).text}`, RULE, '  ⏵⏵ auto mode on (shift+tab to cycle)'],
+				cursorRow: 1,
+			})),
+		} as unknown as ISessionBackend;
+		helper = new SessionCommandHelper(backend);
+		SessionCommandHelper.autoWatch = false;
+		defaultRenderWait = SessionCommandHelper.pasteRenderMaxWaitMs;
+		SessionCommandHelper.pasteRenderMaxWaitMs = 0;
+		SessionCommandHelper.resetOwnPasteMarkersForTesting();
+		waited = 0;
+		SessionCommandHelper.now = () => Date.now() + waited;
+	});
+
+	afterEach(() => {
+		SessionCommandHelper.now = Date.now;
+		SessionCommandHelper.pasteRenderMaxWaitMs = defaultRenderWait;
+		SessionCommandHelper.resetOwnPasteMarkersForTesting();
+	});
+
+	it('two overlapping deliveries to one session: each message arrives exactly once', async () => {
+		const first = deliver('first message for grace');
+		// As on 2026-12-30: the second starts once the first has pasted, before its Enter.
+		while (!box('s1').text) await new Promise((resolve) => setTimeout(resolve, 10));
+		const sent = await Promise.all([first, deliver('second message for grace')]);
+		expect(box('s1').submitted).toEqual(['first message for grace', 'second message for grace']);
+		expect(sent).toEqual([true, true]);
+	}, 30000);
+
+	it('a paste that was really lost is still retried and arrives, with another delivery waiting', async () => {
+		box('s1').losePastes = 1;
+		await Promise.all([deliver('first message for grace'), deliver('second message for grace')]);
+		expect([...box('s1').submitted].sort()).toEqual(['first message for grace', 'second message for grace']);
+	}, 30000);
+
+	it('the same text sent twice on purpose arrives twice', async () => {
+		await Promise.all([deliver('status please'), deliver('status please')]);
+		expect(box('s1').submitted).toEqual(['status please', 'status please']);
+	}, 20000);
+
+	it('deliveries to different sessions do not block each other', async () => {
+		SessionCommandHelper.pasteRenderMaxWaitMs = 5000;
+		box('s1').losePastes = 1;
+		let firstDone = false;
+		const slow = helper.sendMessage('s1', 'slow one').catch(() => {}).finally(() => { firstDone = true; });
+		await helper.sendMessage('s2', 'quick one');
+		expect(firstDone).toBe(false);
+		expect(box('s2').submitted).toEqual(['quick one']);
+		await slow;
+	}, 30000);
+
+	it('after a delivery that fails or times out, the next one to that session goes through', async () => {
+		box('s1').losePastes = 1; // the paste never shows: the delivery gives up
+		const failed = helper.sendMessage('s1', 'never shows up');
+		const next = helper.sendMessage('s1', 'the one after');
+		await expect(failed).rejects.toMatchObject({ name: 'TuiInputGuardError' });
+		// The unseen paste is still on record, so this one is held until that record expires, then goes.
+		await next.catch(() => deliver('the one after'));
+		expect(box('s1').submitted).toEqual(['the one after']);
+	}, 30000);
+
+	it('a recovery Enter asked for during a delivery waits for it', async () => {
+		const sending = helper.sendMessage('s1', 'first message for grace');
+		const outcome = await helper.ensureOwnPasteSubmitted('s1');
+		await sending;
+		expect(outcome).toBe('clear');
+		expect(box('s1').submitted).toEqual(['first message for grace']);
+	}, 20000);
+});

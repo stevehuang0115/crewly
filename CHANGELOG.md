@@ -6,6 +6,7 @@ User-visible changes. Newest first.
 
 ### Fixed
 
+- **A message is no longer sent to an agent twice when two deliveries to it overlap.** Deliveries to one agent's input box now run one at a time, so one can no longer submit another's half-finished paste.
 - **Check-up skills no longer do nothing when run through a symlinked folder.** `ingest-exports`, `checkup-analyse`, `checkup-report`, `checkup-end` (and the desktop eval CLI) exited 0 with no output when started through a symlink, or from a path with a space.
 - A promise is no longer closed as delivered by a post that says the promised thing is still coming ("the script is still tomorrow at 6pm") while handing over something else, or that delivers another promise made in the same message (CREW-2066).
 - A stream agent (`claude -p`, `agy`) left running by a restart is ended before its conversation is resumed, and a second verdict on a review item is refused with the recorded one (CREW-2018). Not covered on Windows.
