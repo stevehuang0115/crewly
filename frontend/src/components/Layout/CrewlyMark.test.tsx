@@ -12,4 +12,12 @@ describe('CrewlyMark', () => {
     expect(light.className).toBe('cw-logo-on-light h-6 w-6');
     expect(dark.getAttribute('alt')).toBe('Crewly');
   });
+
+  it('draws the mark with the name as one picture when asked for the wordmark', () => {
+    const { container } = render(<CrewlyMark wordmark />);
+    expect(Array.from(container.querySelectorAll('img'), (i) => i.getAttribute('src'))).toEqual([
+      '/logo/crewly-logo-dark.svg',
+      '/logo/crewly-logo-light.svg',
+    ]);
+  });
 });
