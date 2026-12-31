@@ -1710,6 +1710,23 @@ describe('TaskPoolController', () => {
           expect(mockService.addToPool.mock.calls[0][1]).toEqual({ creatorSession: 'think-tank-atlas-b4e166f6' });
         });
 
+        it('a delegation that names a request carries the thread of that request, not of the latest message (2026-12-31)', async () => {
+          const asked = { kind: 'owner' as const, conversationId: 'room-content', thread: 'C0CONTENT1:1798515213.243359' };
+          const byRequest = jest.spyOn(replyWiring, 'routeOfRequest').mockResolvedValueOnce(asked).mockResolvedValueOnce(null);
+          try {
+            const add = async (title: string): Promise<void> => {
+              await addItem(mockReq({ headers: { 'x-agent-session': 'think-tank-atlas-b4e166f6' }, body: { type: 'delegate', owner: 'team_lead', target: 'crewly-product-leo', title, requestId: 'req-1' } }), mockRes());
+            };
+            await add('Upload the shorts');
+            expect(byRequest).toHaveBeenCalledWith('req-1');
+            expect(mockService.addToPool.mock.calls[0][0].metadata.parentRoute).toEqual(asked);
+            await add('A request with no thread');
+            expect(mockService.addToPool.mock.calls[1][0].metadata.parentRoute).toEqual(route);
+          } finally {
+            byRequest.mockRestore();
+          }
+        });
+
         it("a self-assigned item gets no parent route and does not inherit the creator's turn", async () => {
           const req = mockReq({
             headers: { 'x-agent-session': 'crewly-product-leo' },

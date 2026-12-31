@@ -696,6 +696,8 @@ export class BrowserSessionService {
 	 */
 	private readonly approvedOnce: Map<string, string> = new Map();
 	/** Last text each session typed into a page — what a later "Post" click would publish */
+	/** Per agent: when its current stretch of browser use began, and its last call (epoch ms) */
+	private readonly stretches: Map<string, { since: number; lastAt: number }> = new Map();
 	private readonly lastDraft: Map<string, { text: string; page: string; tabId?: number }> = new Map();
 	/** Where each session last typed into a search field: Enter there runs a search, which is not held */
 	private readonly lastSearch: Map<string, { page: string; tabId?: number }> = new Map();
@@ -936,6 +938,29 @@ export class BrowserSessionService {
 	}
 
 	/**
+	 * Note a browser call: it continues the agent's stretch of browser use, or
+	 * starts one after a pause of STRETCH_GAP_MS.
+	 *
+	 * @param agentSession - The agent
+	 */
+	private touchStretch(agentSession: string): void {
+		const now = Date.now();
+		const stretch = this.stretches.get(agentSession);
+		if (stretch && now - stretch.lastAt <= BROWSER_APPROVAL_CONSTANTS.STRETCH_GAP_MS) stretch.lastAt = now;
+		else this.stretches.set(agentSession, { since: now, lastAt: now });
+	}
+
+	/**
+	 * Since when the agent has been using the browser without a longer pause.
+	 *
+	 * @param agentSession - The agent
+	 * @returns Epoch ms, or undefined when it has not (or before a restart)
+	 */
+	actingSince(agentSession: string): number | undefined {
+		return this.stretches.get(agentSession)?.since;
+	}
+
+	/**
 	 * Decide whether the agent may take this action, and hold it if not.
 	 *
 	 * Two things are checked, in order:
@@ -968,6 +993,7 @@ export class BrowserSessionService {
 		params?: Record<string, unknown>,
 		context: OutboundContext = {},
 	): { allow: true } | { allow: false; code: string; reason: string; pendingId?: string } {
+		this.touchStretch(agentSession);
 		const session = this.sessions.get(agentSession);
 		// Where the tab really is now (read from the browser by the caller):
 		// the agent may have clicked its way there, or work in a tab the owner
@@ -1286,6 +1312,9 @@ export class BrowserSessionService {
 				session.taskPass = granted;
 			}
 		}
+		// Waiting for the owner is part of the same stretch, however long it took.
+		const stretch = this.stretches.get(agentSession);
+		if (stretch) stretch.lastAt = Date.now();
 		this.lastDraft.delete(agentSession);
 		delete session.pending;
 		session.status = decision === 'approve' ? 'acting' : 'reading';

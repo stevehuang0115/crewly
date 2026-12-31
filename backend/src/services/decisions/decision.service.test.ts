@@ -109,6 +109,22 @@ const ticketAsk = {
   project: 'p1',
 };
 
+describe('a held browser action', () => {
+  const held = { kind: 'browser_action' as const, asker: 'dev-ann', question: 'Ann wants to click "Upload"', options: [{ key: 'a', label: 'Let it' }, { key: 'b', label: 'No' }], defaultKey: 'b', yesKey: 'a', actingSince: 1000 };
+
+  it('goes to the thread of the work in hand, not the owner thread the agent owes (2026-12-31)', async () => {
+    const actionPlaceOf = jest.fn().mockResolvedValueOnce({ slackChannelId: 'C-CONTENT', threadTs: '10.1' }).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('boom'));
+    const h = await harness({ actionPlaceOf, currentWorkItemId: async () => 'wi-1', ownerThreadOf: async () => ({ slackChannelId: 'C-OTHER', threadTs: '20.2' }) });
+    const deadline = new Date(h.clock.now.getTime() + HOUR);
+    const own = await h.service.askPrebuilt({ ...held, deadline });
+    expect(actionPlaceOf).toHaveBeenCalledWith({ asker: 'dev-ann', workItemId: 'wi-1', actingSince: 1000 });
+    expect(own.card).toMatchObject({ slackChannelId: 'C-CONTENT', threadTs: '10.1' });
+    // Undecided, or the lookup failed: placed as other cards are.
+    expect((await h.service.askPrebuilt({ ...held, deadline })).card).toMatchObject({ slackChannelId: 'C-OTHER', threadTs: '20.2' });
+    expect((await h.service.askPrebuilt({ ...held, deadline })).card).toMatchObject({ slackChannelId: 'C-OTHER', threadTs: '20.2' });
+  });
+});
+
 function click(d: OwnerDecision, option: string, extra: Partial<BlockActionsPayload> = {}, value?: Record<string, string>): BlockActionsPayload {
   return {
     type: 'block_actions',

@@ -100,6 +100,8 @@ export function sentinelEventForDecision(d: OwnerDecision, what: 'posted' | 'set
       // Where the card can be seen: in a thread, or as the root of its own.
       place: { slackChannelId: d.card.slackChannelId, ...(d.card.threadTs ? { threadTs: d.card.threadTs } : { threadTs: d.card.messageTs }) },
       ...(browser ? { browser: true } : {}),
+      // A held action with a place of its own was put in the thread of its work.
+      ...(browser && d.place ? { ownThread: true } : {}),
     };
   }
   switch (d.status) {

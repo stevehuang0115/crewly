@@ -1348,6 +1348,26 @@ export function chatConversationPlace(chat: ChatChannelLookup | null, conversati
 }
 
 /**
+ * The route that answers a request: the owner thread it came from. Never throws.
+ *
+ * @param requestId - Request id
+ * @returns The route, or null when it is unknown or came from no thread here
+ */
+export async function routeOfRequest(requestId: string): Promise<MessageRoute | null> {
+  try {
+    const [{ RequestService }, { getSlackTeamChannelService }, { routeOfThreadRef }] = await Promise.all([
+      import('../v3/request.service.js'),
+      import('../slack/slack-team-channel.service.js'),
+      import('./request-place.js'),
+    ]);
+    const request = await RequestService.getInstance().getById(requestId);
+    return routeOfThreadRef(request?.origin?.threadRef, (c) => getSlackTeamChannelService()?.findBySlackChannelId(c)?.chatChannelId);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The route an agent's own messages carry onward: what it is answering now
  * (its latest routed input; message-route.ts). Never throws.
  *
