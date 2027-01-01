@@ -166,19 +166,23 @@ export interface CheckLimitsDeps {
 	/** Probe a marked login that no check covers (an API key), and bring it back when it answers */
 	recheck: (target: string) => Promise<boolean>;
 	changed: () => void;
+	/** Records what a round the owner asked for came to */
+	said?: (round: { only?: string; answered: string[]; back: string[] }) => void;
 }
 
 /**
  * Ask the vendors' programs about every subscription login.
  *
- * @param opts - `spend`: also run the Claude Code check, which costs a few tokens
+ * @param opts - `spend`: also run the Claude Code check, which costs a few tokens;
+ *   `only`: ask about this one login and leave the others alone
  * @param deps - Dependencies
  * @returns What was found, by runtime target
  */
-export async function runLimitChecks(opts: { spend: boolean }, deps: CheckLimitsDeps): Promise<Record<string, LimitCheck>> {
+export async function runLimitChecks(opts: { spend: boolean; only?: string }, deps: CheckLimitsDeps): Promise<Record<string, LimitCheck>> {
 	const found: Record<string, LimitCheck> = {};
+	const asked = (target: string): boolean => opts.only === undefined || target === opts.only;
 	await Promise.all(
-		(await deps.targets()).map(async (target) => {
+		(await deps.targets()).filter(asked).map(async (target) => {
 			const base = baseRuntimeOf(target);
 			if (base === RUNTIME_TYPES.CLAUDE_CODE && !opts.spend) return;
 			const env = deps.envOf(target);
@@ -193,10 +197,12 @@ export async function runLimitChecks(opts: { spend: boolean }, deps: CheckLimits
 	if (Object.keys(found).length > 0) await deps.store.merge(found);
 	// A marked login the vendor says works comes back now, not at its reset time.
 	// The others (API keys: topped up since?) are probed when the owner asked.
-	for (const target of await deps.marked()) {
-		if (found[target]?.allowed === true) await deps.provenBack(target);
-		else if (opts.spend && !found[target]) await deps.recheck(target).catch(() => false);
+	const back: string[] = [];
+	for (const target of (await deps.marked()).filter(asked)) {
+		if (found[target]?.allowed === true ? await deps.provenBack(target) : opts.spend && !found[target] ? await deps.recheck(target).catch(() => false) : false) back.push(target);
 	}
+	// What an owner's press came to, for whoever reads the log afterwards (the timer's rounds stay quiet).
+	if (opts.spend) deps.said?.({ only: opts.only, answered: Object.keys(found), back });
 	deps.changed();
 	return found;
 }
@@ -211,16 +217,17 @@ let checking: Promise<unknown> | null = null;
  * and a spending round sooner than {@link LIMITS_CONSTANTS.CHECK_MIN_GAP_MS}
  * after the last one does nothing.
  *
- * @param opts - `spend`: also ask Claude Code (a few tokens per login)
+ * @param opts - `spend`: also ask Claude Code (a few tokens per login); `only`: one login
  * @throws LimitsNotReadyError while the backend is starting
  */
-export async function checkLimits(opts: { spend: boolean }): Promise<void> {
+export async function checkLimits(opts: { spend: boolean; only?: string }): Promise<void> {
 	const fallback = getRuntimeFallbackService();
 	if (!fallback) throw new LimitsNotReadyError('Crewly is still starting.');
 	if (checking) await checking.catch(() => undefined);
-	if (opts.spend && Date.now() - lastSpendCheckAt < LIMITS_CONSTANTS.CHECK_MIN_GAP_MS) return;
-	if (opts.spend) lastSpendCheckAt = Date.now();
-	lastFreeCheckAt = Date.now();
+	// A round of every login is not repeated within the gap; one login asked by name always is.
+	if (opts.spend && !opts.only && Date.now() - lastSpendCheckAt < LIMITS_CONSTANTS.CHECK_MIN_GAP_MS) return;
+	if (opts.spend && !opts.only) lastSpendCheckAt = Date.now();
+	if (!opts.only) lastFreeCheckAt = Date.now();
 	const home = getCrewlyHomePath();
 	const kinds = new Map<string, string>([...describeClaudeAccounts(), ...describeRuntimeAccounts()].map((a) => [a.target, a.kind]));
 	const checked: readonly string[] = [RUNTIME_TYPES.CLAUDE_CODE, RUNTIME_TYPES.CODEX_CLI, RUNTIME_TYPES.ANTIGRAVITY_CLI];
@@ -244,6 +251,7 @@ export async function checkLimits(opts: { spend: boolean }): Promise<void> {
 		provenBack: (target) => fallback.provenBack(target),
 		recheck: (target) => fallback.recheckNow(target),
 		changed: clearLimitsCache,
+		said: (round) => LoggerService.getInstance().createComponentLogger('Limits').info('Limit check asked by the owner', round),
 	}).catch((err: unknown) => {
 		LoggerService.getInstance().createComponentLogger('Limits').warn('A limit check failed', { error: err instanceof Error ? err.message : String(err) });
 	});

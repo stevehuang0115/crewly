@@ -21,12 +21,15 @@ import { checkLimits, clearLimitsCache, getLimitsBudgetsStore, limitsView, Limit
 import type { LimitsView } from '../../services/limits/limits.types.js';
 import { ensureOwnerCaller } from './system-control.controller.js';
 
+/** A runtime target as the check takes it: `claude-code`, `codex-cli@second`. */
+const LIMIT_TARGET_RE = /^[a-z][a-z0-9-]{1,40}(@[A-Za-z0-9._-]{1,64})?$/;
+
 /** Dependencies (tests inject fakes). */
 export interface LimitsControllerDeps {
 	view: () => Promise<LimitsView>;
 	setBudget: (target: unknown, monthlyUsd: unknown) => Record<string, number>;
 	/** Ask the vendors' programs now (default: the backend's) */
-	check?: () => Promise<void>;
+	check?: (only?: string) => Promise<void>;
 }
 
 /**
@@ -61,7 +64,13 @@ export function registerLimitsRoutes(router: Router, deps: LimitsControllerDeps 
 	router.post('/system/limits/check', async (req: Request, res: Response) => {
 		if (!ensureOwnerCaller(req, res, 'limit check')) return;
 		try {
-			await (deps.check ?? (() => checkLimits({ spend: true })))();
+			// `target`: one login only (its own button on the page); left out, every login.
+			const target: unknown = (req.body as { target?: unknown } | undefined)?.target;
+			if (target !== undefined && (typeof target !== 'string' || !LIMIT_TARGET_RE.test(target))) {
+				res.status(400).json({ success: false, error: 'target must be a runtime target' });
+				return;
+			}
+			await (deps.check ?? ((only?: string) => checkLimits({ spend: true, only })))(target);
 			res.json({ success: true, data: await deps.view() });
 		} catch (err) {
 			const status = err instanceof LimitsNotReadyError ? 503 : 500;
