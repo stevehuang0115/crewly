@@ -14,6 +14,8 @@ User-visible changes. Newest first.
 
 ### Fixed
 
+- **An answer to you no longer opens with another computer's agent.** When a post from another computer was recorded late, Crewly took it for the newest thing said in the thread and put that agent's @name in front of the reply meant for you. Thread posts are now read in the order they were said.
+
 - **Agents no longer get stuck after a session is copied to another account.** When the default login changes account, Claude Code copies each resumed session and prints its long title and `(Branch)` in the input box's top rule. Crewly did not recognise that box, judged the agent stuck, restarted it after 15 minutes, and the copy happened again. The long titled rule is now read as the input box it is.
 
 - **Moving a login up or down on Limits shows at once.** The new order was saved, but the page showed the old one for up to 20 seconds, so the arrow looked dead.
