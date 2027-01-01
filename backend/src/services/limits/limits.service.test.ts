@@ -175,4 +175,36 @@ describe('LimitsService', () => {
 		});
 		expect((await new LimitsService(d).view()).groups).toHaveLength(4);
 	});
+
+	it('shows an on-demand check when it is newer than the files, without windows that have reset since', async () => {
+		const fromFile: LimitReading = { at: '2026-12-21T10:00:00.000Z', meters: [{ id: 'seven_day', usedPercent: 99, resetsAt: '2026-12-22T00:00:00.000Z' }] };
+		const d = deps({
+			claudeReadings: async () => new Map([['', fromFile], ['main', fromFile]]),
+			checks: async () => ({
+				'claude-code': { at: '2026-12-21T11:00:00.000Z', plan: 'max_20x', meters: [{ id: 'seven_day', usedPercent: 1, resetsAt: '2026-12-22T00:00:00.000Z' }, { id: 'five_hour', usedPercent: 50, resetsAt: '2026-12-21T11:30:00.000Z' }] },
+				'claude-code@main': { at: '2026-12-21T09:00:00.000Z', meters: [{ id: 'seven_day', usedPercent: 5, resetsAt: '2026-12-22T00:00:00.000Z' }] },
+				'antigravity-cli': { at: '2026-12-21T11:00:00.000Z', meters: [{ id: 'seven_day', usedPercent: 87, resetsAt: '2026-12-22T00:00:00.000Z', label: 'Gemini Models' }] },
+			}),
+		});
+		const claude = await loginsOf(d, 'claude-code');
+		const own = claude.find((l) => l.target === 'claude-code');
+		expect(own?.reading).toEqual({ at: '2026-12-21T11:00:00.000Z', meters: [{ id: 'seven_day', usedPercent: 1, resetsAt: '2026-12-22T00:00:00.000Z' }] });
+		expect(own?.plan).toBe('max_20x');
+		expect(claude.find((l) => l.target === 'claude-code@main')?.reading).toEqual(fromFile);
+		expect((await loginsOf(d, 'antigravity-cli')).find((l) => l.target === 'antigravity-cli')?.reading?.meters[0]?.label).toBe('Gemini Models');
+	});
+
+	it('marks the later of two logins that are signed in to one account', async () => {
+		const at = '2026-12-21T11:00:00.000Z';
+		const d = deps({
+			checks: async () => ({
+				'claude-code@main': { at, meters: [], accountKey: 'aaaaaaaaaaaa' },
+				'claude-code': { at, meters: [], accountKey: 'aaaaaaaaaaaa' },
+				'codex-cli@second': { at, meters: [], accountKey: 'bbbbbbbbbbbb' },
+				'codex-cli': { at, meters: [], accountKey: 'cccccccccccc' },
+			}),
+		});
+		expect(Object.fromEntries((await loginsOf(d, 'claude-code')).map((l) => [l.target, l.sameAs]))).toEqual({ 'claude-code@main': undefined, 'claude-code@key': undefined, 'claude-code': 'claude-code@main' });
+		expect((await loginsOf(d, 'codex-cli')).some((l) => l.sameAs)).toBe(false);
+	});
 });

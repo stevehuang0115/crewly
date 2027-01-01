@@ -750,6 +750,8 @@ describe('isAllowedMobileApiCall — runtime logins (portal Limits page)', () =>
 
   it("lists the computer's own Ollama models, and calls no other address for a page", () => {
     expect(isAllowedMobileApiCall('GET', '/settings/ollama-models')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/limits/check')).toBe(true);
+    expect(isAllowedMobileApiCall('POST', '/system/limits/check/x')).toBe(false);
     expect(isAllowedMobileApiCall('GET', '/settings/ollama-models?baseUrl=http://169.254.169.254')).toBe(false);
   });
 

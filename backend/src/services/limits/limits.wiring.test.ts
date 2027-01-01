@@ -4,7 +4,8 @@
 
 import { getRuntimeFallbackService } from '../runtime-fallback/runtime-fallback.service.js';
 import { LimitsService } from './limits.service.js';
-import { clearLimitsCache, limitsView } from './limits.wiring.js';
+import type { LimitCheck } from './limit-checks.js';
+import { clearLimitsCache, limitsView, runLimitChecks, type CheckLimitsDeps } from './limits.wiring.js';
 
 jest.mock('../runtime-fallback/runtime-fallback.service.js', () => ({ getRuntimeFallbackService: jest.fn() }));
 
@@ -25,5 +26,56 @@ describe('limitsView', () => {
 			build.mockRestore();
 			clearLimitsCache();
 		}
+	});
+});
+
+describe('runLimitChecks', () => {
+	const check = (allowed: boolean): LimitCheck => ({ at: '2027-01-01T12:00:00.000Z', meters: [], allowed });
+	function deps(over: Partial<CheckLimitsDeps> = {}): CheckLimitsDeps & { merged: Array<Record<string, LimitCheck>> } {
+		const merged: Array<Record<string, LimitCheck>> = [];
+		return {
+			merged,
+			targets: async () => ['claude-code', 'claude-code@work', 'codex-cli', 'antigravity-cli', 'crewly-agent'],
+			checker: { claude: jest.fn(async () => check(true)), codex: jest.fn(async () => check(true)), antigravity: jest.fn(async () => null) },
+			envOf: (target) => ({ TARGET: target }),
+			store: { merge: async (c) => void merged.push(c) },
+			marked: async () => [],
+			provenBack: jest.fn(async () => true),
+			changed: jest.fn(),
+			...over,
+		};
+	}
+
+	it('asks Codex and Antigravity without spending, and leaves Claude Code alone', async () => {
+		const d = deps();
+		const found = await runLimitChecks({ spend: false }, d);
+		expect(d.checker.claude).not.toHaveBeenCalled();
+		expect(d.checker.codex).toHaveBeenCalledWith({ TARGET: 'codex-cli' });
+		expect(d.checker.antigravity).toHaveBeenCalledWith({ TARGET: 'antigravity-cli' });
+		expect(Object.keys(found)).toEqual(['codex-cli']);
+		expect(d.merged).toEqual([found]);
+		expect(d.changed).toHaveBeenCalled();
+	});
+
+	it('asks every Claude Code login too when the owner asked', async () => {
+		const d = deps();
+		const found = await runLimitChecks({ spend: true }, d);
+		expect(d.checker.claude).toHaveBeenCalledTimes(2);
+		expect(Object.keys(found).sort()).toEqual(['claude-code', 'claude-code@work', 'codex-cli']);
+	});
+
+	it('brings back a marked login the vendor says works, and no other', async () => {
+		const d = deps({
+			marked: async () => ['claude-code@work', 'codex-cli', 'antigravity-cli'],
+			checker: { claude: jest.fn(async () => check(true)), codex: jest.fn(async () => check(false)), antigravity: jest.fn(async () => null) },
+		});
+		await runLimitChecks({ spend: true }, d);
+		expect((d.provenBack as jest.Mock).mock.calls).toEqual([['claude-code@work']]);
+	});
+
+	it('stores nothing when no program answered', async () => {
+		const d = deps({ checker: { claude: jest.fn(async () => null), codex: jest.fn(async () => null), antigravity: jest.fn(async () => null) } });
+		expect(await runLimitChecks({ spend: true }, d)).toEqual({});
+		expect(d.merged).toEqual([]);
 	});
 });

@@ -7,13 +7,17 @@
  *   this month next to the owner's limit.
  * - `PUT /api/system/limits/budgets { target, monthlyUsd }` — set a login's
  *   monthly limit in USD; `monthlyUsd: null` clears it (owner only).
+ * - `POST /api/system/limits/check` — ask each runtime's own program what
+ *   every subscription has left right now, bring back a login it says works,
+ *   and answer with the new view (owner only: the Claude Code check spends a
+ *   few tokens per login).
  *
  * @module controllers/system/limits.controller
  */
 
 import type { Request, Response, Router } from 'express';
 import { LimitsBudgetError } from '../../services/limits/limits-budgets.store.js';
-import { clearLimitsCache, getLimitsBudgetsStore, limitsView, LimitsNotReadyError } from '../../services/limits/limits.wiring.js';
+import { checkLimits, clearLimitsCache, getLimitsBudgetsStore, limitsView, LimitsNotReadyError } from '../../services/limits/limits.wiring.js';
 import type { LimitsView } from '../../services/limits/limits.types.js';
 import { ensureOwnerCaller } from './system-control.controller.js';
 
@@ -21,6 +25,8 @@ import { ensureOwnerCaller } from './system-control.controller.js';
 export interface LimitsControllerDeps {
 	view: () => Promise<LimitsView>;
 	setBudget: (target: unknown, monthlyUsd: unknown) => Record<string, number>;
+	/** Ask the vendors' programs now (default: the backend's) */
+	check?: () => Promise<void>;
 }
 
 /**
@@ -45,6 +51,17 @@ export function setLimitBudget(target: unknown, monthlyUsd: unknown): Record<str
 export function registerLimitsRoutes(router: Router, deps: LimitsControllerDeps = { view: limitsView, setBudget: setLimitBudget }): void {
 	router.get('/system/limits', async (_req: Request, res: Response) => {
 		try {
+			res.json({ success: true, data: await deps.view() });
+		} catch (err) {
+			const status = err instanceof LimitsNotReadyError ? 503 : 500;
+			res.status(status).json({ success: false, error: err instanceof Error ? err.message : String(err) });
+		}
+	});
+
+	router.post('/system/limits/check', async (req: Request, res: Response) => {
+		if (!ensureOwnerCaller(req, res, 'limit check')) return;
+		try {
+			await (deps.check ?? (() => checkLimits({ spend: true })))();
 			res.json({ success: true, data: await deps.view() });
 		} catch (err) {
 			const status = err instanceof LimitsNotReadyError ? 503 : 500;

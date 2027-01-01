@@ -7,6 +7,8 @@
 /** One limit window with the vendor's own figure. */
 export interface LimitMeter {
 	id: 'five_hour' | 'seven_day';
+	/** The group of models the window counts, when the vendor counts groups apart (Antigravity) */
+	label?: string;
 	/** 0-100, as the vendor reports it */
 	usedPercent: number;
 	/** ISO time the window resets */
@@ -57,6 +59,8 @@ export interface LimitLogin {
 	agents: number;
 	/** The vendor's figures; absent when the vendor gives none or nothing was read yet */
 	reading?: LimitReading;
+	/** Another login of this runtime, earlier in the order, that is signed in to the same account: the two share one allowance */
+	sameAs?: string;
 	/** Pay-per-use logins: what Crewly counted */
 	spend?: LimitSpend;
 }
