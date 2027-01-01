@@ -2549,6 +2549,7 @@ export async function startTeamMember(this: ApiContext, req: Request, res: Respo
     // stopped: a running or starting session keeps its conversation. A stop
     // blanks `sessionName`, so ask for the name the start is going to use.
     const freshSession = req.body?.freshSession === true;
+    logger.info('Member start requested', { teamId: team.id, memberId: member.id, freshSession });
     if (freshSession) {
       const name = member.sessionName || memberAgentId(team.name, { ...member, sessionName: '' });
       if (getSessionBackendSync()?.sessionExists(name)) {

@@ -3463,6 +3463,27 @@ describe('AgentRegistrationService', () => {
 			expect(persistence.forgetConversation).toHaveBeenCalledWith('ella');
 		});
 
+		it('never resumes on a freshSession start, even when the records cannot be cleared', async () => {
+			const persistence = persistenceWith('conv');
+			remember({ ella: 'conv' });
+			madeBy('ella');
+			persistence.forgetConversation.mockImplementation(() => {
+				throw new Error('disk full');
+			});
+			(service as any).freshSessionRequests.add('ella');
+			const result = await plan();
+			expect(result.resumeSessionId).toBeNull();
+			expect(result.presetSessionId).toBeTruthy();
+			expect((service as any).logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not forget'), expect.anything());
+		});
+
+		it("refuses another agent's transcript that no stored record claims", async () => {
+			persistenceWith('conv');
+			remember({ sage: 'sages-current-conv' });
+			madeBy('think-tank-sage');
+			expect((await plan()).resumeSessionId).toBeNull();
+		});
+
 		it('refuses freshSession while the session is registering, and keeps the stored id', async () => {
 			const persistence = persistenceWith('conv');
 			(service as any).registrationFlows.begin('ella', undefined);

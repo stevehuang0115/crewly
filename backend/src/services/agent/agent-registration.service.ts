@@ -1107,7 +1107,19 @@ export class AgentRegistrationService {
 				error: err instanceof Error ? err.message : String(err),
 			});
 		}
-		if (this.freshSessionRequests.delete(sessionName)) persistence?.forgetConversation(sessionName);
+		// A fresh request resumes nothing for this whole launch, whether or not
+		// the records could be cleared.
+		const fresh = this.freshSessionRequests.has(sessionName);
+		if (fresh) {
+			try {
+				persistence?.forgetConversation(sessionName);
+			} catch (err) {
+				this.logger.warn('Could not forget the stored conversation; still starting a fresh one', {
+					sessionName,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
 		const claimed = persistence ? this.conversationsHeldByOthers(sessionName, persistence) : new Map<string, string>();
 		// Whatever the record says, an agent is never resumed inside a
 		// conversation that is not its own, or that its login cannot open.
@@ -1119,7 +1131,7 @@ export class AgentRegistrationService {
 		// A conversation Claude Code copied to another account lives on under a
 		// new id: follow it before judging the id on file.
 		const current = (sessionId: string): string => this.ownCopyOf(sessionName, runtimeType, sessionId, cwd);
-		const onFile = persistence?.getSessionId(sessionName) ?? null;
+		const onFile = fresh ? null : (persistence?.getSessionId(sessionName) ?? null);
 		let storedSessionId = onFile ? current(onFile) : null;
 		if (storedSessionId && !allowed(storedSessionId)) storedSessionId = null;
 		// A conversation is resumed only on the Claude account that made it: on
@@ -1134,7 +1146,7 @@ export class AgentRegistrationService {
 		// stored id; the last-conversations file still has it. Without this a
 		// stopped agent started a fresh conversation on every start.
 		let storedFromLastConversation = false;
-		if (!storedSessionId && autoResume && cwd && persistence) {
+		if (!storedSessionId && !fresh && autoResume && cwd && persistence) {
 			try {
 				const remembered = rememberedConversationToResume({
 					file: persistence.lastConversationsFile(),
@@ -1194,6 +1206,7 @@ export class AgentRegistrationService {
 			sessionName,
 			runtimeType,
 			note: plan.note,
+			freshRequested: fresh,
 			sessionId: plan.presetSessionId ?? plan.resumeSessionId ?? null,
 		});
 		return plan;
@@ -4090,6 +4103,7 @@ Loop until done, blocked, or explicitly reassigned:
 		// orchestrator start after every backend restart — `crewly start` and
 		// the reconciler call /orchestrator/setup while the boot auto-start is
 		// still in flight (Windows host 2026-12-13: 1–2 min longer each time).
+		this.logger.info('Agent start requested', { sessionName: config.sessionName, freshSession: config.freshSession === true });
 		const joins = !config.freshSession && (!config.forceRecreate || config.automatic === true);
 		if (existingLock && joins) {
 			this.logger.info('Joining in-flight session creation (single-flight)', { sessionName: config.sessionName, forceRecreate: config.forceRecreate === true });
@@ -4823,8 +4837,11 @@ Loop until done, blocked, or explicitly reassigned:
 							if (repeat === 2) void this.tellLeadAgentKeepsStalling(sessionName);
 							try {
 								getSessionStatePersistence().forgetConversation(sessionName);
-							} catch {
-								// Persistence unavailable
+							} catch (err) {
+								this.logger.warn('Could not forget the dropped conversation', {
+									sessionName,
+									error: err instanceof Error ? err.message : String(err),
+								});
 							}
 						},
 						loadFreshKickoff: async () => {

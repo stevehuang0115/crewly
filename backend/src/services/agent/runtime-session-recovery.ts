@@ -1078,6 +1078,8 @@ export function rememberLastConversation(file: string, sessionName: string, entr
  *
  * @param file - JSON file
  * @param sessionName - Session
+ * @throws When the file exists but cannot be read, parsed or rewritten: the
+ *   conversation is then still remembered and the caller must know
  */
 export function forgetLastConversation(file: string, sessionName: string): void {
   try {
@@ -1087,8 +1089,8 @@ export function forgetLastConversation(file: string, sessionName: string): void 
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(all), 'utf-8');
     fs.renameSync(tmp, file);
-  } catch {
-    // no file, or unreadable: nothing to forget
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
 }
 
