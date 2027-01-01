@@ -30,6 +30,7 @@ import {
   deleteOverlayPage,
   getBacklinks,
   lintVault,
+  decisionImpactOfVault,
   supersedePage,
   listProposals,
   acceptProposal,
@@ -79,6 +80,7 @@ export function createWikiRouter(): Router {
   router.post('/bookkeep/trigger-now', bookkeepTriggerNow);
   router.post('/reflect/trigger-now', reflectTriggerNow);
   router.post('/lint', lintVault);
+  router.post('/impact', decisionImpactOfVault);
   // Knowledge-base curation (2026-09-19)
   router.post('/supersede', supersedePage);
   router.get('/proposals', listProposals);

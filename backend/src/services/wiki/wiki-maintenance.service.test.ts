@@ -10,6 +10,7 @@ import type { WikiLogRotationService } from './wiki-log-rotation.service.js';
 import type { WikiLogCompileService } from './wiki-log-compile.service.js';
 import type { WikiQueueDrainService } from './wiki-queue-drain.service.js';
 import type { WikiKnowledgeGapsService } from './wiki-knowledge-gaps.service.js';
+import type { WikiFreshnessNightlyService } from './wiki-freshness-nightly.service.js';
 import { WIKI_LOG_CONSTANTS } from '../../constants.js';
 
 function fakes() {
@@ -18,7 +19,8 @@ function fakes() {
   const rotation = { rotateAll: jest.fn(async (vaults: string[]) => { calls.rotate.push(vaults); return []; }) } as unknown as WikiLogRotationService;
   const compile = { compileAll: jest.fn(async (vaults: string[]) => { calls.compile.push(vaults); return []; }) } as unknown as WikiLogCompileService;
   const gaps = { compileAll: jest.fn(async (vaults: string[]) => { calls.gaps.push(vaults); return []; }) } as unknown as WikiKnowledgeGapsService;
-  return { calls, drain, rotation, compile, gaps };
+  const freshness = { runAll: jest.fn(async () => []) } as unknown as WikiFreshnessNightlyService;
+  return { calls, drain, rotation, compile, gaps, freshness };
 }
 
 describe('WikiMaintenanceService', () => {
@@ -45,6 +47,7 @@ describe('WikiMaintenanceService', () => {
     expect(f.calls.rotate).toEqual([vaults]);
     expect(f.calls.compile).toEqual([vaults]);
     expect(f.calls.gaps).toEqual([vaults]);
+    expect(f.freshness.runAll).toHaveBeenCalledWith(vaults, expect.objectContaining({ dryRun: false }));
 
     clock += 60 * 60 * 1000;
     const second = await svc.tick();
