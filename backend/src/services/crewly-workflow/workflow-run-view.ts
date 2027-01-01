@@ -18,6 +18,7 @@ import type { Request as CrewlyRequest } from '../../types/v2/request.types.js';
 import type { WorkItem, WorkItemStatus } from '../../types/v2/work-item.types.js';
 import type { WorkflowRunEvent } from './workflow-run-events.js';
 import type { WorkflowRun, WorkflowRunStep } from './workflow-run.service.js';
+import type { StepProgress } from './workflow-keeper.js';
 
 /** Where one delegated task stands, in the words the page uses. */
 export type WorkflowRunTaskState = 'waiting' | 'working' | 'handed-in' | 'done' | 'sent-back' | 'stuck' | 'dropped';
@@ -60,6 +61,8 @@ export interface WorkflowRunStepView extends WorkflowRunStep {
   inferred?: boolean;
   /** True when the run waits for the owner after this step. */
   ownerGate?: boolean;
+  /** What the run itself recorded about the step (runs whose steps are kept in code or reported by a program). */
+  progress?: StepProgress;
   tasks: WorkflowRunTask[];
 }
 
@@ -246,6 +249,15 @@ function stepState(tasks: readonly WorkflowRunTask[]): WorkflowRunStepState {
 }
 
 function runState(run: WorkflowRun, request: CrewlyRequest | null): WorkflowRunState {
+  if (run.flow === 'kept' || run.flow === 'program') {
+    // The run's own record says where it is; its Request (a program run has none) only says it was cancelled.
+    if (request?.status === 'cancelled' || run.outcome === 'stopped') return 'cancelled';
+    if (run.outcome === 'done') return 'done';
+    if (run.outcome === 'failed') return 'stuck';
+    if (run.waitingOwner) return 'waiting-owner';
+    if (Object.values(run.progress ?? {}).some((p) => p.state === 'stuck')) return 'stuck';
+    return run.timeUpSentAt ? 'time-up' : 'running';
+  }
   if (!request) return 'unknown';
   if (request.status === 'cancelled') return 'cancelled';
   if (request.status === 'done') return 'done';
@@ -298,7 +310,16 @@ export function buildWorkflowRunView(
     }
   });
 
-  const times = [run.startedAt, run.timeUpSentAt, run.closedAt, request?.updatedAt, ...sorted.flatMap((i) => [i.createdAt, i.startedAt, i.statusChangedAt, i.completedAt])];
+  if (run.flow === 'kept' || run.flow === 'program') {
+    for (const v of views) {
+      const p = run.progress?.[v.id];
+      v.state = p?.state ?? 'not-started';
+      delete v.inferred;
+      if (p) v.progress = p;
+    }
+  }
+
+  const times = [run.startedAt, run.timeUpSentAt, run.closedAt, request?.updatedAt, ...Object.values(run.progress ?? {}).flatMap((p) => [p.startedAt, p.endedAt]), ...sorted.flatMap((i) => [i.createdAt, i.startedAt, i.statusChangedAt, i.completedAt])];
   const lastActivityAt = times.filter((t): t is string => typeof t === 'string' && t.length > 0).sort().pop() ?? run.startedAt;
 
   return {
