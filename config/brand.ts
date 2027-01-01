@@ -82,8 +82,8 @@ export function brandText(text: string, brand: BrandId = activeBrand()): string 
 	let out = text;
 	// Parts first: "Crewly Cloud" must not become "<new name> Cloud".
 	for (const [from, name] of Object.entries(to.parts)) out = out.split(from).join(name);
-	// A name inside an identifier (the `X-Crewly-Token` header) is not text: it stays.
-	return out.replace(/(?<![\w-])Crewly(?!-[A-Z])\b/g, to.name);
+	// A name inside an identifier (the `X-Crewly-Token` header, the `@Crewly` Slack handle) is not text: it stays.
+	return out.replace(/(?<![\w@-])Crewly(?!-[A-Z])\b/g, to.name);
 }
 
 /**
