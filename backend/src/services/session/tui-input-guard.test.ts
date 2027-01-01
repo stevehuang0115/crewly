@@ -413,6 +413,20 @@ describe('isInputBoxRule', () => {
 		expect(isInputBoxRule(`${'─'.repeat(20)} two words here and more ─ x ─`)).toBe(false);
 		expect(isInputBoxRule('❯ hello')).toBe(false);
 	});
+
+	it("accepts the long title of a copied or branched session in the top rule (live, 2027-01-01)", () => {
+		// Claude Code, after "Copy to <account> and continue": the title is the start of the first message.
+		expect(isInputBoxRule(`${'─'.repeat(48)} Begin your work now. Follow the step-by-step instructions in your agent definition EXACTLY — start w (Branch) ─`)).toBe(true);
+		expect(isInputBoxRule(`${'─'.repeat(48)} [CREWLY-DISPATCH] WorkItem b3c1d6b7-3f40-40b6-9802-d2263d928b6b:verify:b3c1d6b7-3f40-40b6-9802-d2263 (Branch) ─`)).toBe(true);
+	});
+
+	it('does not take long prose for a rule: it needs a run of rule before the label and rule after it', () => {
+		const prose = 'Begin your work now. Follow the step-by-step instructions in your agent definition EXACTLY and report back';
+		expect(isInputBoxRule(`${'─'.repeat(48)} ${prose}`)).toBe(false);
+		expect(isInputBoxRule(`${'─'.repeat(4)} ${prose} ─`)).toBe(false);
+		expect(isInputBoxRule(`${prose} ${'─'.repeat(48)}`)).toBe(false);
+		expect(isInputBoxRule(`${'─'.repeat(48)} ${'x'.repeat(401)} ─`)).toBe(false);
+	});
 });
 
 describe('readTurnSignals: only where the runtime paints them, never the transcript', () => {

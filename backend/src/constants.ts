@@ -1352,6 +1352,11 @@ export const TUI_INPUT_GUARD = {
 	 */
 	RULE_MAX_GARBLED_CELLS: 6,
 	/**
+	 * Longest label inside a top rule (characters). Claude Code prints a copied
+	 * or branched session's title there, cut to the terminal's width.
+	 */
+	RULE_LONG_LABEL_MAX_CHARS: 400,
+	/**
 	 * A labelled top rule whose left end was overwritten by stale transcript
 	 * text (a garbled cell shifted the runtime's cursor maths, so a later
 	 * repaint started at the wrong column): at most this many leading
