@@ -208,7 +208,7 @@ describe('RoleService', () => {
   });
 
   describe('getRole', () => {
-    it('a built-in role goes by the name in use; the owner's own version of it is left as written', async () => {
+    it('a built-in role goes by the name in use; the owner version of it is left as written', async () => {
       await fs.writeFile(path.join(builtinRolesDir, 'developer', 'prompt.md'), '# Developer Role\nYou work inside Crewly. Run `crewly status`.');
       const before = process.env.CREWLY_BRAND;
       process.env.CREWLY_BRAND = 'forone';
