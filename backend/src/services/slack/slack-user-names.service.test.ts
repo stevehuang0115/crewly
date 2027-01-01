@@ -93,6 +93,8 @@ describe('SlackUserNamesService', () => {
     expect(asked).toEqual(['U0IRIS0001', 'U0NONE0001', 'U0BAD00001']);
     clock += C.NAME_MISS_TTL_MS + 1;
     svc.picture('U0NONE0001');
+    // The lookup starts on the next turn of the loop, never inside the read.
+    await new Promise((r) => setImmediate(r));
     expect(asked).toHaveLength(4);
     expect(svc.picture(undefined)).toBeUndefined();
   });
