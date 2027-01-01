@@ -6,6 +6,8 @@ User-visible changes. Newest first.
 
 ### Added
 
+- **Check one login's limit by itself.** `POST /system/limits/check` takes `{ target }`: the computer asks the vendor about that login only (one Claude Code question instead of one per login), and brings it back if it works. What an owner's check came to is written to the log.
+
 - **Limits: "Check now" really asks each vendor.** It runs Codex's and Antigravity's own usage commands (nothing is spent) and one one-word Claude Code turn per subscription, so a login shows its real figures even when no agent has worked on it, Antigravity included (per group of models). A login marked out that the vendor says works comes back at once instead of at its reset time. An API key marked out of credit is probed again too, so a top-up shows without saving the key again. Two logins signed in to the same account are marked: they share one allowance.
 
 - **Agents can fall back to a model on your own Ollama.** Add it as a login under Limits: no API key, no bill. Crewly checks that Ollama runs, has the model, and that the model can use tools.

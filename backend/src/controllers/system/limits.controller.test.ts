@@ -73,6 +73,19 @@ describe('limits routes', () => {
 		expect(order).toEqual(['check', 'view']);
 	});
 
+	it('POST /system/limits/check with a target checks that login only, and refuses what is no target', async () => {
+		const check = jest.fn(async () => undefined);
+		const d = deps({ check });
+		expect((await request(app(d)).post('/api/system/limits/check').send({ target: 'claude-code@work' })).status).toBe(200);
+		expect(check).toHaveBeenLastCalledWith('claude-code@work');
+		expect((await request(app(d)).post('/api/system/limits/check').send({})).status).toBe(200);
+		expect(check).toHaveBeenLastCalledWith(undefined);
+		for (const target of ['../x', 'claude code', 7, '']) {
+			expect((await request(app(d)).post('/api/system/limits/check').send({ target })).status).toBe(400);
+		}
+		expect(check).toHaveBeenCalledTimes(2);
+	});
+
 	it('POST /system/limits/check answers 503 while Crewly is starting', async () => {
 		const res = await request(app(deps({ check: async () => Promise.reject(new LimitsNotReadyError('Crewly is still starting.')) }))).post('/api/system/limits/check');
 		expect(res.status).toBe(503);

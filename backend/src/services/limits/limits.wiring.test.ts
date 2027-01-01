@@ -85,6 +85,31 @@ describe('runLimitChecks', () => {
 		expect(timer.recheck).not.toHaveBeenCalled();
 	});
 
+	it('asks about one login only when it is named, marked or not, and says what the press came to', async () => {
+		const said = jest.fn();
+		const d = deps({ marked: async () => ['claude-code@work', 'claude-code@key'], said });
+		const found = await runLimitChecks({ spend: true, only: 'claude-code@work' }, d);
+		expect(Object.keys(found)).toEqual(['claude-code@work']);
+		expect((d.checker.claude as jest.Mock).mock.calls).toEqual([[{ TARGET: 'claude-code@work' }]]);
+		expect(d.checker.codex).not.toHaveBeenCalled();
+		expect((d.provenBack as jest.Mock).mock.calls).toEqual([['claude-code@work']]);
+		expect(d.recheck).not.toHaveBeenCalled();
+		expect(said).toHaveBeenCalledWith({ only: 'claude-code@work', answered: ['claude-code@work'], back: ['claude-code@work'] });
+
+		// An API key is no subscription the programs report on: naming it probes it.
+		const key = deps({ marked: async () => ['claude-code@work', 'claude-code@key'], recheck: jest.fn(async () => true), said });
+		expect(await runLimitChecks({ spend: true, only: 'claude-code@key' }, key)).toEqual({});
+		expect(key.checker.claude).not.toHaveBeenCalled();
+		expect((key.recheck as jest.Mock).mock.calls).toEqual([['claude-code@key']]);
+		expect(said).toHaveBeenLastCalledWith({ only: 'claude-code@key', answered: [], back: ['claude-code@key'] });
+	});
+
+	it('says nothing in the log for the timer\'s rounds', async () => {
+		const said = jest.fn();
+		await runLimitChecks({ spend: false }, deps({ said }));
+		expect(said).not.toHaveBeenCalled();
+	});
+
 	it('stores nothing when no program answered', async () => {
 		const d = deps({ checker: { claude: jest.fn(async () => null), codex: jest.fn(async () => null), antigravity: jest.fn(async () => null) } });
 		expect(await runLimitChecks({ spend: true }, d)).toEqual({});
