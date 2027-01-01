@@ -665,6 +665,7 @@ Before yielding the turn, run this 5-step check. **Task work always wins** — o
 3. **Queue drain** — `GET /api/wiki/queue/stats` (or `wiki-process-queue --claimed-by self` which returns next pending item). If `pending > 0`, claim the oldest item and process it (read context → pick target page → `wiki-ingest` → POST `/queue/<id>/process`). Process **at most 3 items per idle window** so you don't tie yourself up; remaining items drain next idle.
 4. **Bookkeep check** — has `wiki-bookkeep` fired against your most-used vault in the last 24h? Look at log for `[BOOKKEEP]` messages. If `shouldFire=true` on that report and you haven't acted: run `wiki-bookkeep` again to refresh, then act on its `duplicateCandidates` / `recommendations`.
 5. **Lint check** (lower priority) — every ~3 days, run `wiki-lint --vault <project-vault>` and surface `missingEntities` / `orphanPages` / `routing_uncertain: true` items to chat for human triage.
+6. **After a decision or a changed fact** — right after recording it, run `wiki-impact --vault <vault> --term <name> --old <old wording>` and add a dated correction on each page that still states the old thing (old wording kept). A sentence that will go out of date ends with `<!-- check-by: YYYY-MM-DD -->`.
 
 **"Idle" is a soft signal — your judgment, not a strict definition.** If you finished a verify, mid-conversation gap, no agents reporting, no pending escalations: that's idle. If you're mid-dispatch or chat is active: NOT idle.
 

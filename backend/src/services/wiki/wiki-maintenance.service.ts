@@ -26,6 +26,7 @@ import { WikiLogRotationService, type WikiLogRotateResult } from './wiki-log-rot
 import { WikiLogCompileService, type WikiLogCompileResult } from './wiki-log-compile.service.js';
 import { WikiQueueDrainService, type WikiQueueDrainResult } from './wiki-queue-drain.service.js';
 import { WikiKnowledgeGapsService, type WikiKnowledgeGapsResult } from './wiki-knowledge-gaps.service.js';
+import { WikiFreshnessNightlyService, type WikiFreshnessNightlyResult } from './wiki-freshness-nightly.service.js';
 
 /** Persisted scheduler state. */
 interface MaintenanceState {
@@ -50,6 +51,7 @@ export interface WikiMaintenanceOptions {
   compile?: WikiLogCompileService;
   drain?: WikiQueueDrainService;
   gaps?: WikiKnowledgeGapsService;
+  freshness?: WikiFreshnessNightlyService;
   /** Clock (tests). */
   now?: () => number;
   /** Dry run: every step reports and writes nothing. */
@@ -68,7 +70,7 @@ export type BootGate = () => Promise<{ reduced: boolean; waitedMs: number; reaso
 export interface WikiMaintenanceTickResult {
   drain: WikiQueueDrainResult | null;
   /** Set when the daily pass ran this tick. */
-  daily?: { vaults: string[]; rotated: WikiLogRotateResult[]; compiled: WikiLogCompileResult[]; gaps: WikiKnowledgeGapsResult[] };
+  daily?: { vaults: string[]; rotated: WikiLogRotateResult[]; compiled: WikiLogCompileResult[]; gaps: WikiKnowledgeGapsResult[]; freshness: WikiFreshnessNightlyResult[] };
   skippedDaily?: 'not_due';
 }
 
@@ -87,6 +89,7 @@ export class WikiMaintenanceService {
   private readonly compile: WikiLogCompileService;
   private readonly drain: WikiQueueDrainService;
   private readonly gaps: WikiKnowledgeGapsService;
+  private readonly freshness: WikiFreshnessNightlyService;
   private readonly nowFn: () => number;
   private readonly dryRun: boolean;
   private readonly bootGate: BootGate | null;
@@ -107,6 +110,7 @@ export class WikiMaintenanceService {
     this.compile = opts.compile ?? WikiLogCompileService.getInstance();
     this.drain = opts.drain ?? WikiQueueDrainService.getInstance();
     this.gaps = opts.gaps ?? WikiKnowledgeGapsService.getInstance();
+    this.freshness = opts.freshness ?? WikiFreshnessNightlyService.getInstance();
     this.nowFn = opts.now ?? (() => Date.now());
     this.dryRun = opts.dryRun === true;
     this.bootGate = opts.bootGate ?? null;
@@ -217,7 +221,9 @@ export class WikiMaintenanceService {
       const rotated = await this.rotation.rotateAll(vaults, { dryRun: this.dryRun, now });
       const compiled = await this.compile.compileAll(vaults, { dryRun: this.dryRun, now });
       const gaps = await this.gaps.compileAll(vaults, { dryRun: this.dryRun, now });
-      result.daily = { vaults, rotated, compiled, gaps };
+      // What went out of date since yesterday, for each vault's lead.
+      const freshness = await this.freshness.runAll(vaults, { dryRun: this.dryRun, now });
+      result.daily = { vaults, rotated, compiled, gaps, freshness };
       this.logger.info('WikiMaintenance daily pass', {
         dryRun: this.dryRun,
         vaults: vaults.length,

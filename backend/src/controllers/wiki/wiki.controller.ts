@@ -46,7 +46,7 @@ import { WikiIndexService } from '../../services/wiki/wiki-index.service.js';
 import { WikiHistoryService } from '../../services/wiki/wiki-history.service.js';
 import { WikiUsageService } from '../../services/wiki/wiki-usage.service.js';
 import { StorageService } from '../../services/core/storage.service.js';
-import { ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
+import { ORCHESTRATOR_SESSION_NAME, WIKI_FRESHNESS_CONSTANTS } from '../../constants.js';
 import { viewerPersonOf } from '../../services/people/acting-for.service.js';
 
 const logger = LoggerService.getInstance().createComponentLogger('WikiController');
@@ -1644,7 +1644,8 @@ export async function lintVault(
     const body = req.body ?? {};
     const vaultPath = typeof body.vaultPath === 'string' ? body.vaultPath : '';
     const staleDays = typeof body.staleDays === 'number' ? body.staleDays : undefined;
-    const outcome = await WikiLintService.getInstance().generate({ vaultPath, staleDays });
+    const changedSinceHours = typeof body.changedSinceHours === 'number' ? body.changedSinceHours : undefined;
+    const outcome = await WikiLintService.getInstance().generate({ vaultPath, staleDays, changedSinceHours });
     if (outcome.ok) {
       res.status(200).json({ success: true, report: outcome.report });
       return;
@@ -1654,6 +1655,46 @@ export async function lintVault(
     res.status(status).json({ success: false, error: outcome.reason, message: outcome.message });
   } catch (err) {
     logger.error('wiki/lint threw', { error: (err as Error).message });
+    next(err);
+  }
+}
+
+/**
+ * POST /api/wiki/impact
+ *
+ * After a decision: the lines across a vault that still talk about its
+ * subject, old wordings first. Reads only; the agent adds the dated
+ * corrections (and, in an owner's vault, asks first).
+ *
+ * Body: `{ vaultPath, terms: string[], oldPhrases?: string[], exclude?: string[] }`
+ */
+export async function decisionImpactOfVault(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const body = req.body ?? {};
+    const vaultPath = typeof body.vaultPath === 'string' ? body.vaultPath : '';
+    const list = (v: unknown): string[] =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '').slice(0, WIKI_FRESHNESS_CONSTANTS.MAX_TERMS) : [];
+    const terms = list(body.terms);
+    if (!vaultPath || !path.isAbsolute(vaultPath) || terms.length === 0) {
+      res.status(400).json({ success: false, error: 'invalid_input', message: 'vaultPath (absolute) and at least one term are required' });
+      return;
+    }
+    if (!existsSync(path.join(vaultPath, 'SCHEMA.md'))) {
+      res.status(404).json({ success: false, error: 'vault_missing', message: `no vault at ${vaultPath}` });
+      return;
+    }
+    const { readFreshnessPages, decisionImpact } = await import('../../services/wiki/wiki-freshness.js');
+    const pages = decisionImpact(await readFreshnessPages(vaultPath), { terms, oldPhrases: list(body.oldPhrases), exclude: list(body.exclude) });
+    res.status(200).json({
+      success: true,
+      impact: { vaultPath, terms, pages, pagesTouched: pages.length, oldWordingLines: pages.reduce((n, p) => n + p.lines.filter((l) => l.old).length, 0) },
+    });
+  } catch (err) {
+    logger.error('wiki/impact threw', { error: (err as Error).message });
     next(err);
   }
 }

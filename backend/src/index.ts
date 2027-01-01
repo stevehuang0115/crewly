@@ -1387,7 +1387,24 @@ void (async () => {
 					},
 				});
 				WikiKnowledgeGapsService.setInstance(gaps);
-				const maintenance = new WikiMaintenanceService({ bootGate: this.bootQuietGate(), gaps });
+				// What went out of date since yesterday (a sentence past its
+				// check-by date, a title that moved on without its summary,
+				// edited pages to read side by side) goes to the same lead.
+				const { WikiFreshnessNightlyService } = await import('./services/wiki/wiki-freshness-nightly.service.js');
+				const isAwake = async (sessionName: string): Promise<boolean> => {
+					if (sessionName === ORCHESTRATOR_SESSION_NAME) return true;
+					const member = (await this.storageService.getTeams())
+						.flatMap((t) => t.members ?? [])
+						.find((m) => m.sessionName === sessionName);
+					return member?.agentStatus === CREWLY_CONSTANTS.AGENT_STATUSES.ACTIVE;
+				};
+				const freshness = new WikiFreshnessNightlyService({
+					pool: TaskPoolService.getInstance(),
+					resolveTarget: (vaultPath) => resolveWikiOwner(this.storageService, vaultPath),
+					isTargetAwake: isAwake,
+				});
+				WikiFreshnessNightlyService.setInstance(freshness);
+				const maintenance = new WikiMaintenanceService({ bootGate: this.bootQuietGate(), gaps, freshness });
 				WikiMaintenanceService.setInstance(maintenance);
 				maintenance.start();
 				// Entity pages copied from App records (a vault's

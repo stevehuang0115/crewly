@@ -2255,6 +2255,43 @@ export const WIKI_GAPS_CONSTANTS = {
 } as const;
 
 /**
+ * Wiki freshness: overdue reviews, expired sentences, a title that moved on
+ * without its summary, and the lines a decision leaves behind.
+ */
+export const WIKI_FRESHNESS_CONSTANTS = {
+	/** Frontmatter key of a page's review date (`YYYY-MM-DD`) */
+	REVIEW_BY_KEY: 'review_by',
+	/** A quoted line is cut to this many characters */
+	MAX_LINE_CHARS: 240,
+	/** Most changed pages listed per pass */
+	MAX_CHANGED_PAGES: 30,
+	/** Most pages listed beside one changed page */
+	MAX_RELATED_PER_PAGE: 6,
+	/** Title words two pages must share to count as related */
+	MIN_SHARED_TITLE_KEYS: 2,
+	/** Title words that relate nothing */
+	TITLE_STOP_WORDS: ['the', 'and', 'for', 'with', 'from', 'that', 'this', 'how', 'why', 'what', 'are', 'not'] as readonly string[],
+	/** A decision word shorter than this matches too much */
+	MIN_TERM_CHARS: 2,
+	/** Most lines quoted per page for one decision */
+	MAX_LINES_PER_PAGE: 8,
+	/** Most pages listed for one decision */
+	MAX_IMPACT_PAGES: 40,
+	/** Most decision words accepted in one request */
+	MAX_TERMS: 12,
+	/** A line that already carries a dated correction is not listed again */
+	CORRECTION_RE: /(?:更正|correction|corrected|updated?)\s*[（(]?\s*\d{4}-\d{2}-\d{2}/i,
+	/** Vault-root file remembering what the last nightly pass saw and raised (dot-file: walkers skip it) */
+	STATE_FILE: '.wiki-freshness-state.json',
+	/** The nightly pass looks at pages edited in this window */
+	WINDOW_MS: 26 * 60 * 60_000,
+	/** Most rows of one kind in the lead's brief */
+	MAX_ROWS_PER_SECTION: 20,
+	/** WorkItem `metadata.kind` of the lead's item */
+	WORKITEM_KIND: 'wiki-freshness',
+} as const;
+
+/**
  * Correction ladder (#810): repeated corrections of one class become a
  * team-lead WorkItem asking for a check in code instead of more prose.
  */
