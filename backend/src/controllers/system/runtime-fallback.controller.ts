@@ -28,7 +28,8 @@
  * - `POST /api/system/runtime-fallback/runtime-accounts { runtime, name, apiKey?, model? }` —
  *   add one of the owner's other Antigravity / Codex accounts (its sign-in
  *   link goes to the owner's Slack DM; a Codex account may instead sign in
- *   with an OpenAI API key) or a Crewly Agent profile (`model` + `apiKey`)
+ *   with an OpenAI API key) or a Crewly Agent profile (`model` + `apiKey`;
+ *   a model on the owner's Ollama, `ollama/<name>`, takes no key)
  *   (also: `…/runtime-accounts/:runtime/:name/login` to sign in again)
  * - `DELETE /api/system/runtime-fallback/runtime-accounts/:runtime/:name` —
  *   remove it (its folder or profile, and its entries in the fallback orders)
@@ -68,7 +69,9 @@ import {
 	describeRuntimeAccounts,
 	ensureAntigravityAccountHome,
 	ensureCodexAccountHome,
+	isLocalModel,
 	keyProviderOfModel,
+	LOCAL_MODEL_KEY,
 	removeRuntimeAccount,
 	requireAccountRuntime,
 	requireRuntimeAccountName,
@@ -76,7 +79,7 @@ import {
 	type RuntimeAccountInfo,
 } from '../../services/harness/runtime-accounts.js';
 import { getSealedKeyBox, SealedKeyError } from '../../services/harness/sealed-key-box.js';
-import { testApiKey } from '../settings/settings.controller.js';
+import { localModelProblem, testApiKey } from '../settings/settings.controller.js';
 import type { HarnessId } from '../../services/harness/harness.types.js';
 import { getApiToken } from '../../services/core/api-token.service.js';
 import { ensureOwnerCaller } from './system-control.controller.js';
@@ -134,7 +137,7 @@ export interface RuntimeAccountsDeps {
 	startLogin: (harnessId: HarnessId, options: OwnerLoginOptions) => OwnerLoginResult;
 	/** Sign a Codex account in with an OpenAI API key (throws HarnessApiKeyError on a bad key) */
 	setCodexApiKey: (name: string, rawKey: unknown) => Promise<void>;
-	/** Check a Crewly Agent profile's key with its provider and save the profile (throws HarnessApiKeyError on a bad key) */
+	/** Check a Crewly Agent profile's key with its provider (a local model: with Ollama) and save the profile (throws HarnessApiKeyError when it cannot run) */
 	setProfile: (name: string, model: string, rawKey: unknown) => Promise<void>;
 }
 
@@ -228,6 +231,12 @@ function defaultDeps(): RuntimeFallbackControllerDeps {
 				getHarnessCredentialsStore().setCodexApiKeyAccount(name, true);
 			},
 			setProfile: async (name, model, rawKey) => {
+				if (isLocalModel(model)) {
+					const problem = await localModelProblem(model);
+					if (problem) throw new HarnessApiKeyError('invalid_key', problem);
+					getHarnessCredentialsStore().setCrewlyAgentProfile(name, model, LOCAL_MODEL_KEY);
+					return;
+				}
 				const key = typeof rawKey === 'string' ? rawKey.trim() : '';
 				const provider = keyProviderOfModel(model);
 				if (!provider) throw new HarnessApiKeyError('invalid_key', `${model} has no API key provider`);
@@ -622,11 +631,11 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 			let model = '';
 			if (runtime === RUNTIME_TYPES.CREWLY_AGENT) {
 				model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
-				if (!/^[a-z0-9-]+\/[A-Za-z0-9._:/-]+$/.test(model) || !keyProviderOfModel(model)) {
-					res.status(400).json({ success: false, error: 'model must look like provider/model, with a provider that takes an API key' });
+				if (!/^[a-z0-9-]+\/[A-Za-z0-9._:/-]+$/.test(model) || !(keyProviderOfModel(model) || isLocalModel(model))) {
+					res.status(400).json({ success: false, error: 'model must look like provider/model, with a provider that takes an API key, or ollama/<model>' });
 					return;
 				}
-				if (!hasKey) {
+				if (!hasKey && !isLocalModel(model)) {
 					res.status(400).json({ success: false, error: 'A profile needs its API key' });
 					return;
 				}

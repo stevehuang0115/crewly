@@ -422,6 +422,20 @@ describe('runtime-fallback routes', () => {
 			expect(fb.addToChains).not.toHaveBeenCalled();
 		});
 
+		it("takes a model on the owner's own Ollama without a key, and says why one cannot run", async () => {
+			const accounts = makeAccounts();
+			const fb = makeFallback();
+			const post = (body: object) => request(app({ ...deps, fallback: () => fb, runtimeAccounts: () => accounts })).post('/api/system/runtime-fallback/runtime-accounts').send({ runtime: 'crewly-agent', name: 'gpt-oss', ...body });
+			expect((await post({ model: 'ollama/gpt-oss:20b' })).status).toBe(201);
+			expect(accounts.setProfile).toHaveBeenCalledWith('gpt-oss', 'ollama/gpt-oss:20b', undefined);
+			expect(fb.addToChains).toHaveBeenCalledWith('crewly-agent@gpt-oss');
+			accounts.setProfile.mockRejectedValueOnce(new HarnessApiKeyError('invalid_key', 'Ollama has no model "x"'));
+			const refused = await post({ model: 'ollama/x' });
+			expect(refused.status).toBe(400);
+			expect(refused.body.error).toContain('no model');
+			expect((await post({ model: 'deepseek/deepseek-flash' })).status).toBe(400);
+		});
+
 		it('rejects a reserved name, an unknown runtime, and a profile without a model or key', async () => {
 			const server = app({ ...deps, fallback: () => makeFallback(), runtimeAccounts: () => makeAccounts() });
 			const post = (body: object) => request(server).post('/api/system/runtime-fallback/runtime-accounts').send(body);

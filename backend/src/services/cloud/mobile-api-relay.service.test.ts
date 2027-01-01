@@ -748,6 +748,11 @@ describe('isAllowedMobileApiCall — runtime logins (portal Limits page)', () =>
     expect(isAllowedMobileApiCall('GET', '/settings/api-key/anthropic')).toBe(false);
   });
 
+  it("lists the computer's own Ollama models, and calls no other address for a page", () => {
+    expect(isAllowedMobileApiCall('GET', '/settings/ollama-models')).toBe(true);
+    expect(isAllowedMobileApiCall('GET', '/settings/ollama-models?baseUrl=http://169.254.169.254')).toBe(false);
+  });
+
   it('keeps settings and smoke tests at the machine', () => {
     expect(isAllowedMobileApiCall('POST', '/system/runtime-fallback/settings')).toBe(false);
     expect(isAllowedMobileApiCall('POST', '/system/runtime-smoke-test')).toBe(false);

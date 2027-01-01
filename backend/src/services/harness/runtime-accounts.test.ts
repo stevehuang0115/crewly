@@ -20,6 +20,8 @@ import {
 	requireRuntimeAccountName,
 	RuntimeAccountError,
 	runtimeAccountEnv,
+	isLocalModel,
+	LOCAL_MODEL_KEY,
 } from './runtime-accounts.js';
 
 describe('runtime-accounts', () => {
@@ -188,6 +190,14 @@ describe('runtime-accounts', () => {
 				{ runtime: 'crewly-agent', name: 'ds2', target: 'crewly-agent@ds2', signedIn: true, kind: 'api_key', model: 'deepseek/deepseek-chat' },
 			]);
 			expect(JSON.stringify(accounts)).not.toContain('sk-secret');
+		});
+
+		it('a model on the own Ollama is a login of its own kind, and hands on no key', () => {
+			const credentials = { listCrewlyAgentProfiles: () => [{ name: 'gpt-oss', model: 'ollama/gpt-oss:20b', apiKey: LOCAL_MODEL_KEY }] };
+			const mine = describeRuntimeAccounts({ credentials } as never).find((a) => a.target === 'crewly-agent@gpt-oss');
+			expect(mine).toMatchObject({ kind: 'local', signedIn: true, model: 'ollama/gpt-oss:20b' });
+			expect(crewlyAgentProfileEnv('gpt-oss', { credentials } as never)).toEqual({});
+			expect([isLocalModel('ollama/x'), isLocalModel('ollama/'), isLocalModel('deepseek/x')]).toEqual([true, false, false]);
 		});
 
 		it("hands a profile's key under every env name of its provider", () => {

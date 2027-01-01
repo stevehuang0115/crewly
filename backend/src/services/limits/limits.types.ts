@@ -40,7 +40,8 @@ export interface LimitLogin {
 	target: string;
 	/** Account name; '' for the runtime's default login */
 	name: string;
-	kind: 'subscription' | 'api_key';
+	/** `local`: a model on this computer (Ollama): no account, no bill */
+	kind: 'subscription' | 'api_key' | 'local';
 	/** Plan as the vendor names it, when known */
 	plan?: string;
 	/** Place in the order agents of this runtime use (1 = first) */
