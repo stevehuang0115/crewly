@@ -270,6 +270,8 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private readonly sleep: (ms: number) => Promise<void>;
 	/** Sessions being switched (messages for them are queued) */
 	private readonly switching = new Set<string>();
+	/** See {@link revision}. */
+	private changes = 0;
 	/** When each agent started waiting for its idle boundary to switch back (epoch ms). */
 	private readonly revertWaitingSince = new Map<string, number>();
 	/** Agents whose switch-back goes ahead although they look busy. */
@@ -327,6 +329,16 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 
 	// ----------------------------------------------------------------- settings
 
+	/**
+	 * Counts changes to the settings, the logins and who runs on what, so a
+	 * view built from them knows when it is out of date.
+	 *
+	 * @returns A number that is different after every change
+	 */
+	revision(): number {
+		return this.changes;
+	}
+
 	/** @returns Current settings (copy) */
 	getSettings(): RuntimeFallbackSettings {
 		return JSON.parse(JSON.stringify(this.state.settings)) as RuntimeFallbackSettings;
@@ -349,6 +361,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	/** Forget the cached availability (a runtime's Terms consent changed). */
 	invalidateAvailability(): void {
 		this.availability = null;
+		this.changes++;
 	}
 
 	// ------------------------------------------------------------------- hooks
@@ -2083,6 +2096,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	private save(): void {
+		this.changes++;
 		try {
 			this.deps.store.save(this.state);
 		} catch (err) {
