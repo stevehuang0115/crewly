@@ -170,6 +170,9 @@ const REPLACEMENT_CHAR = '\ufffd';
  * left behind (`(ct────── flopost-pia ─`). Only the rule is tolerated —
  * what the box holds is read exactly as before.
  *
+ * A label can be long (up to RULE_LONG_LABEL_MAX_CHARS): see the `long`
+ * form below.
+ *
  * @param line - Screen line
  * @param minChars - Fewest `─` that make a rule
  * @returns True for a rule
@@ -181,6 +184,13 @@ export function isInputBoxRule(line: string, minChars: number = TUI_INPUT_GUARD.
 	const repaired = garbled > 0 ? trimmed.split(REPLACEMENT_CHAR).join('─') : trimmed;
 	const m = /^(─*)(?: ([^─]{1,60}) )?(─*)$/.exec(repaired);
 	if (m) return m[1].length + m[3].length - garbled >= minChars;
+	// A long label: a session that was copied or branched carries its title
+	// (the start of its first message) and `(Branch)` in the top rule, e.g.
+	// `──────── Begin your work now. Follow the step-by-step … (Branch) ─`.
+	// Stricter than the short form: a real run of rule before the label and
+	// rule after it, so a line of prose that starts with dashes is not one.
+	const long = new RegExp(`^(─{${Math.max(minChars, 1)},}) ([^─]{61,${TUI_INPUT_GUARD.RULE_LONG_LABEL_MAX_CHARS}}) (─+)$`).exec(repaired);
+	if (long) return true;
 	// A labelled rule with stale text over its left end.
 	const stale = /^([^─]{1,200}?)(─+) ([^─]{1,60}) (─+)$/.exec(repaired);
 	if (!stale || stale[1].length > TUI_INPUT_GUARD.RULE_STALE_PREFIX_MAX_CHARS) return false;

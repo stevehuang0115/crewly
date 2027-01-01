@@ -12,6 +12,8 @@ User-visible changes. Newest first.
 
 ### Fixed
 
+- **Agents no longer get stuck after a session is copied to another account.** When the default login changes account, Claude Code copies each resumed session and prints its long title and `(Branch)` in the input box's top rule. Crewly did not recognise that box, judged the agent stuck, restarted it after 15 minutes, and the copy happened again. The long titled rule is now read as the input box it is.
+
 - **Moving a login up or down on Limits shows at once.** The new order was saved, but the page showed the old one for up to 20 seconds, so the arrow looked dead.
 - **A browser approval card goes to the thread of the work it is about.** While an agent worked in the browser on one request and the owner wrote to it in another thread, its "waiting for your OK" cards landed in that other thread. They now follow the request of the work item in hand, and no pointer to them is posted elsewhere. A delegation that names its request (`--request-id`) carries that request's thread, not the one of the delegator's latest message.
 - **An agent with a long conversation starts again after a rest.** Claude Code asked whether to resume a large, old conversation from a summary; nobody was there to answer, so the agent stayed down. Crewly now starts it without that menu, with the whole conversation.
