@@ -233,6 +233,25 @@ async function refuseMissingOwnerFiles(req: Request, res: Response): Promise<boo
 }
 
 /**
+ * When a thread message was said, in ms: its Slack timestamp when it has one
+ * (a backfilled row is dated when it was recorded, not when it was said),
+ * else when it was stored.
+ *
+ * @param m - The message
+ * @returns Milliseconds since the epoch, or null when unknown
+ */
+export function saidAtMs(m: { createdAt?: unknown; metadata?: Record<string, unknown> | null }): number | null {
+  const meta = m.metadata ?? {};
+  const delivery = meta.slackDelivery as { ts?: unknown } | undefined;
+  for (const ts of [meta.slackTs, delivery?.ts]) {
+    const n = typeof ts === 'string' ? Number(ts) : NaN;
+    if (Number.isFinite(n) && n > 0) return Math.round(n * 1000);
+  }
+  const c = typeof m.createdAt === 'number' ? m.createdAt : typeof m.createdAt === 'string' ? Date.parse(m.createdAt) : NaN;
+  return Number.isFinite(c) ? c : null;
+}
+
+/**
  * An agent's post in a Slack team room thread that has agents on ANOTHER
  * machine (CREW-860): Cloud drops a cross-machine post that @-names nobody,
  * so add the @names of the other-machine agents already in the thread, or say
@@ -266,6 +285,11 @@ async function applyCrossMachineMention(
       .listThreadForBridge(conversationId, body.threadId)
       // A system note is nobody's turn: it must not read as a person's message (CREW-1967).
       .filter((m) => m.senderType !== 'system')
+      // A post this machine missed is recorded late, dated now: order by when
+      // it was said in Slack, so it cannot pass for the newest turn.
+      .map((m, i) => ({ m, i, at: saidAtMs(m) }))
+      .sort((x, y) => (x.at !== null && y.at !== null && x.at !== y.at ? x.at - y.at : x.i - y.i))
+      .map((x) => x.m)
       .slice(-CROSS_MACHINE_MENTION_CONSTANTS.THREAD_READ_LIMIT)
       .map((m): import('../../services/slack/cross-machine-mention.js').ThreadTurn => {
         const remote = m.metadata?.[OWNER_EVIDENCE_METADATA.REMOTE_AGENT_SESSION];

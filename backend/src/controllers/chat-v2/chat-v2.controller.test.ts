@@ -552,6 +552,17 @@ describe('chat-v2 controller (REST)', () => {
       }
     }
 
+    it('a missed post recorded after the owner\'s message does not pass for the newest turn', async () => {
+      // 2027-01-01, #content-team: Rex's 09:50 post was recorded at 10:14:23, after
+      // the owner's 10:14:17 message, and Ella's answer to the owner opened with @Rex.
+      const owner = { ...HUMAN, createdAt: 1798816457000, metadata: { slackTs: '1798816457.071969' } };
+      const late = { ...OWEN_POSTED, createdAt: 1798816463000, metadata: { remoteAgentSession: 'ce-owen-1', slackTs: '1798815022.895139' } };
+      const res = await post([ENTRY('Owen', 'ce-owen-1')], [owner, late], 'Here is the film.');
+      expect(res.status).toBe(201);
+      expect(res.body.data.content).toBe('Here is the film.');
+      expect(res.body.crossMachine).toMatchObject({ added: [] });
+    });
+
     it('(b) a post with no @name gets the @name of the other-machine agent in the thread, and the author is told', async () => {
       const res = await post([ENTRY('Owen', 'ce-owen-1'), ENTRY('Lead', 'ce-lead-1')], [HUMAN, OWEN_POSTED], 'Here is the enquiry form.');
       expect(res.status).toBe(201);
