@@ -6,6 +6,7 @@ User-visible changes. Newest first.
 
 ### Added
 
+- **A second command name, `for1`.** The package installs the same program as `crewly` and as `for1`; help and usage lines show the name that was typed. Nothing changes for `crewly`.
 - **A wiki stays true after a decision.** When something is decided, the pages that described the old state used to stay as they were, and the next draft written from them was wrong. Four things now catch that: `wiki-impact` lists the lines across a vault that still state the old thing, so each gets a dated correction; a sentence can end with `<!-- check-by: DATE -->` and is raised when the date passes, without the whole page counting as stale; a page's `review_by` date is read; and a title changed without its summary is reported. Once a day the wiki's lead gets one item with what went out of date and which edited pages to read side by side, never the same list twice.
 - **People from Slack show their photo.** A message a person wrote in Slack now carries their Slack profile picture (`metadata.slackUserImage`), so the IDE shows the photo and not a letter. Crewly already asked Slack for the name; the picture comes with the same answer.
 

@@ -40,6 +40,7 @@ import { DEFAULT_WEB_PORT } from './constants.js';
 import { getLocalVersion, registerCliModuleDir } from './utils/version-check.js';
 import { setCliModuleDir } from './utils/package-root.js';
 import { installOwnerTokenForLocalBackend } from './utils/owner-token-fetch.js';
+import { commandNameOf } from './utils/command-name.js';
 
 // Anchor package-root resolution on this module's own location so commands
 // like `crewly service install` work from any cwd after a global install.
@@ -63,7 +64,7 @@ try {
 }
 
 program
-  .name('crewly')
+  .name(commandNameOf(process.argv[1]))
   .description('Crewly - Orchestrate multiple Claude Code instances as AI development teams')
   .version(cliVersion);
 
