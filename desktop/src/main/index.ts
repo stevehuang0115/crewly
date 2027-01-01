@@ -24,6 +24,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ownBackendPid, stopOwnBackend } from './mac-backend';
 import { RUNTIME, StartupError, type Step, crewlyCli, ensureCrewly, runtimePaths, stopCrewly, tailFile } from './runtime';
+import { BRAND_NAMES, SETTINGS_DIR, brandOfAppName, brandText } from './brand';
 import { stringsFor } from './strings';
 import { createTray } from './tray';
 
@@ -48,6 +49,14 @@ if (homeOverride) {
 	fs.mkdirSync(homeOverride, { recursive: true });
 	// Its own window settings and its own "already open" lock, apart from the real app's.
 	app.setPath('userData', path.join(homeOverride, 'Library', 'Application Support', 'crewly'));
+}
+/** The name this build goes by (its product name). */
+const brand = brandOfAppName(app.getName());
+if (!homeOverride && brand !== 'crewly') {
+	// Under another name the app would get a settings folder and an "already
+	// open" lock of its own, and run beside the copy installed under the first
+	// name. Keep both where they were.
+	app.setPath('userData', path.join(app.getPath('appData'), SETTINGS_DIR));
 }
 try {
 	process.chdir(home);
@@ -104,9 +113,9 @@ function showWindow(): void {
 /** Text for the error screen: the failing step, the reason and the log tails. */
 function failureDetails(error: unknown): string {
 	const step = error instanceof StartupError ? error.step : state.step;
-	const message = error instanceof Error ? error.message : String(error);
+	const message = brandText(error instanceof Error ? error.message : String(error), brand);
 	return [
-		`Crewly Desktop ${app.getVersion()} · step: ${step}`,
+		`${BRAND_NAMES[brand]} Desktop ${app.getVersion()} · step: ${step}`,
 		message,
 		'',
 		`--- ${paths.serviceLog} ---`,
@@ -170,7 +179,7 @@ function createWindow(): void {
 		height: 880,
 		minWidth: 900,
 		minHeight: 600,
-		title: 'Crewly',
+		title: BRAND_NAMES[brand],
 		icon: iconFile,
 		autoHideMenuBar: true,
 		// Same colours as the splash screen, so the window is not a white rectangle while the first page loads.
@@ -207,7 +216,7 @@ function createWindow(): void {
 		// Balloons are a Windows thing; on macOS the app stays in the Dock and the menu bar.
 		if (!toldAboutTray && tray && !mac) {
 			toldAboutTray = true;
-			tray.displayBalloon({ title: 'Crewly', content: stringsFor(app.getLocale()).stillRunning, iconType: 'info' });
+			tray.displayBalloon({ title: BRAND_NAMES[brand], content: stringsFor(app.getLocale(), process.platform, brand).stillRunning, iconType: 'info' });
 		}
 	});
 	window.on('closed', () => {
@@ -224,7 +233,7 @@ if (!app.requestSingleInstanceLock()) {
 	app.on('activate', showWindow);
 
 	app.whenReady().then(() => {
-		const texts = stringsFor(app.getLocale());
+		const texts = stringsFor(app.getLocale(), process.platform, brand);
 		log(`started ${app.getVersion()} (${process.platform} ${process.arch}), runtime at ${paths.rt}`);
 		Menu.setApplicationMenu(
 			Menu.buildFromTemplate([

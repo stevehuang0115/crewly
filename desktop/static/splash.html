@@ -29,7 +29,7 @@
 </head>
 <body>
 <main>
-  <h1>Crewly</h1>
+  <h1 id="appName">Crewly</h1>
   <section id="progress">
     <div id="step"></div>
     <div class="bar" id="bar"><i id="fill"></i></div>
@@ -69,6 +69,10 @@
   }
   window.crewlyDesktop.init().then((init) => {
     texts = init.texts;
+    if (texts.appName) {
+      document.title = texts.appName;
+      $('appName').textContent = texts.appName;
+    }
     $('failedTitle').textContent = texts.failedTitle;
     $('failedHint').textContent = texts.failedHint;
     $('retry').textContent = texts.retry;

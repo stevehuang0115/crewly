@@ -4,10 +4,13 @@
  * @module desktop/main/strings
  */
 
+import { BRAND_NAMES, type BrandId, brandText } from './brand';
 import type { Step } from './runtime';
 
 /** Every text the shell shows. */
 export interface Strings {
+	/** The product's name, for the splash heading and window titles */
+	appName: string;
 	steps: Record<Step, string>;
 	firstRunNote: string;
 	failedTitle: string;
@@ -25,7 +28,7 @@ export interface Strings {
 	stillRunning: string;
 }
 
-const en: Strings = {
+const en: Omit<Strings, 'appName'> = {
 	steps: {
 		check: 'Checking what is installed…',
 		stop: 'Stopping the running Crewly to update it…',
@@ -50,7 +53,7 @@ const en: Strings = {
 	stillRunning: 'Crewly keeps running in the background. Use the tray icon to open or stop it.',
 };
 
-const zh: Strings = {
+const zh: Omit<Strings, 'appName'> = {
 	steps: {
 		check: '正在检查已安装的内容…',
 		stop: '正在停止运行中的 Crewly 以便更新…',
@@ -106,10 +109,13 @@ const macZh: MacTexts = {
  * @param platform - Platform the app runs on
  * @returns Chinese for any `zh` locale, else English; with the macOS wording on macOS
  */
-export function stringsFor(locale: string, platform: string = process.platform): Strings {
+export function stringsFor(locale: string, platform: string = process.platform, brand: BrandId = 'crewly'): Strings {
 	const chinese = locale.toLowerCase().startsWith('zh');
 	const base = chinese ? zh : en;
-	if (platform !== 'darwin') return base;
 	const mac = chinese ? macZh : macEn;
-	return { ...base, ...mac, steps: { ...base.steps, ...mac.steps } };
+	const texts: Omit<Strings, 'appName'> = platform !== 'darwin' ? base : { ...base, ...mac, steps: { ...base.steps, ...mac.steps } };
+	const named = (value: string): string => brandText(value, brand);
+	const steps = Object.fromEntries(Object.entries(texts.steps).map(([step, text]) => [step, named(text)])) as Record<Step, string>;
+	const rest = Object.fromEntries(Object.entries(texts).filter(([key]) => key !== 'steps').map(([key, text]) => [key, named(text as string)])) as Omit<Strings, 'appName' | 'steps'>;
+	return { ...rest, steps, appName: BRAND_NAMES[brand] };
 }
