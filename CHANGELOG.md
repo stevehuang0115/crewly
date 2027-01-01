@@ -621,3 +621,8 @@ User-visible changes. Newest first.
     200. Since 1.15.0 (9eb405b9) every `/api` call from that transport has needed a token the
     app does not have, so the app got stuck on 401s instead of using the Cloud relay.
     With this change it falls back to the relay.
+### Fixed
+
+- **Agents know the earlier name.** Under a later name, every agent's starting instructions say that the product was named Crewly, and that skill documents, `~/.crewly`, the `crewly` command and `CREWLY_` variables keep that name and work as written.
+- **The rename leaves header names alone.** Under the new name one message named the `X-Crewly-Token` header as `X-ForOne OS-Token`; a name inside an identifier now stays as written.
+

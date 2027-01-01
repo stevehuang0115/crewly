@@ -82,7 +82,8 @@ export function brandText(text: string, brand: BrandId = activeBrand()): string 
 	let out = text;
 	// Parts first: "Crewly Cloud" must not become "<new name> Cloud".
 	for (const [from, name] of Object.entries(to.parts)) out = out.split(from).join(name);
-	return out.replace(/\bCrewly\b/g, to.name);
+	// A name inside an identifier (the `X-Crewly-Token` header, the `@Crewly` Slack handle) is not text: it stays.
+	return out.replace(/(?<![\w@-])Crewly(?!-[A-Z])\b/g, to.name);
 }
 
 /**
@@ -133,4 +134,31 @@ export function productName(brand: BrandId = activeBrand()): string {
 export function commandText(text: string, command: string): string {
 	if (command === FIRST.command) return text;
 	return text.replace(/`crewly(?=[ `])/g, `\`${command}`);
+}
+
+/**
+ * What an agent must know when the product's name is not its first one.
+ *
+ * The skills an agent reads, the home folder, the commands and the environment
+ * variables keep the first name; an agent told only the new name would take them
+ * for another product.
+ *
+ * @param brand - The brand in use
+ * @returns A short section for the agent's starting instructions; empty under the first name
+ */
+export function formerNameNote(brand: BrandId = activeBrand()): string {
+	if (brand === DEFAULT_BRAND) return '';
+	const now = BRANDS[brand].name, was = BRANDS[DEFAULT_BRAND].name;
+	return `## The product's name\n\n${now} was named ${was} until 2027. They are the same product. Skill documents, the \`~/.crewly\` folder, the \`crewly\` command and \`CREWLY_\` variables still carry the old name and work as written: do not rename them. When you write to a person, call the product ${now}.`;
+}
+
+/**
+ * Adds {@link formerNameNote} to an agent's starting instructions.
+ *
+ * @param prompt - The agent's starting instructions
+ * @returns The instructions, with the note at the end under a later name
+ */
+export function withFormerName(prompt: string): string {
+	const note = formerNameNote();
+	return note ? `${prompt}\n\n${note}` : prompt;
 }

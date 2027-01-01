@@ -2,7 +2,7 @@
  * @module config/brand.test
  */
 
-import { BRANDS, BRAND_ENV, DEFAULT_BRAND, activeBrand, brand, brandText, commandText, productName } from './brand';
+import { formerNameNote, BRANDS, BRAND_ENV, DEFAULT_BRAND, activeBrand, brand, brandText, commandText, productName } from './brand';
 
 describe('brand', () => {
 	it('is the first name until the switch', () => {
@@ -56,5 +56,19 @@ describe('brand', () => {
 		expect(commandText('run `crewly`', 'for1')).toBe('run `for1`');
 		expect(commandText('see `~/.crewly/logs` and crewly.json', 'for1')).toBe('see `~/.crewly/logs` and crewly.json');
 		expect(commandText('requires `crewly cloud login`', 'crewly')).toBe('requires `crewly cloud login`');
+	});
+
+	it('leaves a name inside an identifier alone', () => {
+		expect(brandText('every other address must send it (Bearer / X-Crewly-Token / crewly_token cookie)', 'forone')).toBe('every other address must send it (Bearer / X-Crewly-Token / crewly_token cookie)');
+		expect(brandText('Crewly reads the Crewly-Signature header; Crewly-managed teams', 'forone')).toBe('ForOne OS reads the Crewly-Signature header; ForOne OS-managed teams');
+		// An installed Slack app keeps its handle when the product is renamed.
+		expect(brandText('Add the Crewly app here: type `/invite @Crewly`', 'forone')).toBe('Add the ForOne OS app here: type `/invite @Crewly`');
+	});
+
+	it('tells an agent the earlier name only when the name has changed', () => {
+		expect(formerNameNote('crewly')).toBe('');
+		const note = formerNameNote('forone');
+		expect(note).toContain('ForOne OS was named Crewly until 2027');
+		expect(note).toContain('`~/.crewly`');
 	});
 });

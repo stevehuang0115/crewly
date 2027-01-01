@@ -144,6 +144,19 @@ describe('PromptBuilderService', () => {
 			runtimeType: 'claude-code' as any
 		};
 
+		it('adds the earlier name for the agent only when the product has a later one', async () => {
+			const plain = await service.buildSystemPrompt(mockConfig);
+			expect(plain).not.toContain("## The product's name");
+			process.env.CREWLY_BRAND = 'forone';
+			try {
+				const named = await service.buildSystemPrompt(mockConfig);
+				expect(named.endsWith('call the product ForOne OS.')).toBe(true);
+				expect(named).toContain('ForOne OS was named Crewly until 2027');
+			} finally {
+				delete process.env.CREWLY_BRAND;
+			}
+		});
+
 		it('should load role-specific prompt when available', async () => {
 			const promptContent = 'Role-specific prompt for {{ROLE}} with session {{SESSION_ID}}';
 			mockAccess.mockResolvedValue(undefined);
