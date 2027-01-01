@@ -556,6 +556,40 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
+	 * The vendor's own program just said a marked login works (an on-demand
+	 * limit check): end the mark now instead of waiting for its reset time. A
+	 * monthly limit of the owner's and an unpaid bill are never ended this way.
+	 *
+	 * @param target - Runtime target
+	 * @returns True when a mark was ended
+	 */
+	async provenBack(target: string): Promise<boolean> {
+		const entry = this.state.exhausted[target];
+		if (!entry || entry.kind === 'budget' || entry.kind === 'billing') return false;
+		this.logger.info('A limit check shows the login works — clearing its mark', { runtime: target, kind: entry.kind ?? 'usage_limit' });
+		this.availability = null;
+		await this.recover(target);
+		return true;
+	}
+
+	/**
+	 * The owner asked to check a marked login now (they topped a key up, or
+	 * signed in somewhere Crewly did not see): probe it, whatever its reset
+	 * time says, and bring it back when it answers.
+	 *
+	 * @param target - Runtime target
+	 * @returns True when its mark was ended
+	 */
+	async recheckNow(target: string): Promise<boolean> {
+		if (!this.state.exhausted[target]) return false;
+		this.availability = null;
+		await this.recheckAfterLogin(target);
+		const back = !this.state.exhausted[target];
+		if (!back) this.save();
+		return back;
+	}
+
+	/**
 	 * A login of a runtime target was signed in again: if it is marked (signed
 	 * out or out of usage), probe it and bring it back when it answers.
 	 *

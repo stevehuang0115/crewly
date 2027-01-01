@@ -12855,6 +12855,16 @@ export const LIMITS_CONSTANTS = {
 	MAX_BUDGET_USD: 1_000_000,
 	/** Window ids by their length in minutes, as Codex reports them. */
 	WINDOW_BY_MINUTES: { 300: 'five_hour', 10080: 'seven_day' } as Readonly<Record<number, 'five_hour' | 'seven_day'>>,
+	/** The last on-demand check of every login (limit-checks.ts), under CREWLY_HOME. */
+	CHECKS_FILE: 'runtime/limits/checks.json',
+	/** Time limit of one vendor program run by a check (ms). */
+	CHECK_TIMEOUT_MS: 60_000,
+	/** The checks that spend nothing (Codex, Antigravity) run again once the last is this old (ms). */
+	FREE_CHECK_EVERY_MS: 15 * 60_000,
+	/** A "Check now" sooner than this after the last one reuses its answer (ms). */
+	CHECK_MIN_GAP_MS: 30_000,
+	/** Longest name of a group of models shown on a meter (characters). */
+	METER_LABEL_MAX_CHARS: 40,
 } as const;
 
 /** A team's goals, as the owner sets them (services/team-goals). */

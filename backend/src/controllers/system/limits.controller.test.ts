@@ -63,4 +63,18 @@ describe('limits routes', () => {
 		expect(res.status).toBe(403);
 		expect(d.setBudget).not.toHaveBeenCalled();
 	});
+
+	it('POST /system/limits/check asks the vendors, then answers the new view', async () => {
+		const order: string[] = [];
+		const d = deps({ check: jest.fn(async () => void order.push('check')), view: jest.fn(async () => (order.push('view'), view)) });
+		const res = await request(app(d)).post('/api/system/limits/check');
+		expect(res.status).toBe(200);
+		expect(res.body).toEqual({ success: true, data: view });
+		expect(order).toEqual(['check', 'view']);
+	});
+
+	it('POST /system/limits/check answers 503 while Crewly is starting', async () => {
+		const res = await request(app(deps({ check: async () => Promise.reject(new LimitsNotReadyError('Crewly is still starting.')) }))).post('/api/system/limits/check');
+		expect(res.status).toBe(503);
+	});
 });

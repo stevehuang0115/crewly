@@ -11,7 +11,11 @@
  * - an **API key** has no figure a local program can read, so it carries what
  *   Crewly counted its agents spending this month (`spend`), next to a limit
  *   the owner typed, if any. Use of the same key outside Crewly is not in it;
- * - an Antigravity subscription has neither: only whether it works.
+ * - an Antigravity subscription has figures only from an on-demand check.
+ *
+ * On top of the files, every subscription can be asked directly
+ * (limit-checks.ts); the newer of the two is shown. A check also tells which
+ * account a login is on, so two logins on one account are marked (`sameAs`).
  *
  * Whether a login works right now comes from the runtime fallback, which is
  * what moves agents off a login that ran out.
@@ -21,6 +25,7 @@
 
 import { accountOf, baseRuntimeOf } from '../harness/claude-accounts.js';
 import { RUNTIME_TYPES } from '../../constants.js';
+import type { LimitCheck } from './limit-checks.js';
 import type { CodexReading } from './limit-readings.js';
 import type { LimitGroup, LimitLogin, LimitReading, LimitsView } from './limits.types.js';
 
@@ -49,6 +54,8 @@ export interface LimitsDeps {
 	spendSince: (since: Date) => Map<string, number>;
 	/** The owner's monthly limits by runtime target (USD) */
 	budgets: () => Record<string, number>;
+	/** The last on-demand check per runtime target (limit-checks.ts) */
+	checks?: (nowMs: number) => Promise<Record<string, LimitCheck>>;
 	now?: () => number;
 }
 
@@ -118,10 +125,11 @@ export class LimitsService {
 		for (const a of [...this.deps.claudeAccounts(), ...this.deps.runtimeAccounts()]) kinds.set(a.target, a.kind);
 		const kindOf = (target: string): 'subscription' | 'api_key' | 'local' => kinds.get(target) ?? (API_KEY_TARGETS.includes(target) ? 'api_key' : 'subscription');
 
-		const [claude, codex, teams] = await Promise.all([
+		const [claude, codex, teams, checks] = await Promise.all([
 			this.deps.claudeReadings(nowMs).catch(() => new Map<string, LimitReading>()),
 			this.codexReadings(snap, nowMs),
 			this.deps.teams().catch(() => []),
+			(this.deps.checks ? this.deps.checks(nowMs) : Promise.resolve<Record<string, LimitCheck>>({})).catch((): Record<string, LimitCheck> => ({})),
 		]);
 		const { start: monthStart, end: monthEnd } = monthOf(nowMs);
 		const spend = this.deps.spendSince(monthStart);
@@ -152,12 +160,16 @@ export class LimitsService {
 				.map((r, i) => {
 					const kind = kindOf(r.runtime);
 					const gone = out.get(r.runtime);
-					const reading =
+					const fromFiles =
 						kind !== 'subscription' ? undefined
 						: base === RUNTIME_TYPES.CLAUDE_CODE ? claude.get(accountOf(r.runtime) ?? '')
 						: base === RUNTIME_TYPES.CODEX_CLI ? codex.get(r.runtime)
 						: undefined;
-					const plan = (reading as CodexReading | undefined)?.plan;
+					const checked = kind === 'subscription' ? checks[r.runtime] : undefined;
+					// The newer of the two; a check's windows that have reset since are left out.
+					const useCheck = checked && (!fromFiles || Date.parse(checked.at) >= Date.parse(fromFiles.at));
+					const reading = useCheck ? { at: checked.at, meters: checked.meters.filter((m) => Date.parse(m.resetsAt) > nowMs) } : fromFiles;
+					const plan = (fromFiles as CodexReading | undefined)?.plan ?? checked?.plan;
 					const limitUsd = budgets[r.runtime];
 					return {
 						target: r.runtime,
@@ -174,8 +186,17 @@ export class LimitsService {
 						...(kind === 'api_key'
 							? { spend: { monthUsd: Math.round((spend.get(r.runtime) ?? 0) * 100) / 100, ...(limitUsd ? { limitUsd } : {}), resetsAt: monthEnd.toISOString() } }
 							: {}),
-					} satisfies LimitLogin;
+					} satisfies LimitLogin as LimitLogin;
 				});
+			// Two logins on one account share one allowance: the later one says so.
+			const firstOf = new Map<string, string>();
+			for (const login of logins) {
+				const key = login.kind === 'subscription' ? checks[login.target]?.accountKey : undefined;
+				if (!key) continue;
+				const first = firstOf.get(key);
+				if (first) login.sameAs = first;
+				else firstOf.set(key, login.target);
+			}
 			const label = snap.runtimes.find((r) => r.runtime === base)?.label ?? base;
 			groups.push({ runtime: base, label, logins });
 		}
