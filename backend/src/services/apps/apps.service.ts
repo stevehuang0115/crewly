@@ -8,6 +8,7 @@
  * @module services/apps/apps.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import path from 'path';
 import { CREWLY_APPS_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import { AppsCloudClient, AppsCloudError, type AppsRequestOptions } from './apps-cloud.client.js';
@@ -293,7 +294,7 @@ function validation(message: string): AppsCloudError {
  * @throws AppsCloudError validation
  */
 export function requireAppId(appId: unknown): string {
-  if (typeof appId !== 'string' || !APP_ID_RE.test(appId)) throw validation('appId must be a 10-character Crewly app id.');
+  if (typeof appId !== 'string' || !APP_ID_RE.test(appId)) throw validation(brandText('appId must be a 10-character Crewly app id.'));
   return appId;
 }
 
@@ -790,7 +791,7 @@ export class AppsService {
           app.appId,
           await this.deps.client.request<unknown>('POST', `/apps/${app.appId}/open-links`, { body: ttlDays ? { ttlDays } : {}, agent: caller.agentSession }),
         );
-        if (!link) linkError = 'Crewly Cloud did not return a usable open-link; the card has the plain URL (the owner may have to sign in).';
+        if (!link) linkError = brandText('Crewly Cloud did not return a usable open-link; the card has the plain URL (the owner may have to sign in).');
       } catch (err) {
         linkError = `Could not mint a signed link (${errorText(err)}); the card has the plain URL (the owner may have to sign in).`;
       }
@@ -1089,13 +1090,13 @@ export class AppsService {
     const who = me ? `${me}` : 'the owner';
     await tell(
       toSession,
-      `[Crewly Apps] ${who} transferred the app ${label} to you. You are now its publisher: new versions, rollbacks, data and comments are yours. ` +
+      brand`[Crewly Apps] ${who} transferred the app ${label} to you. You are now its publisher: new versions, rollbacks, data and comments are yours. ` +
         `Publish with: publish-app --app ${id} --dir <your project directory>${entry.source ? ` (it was last published from ${entry.source})` : ''}.`,
       true,
     );
     await tell(
       previous,
-      `[Crewly Apps] The app ${label} was transferred to ${toSession} by ${who}. You can no longer publish, roll back or use its data; its comments and changes now go to ${toSession}.`,
+      brand`[Crewly Apps] The app ${label} was transferred to ${toSession} by ${who}. You can no longer publish, roll back or use its data; its comments and changes now go to ${toSession}.`,
       false,
     );
     return { appId: id, name: entry.name, publisher: toSession, previous, changed: true, notified };
@@ -1226,7 +1227,7 @@ export class AppsService {
         body = { kind: 'channel', channelId: c.id };
       }
       const instanceId = this.deps.instanceId ? await this.deps.instanceId() : null;
-      if (!instanceId) throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, 'This machine has no Crewly Cloud instance id yet. Try again in a minute.');
+      if (!instanceId) throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, brandText('This machine has no Crewly Cloud instance id yet. Try again in a minute.'));
       body['instanceId'] = instanceId;
       // Cloud checks the owner against this machine's roster: make sure it is current.
       await this.deps.roster?.pushIfChanged().catch(() => false);
@@ -1255,7 +1256,7 @@ export class AppsService {
     if (typeof who !== 'string' || !who.trim()) throw validation('agent is the name or session of the agent to add; for another machine use name@machine (e.g. Rex@iriss-air).');
     const ref = who.trim();
     const instanceId = this.deps.instanceId ? await this.deps.instanceId() : null;
-    if (!instanceId) throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, 'This machine has no Crewly Cloud instance id yet. Try again in a minute.');
+    if (!instanceId) throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, brandText('This machine has no Crewly Cloud instance id yet. Try again in a minute.'));
     // Cloud looks the name up in every machine's roster: make sure this one's is current.
     await this.deps.roster?.pushIfChanged().catch(() => false);
     const as = caller.agentSession ? { agent: caller.agentSession } : { asOwner: true as const };
@@ -1298,7 +1299,7 @@ export class AppsService {
     }
     const local = ref.includes('@') ? null : this.deps.ownerTargets ? await this.deps.ownerTargets.agent(ref) : null;
     if (local) return { session: local.session, name: local.name, instanceId: localInstance };
-    throw cloudError ?? validation(`No agent "${ref}" on this machine. (Crewly Cloud cannot look up your other machines yet.)`);
+    throw cloudError ?? validation(brand`No agent "${ref}" on this machine. (Crewly Cloud cannot look up your other machines yet.)`);
   }
 
   /**
@@ -1516,7 +1517,7 @@ export class AppsService {
       return { data: got.data, contentType: got.contentType, name: fileNameOf(got.headers.get('content-disposition')) };
     } catch (err) {
       if (err instanceof AppsCloudError && err.status === 404) {
-        throw new AppsCloudError(404, 'not_found', 'No such file in this app. If the app belongs to another Crewly account, its files cannot be read from this account.');
+        throw new AppsCloudError(404, 'not_found', brandText('No such file in this app. If the app belongs to another Crewly account, its files cannot be read from this account.'));
       }
       throw err;
     }

@@ -10,6 +10,7 @@
  * @module services/apps/apps-cloud.client
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { CREWLY_APPS_CONSTANTS } from '../../constants.js';
 import { CloudClientService } from '../cloud/cloud-client.service.js';
 
@@ -103,11 +104,11 @@ export class AppsCloudClient {
    */
   async request<T>(method: string, path: string, opts: AppsRequestOptions = {}): Promise<T> {
     if (!this.isAvailable()) {
-      throw new AppsCloudError(409, C.ERROR_CODES.NOT_LOGGED_IN, 'This machine is not signed in to Crewly Cloud. Run `crewly cloud login`.');
+      throw new AppsCloudError(409, C.ERROR_CODES.NOT_LOGGED_IN, brandText('This machine is not signed in to Crewly Cloud. Run `crewly cloud login`.'));
     }
     const instanceId = opts.asOwner ? '' : ((await this.deps.instanceId()) ?? '');
     if (!opts.asOwner && !instanceId) {
-      throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, 'This machine has no Crewly Cloud instance id yet. Sign in to Crewly Cloud and try again in a minute.');
+      throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, brandText('This machine has no Crewly Cloud instance id yet. Sign in to Crewly Cloud and try again in a minute.'));
     }
     let res = await this.send(method, path, opts, instanceId);
     if (res.status === 401 && (await this.cloud.tryRefreshToken().catch(() => false))) {
@@ -120,8 +121,8 @@ export class AppsCloudClient {
       typeof json?.error === 'string'
         ? json.error
         : res.status === 401
-          ? 'Crewly Cloud rejected the session. Run `crewly cloud login` again.'
-          : `Crewly Apps request failed (${res.status}).`;
+          ? brandText('Crewly Cloud rejected the session. Run `crewly cloud login` again.')
+          : brand`Crewly Apps request failed (${res.status}).`;
     const details = json?.details && typeof json.details === 'object' && !Array.isArray(json.details) ? (json.details as Record<string, unknown>) : undefined;
     throw new AppsCloudError(res.status === 401 ? 409 : res.status, code, message, details);
   }
@@ -138,11 +139,11 @@ export class AppsCloudClient {
    */
   async download(path: string, opts: { maxBytes: number; timeoutMs?: number; agent?: string; asOwner?: boolean }): Promise<{ data: Buffer; contentType: string; headers: Headers }> {
     if (!this.isAvailable()) {
-      throw new AppsCloudError(409, C.ERROR_CODES.NOT_LOGGED_IN, 'This machine is not signed in to Crewly Cloud. Run `crewly cloud login`.');
+      throw new AppsCloudError(409, C.ERROR_CODES.NOT_LOGGED_IN, brandText('This machine is not signed in to Crewly Cloud. Run `crewly cloud login`.'));
     }
     const instanceId = opts.asOwner ? '' : ((await this.deps.instanceId()) ?? '');
     if (!opts.asOwner && !instanceId) {
-      throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, 'This machine has no Crewly Cloud instance id yet. Sign in to Crewly Cloud and try again in a minute.');
+      throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, brandText('This machine has no Crewly Cloud instance id yet. Sign in to Crewly Cloud and try again in a minute.'));
     }
     const reqOpts: AppsRequestOptions = { ...(opts.agent ? { agent: opts.agent } : {}), ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}), ...(opts.asOwner ? { asOwner: true } : {}) };
     let res = await this.send('GET', path, reqOpts, instanceId);
@@ -152,7 +153,7 @@ export class AppsCloudClient {
     if (!res.ok) {
       const json = await AppsCloudClient.readJson(res);
       const code = typeof json?.code === 'string' ? json.code : `http_${res.status}`;
-      throw new AppsCloudError(res.status === 401 ? 409 : res.status, code, typeof json?.error === 'string' ? json.error : `Crewly Apps download failed (${res.status}).`);
+      throw new AppsCloudError(res.status === 401 ? 409 : res.status, code, typeof json?.error === 'string' ? json.error : brand`Crewly Apps download failed (${res.status}).`);
     }
     const declared = Number(res.headers.get('content-length') ?? '0');
     if (declared > opts.maxBytes) throw new AppsCloudError(413, 'too_large', 'The file is larger than this machine accepts.');
@@ -193,7 +194,7 @@ export class AppsCloudClient {
       });
     } catch (err) {
       const why = err instanceof Error ? err.name : 'error';
-      throw new AppsCloudError(502, C.ERROR_CODES.NETWORK, `Could not reach Crewly Apps (${why}). Try again shortly.`);
+      throw new AppsCloudError(502, C.ERROR_CODES.NETWORK, brand`Could not reach Crewly Apps (${why}). Try again shortly.`);
     }
   }
 }

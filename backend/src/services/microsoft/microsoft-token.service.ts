@@ -12,6 +12,7 @@
  * @module services/microsoft/microsoft-token.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { PEOPLE_CONSTANTS } from '../../constants.js';
 import { actingForHeaders, actorCacheSuffix } from '../people/acting-for.service.js';
 import { notPermittedMessage, readNotPermitted, type GrantOwnership, type GrantSharing } from '../people/grant-sharing.js';
@@ -87,13 +88,13 @@ export class MicrosoftError extends Error {
 export function mapCloudFailure(httpStatus: number, code: string | undefined, message: string | undefined): MicrosoftError {
   const CODES = MICROSOFT_TODO_CONSTANTS.ERROR_CODES;
   if (httpStatus === 401 || httpStatus === 403) {
-    return new MicrosoftError(401, CODES.NOT_LOGGED_IN, 'Crewly Cloud session expired. Sign in to Crewly Cloud again.');
+    return new MicrosoftError(401, CODES.NOT_LOGGED_IN, brandText('Crewly Cloud session expired. Sign in to Crewly Cloud again.'));
   }
   if (httpStatus === 404 || httpStatus === 409 || code === CODES.NOT_CONNECTED || code === 'grant_revoked') {
-    return new MicrosoftError(409, CODES.NOT_CONNECTED, 'Microsoft is not connected for this Crewly Cloud account.');
+    return new MicrosoftError(409, CODES.NOT_CONNECTED, brandText('Microsoft is not connected for this Crewly Cloud account.'));
   }
   if (httpStatus === 503 || code === CODES.NOT_CONFIGURED) {
-    return new MicrosoftError(503, CODES.NOT_CONFIGURED, 'Crewly Cloud is not configured for Microsoft.');
+    return new MicrosoftError(503, CODES.NOT_CONFIGURED, brandText('Crewly Cloud is not configured for Microsoft.'));
   }
   if (httpStatus === 502 || code === CODES.MICROSOFT_ERROR) {
     return new MicrosoftError(502, CODES.MICROSOFT_ERROR, message || 'Microsoft rejected the token request.');
@@ -220,7 +221,7 @@ export class MicrosoftTokenService {
     const token = this.cloud.getToken();
     const base = this.cloud.getCloudUrl();
     if (!this.isCloudAvailable() || !token || !base) {
-      throw new MicrosoftError(401, MICROSOFT_TODO_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, 'Sign in to Crewly Cloud first.');
+      throw new MicrosoftError(401, MICROSOFT_TODO_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, brandText('Sign in to Crewly Cloud first.'));
     }
     const url = new URL(`${base.replace(/\/$/, '')}${MICROSOFT_TODO_CONSTANTS.CLOUD_PATH}${MICROSOFT_TODO_CONSTANTS.CLOUD_ENDPOINTS.START}`);
     url.searchParams.set('token', token);
@@ -261,7 +262,7 @@ export class MicrosoftTokenService {
     const token = this.cloud.getToken();
     const base = this.cloud.getCloudUrl();
     if (!this.isCloudAvailable() || !token || !base) {
-      throw new MicrosoftError(401, MICROSOFT_TODO_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, 'Not signed in to Crewly Cloud.');
+      throw new MicrosoftError(401, MICROSOFT_TODO_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, brandText('Not signed in to Crewly Cloud.'));
     }
     const url = `${base.replace(/\/$/, '')}${MICROSOFT_TODO_CONSTANTS.CLOUD_PATH}${suffix}`;
     let res: Response;
@@ -274,7 +275,7 @@ export class MicrosoftTokenService {
         signal: AbortSignal.timeout(MICROSOFT_TODO_CONSTANTS.REQUEST_TIMEOUT_MS),
       });
     } catch (err) {
-      throw new MicrosoftError(502, MICROSOFT_TODO_CONSTANTS.ERROR_CODES.NETWORK, `Crewly Cloud unreachable: ${err instanceof Error ? err.message : String(err)}`);
+      throw new MicrosoftError(502, MICROSOFT_TODO_CONSTANTS.ERROR_CODES.NETWORK, brand`Crewly Cloud unreachable: ${err instanceof Error ? err.message : String(err)}`);
     }
     const text = await res.text();
     let parsed: { success?: boolean; data?: T; error?: string; code?: string; message?: string } = {};

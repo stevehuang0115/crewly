@@ -36,6 +36,7 @@
  * @module services/orc/reply-destination-resolver
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { REPLY_ROUTING_CONSTANTS, SLACK_THREAD_KEY_CONSTANTS } from '../../constants.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { parseTicketNumber } from '../../types/v2/ticket.types.js';
@@ -900,7 +901,7 @@ async function fromLatestInput(
   });
 
   if (latest?.kind === 'owner') {
-    if (!answered) return refuse('Crewly does not know which thread the owner message you are answering is in');
+    if (!answered) return refuse(brandText('Crewly does not know which thread the owner message you are answering is in'));
     const thread = answered.slackThreadKey ?? answered.chatThreadId;
     return { kind: 'conversation', conversationId: answered.conversationId, ...(thread ? { thread } : {}), source: 'turn-origin', reason: 'answering the owner message you were given last' };
   }

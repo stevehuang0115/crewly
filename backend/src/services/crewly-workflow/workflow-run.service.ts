@@ -14,6 +14,7 @@
  * @module services/crewly-workflow/workflow-run.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { RUN_OWNER_VERDICTS_KEPT } from './workflow-standard-feedback.js';
 import { randomUUID } from 'crypto';
 import { mkdir, readFile, rename, writeFile } from 'fs/promises';
@@ -343,7 +344,7 @@ export class WorkflowRunService {
    */
   async standardOf(def: WorkflowDefinition, teamId: string): Promise<WorkflowStandardState> {
     if (def.schemaVersion !== 2 || def.standard?.kind !== 'exemplars') return standardStateOf(def, undefined, this.now());
-    if (!this.deps.standard) return { state: 'missing', canRun: false, problems: ['This Crewly cannot read standard packs.'] };
+    if (!this.deps.standard) return { state: 'missing', canRun: false, problems: [brandText('This Crewly cannot read standard packs.')] };
     return this.deps.standard(def, teamId);
   }
 

@@ -9,6 +9,7 @@
  * @module services/crewly-plugin/plugin-api.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { execFile } from 'child_process';
 import { randomUUID } from 'crypto';
 import path from 'path';
@@ -235,7 +236,7 @@ export class PluginApiService {
    */
   getJob(jobId: string): PluginJobView {
     const job = this.jobs.get(jobId);
-    if (!job) throw new PluginApiError('job_not_found', 404, `Job ${jobId} was not found (jobs are kept in memory and cleared when Crewly restarts).`);
+    if (!job) throw new PluginApiError('job_not_found', 404, brand`Job ${jobId} was not found (jobs are kept in memory and cleared when Crewly restarts).`);
     return this.publicJob(job);
   }
 
@@ -482,7 +483,7 @@ export class PluginApiService {
       official: !!item && !isOwnSource(item.source),
       own: !!item && isOwnSource(item.source),
       openUrl: record?.pluginAppId ? `${CREWLY_APPS_CONSTANTS.APPS_ORIGIN}/${record.pluginAppId}` : null,
-      manifestError: shown ? null : manifestsUnknown ? 'Crewly could not read this plugin.' : item ? 'Crewly could not download or read the plugin file from the registry.' : record ? 'The installed copy of this plugin could not be read.' : null,
+      manifestError: shown ? null : manifestsUnknown ? brandText('Crewly could not read this plugin.') : item ? brandText('Crewly could not download or read the plugin file from the registry.') : record ? 'The installed copy of this plugin could not be read.' : null,
     };
   }
 

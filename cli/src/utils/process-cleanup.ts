@@ -4,6 +4,7 @@
  * @module cli/utils/process-cleanup
  */
 
+import { brand } from '../../../config/brand.js';
 import { execSync } from 'child_process';
 
 /**
@@ -78,12 +79,12 @@ export function killZombieProcesses(port: number, logFn: (msg: string) => void =
 		if (CREWLY_BACKEND_COMMAND_PATTERN.test(command)) {
 			stale.push(pid);
 		} else {
-			logFn(`Port ${port} is held by pid ${pid} (${command.slice(0, 80)}), which is not a Crewly backend; leaving it alone.`);
+			logFn(brand`Port ${port} is held by pid ${pid} (${command.slice(0, 80)}), which is not a Crewly backend; leaving it alone.`);
 		}
 	}
 
 	if (stale.length > 0) {
-		logFn(`Replacing ${stale.length} stale Crewly backend(s) on port ${port} (pid ${stale.join(', ')})...`);
+		logFn(brand`Replacing ${stale.length} stale Crewly backend(s) on port ${port} (pid ${stale.join(', ')})...`);
 		for (const pid of stale) {
 			try {
 				process.kill(pid, 'SIGTERM');

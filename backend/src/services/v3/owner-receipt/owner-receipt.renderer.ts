@@ -36,6 +36,7 @@
  * @module services/v3/owner-receipt/owner-receipt.renderer
  */
 
+import { brand } from '../../../../../config/brand.js';
 import { localParts } from './owner-receipt-data.js';
 import type { ReceiptData } from './owner-receipt.types.js';
 
@@ -92,7 +93,7 @@ function bullet(who: string | null, text: string): string {
  */
 export function renderReceiptSlack(data: ReceiptData): string {
   if (data.highlights.length === 0 && data.decisionsTotal === 0) return '';
-  const lines: string[] = [`*Crewly receipt · ${localDateLabel(data.window.to, data.window.timezone)}*`];
+  const lines: string[] = [brand`*Crewly receipt · ${localDateLabel(data.window.to, data.window.timezone)}*`];
   if (data.highlights.length > 0) {
     lines.push(
       '*Done today*',

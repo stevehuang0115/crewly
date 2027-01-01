@@ -22,6 +22,7 @@
  * @module services/orc/work-item-destination
  */
 
+import { brand } from '../../../../config/brand.js';
 import { TEAM_LEAD_REPORT_CONSTANTS, TL_DELEGATION_CONSTANTS, WORK_ITEM_DESTINATION_CONSTANTS } from '../../constants.js';
 import type { WorkItem, WorkItemStatus } from '../../types/v2/work-item.types.js';
 import type { TurnOrigin } from './orc-reply-route.service.js';
@@ -607,7 +608,7 @@ export function ownerThreadHandover(wi: WorkItem, delegatorName?: string): { key
     // landed in another owner thread. Name the Crewly ids, and the one skill
     // that takes --work-item.
     (origin.chatThreadId
-      ? ` The Crewly thread id is ${origin.chatThreadId}${origin.conversationId ? ` in conversation ${origin.conversationId}` : ''}; if you must use reply-channel, pass that id as --thread (never the Slack ts) — reply-channel has no --work-item flag.`
+      ? brand` The Crewly thread id is ${origin.chatThreadId}${origin.conversationId ? ` in conversation ${origin.conversationId}` : ''}; if you must use reply-channel, pass that id as --thread (never the Slack ts) — reply-channel has no --work-item flag.`
       : ` --work-item belongs to reply only; reply-channel does not take it.`);
   return { key, note };
 }

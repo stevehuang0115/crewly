@@ -19,6 +19,7 @@
  * @module services/cloud/cloud-device-pairing.client
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { CLOUD_DEVICE_PAIRING_CONSTANTS } from '../../../../config/constants.js';
 
 const C = CLOUD_DEVICE_PAIRING_CONSTANTS;
@@ -102,7 +103,7 @@ async function postJson<T>(fetchImpl: FetchLike, url: string, body: unknown): Pr
       signal: AbortSignal.timeout(C.REQUEST_TIMEOUT_MS),
     });
   } catch (err) {
-    throw new DevicePairingError(`Crewly Cloud unreachable: ${err instanceof Error ? err.message : String(err)}`, 0, true);
+    throw new DevicePairingError(brand`Crewly Cloud unreachable: ${err instanceof Error ? err.message : String(err)}`, 0, true);
   }
   let parsed: { success?: boolean; data?: T; error?: string } = {};
   try {
@@ -112,7 +113,7 @@ async function postJson<T>(fetchImpl: FetchLike, url: string, body: unknown): Pr
   }
   if (!response.ok || !parsed.success || parsed.data === undefined) {
     const retryable = response.status === HTTP_TOO_MANY_REQUESTS || response.status >= HTTP_SERVER_ERROR_MIN;
-    throw new DevicePairingError(parsed.error || `Crewly Cloud returned HTTP ${response.status}`, response.status, retryable);
+    throw new DevicePairingError(parsed.error || brand`Crewly Cloud returned HTTP ${response.status}`, response.status, retryable);
   }
   return parsed.data;
 }
@@ -144,7 +145,7 @@ export async function startCloudDevicePairing(
 ): Promise<DevicePairingStartResult> {
   const data = await postJson<Partial<DevicePairingStartResult>>(fetchImpl, endpoint(cloudUrl, C.CLOUD_ENDPOINTS.START), input);
   if (!data.deviceCode || !data.userCode || !data.verificationUrl) {
-    throw new DevicePairingError('Crewly Cloud returned an incomplete pairing', 0, false);
+    throw new DevicePairingError(brandText('Crewly Cloud returned an incomplete pairing'), 0, false);
   }
   return {
     deviceCode: data.deviceCode,
@@ -182,7 +183,7 @@ export async function pollCloudDevicePairing(
   switch (data.status) {
     case C.POLL_STATUS.APPROVED:
       if (!data.token || !data.refreshToken) {
-        throw new DevicePairingError('Crewly Cloud approved the device but sent no tokens', 0, false);
+        throw new DevicePairingError(brandText('Crewly Cloud approved the device but sent no tokens'), 0, false);
       }
       return {
         status: 'approved',

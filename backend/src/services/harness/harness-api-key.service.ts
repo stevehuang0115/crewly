@@ -20,6 +20,7 @@
  * @module services/harness/harness-api-key.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { ANTIGRAVITY_CONSTANTS, HARNESS_CONSTANTS, RUNTIME_ACCOUNTS_CONSTANTS } from '../../constants.js';
 import { ensureAntigravityApiKeyProvider, type AntigravityProviderResult } from '../../utils/antigravity-settings.utils.js';
 import { prepareClaudeConfigForCrewlyLogin } from './claude-config.utils.js';
@@ -112,7 +113,7 @@ export class HarnessApiKeyService {
 		const def = getHarnessDefinition(harnessId);
 		if (!def) throw new HarnessApiKeyError('unknown_harness', `Unknown harness: ${harnessId}`);
 		if (!getLoginMethod(def.id, 'api_key')) {
-			throw new HarnessApiKeyError('unsupported', `${def.displayName} does not take an API key in Crewly`);
+			throw new HarnessApiKeyError('unsupported', brand`${def.displayName} does not take an API key in Crewly`);
 		}
 		const key = typeof rawKey === 'string' ? rawKey.trim() : '';
 		if (!isPlausibleApiKey(key)) {

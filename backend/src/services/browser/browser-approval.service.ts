@@ -30,6 +30,7 @@
  * @module services/browser/browser-approval.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { BROWSER_APPROVAL_CONSTANTS } from '../../constants.js';
 import type { BrowserActionSubject, DecisionOption, OwnerDecision } from '../../types/decision.types.js';
 import type { DecisionKindHandler, PrebuiltAsk } from '../decisions/decision.service.js';
@@ -446,7 +447,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 
 		if (outcome === 'approve') {
 			if (!live) {
-				return `[BROWSER] The owner said Let it to: ${what} — but Crewly restarted and that held action is no longer attached to your tab. Redo the step: look at the page again, then retry it; it will be asked again.`;
+				return brand`[BROWSER] The owner said Let it to: ${what} — but Crewly restarted and that held action is no longer attached to your tab. Redo the step: look at the page again, then retry it; it will be asked again.`;
 			}
 			// Exactly the dashboard's approve: one pass for the agent's next attempt.
 			const site = forTask ? action.taskSite : undefined;
@@ -463,7 +464,7 @@ export class BrowserApprovalService implements BrowserHoldListener, DecisionKind
 			case 'timeout':
 				return `[BROWSER] No answer from the owner within ${Math.round(BROWSER_APPROVAL_CONSTANTS.DEADLINE_MS / 3_600_000)} hours, so the answer is No: ${what}. Do not do it. If it is still needed later, redo the step and it will be asked again.`;
 			case 'expire':
-				return `[BROWSER] Crewly restarted and your held action (${what}) could not be re-attached to its tab, so it expired. Redo the step: look at the page again, then retry it — the owner will be asked again with a new card.`;
+				return brand`[BROWSER] Crewly restarted and your held action (${what}) could not be re-attached to its tab, so it expired. Redo the step: look at the page again, then retry it — the owner will be asked again with a new card.`;
 			default:
 				return null;
 		}

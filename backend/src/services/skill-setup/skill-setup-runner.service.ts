@@ -24,6 +24,7 @@
  * @module services/skill-setup/skill-setup-runner.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -547,7 +548,7 @@ export class SkillSetupRunner {
 		return {
 			error:
 				`installing ${packages.join(', ')} needs root (apt-get), and this process is not root and has no passwordless sudo, ` +
-				`so Crewly did not try (it would hang on a password prompt). Ask the owner to run: ${aptHint(packages)} — then run the setup again.`,
+				brand`so Crewly did not try (it would hang on a password prompt). Ask the owner to run: ${aptHint(packages)} — then run the setup again.`,
 		};
 	}
 

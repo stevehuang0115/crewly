@@ -19,6 +19,7 @@
  * @module services/system/wind-down
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { SAFE_RESTART } from '../../constants.js';
 import { RestartDrainService } from '../restart/restart-drain.service.js';
 
@@ -108,9 +109,9 @@ export function resolveGraceSeconds(kind: WindDownKind, requested: unknown): num
 export function buildWindDownNote(kind: WindDownKind, graceSeconds: number): string {
 	const minutes = Math.max(1, Math.round(graceSeconds / 60));
 	const what = kind === 'shutdown' ? 'shutting down' : 'restarting';
-	const after = kind === 'shutdown' ? 'when Crewly is started again' : 'right after the restart';
+	const after = kind === 'shutdown' ? brandText('when Crewly is started again') : 'right after the restart';
 	return (
-		`${SAFE_RESTART.WIND_DOWN_TAG} The owner asked Crewly to stop: Crewly is ${what} in about ${minutes} minute${minutes === 1 ? '' : 's'}. ` +
+		brand`${SAFE_RESTART.WIND_DOWN_TAG} The owner asked Crewly to stop: Crewly is ${what} in about ${minutes} minute${minutes === 1 ? '' : 's'}. ` +
 		'Stop at a safe point: commit or save your work, write a short handover note of where you are ' +
 		'(save it to your memory so it lands in your wiki, the same handover you write when your conversation is cleared), ' +
 		'do not start new long tasks, then go idle. ' +

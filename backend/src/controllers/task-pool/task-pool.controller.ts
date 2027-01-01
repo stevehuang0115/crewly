@@ -10,6 +10,7 @@
  * @module controllers/task-pool/task-pool.controller
  */
 
+import { brand } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import {
   TaskPoolService,
@@ -544,7 +545,7 @@ export async function addItem(req: Request, res: Response): Promise<void> {
       res.status(400).json({
         success: false,
         code: 'owner_thread_unreadable',
-        error: `--thread ${String(namedOwnerThread)} is not a thread Crewly can read. Pass the [SLACK-THREAD:<key>] key of the owner's message, its chat message id, or <conversation id>:<chat thread id>; for a chat request without a thread use --conversation <id>. Nothing was delegated.`,
+        error: brand`--thread ${String(namedOwnerThread)} is not a thread Crewly can read. Pass the [SLACK-THREAD:<key>] key of the owner's message, its chat message id, or <conversation id>:<chat thread id>; for a chat request without a thread use --conversation <id>. Nothing was delegated.`,
       });
       return;
     }

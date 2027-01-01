@@ -16,6 +16,7 @@
  * @module cli/commands/skills
  */
 
+import { brandText } from '../../../config/brand.js';
 import chalk from 'chalk';
 import { DEFAULT_WEB_PORT } from '../constants.js';
 import { SkillDiscoveryService, type ResolvedSkill } from '../../../backend/src/services/skill-setup/skill-discovery.service.js';
@@ -121,7 +122,7 @@ export async function skillsSetupCommand(id: string, options: SkillsSetupOptions
 		return 0;
 	}
 
-	const where = skill.source === 'bundled' ? 'bundled with Crewly' : skill.skillDir;
+	const where = skill.source === 'bundled' ? brandText('bundled with Crewly') : skill.skillDir;
 	log(chalk.blue(`${options.check ? 'Checking' : 'Setting up'} ${skill.id} (${where})…`));
 	const result = await runner.runSetup({
 		skillId: skill.id,

@@ -40,6 +40,8 @@ import { DEFAULT_WEB_PORT } from './constants.js';
 import { getLocalVersion, registerCliModuleDir } from './utils/version-check.js';
 import { setCliModuleDir } from './utils/package-root.js';
 import { installOwnerTokenForLocalBackend } from './utils/owner-token-fetch.js';
+import { commandNameOf } from './utils/command-name.js';
+import { brandText, commandText } from '../../config/brand.js';
 
 // Anchor package-root resolution on this module's own location so commands
 // like `crewly service install` work from any cwd after a global install.
@@ -50,6 +52,14 @@ setCliModuleDir(path.dirname(fileURLToPath(import.meta.url)));
 installOwnerTokenForLocalBackend();
 
 const program = new Command();
+
+// Help and usage screens are the program's own words: they leave through here,
+// under the name in use and with examples spelled the way it was run.
+const shown = (text: string): string => commandText(brandText(text), commandNameOf(process.argv[1]));
+program.configureOutput({
+  writeOut: (text) => process.stdout.write(shown(text)),
+  writeErr: (text) => process.stderr.write(shown(text)),
+});
 
 // Anchor version lookups to this module's own location (works for global
 // installs, npx and dev checkouts alike) — never to process.cwd().
@@ -63,7 +73,7 @@ try {
 }
 
 program
-  .name('crewly')
+  .name(commandNameOf(process.argv[1]))
   .description('Crewly - Orchestrate multiple Claude Code instances as AI development teams')
   .version(cliVersion);
 

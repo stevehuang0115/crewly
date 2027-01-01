@@ -21,6 +21,7 @@
  * @module services/system/supervisor-detect
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { execFileSync } from 'child_process';
 import { SYSTEM_CONTROL_CONSTANTS } from '../../constants.js';
 import { hasRestartSupervisor, readProcessCommandLine } from './auto-update.utils.js';
@@ -161,14 +162,14 @@ export function detectSupervisor(probe: SupervisorProbe): SupervisorInfo {
 			kind: 'unknown',
 			outer: null,
 			willRelaunch: 'unknown',
-			detail: 'Could not tell what started Crewly.',
+			detail: brandText('Could not tell what started Crewly.'),
 		};
 	}
 	return {
 		kind: 'none',
 		outer: null,
 		willRelaunch: 'no',
-		detail: 'Nothing will relaunch Crewly on its own; a restart starts a new copy before this one exits.',
+		detail: brandText('Nothing will relaunch Crewly on its own; a restart starts a new copy before this one exits.'),
 	};
 }
 

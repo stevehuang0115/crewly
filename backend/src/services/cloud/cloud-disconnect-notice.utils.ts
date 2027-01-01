@@ -15,6 +15,7 @@
  * @module services/cloud/cloud-disconnect-notice.utils
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { atomicWriteFileSync } from '../../utils/file-io.utils.js';
@@ -218,31 +219,31 @@ export function composeDisconnectNotice(input: DisconnectNoticeInput): string {
 	if (input.reason === 'relay_queue') {
 		const why = input.detail || REASON_TEXT.relay_queue;
 		return (
-			`This machine (${input.deviceName}) can't connect to Crewly Cloud (${why}) — Slack messages won't arrive here until it does. ` +
-			`Failing since ${formatLocalTime(input.since)}; Crewly keeps retrying on its own.`
+			brand`This machine (${input.deviceName}) can't connect to Crewly Cloud (${why}) — Slack messages won't arrive here until it does. ` +
+			brand`Failing since ${formatLocalTime(input.since)}; Crewly keeps retrying on its own.`
 		);
 	}
 	if (input.reason === 'local_config') {
 		const head =
-			`Crewly (machine: ${input.deviceName}) cannot read its saved Crewly Cloud sign-in (the file on this machine is damaged), so it is acting as signed out (since ${formatLocalTime(input.since)}). ` +
+			brand`Crewly (machine: ${input.deviceName}) cannot read its saved Crewly Cloud sign-in (the file on this machine is damaged), so it is acting as signed out (since ${formatLocalTime(input.since)}). ` +
 			'This is a problem on this machine, not with the network or Cloud. Slack messages to agents on this machine are queued in Cloud until you sign in again. ';
 		if (input.loginUrl) {
 			const code = input.userCode ? `; check code ${input.userCode}` : '';
 			return `${head}Sign in again here: ${input.loginUrl} (one tap on your phone${code}). Queued messages are delivered once you are signed in.`;
 		}
-		return `${head}No sign-in link yet. Crewly keeps trying and will update this message when it has one.`;
+		return brand`${head}No sign-in link yet. Crewly keeps trying and will update this message when it has one.`;
 	}
 	const head =
-		`Crewly (machine: ${input.deviceName}) lost its connection to Crewly Cloud (${REASON_TEXT[input.reason]}, since ${formatLocalTime(input.since)}). ` +
+		brand`Crewly (machine: ${input.deviceName}) lost its connection to Crewly Cloud (${REASON_TEXT[input.reason]}, since ${formatLocalTime(input.since)}). ` +
 		'Slack messages to agents on this machine are queued in Cloud until it is back. ';
 	if (input.loginUrl) {
 		const code = input.userCode ? `; check code ${input.userCode}` : '';
 		return `${head}Sign in again here: ${input.loginUrl} (one tap on your phone${code}). Queued messages are delivered once you are signed in.`;
 	}
 	if (input.reason === 'auth') {
-		return `${head}No sign-in link yet. Crewly keeps trying and will update this message when it has one.`;
+		return brand`${head}No sign-in link yet. Crewly keeps trying and will update this message when it has one.`;
 	}
-	return `${head}Crewly keeps reconnecting on its own; queued messages are delivered once it is back.`;
+	return brand`${head}Crewly keeps reconnecting on its own; queued messages are delivered once it is back.`;
 }
 
 /** Follow-up once the machine is back. */
@@ -256,7 +257,7 @@ export const RECONNECTED_NOTICE = 'Back on Crewly Cloud. Queued messages are bei
  * @returns The note
  */
 export function composeLoginFailedNotice(detail: string, retryAt: number): string {
-	return `The sign-in did not finish (${detail}). Crewly will send a new link at ${formatLocalTime(retryAt)}.`;
+	return brand`The sign-in did not finish (${detail}). Crewly will send a new link at ${formatLocalTime(retryAt)}.`;
 }
 
 /**

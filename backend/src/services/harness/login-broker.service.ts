@@ -39,6 +39,7 @@
  * @module services/harness/login-broker.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
 import * as os from 'os';
@@ -283,7 +284,7 @@ export class LoginBrokerService extends EventEmitter {
 		const methodDef = getLoginMethod(def.id, method);
 		const rules = getLoginRules(def.id, method);
 		if (!methodDef || methodDef.kind !== 'broker' || !methodDef.broker || !rules) {
-			throw new LoginBrokerError('unsupported_method', `${def.displayName} has no "${method}" login that Crewly can run`);
+			throw new LoginBrokerError('unsupported_method', brand`${def.displayName} has no "${method}" login that Crewly can run`);
 		}
 		const account = options.account;
 		if (account && !ACCOUNT_LOGIN_HARNESSES.includes(def.id)) {
@@ -477,7 +478,7 @@ export class LoginBrokerService extends EventEmitter {
 	/** Cancel every live session (backend shutdown, CLI exit). */
 	shutdown(): void {
 		for (const record of this.sessions.values()) {
-			if (!isTerminalLoginState(record.session.state)) this.finish(record, 'cancelled', 'Login cancelled: Crewly is shutting down.');
+			if (!isTerminalLoginState(record.session.state)) this.finish(record, 'cancelled', brandText('Login cancelled: Crewly is shutting down.'));
 		}
 	}
 

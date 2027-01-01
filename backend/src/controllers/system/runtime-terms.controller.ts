@@ -16,6 +16,7 @@
  * @module controllers/system/runtime-terms.controller
  */
 
+import { brand } from '../../../../config/brand.js';
 import type { Request, Response, Router } from 'express';
 import { ensureOwnerCaller } from './system-control.controller.js';
 import {
@@ -56,7 +57,7 @@ export function registerRuntimeTermsRoutes(router: Router, deps: RuntimeTermsCon
 			return;
 		}
 		if (!terms.supports(req.params.runtime)) {
-			res.status(404).json({ success: false, error: `Crewly has no Terms flow for ${req.params.runtime}` });
+			res.status(404).json({ success: false, error: brand`Crewly has no Terms flow for ${req.params.runtime}` });
 			return;
 		}
 		try {
@@ -74,7 +75,7 @@ export function registerRuntimeTermsRoutes(router: Router, deps: RuntimeTermsCon
 			return;
 		}
 		if (!terms.supports(req.params.runtime)) {
-			res.status(404).json({ success: false, error: `Crewly has no Terms flow for ${req.params.runtime}` });
+			res.status(404).json({ success: false, error: brand`Crewly has no Terms flow for ${req.params.runtime}` });
 			return;
 		}
 		try {
@@ -97,7 +98,7 @@ export function registerRuntimeTermsRoutes(router: Router, deps: RuntimeTermsCon
 			return;
 		}
 		if (!terms.supports(req.params.runtime)) {
-			res.status(404).json({ success: false, error: `Crewly has no Terms flow for ${req.params.runtime}` });
+			res.status(404).json({ success: false, error: brand`Crewly has no Terms flow for ${req.params.runtime}` });
 			return;
 		}
 		try {

@@ -5,6 +5,7 @@
  * @module services/limits/limits.wiring
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { readFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -99,7 +100,7 @@ export function clearLimitsCache(): void {
  */
 export async function limitsView(): Promise<LimitsView> {
 	const fallback = getRuntimeFallbackService();
-	if (!fallback) throw new LimitsNotReadyError('Crewly is still starting.');
+	if (!fallback) throw new LimitsNotReadyError(brandText('Crewly is still starting.'));
 	const revision = fallback.revision();
 	if (cached && cached.revision === revision && Date.now() - cached.at < LIMITS_CONSTANTS.VIEW_CACHE_MS) return cached.view;
 	const home = getCrewlyHomePath();
@@ -222,7 +223,7 @@ let checking: Promise<unknown> | null = null;
  */
 export async function checkLimits(opts: { spend: boolean; only?: string }): Promise<void> {
 	const fallback = getRuntimeFallbackService();
-	if (!fallback) throw new LimitsNotReadyError('Crewly is still starting.');
+	if (!fallback) throw new LimitsNotReadyError(brandText('Crewly is still starting.'));
 	if (checking) await checking.catch(() => undefined);
 	// A round of every login is not repeated within the gap; one login asked by name always is.
 	if (opts.spend && !opts.only && Date.now() - lastSpendCheckAt < LIMITS_CONSTANTS.CHECK_MIN_GAP_MS) return;

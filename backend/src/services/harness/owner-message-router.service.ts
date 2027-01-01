@@ -17,6 +17,7 @@
  * @module services/harness/owner-message-router
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { OWNER_MESSAGE_ROUTING_CONSTANTS as C } from '../../constants.js';
@@ -257,7 +258,7 @@ export class OwnerMessageRouter {
 		// Not reachable, or on a version that cannot take a message yet.
 		const local = (await siblings.listMachines?.().catch(() => []))?.find((m) => m.isLocal) ?? null;
 		this.remember(target, local);
-		const note = `\`${machine.name}\` did not take it (it may be offline, or need a Crewly update), so ${local ? `\`${local.name}\`` : 'this machine'} took it instead.`;
+		const note = brand`\`${machine.name}\` did not take it (it may be offline, or need a Crewly update), so ${local ? `\`${local.name}\`` : 'this machine'} took it instead.`;
 		if (pick) await this.say(pick, note);
 		else await this.deps.notifier.sendToOwner(note, target);
 		this.deliverHere(message);

@@ -11,6 +11,7 @@
  * @module controllers/signal-digest/signal-digest.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { Router, type Request, type Response } from 'express';
 import { readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
 import { requireOwnerToken } from '../../middleware/caller-identity.middleware.js';
@@ -51,7 +52,7 @@ async function respond(res: Response, status: number, body: () => Promise<unknow
  */
 function svc(deps: SignalDigestControllerDeps): SignalDigestService {
   const s = deps.service();
-  if (!s) throw new SignalDigestError(503, 'Signal digests are not ready yet — Crewly is still starting');
+  if (!s) throw new SignalDigestError(503, brandText('Signal digests are not ready yet — Crewly is still starting'));
   return s;
 }
 

@@ -119,6 +119,9 @@ describe('expert.controller in the compiled ESM package layout', () => {
       compileToEsm('controllers/expert/expert.controller.ts'),
     );
     writeFileDeep(path.join(compiledSrc, 'utils', 'package-root.js'), compileToEsm('utils/package-root.ts'));
+    // package-root imports the published names from config/, which the real build puts at dist/backend/config
+    writeFileDeep(path.join(pkgRoot, 'dist', 'backend', 'config', 'package-name.js'), compileToEsm('../../config/package-name.ts'));
+    writeFileDeep(path.join(pkgRoot, 'dist', 'backend', 'config', 'brand.js'), compileToEsm('../../config/brand.ts'));
     writeFileDeep(path.join(compiledSrc, 'services', 'core', 'logger.service.js'), LOGGER_STUB);
     entry = path.join(compiledSrc, 'index.js');
     writeFileDeep(entry, PROBE_ENTRY);

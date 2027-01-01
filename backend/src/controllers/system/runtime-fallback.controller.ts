@@ -44,6 +44,7 @@
  * @module controllers/system/runtime-fallback.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { Request, Response, Router } from 'express';
 import { RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import { HarnessApiKeyError, HarnessApiKeyService } from '../../services/harness/harness-api-key.service.js';
@@ -372,7 +373,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 	router.get('/system/runtime-fallback', async (_req: Request, res: Response) => {
 		const fallback = deps.fallback();
 		if (!fallback) {
-			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		try {
@@ -386,7 +387,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		if (!ensureOwnerCaller(req, res, `${req.method} /system/runtime-fallback/settings`)) return;
 		const fallback = deps.fallback();
 		if (!fallback) {
-			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		try {
@@ -417,7 +418,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const fallback = deps.fallback();
 		const accounts = deps.accounts?.();
 		if (!fallback || !accounts) {
-			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		try {
@@ -463,7 +464,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const fallback = deps.fallback();
 		const accounts = deps.accounts?.();
 		if (!fallback || !accounts?.setApiKey) {
-			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		let name: string;
@@ -509,7 +510,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const fallback = deps.fallback();
 		const accounts = deps.accounts?.();
 		if (!fallback || !accounts) {
-			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		let name: string;
@@ -579,7 +580,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const fallback = deps.fallback();
 		const accounts = deps.runtimeAccounts?.();
 		if (!fallback || !accounts) {
-			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		try {
@@ -625,7 +626,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 			const fallback = deps.fallback();
 			const accounts = deps.runtimeAccounts?.();
 			if (!fallback || !accounts) {
-				res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+				res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 				return;
 			}
 			let model = '';
@@ -669,7 +670,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const params = accountParams(res, req.params.runtime, req.params.name);
 		if (!params) return;
 		if (params.runtime === RUNTIME_TYPES.CREWLY_AGENT) {
-			res.status(400).json({ success: false, error: 'A Crewly Agent profile has no sign-in: save its key again instead.' });
+			res.status(400).json({ success: false, error: brandText('A Crewly Agent profile has no sign-in: save its key again instead.') });
 			return;
 		}
 		if (!(deps.runtimeAccounts?.().list() ?? []).some((a) => a.runtime === params.runtime && a.name === params.name)) {
@@ -684,7 +685,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const fallback = deps.fallback();
 		const accounts = deps.runtimeAccounts?.();
 		if (!fallback || !accounts) {
-			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		const params = accountParams(res, req.params.runtime, req.params.name);
@@ -724,7 +725,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 	const loginParams = (req: Request, res: Response): { harnessId: HarnessId; account: string | null; logins: DashboardLoginsDeps } | null => {
 		const logins = deps.logins?.();
 		if (!logins) {
-			res.status(503).json({ success: false, error: 'Sign-in is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Sign-in is not ready yet — Crewly is still starting.') });
 			return null;
 		}
 		const runtime = String(req.params.runtime ?? '');
@@ -755,7 +756,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const p = loginParams(req, res);
 		if (!p) return;
 		if (!p.logins.startMain) {
-			res.status(503).json({ success: false, error: 'Sign-in is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Sign-in is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		try {
@@ -817,7 +818,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const fallback = deps.fallback();
 		const key = deps.antigravityApiKey?.();
 		if (!fallback || !key) {
-			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		try {
@@ -858,7 +859,7 @@ export function registerRuntimeFallbackRoutes(router: Router, deps: RuntimeFallb
 		const fallback = deps.fallback();
 		const key = deps.antigravityApiKey?.();
 		if (!fallback || !key) {
-			res.status(503).json({ success: false, error: 'Runtime fallback is not ready yet — Crewly is still starting.' });
+			res.status(503).json({ success: false, error: brandText('Runtime fallback is not ready yet — Crewly is still starting.') });
 			return;
 		}
 		try {

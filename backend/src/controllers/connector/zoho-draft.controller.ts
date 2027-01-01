@@ -9,6 +9,7 @@
  * @module controllers/connector/zoho-draft.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import { LoggerService } from '../../services/core/logger.service.js';
 import { getCallerIdentity } from '../../middleware/caller-identity.middleware.js';
@@ -37,7 +38,7 @@ export const zohoDraftDeps = {
  */
 export async function saveZohoDraftHandler(req: Request, res: Response): Promise<void> {
   if (getCallerIdentity(req).kind !== 'agent') {
-    res.status(403).json({ success: false, error: 'agents_only', message: 'This endpoint is for Crewly agents.' });
+    res.status(403).json({ success: false, error: 'agents_only', message: brandText('This endpoint is for Crewly agents.') });
     return;
   }
   const caller = await resolveAgentCaller(req);

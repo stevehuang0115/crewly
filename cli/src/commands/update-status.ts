@@ -9,6 +9,7 @@
  * @module cli/commands/update-status
  */
 
+import { brandText } from '../../../config/brand.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -200,7 +201,7 @@ export async function updateStatusCommand(deps: Partial<UpdateStatusDeps> = {}):
 		getPackageRoot: () => resolvePackageRoot(),
 		...deps,
 	});
-	console.log(chalk.bold('Crewly update status'));
+	console.log(chalk.bold(brandText('Crewly update status')));
 	for (const line of formatUpdateStatus(input)) console.log(line);
 	return 0;
 }

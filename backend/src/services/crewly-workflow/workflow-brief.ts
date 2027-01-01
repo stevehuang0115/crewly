@@ -9,6 +9,7 @@
  * @module services/crewly-workflow/workflow-brief
  */
 
+import { brand } from '../../../../config/brand.js';
 import { skillRefOf, type WorkflowBundledSkill, type WorkflowDefinition, type WorkflowFit, type WorkflowRule, type WorkflowTier, type WorkflowStandardState } from './workflow.types.js';
 import { STANDARD_DEFAULT_CALIBRATION_ROUNDS, STANDARD_DEFAULT_TOLERANCE, renderStandardForBrief, standardChecksOf, standardMinimumsOf } from './workflow-standard.js';
 import { renderFeedbackForBrief } from './workflow-standard-feedback.js';
@@ -120,7 +121,7 @@ export function describeWorkflowRules(def: WorkflowDefinition): WorkflowRule[] {
 
   rules.push({
     id: 'max-time',
-    text: `The run may take ${formatMinutes(def.stop.maxMinutes)}. When that time is up and the run is still open, Crewly tells the ${def.decomposer} to stop and report to you.`,
+    text: brand`The run may take ${formatMinutes(def.stop.maxMinutes)}. When that time is up and the run is still open, Crewly tells the ${def.decomposer} to stop and report to you.`,
     keptBy: 'crewly',
   });
   if (def.stop.stallMinutes) {
@@ -170,7 +171,7 @@ export function renderWorkflowBrief(def: WorkflowDefinition, ctx: WorkflowBriefC
   lines.push('');
   lines.push(`You are the **${def.decomposer}** of this run: you break the job down, hand out the work, and keep the run moving until it is done or stopped. Follow the steps and rules below as written. They are the owner's instructions for this kind of job.`);
   if (ctx.requestId) lines.push('', `Track the run under request \`${ctx.requestId}\`: pass it as the request id on every task you delegate.`);
-  lines.push('', `Begin every task you delegate with the id of its step in square brackets, for example \`[${(def.steps.find((s) => s.agent !== def.decomposer) ?? def.steps[0]).id}] …\`. Crewly shows the owner where the run is from these marks; a task without one is shown outside the steps.`);
+  lines.push('', brand`Begin every task you delegate with the id of its step in square brackets, for example \`[${(def.steps.find((s) => s.agent !== def.decomposer) ?? def.steps[0]).id}] …\`. Crewly shows the owner where the run is from these marks; a task without one is shown outside the steps.`);
 
   lines.push('', '## Inputs');
   for (const input of def.inputs ?? []) {
@@ -245,7 +246,7 @@ export function renderWorkflowBrief(def: WorkflowDefinition, ctx: WorkflowBriefC
     lines.push(
       '',
       '## Verdicts go through Crewly',
-      `Every score the ${def.verifier.agent} position gives is handed in by the one who judged: \`crewly workflow verdict ${ctx.runId} --score <score> [--item <which piece>]\`. Crewly keeps it with the run${def.standard?.kind === 'exemplars' ? ', refuses it from a verifier that is not calibrated,' : ''} and writes the run's score into the key results that are accepted by this workflow. A score that only appears in a message is not on record.`,
+      brand`Every score the ${def.verifier.agent} position gives is handed in by the one who judged: \`crewly workflow verdict ${ctx.runId} --score <score> [--item <which piece>]\`. Crewly keeps it with the run${def.standard?.kind === 'exemplars' ? ', refuses it from a verifier that is not calibrated,' : ''} and writes the run's score into the key results that are accepted by this workflow. A score that only appears in a message is not on record.`,
     );
   }
 
@@ -268,7 +269,7 @@ export function renderWorkflowBrief(def: WorkflowDefinition, ctx: WorkflowBriefC
   }
 
   lines.push('', '## When to stop');
-  lines.push(`- The whole run may take ${formatMinutes(def.stop.maxMinutes)}${ctx.deadline ? ` (until ${ctx.deadline})` : ''}. Crewly will tell you when the time is up; then stop handing out work and report to the owner what is done and what is not.`);
+  lines.push(brand`- The whole run may take ${formatMinutes(def.stop.maxMinutes)}${ctx.deadline ? ` (until ${ctx.deadline})` : ''}. Crewly will tell you when the time is up; then stop handing out work and report to the owner what is done and what is not.`);
   if (def.stop.stallMinutes) {
     const onStall =
       def.stop.onStall === 'fail'

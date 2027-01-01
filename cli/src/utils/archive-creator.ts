@@ -7,6 +7,7 @@
  * @module cli/utils/archive-creator
  */
 
+import { brandText } from '../../../config/brand.js';
 import path from 'path';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { createHash } from 'crypto';
@@ -165,7 +166,7 @@ export function generateRegistryEntry(
     type: 'skill',
     name: manifest.name,
     description: manifest.description,
-    author: manifest.author || 'Crewly Team',
+    author: manifest.author || brandText('Crewly Team'),
     version: manifest.version,
     category: manifest.category,
     tags: manifest.tags,

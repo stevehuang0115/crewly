@@ -32,6 +32,7 @@
  * @module services/cloud/waiting-actions-inbound.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { WAITING_SYNC_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import type { ReviewActionResult } from '../v3/ticket-review.service.js';
@@ -279,14 +280,14 @@ export class WaitingActionsInboundService {
    */
   private async fetchAction(data: WaitingActionRelayData, instanceId: string): Promise<FetchOutcome> {
     const url = this.url(`/${encodeURIComponent(data.actionId)}?instanceId=${encodeURIComponent(instanceId)}`);
-    if (!url) return { kind: 'error', error: 'not signed in to Crewly Cloud' };
+    if (!url) return { kind: 'error', error: brandText('not signed in to Crewly Cloud') };
     const delays = C.FETCH_RETRY_DELAYS_MS;
     let refreshed = false;
     let lastError = 'unknown';
     for (let attempt = 0; attempt <= delays.length; attempt++) {
       if (attempt > 0) await this.sleep(delays[attempt - 1] ?? 0);
       const token = this.deps.cloud.getToken();
-      if (!token) return { kind: 'error', error: 'not signed in to Crewly Cloud' };
+      if (!token) return { kind: 'error', error: brandText('not signed in to Crewly Cloud') };
       let response: Response;
       try {
         response = await this.fetchImpl(url, {
@@ -309,7 +310,7 @@ export class WaitingActionsInboundService {
       if (response.status === 410) return { kind: 'expired' };
       if (response.ok) {
         const parsed = parseWaitingActionFetchResponse(await response.json().catch(() => null));
-        return parsed ? { kind: 'ok', action: parsed } : { kind: 'error', error: 'unusable response from Crewly Cloud' };
+        return parsed ? { kind: 'ok', action: parsed } : { kind: 'error', error: brandText('unusable response from Crewly Cloud') };
       }
       lastError = `HTTP ${response.status}`;
       if (response.status >= 400 && response.status < 500 && response.status !== 429) break;

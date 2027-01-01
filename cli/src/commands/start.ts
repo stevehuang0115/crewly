@@ -1,3 +1,5 @@
+import { brand, brandText } from '../../../config/brand.js';
+import { isOwnPackageName, runningPackageName } from '../../../config/package-name.js';
 import { spawn, ChildProcess } from 'child_process';
 import chalk from 'chalk';
 import open from 'open';
@@ -45,7 +47,7 @@ function findPackageRoot(startDir: string): string {
 		if (fs.existsSync(pkgPath)) {
 			try {
 				const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-				if (pkg.name === 'crewly') {
+				if (isOwnPackageName(pkg.name)) {
 					return current;
 				}
 			} catch {
@@ -56,7 +58,7 @@ function findPackageRoot(startDir: string): string {
 		const parent = path.dirname(current);
 		if (parent === current) {
 			throw new Error(
-				'Could not find Crewly package root (no package.json with name "crewly" found in any parent directory)'
+				brandText('Could not find Crewly package root (no package.json with name "crewly" found in any parent directory)')
 			);
 		}
 		current = parent;
@@ -83,9 +85,9 @@ export async function startCommand(options: StartOptions) {
 	});
 
 	if (headless) {
-		console.log(chalk.blue('🚀 Starting Crewly in headless mode (API-only)...'));
+		console.log(chalk.blue(brandText('🚀 Starting Crewly in headless mode (API-only)...')));
 	} else {
-		console.log(chalk.blue('🚀 Starting Crewly...'));
+		console.log(chalk.blue(brandText('🚀 Starting Crewly...')));
 	}
 	console.log(chalk.gray(`Web Port: ${webPort}`));
 	if (headless) {
@@ -102,7 +104,7 @@ export async function startCommand(options: StartOptions) {
 		// 2. Check if services are already running
 		const alreadyRunning = await checkIfRunning(webPort);
 		if (alreadyRunning) {
-			console.log(chalk.yellow('⚠️  Crewly is already running'));
+			console.log(chalk.yellow(brandText('⚠️  Crewly is already running')));
 			if (openBrowser) {
 				console.log(chalk.blue('🌐 Opening dashboard...'));
 				await open(await resolveOpenUrl(webPort));
@@ -145,7 +147,7 @@ export async function startCommand(options: StartOptions) {
 			console.log(chalk.yellow('⚠  No agent skills installed. Run \'crewly install --all\' to get started.'));
 		}
 
-		console.log(chalk.green('✅ Crewly started successfully!'));
+		console.log(chalk.green(brandText('✅ Crewly started successfully!')));
 		if (headless) {
 			console.log(chalk.cyan(`📡 API: http://localhost:${webPort}/api`));
 			console.log(chalk.cyan(`🏥 Health: http://localhost:${webPort}/health`));
@@ -161,14 +163,14 @@ export async function startCommand(options: StartOptions) {
 		checkForUpdate().then(result => {
 			if (result.updateAvailable && result.latestVersion) {
 				if (options.autoUpgrade) {
-					console.log(chalk.blue('Auto-upgrading Crewly...'));
-					const upgradeChild = spawn('npm', selfInstallArgs('crewly@latest'), {
+					console.log(chalk.blue(brandText('Auto-upgrading Crewly...')));
+					const upgradeChild = spawn('npm', selfInstallArgs(`${runningPackageName()}@latest`), {
 						stdio: 'inherit',
 						shell: process.platform === 'win32',
 					});
 					upgradeChild.on('exit', (code: number | null) => {
 						if (code === 0) {
-							console.log(chalk.green('Crewly auto-upgraded successfully! Restart to use the new version.'));
+							console.log(chalk.green(brandText('Crewly auto-upgraded successfully! Restart to use the new version.')));
 						} else {
 							console.error(chalk.red('Auto-upgrade failed. Run `crewly upgrade` manually.'));
 						}
@@ -197,7 +199,7 @@ export async function startCommand(options: StartOptions) {
 			// relaunched us. An old-style supervisor script that relaunches on any
 			// exit is stopped here; the current one checks the marker itself.
 			if (hasShutdownMarker()) {
-				console.log(chalk.yellow('\nCrewly was shut down from the dashboard. Start it again with `crewly start` or the Crewly app.'));
+				console.log(chalk.yellow(brandText('\nCrewly was shut down from the dashboard. Start it again with `crewly start` or the Crewly app.')));
 				stopLegacySupervisor();
 				process.exit(0);
 			}
@@ -229,7 +231,7 @@ export async function startCommand(options: StartOptions) {
 		process.exit(1);
 	} catch (error) {
 		console.error(
-			chalk.red('❌ Failed to start Crewly:'),
+			chalk.red(brandText('❌ Failed to start Crewly:')),
 			error instanceof Error ? error.message : error
 		);
 		process.exit(1);
@@ -299,7 +301,7 @@ async function ensureCrewlyHome(): Promise<void> {
 
 	if (!fs.existsSync(crewlyHome)) {
 		fs.mkdirSync(crewlyHome, { recursive: true });
-		console.log(chalk.green(`📁 Created Crewly home: ${crewlyHome}`));
+		console.log(chalk.green(brand`📁 Created Crewly home: ${crewlyHome}`));
 	}
 
 	// Create default config if it doesn't exist
@@ -462,7 +464,7 @@ function setupShutdownHandlers(activeProcesses: ChildProcess[]): void {
 		budgetMs,
 		log: (message) => console.log(chalk.gray(message)),
 		exit: () => {
-			console.log(chalk.green('✅ Crewly stopped'));
+			console.log(chalk.green(brandText('✅ Crewly stopped')));
 			process.exit(0);
 		},
 	});
@@ -470,7 +472,7 @@ function setupShutdownHandlers(activeProcesses: ChildProcess[]): void {
 	const onSignal = (): void => {
 		if (!announced) {
 			announced = true;
-			console.log(chalk.yellow('\n🛑 Shutting down Crewly...'));
+			console.log(chalk.yellow(brandText('\n🛑 Shutting down Crewly...')));
 		}
 		cleanup();
 	};

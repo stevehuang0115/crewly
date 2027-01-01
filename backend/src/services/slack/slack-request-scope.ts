@@ -1,3 +1,4 @@
+import { brand } from '../../../../config/brand.js';
 /**
  * Account-wide requests and the default primary machine.
  *
@@ -162,7 +163,7 @@ export function renderRequestScope(
   }
   const others = instances.filter((i) => i.instanceId !== self.instanceId && i.deviceName);
   const lines = [
-    `[Request scope: account-wide. This came through the account's Crewly DM, which reaches one machine (${here}) on behalf of all of them, so it may be about a team or machine that is not here.`,
+    brand`[Request scope: account-wide. This came through the account's Crewly DM, which reaches one machine (${here}) on behalf of all of them, so it may be about a team or machine that is not here.`,
   ];
   if (others.length > 0) {
     lines.push('The owner\'s other machines and their teams:');

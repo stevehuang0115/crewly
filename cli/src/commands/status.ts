@@ -10,6 +10,7 @@
  * @module cli/commands/status
  */
 
+import { brandText } from '../../../config/brand.js';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import chalk from 'chalk';
@@ -48,7 +49,7 @@ interface StatusOptions {
  * @param options - `--verbose` adds agent working directories, legacy tmux details and related processes
  */
 export async function statusCommand(options: StatusOptions = {}): Promise<void> {
-	console.log(chalk.blue('🔍 Crewly Status'));
+	console.log(chalk.blue(brandText('🔍 Crewly Status')));
 	console.log(chalk.gray('='.repeat(50)));
 
 	try {
@@ -188,7 +189,7 @@ async function checkTmuxSessions(verbose: boolean = false): Promise<void> {
 		console.log(chalk.gray(`\n   Legacy tmux sessions (crewly_*): ${agentMuxSessions.length}`));
 
 		if (verbose && agentMuxSessions.length > 0) {
-			console.log(chalk.gray('\n   Crewly Sessions:'));
+			console.log(chalk.gray(brandText('\n   Crewly Sessions:')));
 
 			for (const session of agentMuxSessions) {
 				const [name, attached, created] = session.split(':');

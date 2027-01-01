@@ -8,6 +8,7 @@
  * @module services/crewly-plugin/plugin-manifest.validator
  */
 
+import { brand } from '../../../../config/brand.js';
 import { CREWLY_PLUGIN_CONSTANTS } from '../../constants.js';
 import type {
   PluginManifest,
@@ -246,7 +247,7 @@ function validateRequires(
     } else {
       requires.skills.forEach((id, i) => {
         if (!(options.shippedSkillExists ?? options.skillExists)(id)) {
-          fail(`requires.skills[${i}]`, `skill "${id}" is not a skill Crewly ships`);
+          fail(`requires.skills[${i}]`, brand`skill "${id}" is not a skill Crewly ships`);
         }
       });
     }

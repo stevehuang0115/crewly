@@ -12,6 +12,7 @@
  * @module cli/commands/pair
  */
 
+import { brand } from '../../../config/brand.js';
 import chalk from 'chalk';
 import { randomBytes } from 'crypto';
 import { createInterface } from 'readline';
@@ -288,7 +289,7 @@ async function listDevices(): Promise<void> {
 function handleApiError(error: unknown, action: string): never {
   if (axios.isAxiosError(error)) {
     if (error.code === 'ECONNREFUSED') {
-      console.log(chalk.red(`  ✗ Cannot ${action}: Crewly backend is not running.`));
+      console.log(chalk.red(brand`  ✗ Cannot ${action}: Crewly backend is not running.`));
       console.log(chalk.gray('  Start with: crewly start'));
     } else if (error.response) {
       const msg = error.response.data?.error || error.response.statusText || 'Server error';

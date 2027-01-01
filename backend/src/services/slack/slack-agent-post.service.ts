@@ -23,6 +23,7 @@
  * @module services/slack/slack-agent-post.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { SlackTypingPlaceholderService } from './slack-typing-placeholder.service.js';
 import type { Team } from '../../types/index.js';
 import type { SlackChannelInfo, SlackOutgoingMessage } from '../../types/slack.types.js';
@@ -540,7 +541,7 @@ export class SlackAgentPostService {
   private explainSendFailure(err: unknown, kind: 'channel' | 'dm', postedAs: 'agent' | 'crewly'): string {
     const text = errText(err);
     if (/not_in_channel|channel_not_found/.test(text) && kind === 'channel') {
-      const who = postedAs === 'agent' ? "this agent's Slack bot" : 'the Crewly bot';
+      const who = postedAs === 'agent' ? "this agent's Slack bot" : brandText('the Crewly bot');
       return `Slack refused the post (${text}): invite ${who} into the channel, or use a public channel (chat:write.public covers those)`;
     }
     if (/missing_scope/.test(text)) {

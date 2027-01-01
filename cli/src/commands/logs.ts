@@ -1,3 +1,4 @@
+import { brand } from '../../../config/brand.js';
 import { spawn } from 'child_process';
 import { followCommand, tailFile } from '../utils/tail-file.js';
 import chalk from 'chalk';
@@ -14,7 +15,7 @@ interface LogsOptions {
 export async function logsCommand(options: LogsOptions) {
   const numLines = parseInt(options.lines || '50');
   
-  console.log(chalk.blue(`📄 Crewly Logs (last ${numLines} lines)`));
+  console.log(chalk.blue(brand`📄 Crewly Logs (last ${numLines} lines)`));
   console.log(chalk.gray('='.repeat(60)));
 
   try {

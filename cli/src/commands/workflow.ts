@@ -21,6 +21,7 @@
  * @module cli/commands/workflow
  */
 
+import { brand, brandText } from '../../../config/brand.js';
 import chalk from 'chalk';
 import * as path from 'path';
 import { readFile, stat } from 'fs/promises';
@@ -247,7 +248,7 @@ export async function workflowCommand(
       def.steps.forEach((step, i) => print(`  ${i + 1}. ${step.id} (${step.agent})${step.forEach ? ` for each of ${step.forEach}` : ''}${step.next?.length ? ` -> ${step.next.join(', ')}` : ''}`));
       print('');
       print('Rules');
-      for (const rule of describeWorkflowRules(def)) print(`  [${rule.keptBy === 'crewly' ? 'Crewly checks' : 'agents follow'}] ${rule.text}`);
+      for (const rule of describeWorkflowRules(def)) print(`  [${rule.keptBy === 'crewly' ? brandText('Crewly checks') : 'agents follow'}] ${rule.text}`);
       print('');
       printReport(workflow.validation, print);
       return 0;
@@ -293,7 +294,7 @@ export async function workflowCommand(
       try {
         res = await deps.post(`/api/workflows/${encodeURIComponent(target as string)}/${action}`, action === 'run' ? { teamId: options.team, inputs } : { teamId: options.team }, port);
       } catch (error) {
-        print(chalk.red(`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
+        print(chalk.red(brand`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
         return 1;
       }
       if (options.json) {
@@ -355,7 +356,7 @@ export async function workflowCommand(
           res = await call('GET', `${base}?teamId=${encodeURIComponent(options.team)}`, undefined, port);
         }
       } catch (error) {
-        print(chalk.red(`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
+        print(chalk.red(brand`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
         return 1;
       }
       if (options.json) {
@@ -404,7 +405,7 @@ export async function workflowCommand(
           port,
         );
       } catch (error) {
-        print(chalk.red(`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
+        print(chalk.red(brand`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
         return 1;
       }
       if (options.json) {
@@ -432,7 +433,7 @@ export async function workflowCommand(
           port,
         );
       } catch (error) {
-        print(chalk.red(`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
+        print(chalk.red(brand`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
         return 1;
       }
       if (options.json) {

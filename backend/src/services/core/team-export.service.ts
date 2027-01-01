@@ -24,6 +24,7 @@
  * @module services/core/team-export.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import fs from 'fs/promises';
 import { existsSync, mkdirSync } from 'fs';
 import * as path from 'path';
@@ -395,7 +396,7 @@ export class TeamExportService {
       throw new Error('Invalid team export format: missing version or team data');
     }
     if (!isSupportedExportVersion(data.version)) {
-      throw new Error(`Unsupported team export version: ${String(data.version)} (this Crewly reads ${TEAM_EXPORT_CONSTANTS.SUPPORTED_VERSIONS.join(', ')})`);
+      throw new Error(brand`Unsupported team export version: ${String(data.version)} (this Crewly reads ${TEAM_EXPORT_CONSTANTS.SUPPORTED_VERSIONS.join(', ')})`);
     }
 
     // Save the team config

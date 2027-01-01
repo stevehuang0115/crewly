@@ -18,6 +18,7 @@
  * @module services/file-handoff/file-handoff.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as https from 'https';
@@ -311,7 +312,7 @@ export class FileHandoffService {
     const project = real(projectDir);
     if (!r || !project) return { ok: false, reason: 'cannot resolve the project directory' };
     if (!within(r, project)) return { ok: false, reason: 'is outside your project directory; copy it there first' };
-    if (this.homes().some((h) => within(r, h))) return { ok: false, reason: "is inside Crewly's home directory" };
+    if (this.homes().some((h) => within(r, h))) return { ok: false, reason: brandText("is inside Crewly's home directory") };
     // Check the path below the project root, so a project that lives under e.g. node_modules still works.
     if (isSecretPath(path.relative(project, r))) return { ok: false, reason: 'looks like a secret (credentials or key file) and is never sent' };
     if (st.size <= C.SECRET_SCAN_MAX_BYTES && looksLikeText(r)) {

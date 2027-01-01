@@ -16,6 +16,7 @@
  * @see specs/2026-10-10-agent-follow-through.md
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { Request } from '../../types/v2/request.types.js';
 import { TERMINAL_REQUEST_STATUSES } from '../../types/v2/request.types.js';
 import { activeAcceptance, formatTicketNumber } from '../../types/v2/ticket.types.js';
@@ -75,7 +76,7 @@ export function buildTicketWorkBrief(ticket: Request, deliverables: readonly str
 	}
 	lines.push(
 		'',
-		'Crewly created this work item because your turn ended without one for this request. Start it now; reply to the owner when there is a result or a real blocker.',
+		brandText('Crewly created this work item because your turn ended without one for this request. Start it now; reply to the owner when there is a result or a real blocker.'),
 	);
 	return lines.join('\n');
 }

@@ -10,6 +10,7 @@
  * @module services/install-precheck/precheck.rules
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { scanSkillDirReport, type SkillScanFinding, type SkillScanReport } from '../skill-setup/skill-scan.js';
 
 /** `ok` = install suggested, `careful` = the owner should read the reasons, `block` = held by default. */
@@ -97,7 +98,8 @@ const BRANDS: readonly Brand[] = [
 	{ name: 'Discord', words: ['discord'], accounts: ['discord'] },
 	{ name: 'Telegram', words: ['telegram'], accounts: ['telegramdesktop', 'tdlib'] },
 	{ name: 'PayPal', words: ['paypal'], accounts: ['paypal'] },
-	{ name: 'Crewly', words: ['crewly'], accounts: ['stevehuang0115', 'crewly', 'crewlyai'] },
+	{ name: 'Crewly', words: ['crewly'], accounts: ['stevehuang0115', 'crewly', 'crewlyai', 'for1ai'] },
+	{ name: 'ForOne', words: ['forone', 'for1'], accounts: ['for1ai', 'stevehuang0115', 'crewly', 'crewlyai'] },
 ];
 
 /** A publisher account younger than this (days) is called new. */
@@ -314,7 +316,7 @@ export function judge(input: JudgeInput): PrecheckResult {
 		else cautions.push(`names ${brand.brand}, but its publisher is ${publisher.login}, not ${brand.brand}`);
 	}
 	const crewlySecrets = ins.report.findings.filter((f) => f.rule === 'reads the Crewly owner token or secrets' && !PROSE_FILE.test(f.file));
-	if (crewlySecrets.length) blocks.push(`its code reads Crewly's own token or secrets (${where(crewlySecrets)})`);
+	if (crewlySecrets.length) blocks.push(`${brandText("its code reads Crewly's own token or secrets")} (${where(crewlySecrets)})`);
 	if (ins.exfilFiles.length) blocks.push(`reads stored logins or keys and sends data out in the same file (${ins.exfilFiles.slice(0, 3).join(', ')})`);
 
 	const rest = ins.report.findings.filter((f) => !crewlySecrets.includes(f));

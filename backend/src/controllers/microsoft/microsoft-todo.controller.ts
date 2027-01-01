@@ -8,6 +8,7 @@
  * @module controllers/microsoft/microsoft-todo.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { PEOPLE_CONSTANTS } from '../../constants.js';
 import { connectingPerson, createSharingHandler } from '../connector/grant-sharing.handler.js';
 import { actorFromRequest, recordActivity } from '../../services/activity/activity-log.service.js';
@@ -73,13 +74,13 @@ export function sendMicrosoftTodoError(req: Request, res: Response, err: unknown
     let hint: string;
     switch (err.code) {
       case CODES.NOT_CONNECTED:
-        hint = connectUrlOrNull(req) ?? 'Sign in to Crewly Cloud (Settings → Cloud & devices), then connect Microsoft To Do under Connections.';
+        hint = connectUrlOrNull(req) ?? brandText('Sign in to Crewly Cloud (Settings → Cloud & devices), then connect Microsoft To Do under Connections.');
         break;
       case CODES.NOT_LOGGED_IN:
-        hint = 'Sign in to Crewly Cloud first (Settings → Cloud & devices).';
+        hint = brandText('Sign in to Crewly Cloud first (Settings → Cloud & devices).');
         break;
       case CODES.NOT_CONFIGURED:
-        hint = 'Crewly Cloud is not configured for Microsoft yet; nothing to do on this instance.';
+        hint = brandText('Crewly Cloud is not configured for Microsoft yet; nothing to do on this instance.');
         break;
       case CODES.VALIDATION:
         hint = 'Fix the request and retry.';
@@ -103,7 +104,7 @@ export function sendMicrosoftTodoError(req: Request, res: Response, err: unknown
         hint = 'Microsoft rejected the token twice; reconnect Microsoft To Do under Connections if this persists.';
         break;
       default:
-        hint = 'Microsoft Graph or Crewly Cloud failed; retry later.';
+        hint = brandText('Microsoft Graph or Crewly Cloud failed; retry later.');
     }
     if (err.retryAfterSeconds !== undefined) res.setHeader('Retry-After', String(err.retryAfterSeconds));
     res.status(err.status).json({

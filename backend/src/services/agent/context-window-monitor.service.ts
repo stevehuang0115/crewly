@@ -21,6 +21,7 @@
  * @module services/agent/context-window-monitor
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs/promises';
 import { v4 as uuidv4 } from 'uuid';
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
@@ -493,7 +494,7 @@ export class ContextWindowMonitorService {
 				const name = await this.memberNameOf(sessionName);
 				await this.ownerNotifier({
 					title: `${name} is stuck with a full conversation`,
-					message: `${name} keeps running out of room in its conversation and cannot read new messages. Crewly could not restart the conversation by itself (${result.reason}). Stop and start ${name} to get it working again; messages sent to it stay queued.`,
+					message: brand`${name} keeps running out of room in its conversation and cannot read new messages. Crewly could not restart the conversation by itself (${result.reason}). Stop and start ${name} to get it working again; messages sent to it stay queued.`,
 					urgent: false,
 				}).catch(() => false);
 			})

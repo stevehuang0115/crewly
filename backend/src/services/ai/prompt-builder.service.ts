@@ -1,3 +1,4 @@
+import { brand } from '../../../../config/brand.js';
 import { readFile, access } from 'fs/promises';
 import { toShellPath } from '../../utils/shell-path.utils.js';
 import * as path from 'path';
@@ -1473,7 +1474,7 @@ Then wait for explicit task assignments from the orchestrator.`;
 	 * Build a fallback system prompt when role-specific prompt is not found
 	 */
 	private buildFallbackSystemPrompt(config: TeamMemberSessionConfig): string {
-		const fallbackPrompt = `Hey! I need your help with ${config.role} tasks on this project.
+		const fallbackPrompt = brand`Hey! I need your help with ${config.role} tasks on this project.
 
 ## Quick context about this setup
 

@@ -14,6 +14,7 @@
  * @module services/ide-local/ide-bundle.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { createHash, randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -406,14 +407,14 @@ export class IdeBundleService {
     const { manifest, fileUrl } = parseIdeManifest(await this.fetchManifest(manifestUrl), manifestUrl);
     if (manifest.minCrewly && compareVersions(manifest.minCrewly, this.options.crewlyVersion) > 0) {
       logger.info(`IDE ${manifest.version} needs Crewly ${manifest.minCrewly} or newer; this is ${this.options.crewlyVersion}`);
-      return { outcome: 'skipped', version: manifest.version, reason: `needs Crewly ${manifest.minCrewly}` };
+      return { outcome: 'skipped', version: manifest.version, reason: brand`needs Crewly ${manifest.minCrewly}` };
     }
     const pointer = this.readPointer();
     if (pointer?.version === manifest.version && isIdeDir(this.versionDir(manifest.version))) {
       return { outcome: 'current', version: manifest.version };
     }
     if (before?.from === 'bundled' && before.version && compareVersions(manifest.version, before.version) < 0) {
-      return { outcome: 'skipped', version: manifest.version, reason: `the IDE that came with Crewly (${before.version}) is newer` };
+      return { outcome: 'skipped', version: manifest.version, reason: brand`the IDE that came with Crewly (${before.version}) is newer` };
     }
 
     await fs.promises.mkdir(this.cacheDir, { recursive: true });

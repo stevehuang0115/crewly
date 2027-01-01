@@ -24,6 +24,7 @@
  * @module services/slack/slack-cloud-config.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import type {
@@ -212,7 +213,7 @@ export class SlackCloudConfigService {
     const token = this.deps.cloud.getToken();
     const base = this.deps.cloud.getCloudUrl();
     if (!token || !base) {
-      throw new SlackIdentityCloudError(401, 'not_logged_in', 'Not logged in to Crewly Cloud');
+      throw new SlackIdentityCloudError(401, 'not_logged_in', brandText('Not logged in to Crewly Cloud'));
     }
     // Name the workspace this instance serves so an account with several
     // loses only this one.
@@ -401,7 +402,7 @@ export class SlackCloudConfigService {
     const token = this.deps.cloud.getToken();
     const base = this.deps.cloud.getCloudUrl();
     if (!token || !base) {
-      throw new SlackIdentityCloudError(401, 'not_logged_in', 'Not logged in to Crewly Cloud');
+      throw new SlackIdentityCloudError(401, 'not_logged_in', brandText('Not logged in to Crewly Cloud'));
     }
     const url = `${base.replace(/\/$/, '')}${SLACK_CLOUD_CONSTANTS.CLOUD_PATH}${SLACK_CLOUD_CONSTANTS.WORKSPACES_PATH}`;
     const controller = new AbortController();
@@ -437,7 +438,7 @@ export class SlackCloudConfigService {
     const token = this.deps.cloud.getToken();
     const base = this.deps.cloud.getCloudUrl();
     if (!token || !base) {
-      throw new SlackIdentityCloudError(401, 'not_logged_in', 'Not logged in to Crewly Cloud');
+      throw new SlackIdentityCloudError(401, 'not_logged_in', brandText('Not logged in to Crewly Cloud'));
     }
     const instanceId = this.deps.getInstanceId?.() ?? null;
     const url =
@@ -464,7 +465,7 @@ export class SlackCloudConfigService {
         // no workspace. A bare 404 (load balancer page during a rollout)
         // must not wipe the cache.
         if (parsed.success !== false) {
-          throw new SlackIdentityCloudError(404, 'http_404', 'Cloud answered 404 without a Crewly envelope');
+          throw new SlackIdentityCloudError(404, 'http_404', brandText('Cloud answered 404 without a Crewly envelope'));
         }
         this.availableWorkspaces = null;
         return null;

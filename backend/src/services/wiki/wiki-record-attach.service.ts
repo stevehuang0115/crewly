@@ -23,6 +23,7 @@
  * @module services/wiki/wiki-record-attach.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import { WIKI_RECORD_ATTACH_CONSTANTS } from '../../constants.js';
@@ -162,7 +163,7 @@ export function renderRecords(shown: readonly EntityMatch[], restricted: number)
   const lines: string[] = [];
   if (shown.length > 0) {
     lines.push(
-      '[Records you already hold on what this conversation mentions. Crewly looked them up in the wiki; nobody asked you to. ' +
+      brandText('[Records you already hold on what this conversation mentions. Crewly looked them up in the wiki; nobody asked you to. ') +
         'Read them before you answer: do not propose what a record says is already done, and say so when your answer goes beyond them. ' +
         'They are internal: use them to be accurate, do not quote them to anyone outside the team.]',
     );

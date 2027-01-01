@@ -19,6 +19,7 @@
  * @module services/reconciler/undelivered-delegation-notice
  */
 
+import { brand } from '../../../../config/brand.js';
 import { DIRECT_DELIVERY_CONSTANTS, PROJECT_TICKET_CONSTANTS, RECONCILER_WAKE_CONSTANTS } from '../../constants.js';
 import type { Team } from '../../types/index.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
@@ -111,7 +112,7 @@ export function buildUndeliveredDelegationNotice(
     title: `Not delivered to ${d.target}${name ? `: ${name}` : ''}`,
     description: [
       `WorkItem \`${d.workItem.id}\` that you delegated to \`${d.target}\` ${minutes} min ago has not been delivered: its brief has not reached a running session of \`${d.target}\`.${state}`,
-      `Crewly keeps trying to start \`${d.target}\` and deliver it. Nobody is working on it yet, so do not report it as handed over or in progress. If someone is waiting on this work, tell them it is queued for \`${d.target}\` and not picked up yet; then check why \`${d.target}\` is not running, or delegate it to someone who is.`,
+      brand`Crewly keeps trying to start \`${d.target}\` and deliver it. Nobody is working on it yet, so do not report it as handed over or in progress. If someone is waiting on this work, tell them it is queued for \`${d.target}\` and not picked up yet; then check why \`${d.target}\` is not running, or delegate it to someone who is.`,
     ].join('\n'),
     status: 'queued',
     createdAt: now.toISOString(),

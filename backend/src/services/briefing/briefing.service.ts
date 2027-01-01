@@ -30,6 +30,7 @@
  * @module services/briefing/briefing.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { randomBytes } from 'crypto';
 import { BRIEFING_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
@@ -386,7 +387,7 @@ export class BriefingService {
 
     // review
     const review = this.deps.review();
-    if (!review) throw new BriefingError(503, C.CODES.NOT_READY, 'Tickets are not ready yet — Crewly is still starting.');
+    if (!review) throw new BriefingError(503, C.CODES.NOT_READY, brandText('Tickets are not ready yet — Crewly is still starting.'));
     const ticketId = (item.answerTarget as { ticketId: string }).ticketId;
     const key = matchOptionKey(item, optionKey as string)?.key;
     const result = key === REVIEW_ACCEPT ? await review.verify(ticketId) : await review.reject(ticketId, text as string, 'board');
@@ -522,7 +523,7 @@ export class BriefingService {
 
   private requireDecisions(): BriefingDecisions {
     const d = this.deps.decisions();
-    if (!d) throw new BriefingError(503, C.CODES.NOT_READY, 'Decision cards are not ready yet — Crewly is still starting.');
+    if (!d) throw new BriefingError(503, C.CODES.NOT_READY, brandText('Decision cards are not ready yet — Crewly is still starting.'));
     return d;
   }
 }

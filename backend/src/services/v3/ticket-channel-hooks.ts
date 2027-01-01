@@ -15,6 +15,7 @@
  * @module services/v3/ticket-channel-hooks
  */
 
+import { brand } from '../../../../config/brand.js';
 import { ORCHESTRATOR_SESSION_NAME, OWNER_EVIDENCE_METADATA, TICKET_CONSTANTS } from '../../constants.js';
 import { getTicketReviewService } from './ticket-review.service.js';
 import type { Request } from '../../types/v2/request.types.js';
@@ -132,7 +133,7 @@ export function ticketDeliveryLine(ticket: Pick<Request, 'id' | 'ticketNumber'> 
   if (!marker) return '';
   const tkt = formatTicketNumber(ticket.ticketNumber as number);
   return (
-    `${marker} (Crewly internal record ${tkt}, for your eyes only: do not mention tickets, numbers or acceptance to the other person; a "todo" / "ticket" they mention means their own thing and is unrelated to this.)` +
+    brand`${marker} (Crewly internal record ${tkt}, for your eyes only: do not mention tickets, numbers or acceptance to the other person; a "todo" / "ticket" they mention means their own thing and is unrelated to this.)` +
     ` When you create a WorkItem for it (delegate-task / create-task / decompose-goal), add --request-id ${ticket.id}; before answering you can run ticket-check --ticket ${tkt} to see the acceptance criteria.` +
     // #827: intake appends when unsure; the agent fixes a missed split.
     ` If this is actually a new matter (with its own deliverable), split it into a new ticket with split-ticket --ticket ${tkt} --list.` +

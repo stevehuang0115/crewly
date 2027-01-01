@@ -26,6 +26,7 @@
  * @module services/team-retro/team-retro.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { createHash } from 'crypto';
 import { TEAM_RETRO_CONSTANTS as C } from '../../constants.js';
 import type { Team } from '../../types/index.js';
@@ -278,7 +279,7 @@ export function sentBackLines(team: Team, workItems: readonly WorkItem[], nowMs:
 export function buildRetroDigest(input: RetroDigestInput): string {
 	const { team, nowMs } = input;
 	const lines: string[] = [`# Team retro digest: ${team.name}, night of ${input.night}`, ''];
-	lines.push('Built by Crewly from its own records, without a model. It is the input of the draft, not a conclusion.', '');
+	lines.push(brandText('Built by Crewly from its own records, without a model. It is the input of the draft, not a conclusion.'), '');
 
 	lines.push('## Members', '', renderTierReport(input.report), '');
 
@@ -310,7 +311,7 @@ export function buildRetroDigest(input: RetroDigestInput): string {
 			lines.push(...(idle.length ? idle.slice(0, C.MAX_LIST_ROWS).map((a) => `- ${a.id} (${a.origin}; ${a.lastUsedAt === null ? 'never run' : `last run ${nightLabel(a.lastUsedAt)}`})`) : ['None.']), '');
 		}
 		if (untracked.length) {
-			lines.push('Use is unknown for these (instructions only, or a script that does not call Crewly), so do not judge them by this list:', '');
+			lines.push(brandText('Use is unknown for these (instructions only, or a script that does not call Crewly), so do not judge them by this list:'), '');
 			lines.push(...untracked.slice(0, C.MAX_LIST_ROWS).map((a) => `- ${a.id} (${a.origin})`), '');
 		}
 	}
@@ -337,7 +338,7 @@ export function retroMessage(team: Team, night: string, paths: RetroPaths, tlSki
 		: '   - Tiers: "Optimize usage" is off for this team, so you cannot change tiers. If a member is clearly on the wrong tier (a week of evidence in the table), say so in your line to the owner.';
 	return [
 		`${C.MESSAGE_PREFIX} Nightly retro for team ${team.name} (${night}). Keep it short: a few minutes, no long analysis. "Nothing to change" is a normal result.`,
-		`Digest (built by Crewly, no model): ${paths.digest}`,
+		brand`Digest (built by Crewly, no model): ${paths.digest}`,
 		'1. Draft with a cheap helper, not yourself. Start a subagent on the cheapest model your runtime has (Claude Code: the Agent tool with model "haiku") and give it only this task: read the digest and the logs it lists, then write ' +
 			`${paths.draft} with four short sections: (a) wiki pages to merge, correct or add; (b) lessons: for each thing that was sent back or failed, one line with what went wrong and the rule that would prevent it; (c) members whose tier looks too high or too low, with the evidence; (d) repeated work that has no SOP, and SOPs that no longer match how the work is done. It writes "none" for an empty section and invents nothing. If your runtime cannot start a subagent, read the digest yourself; do not read raw transcripts.`,
 		'2. Decide from the draft. Check any claim you act on against the digest first.',

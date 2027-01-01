@@ -31,6 +31,7 @@
  * @module services/open-items/open-items.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { isDriveModeRow } from '../drive/drive-row.utils.js';
 import { DECISION_CONSTANTS, OPEN_ITEMS_CONSTANTS, ORCHESTRATOR_SESSION_NAME, REPLY_ROUTING_CONSTANTS, SLACK_THREAD_KEY_CONSTANTS } from '../../constants.js';
 import { isInterim } from '../slack/slack-typing-placeholder.service.js';
@@ -1677,7 +1678,7 @@ export class OpenItemsService {
     const ref = followUpReference(request, item);
     const text =
       `[FOLLOW-UP ${ticketLabel(request)}] The work you promised the owner is ready (${what}) — deliver it now. ` +
-      `You said: "${short(item.text, 200)}". Run: ${followUpCommand(ref)} — Crewly posts it in the ticket's thread; that closes the follow-up.` +
+      brand`You said: "${short(item.text, 200)}". Run: ${followUpCommand(ref)} — Crewly posts it in the ticket's thread; that closes the follow-up.` +
       staleCommitmentNotice(item, now) +
       reminderFooter(1, item.createdAt, now.getTime());
     const ok = await this.remindAgent(request, item.agent, text);
@@ -2150,7 +2151,7 @@ export class OpenItemsService {
       const ref = followUpReference(request, current);
       const text =
         `[FOLLOW-UP ${ticketLabel(request)}] You promised the owner: "${short(current.text, 200)}" — due ${formatWhen(new Date(due), now)}, and it hasn't been delivered. ` +
-        `Deliver it now, or tell the owner plainly when it will come and why. Run: ${followUpCommand(ref)} — Crewly posts it in the ticket's thread. ` +
+        brand`Deliver it now, or tell the owner plainly when it will come and why. Run: ${followUpCommand(ref)} — Crewly posts it in the ticket's thread. ` +
         'First read that thread (search-chat): a teammate you handed this to may already have delivered it there — then say so and close this, never say it is undone from memory (2026-10-22: "没送到她手里" when Pia had posted twice).' +
         staleCommitmentNotice(current, now) +
         reminderFooter(current.wokeAt ? 2 : 1, current.createdAt, now.getTime());

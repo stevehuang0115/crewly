@@ -23,6 +23,7 @@
  * @module services/people/people-directory.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { PEOPLE_CONSTANTS } from '../../constants.js';
@@ -305,7 +306,7 @@ export class PeopleDirectoryService {
 	upsert(id: string, patch: { name?: unknown; role?: unknown }): Person {
 		if (!isPersonId(id)) throw new PeopleDirectoryError('A person is a Slack user id like U0123ABCD');
 		if (patch.role !== undefined && !isPersonRole(patch.role)) throw new PeopleDirectoryError('role must be owner, member or guest');
-		if (this.isBot(id)) throw new PeopleDirectoryError("That Slack id is one of Crewly's bots, not a person");
+		if (this.isBot(id)) throw new PeopleDirectoryError(brandText("That Slack id is one of Crewly's bots, not a person"));
 		const owner = this.isOwner(id);
 		if (owner && patch.role !== undefined && patch.role !== 'owner') throw new PeopleDirectoryError("The instance owner's role can't be changed");
 		if (patch.name !== undefined && patch.name !== null && typeof patch.name !== 'string') throw new PeopleDirectoryError('name must be text');

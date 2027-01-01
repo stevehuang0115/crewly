@@ -1,3 +1,4 @@
+import { brandText } from '../../../../config/brand.js';
 import { Request, Response } from 'express';
 import type { ApiContext } from '../types.js';
 import { ApiResponse } from '../../types/index.js';
@@ -714,7 +715,7 @@ export async function updateOrchestratorRuntime(
 			if (!validation.ok) {
 				const errorMessage = validation.reason === 'malformed'
 					? 'Invalid modelId format. Expected "provider/modelId" (e.g. "deepseek/deepseek-flash")'
-					: 'Invalid modelId. Provider not supported by Crewly Agent runtime.';
+					: brandText('Invalid modelId. Provider not supported by Crewly Agent runtime.');
 				res.status(400).json({
 					success: false,
 					error: errorMessage,

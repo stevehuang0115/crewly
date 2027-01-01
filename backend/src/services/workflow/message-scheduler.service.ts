@@ -1,3 +1,4 @@
+import { brandText } from '../../../../config/brand.js';
 import { EventEmitter } from 'events';
 import { isSessionPaused, isTeamIdPaused } from '../team/team-pause.registry.js';
 import { ScheduledMessage, MessageDeliveryLog } from '../../types/index.js';
@@ -218,7 +219,7 @@ export class MessageSchedulerService extends EventEmitter {
         if (runtimeType === RUNTIME_TYPES.CREWLY_AGENT) {
           throw new Error(
             `Cannot deliver scheduled message to in-process agent '${sessionName}' without AgentRegistrationService. ` +
-            `Crewly Agent runtime requires AgentRegistrationService for message delivery.`
+            brandText(`Crewly Agent runtime requires AgentRegistrationService for message delivery.`)
           );
         }
 

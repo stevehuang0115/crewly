@@ -23,6 +23,7 @@
  * @module services/connector/remote-mcp-auth.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
@@ -423,7 +424,7 @@ export class RemoteMcpAuthService {
   private async cloudRequest<T>(method: 'GET' | 'POST', suffix: string, body?: unknown): Promise<T> {
     const token = this.cloud.getToken();
     const base = this.cloud.getCloudUrl();
-    if (!token || !base) throw new RemoteMcpAuthError('not_signed_in', 'Sign in to Crewly Cloud first (Settings → Cloud & devices): it hosts the sign-in page your phone opens.');
+    if (!token || !base) throw new RemoteMcpAuthError('not_signed_in', brandText('Sign in to Crewly Cloud first (Settings → Cloud & devices): it hosts the sign-in page your phone opens.'));
     let res: Awaited<ReturnType<OAuthFetch>>;
     try {
       res = await this.fetchImpl(`${base.replace(/\/$/, '')}${C.OAUTH_CLOUD_PATH}${suffix}`, {
@@ -433,14 +434,14 @@ export class RemoteMcpAuthService {
         signal: AbortSignal.timeout(C.OAUTH_REQUEST_TIMEOUT_MS),
       });
     } catch {
-      throw new RemoteMcpAuthError('cloud_error', 'Crewly Cloud is unreachable.');
+      throw new RemoteMcpAuthError('cloud_error', brandText('Crewly Cloud is unreachable.'));
     }
     const parsed = (await res.text().then((t) => JSON.parse(t) as { success?: boolean; data?: T; code?: string; message?: string }).catch(() => ({}))) as { success?: boolean; data?: T; code?: string; message?: string };
     if (res.status === 404 && !parsed.code) {
-      throw new RemoteMcpAuthError('cloud_error', 'Crewly Cloud does not support remote MCP sign-in yet (update pending).');
+      throw new RemoteMcpAuthError('cloud_error', brandText('Crewly Cloud does not support remote MCP sign-in yet (update pending).'));
     }
     if (!res.ok || parsed.success !== true) {
-      const err = new RemoteMcpAuthError('cloud_error', `Crewly Cloud refused: ${String(parsed.message ?? parsed.code ?? res.status).slice(0, 120)}`);
+      const err = new RemoteMcpAuthError('cloud_error', brand`Crewly Cloud refused: ${String(parsed.message ?? parsed.code ?? res.status).slice(0, 120)}`);
       (err as RemoteMcpAuthError & { status?: number; cloudCode?: string }).status = res.status;
       (err as RemoteMcpAuthError & { cloudCode?: string }).cloudCode = parsed.code;
       throw err;
@@ -451,7 +452,7 @@ export class RemoteMcpAuthService {
   private async getRedirectUri(): Promise<string> {
     if (this.redirectUri) return this.redirectUri;
     const data = await this.cloudRequest<{ redirectUri?: string }>('GET', '/config');
-    if (!data.redirectUri) throw new RemoteMcpAuthError('cloud_error', 'Crewly Cloud did not name a redirect URI.');
+    if (!data.redirectUri) throw new RemoteMcpAuthError('cloud_error', brandText('Crewly Cloud did not name a redirect URI.'));
     this.redirectUri = data.redirectUri;
     return data.redirectUri;
   }
@@ -490,7 +491,7 @@ export class RemoteMcpAuthService {
       try {
         client = await registerClient(discovered.metadata, redirectUri, this.fetchImpl);
       } catch (err) {
-        const message = err instanceof RemoteMcpOAuthError ? err.message : 'Could not register Crewly with the server.';
+        const message = err instanceof RemoteMcpOAuthError ? err.message : brandText('Could not register Crewly with the server.');
         await this.mutate((d) => {
           d.servers[server.id] = { ...d.servers[server.id], status: 'error', lastError: message };
         });
@@ -684,7 +685,7 @@ export class RemoteMcpAuthService {
     let ok = false;
     let message: string;
     try {
-      if (!rec?.discovered || !rec.client) throw new RemoteMcpOAuthError('token_failed', 'The sign-in was set up on another version of Crewly; try again.');
+      if (!rec?.discovered || !rec.client) throw new RemoteMcpOAuthError('token_failed', brandText('The sign-in was set up on another version of Crewly; try again.'));
       const tokens = await exchangeCode({
         tokenEndpoint: rec.discovered.metadata.token_endpoint,
         client: rec.client,
@@ -710,7 +711,7 @@ export class RemoteMcpAuthService {
       this.logger.info('Remote MCP server signed in', { id, tools });
       await this.deps.onConnected?.(id);
     } catch (err) {
-      message = err instanceof RemoteMcpOAuthError ? err.message : 'Crewly could not finish the sign-in.';
+      message = err instanceof RemoteMcpOAuthError ? err.message : brandText('Crewly could not finish the sign-in.');
       await this.mutate((d) => {
         const r = d.servers[id];
         if (!r) return;

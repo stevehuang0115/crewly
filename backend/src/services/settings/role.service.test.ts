@@ -208,6 +208,25 @@ describe('RoleService', () => {
   });
 
   describe('getRole', () => {
+    it('a built-in role goes by the name in use; the owner version of it is left as written', async () => {
+      await fs.writeFile(path.join(builtinRolesDir, 'developer', 'prompt.md'), '# Developer Role\nYou work inside Crewly. Run `crewly status`.');
+      const before = process.env.CREWLY_BRAND;
+      process.env.CREWLY_BRAND = 'forone';
+      try {
+        const fresh = new RoleService({ builtinRolesDir, userRolesDir });
+        const role = await fresh.getRoleByName('developer');
+        expect(role?.systemPromptContent).toContain('You work inside ForOne OS. Run `crewly status`.');
+        // The owner's own version of that role is their words.
+        await fs.mkdir(path.join(userRolesDir, 'developer'), { recursive: true });
+        await fs.writeFile(path.join(userRolesDir, 'developer', 'prompt.md'), 'I like Crewly.');
+        const again = new RoleService({ builtinRolesDir, userRolesDir });
+        expect((await again.getRoleByName('developer'))?.systemPromptContent).toBe('I like Crewly.');
+      } finally {
+        if (before === undefined) delete process.env.CREWLY_BRAND;
+        else process.env.CREWLY_BRAND = before;
+      }
+    });
+
     it('should return role with prompt content', async () => {
       const role = await service.getRoleByName('developer');
       expect(role).not.toBeNull();

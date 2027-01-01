@@ -23,6 +23,7 @@
  * @module services/mcp-server
  */
 
+import { brand } from '../../../config/brand.js';
 import { deriveMemberSessionName } from '../utils/member-session-name.utils.js';
 import { StorageService } from './core/storage.service.js';
 import { MemoryService } from './memory/memory.service.js';
@@ -790,7 +791,7 @@ export class CrewlyMcpServer {
    */
   private notReachable(err: unknown): string {
     const reason = err instanceof Error ? err.message : String(err);
-    return `Crewly backend is not reachable (${reason}). Run \`crewly start\` and try again.`;
+    return brand`Crewly backend is not reachable (${reason}). Run \`crewly start\` and try again.`;
   }
 
   /**

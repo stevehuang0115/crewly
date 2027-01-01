@@ -8,6 +8,7 @@
  * @module cli/commands/upgrade
  */
 
+import { brandText } from '../../../config/brand.js';
 import { spawn, execSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -16,6 +17,7 @@ import chalk from 'chalk';
 import { checkForUpdate, printUpdateNotification } from '../utils/version-check.js';
 import { selfInstallArgs } from '../utils/self-install.js';
 import { ADDON_CONSTANTS } from '../../../config/constants.js';
+import { runningPackageName } from '../../../config/package-name.js';
 
 /**
  * Options for the upgrade command
@@ -126,11 +128,11 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 		return;
 	}
 
-	console.log(chalk.blue('Upgrading Crewly to the latest version...'));
+	console.log(chalk.blue(brandText('Upgrading Crewly to the latest version...')));
 
 	// Upgrade in the prefix the running copy lives in (the user prefix when the
 	// installer could not write the global npm folder).
-	const npmArgs = selfInstallArgs('crewly@latest');
+	const npmArgs = selfInstallArgs(`${runningPackageName()}@latest`);
 	// npm is npm.cmd on Windows, which needs a shell; the shell splits on spaces, so quote a
 	// prefix path that holds one. Elsewhere no shell, so it stays one argument.
 	const viaShell = process.platform === 'win32';
@@ -146,7 +148,7 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 
 	child.on('exit', (code) => {
 		if (code === 0) {
-			console.log(chalk.green('Crewly upgraded successfully!'));
+			console.log(chalk.green(brandText('Crewly upgraded successfully!')));
 			verifyAfterUpgrade();
 		} else {
 			console.error(
@@ -177,7 +179,7 @@ function verifyAfterUpgrade(): void {
 	});
 	doctor.on('exit', (doctorCode) => {
 		if (doctorCode !== 0) {
-			console.log(chalk.yellow('The new install has a problem (see above). Fix it before restarting Crewly.'));
+			console.log(chalk.yellow(brandText('The new install has a problem (see above). Fix it before restarting Crewly.')));
 			process.exitCode = doctorCode ?? 1;
 		}
 	});

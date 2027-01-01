@@ -61,6 +61,7 @@
  * @module services/runtime-fallback/runtime-fallback.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { ORCHESTRATOR_SESSION_NAME, RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import { detectUsageLimit, type UsageLimitMatch } from './usage-limit-rules.js';
 import { clearUsageLimit } from './usage-limit-state.js';
@@ -2018,7 +2019,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	private continuity(handover: string | null): string {
 		return handover
 			? `This is a fresh conversation: after registering, read ${handover} once — it holds the end of your previous conversation.`
-			: 'This is a fresh conversation: your tasks, teams and wiki are all still in Crewly.';
+			: brandText('This is a fresh conversation: your tasks, teams and wiki are all still in Crewly.');
 	}
 
 	private switchNote(from: string, to: string, until: string | undefined, handover: string | null, workItem: { id: string; title: string } | null): string {
@@ -2026,12 +2027,12 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 		const kind = this.state.exhausted[from]?.kind;
 		const parts = [
 			kind === 'billing'
-				? `Crewly moved you from ${this.label(from)} to ${this.label(to)} because ${this.label(from)} is out of credit; you will be moved back once it is topped up.`
+				? brand`Crewly moved you from ${this.label(from)} to ${this.label(to)} because ${this.label(from)} is out of credit; you will be moved back once it is topped up.`
 				: kind === 'login' && !accountOf(from)
-					? `Crewly moved you from ${this.label(from)} to ${this.label(to)} because ${this.label(from)} is not installed or signed in on this machine yet; you will be moved back once it is.`
+					? brand`Crewly moved you from ${this.label(from)} to ${this.label(to)} because ${this.label(from)} is not installed or signed in on this machine yet; you will be moved back once it is.`
 					: kind === 'login'
-					? `Crewly moved you from ${this.label(from)} to ${this.label(to)} because the ${this.label(from)} login expired.`
-					: `Crewly moved you from ${this.label(from)} to ${this.label(to)} because ${this.label(from)} hit its usage limit${reset}; you will be moved back when it resets.`,
+					? brand`Crewly moved you from ${this.label(from)} to ${this.label(to)} because the ${this.label(from)} login expired.`
+					: brand`Crewly moved you from ${this.label(from)} to ${this.label(to)} because ${this.label(from)} hit its usage limit${reset}; you will be moved back when it resets.`,
 			this.continuity(handover),
 		];
 		if (workItem) parts.push(`Then continue WorkItem ${workItem.id} ("${workItem.title}") where you left off.`);
@@ -2040,7 +2041,7 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 
 	private upgradeNote(primary: string, from: string, to: string, handover: string | null, workItem: { id: string; title: string } | null): string {
 		const parts = [
-			`${this.label(to)} has usage again, so Crewly moved you there from ${this.label(from)}; ${this.label(primary)} is still unavailable and you will be moved back to it once it is.`,
+			brand`${this.label(to)} has usage again, so Crewly moved you there from ${this.label(from)}; ${this.label(primary)} is still unavailable and you will be moved back to it once it is.`,
 			this.continuity(handover),
 		];
 		if (workItem) parts.push(`Then continue WorkItem ${workItem.id} ("${workItem.title}") where you left off.`);
@@ -2048,14 +2049,14 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	private priorityNote(from: string, to: string, handover: string | null, workItem: { id: string; title: string } | null): string {
-		const parts = [`Crewly runs you on ${this.label(to)} instead of ${this.label(from)}: it follows the owner's order of logins.`, this.continuity(handover)];
+		const parts = [brand`Crewly runs you on ${this.label(to)} instead of ${this.label(from)}: it follows the owner's order of logins.`, this.continuity(handover)];
 		if (workItem) parts.push(`Then continue WorkItem ${workItem.id} ("${workItem.title}") where you left off.`);
 		return parts.join(' ');
 	}
 
 	private revertNote(override: RuntimeOverride, handover: string | null, workItem: { id: string; title: string } | null): string {
 		const parts = [
-			`${this.label(override.primary)} is available again, so Crewly moved you back from ${this.label(override.runtime)}.`,
+			brand`${this.label(override.primary)} is available again, so Crewly moved you back from ${this.label(override.runtime)}.`,
 			handover
 				? `Work went on while you were away: read ${handover} once for what happened since.`
 				: 'Work went on while you were away: check your WorkItems and wiki for what happened since.',

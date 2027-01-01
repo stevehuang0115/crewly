@@ -10,6 +10,7 @@
  * @module services/chat-v2/chat-v2.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { ChatV2Config } from './config.js';
 import { ChannelStore } from './sqlite/channel.store.js';
 import { EventEmitter } from 'events';
@@ -1129,7 +1130,7 @@ export class ChatV2Service extends EventEmitter {
       throw new ChatError(
         CHAT_ERROR_CODES.VALIDATION,
         400,
-        'this is a Crewly channel; rename it or change its members through /api/channels',
+        brandText('this is a Crewly channel; rename it or change its members through /api/channels'),
       );
     }
   }
@@ -2759,7 +2760,7 @@ export class ChatV2Service extends EventEmitter {
       throw new ChatError(
         CHAT_ERROR_CODES.VALIDATION,
         400,
-        `threadId is a Slack ts, and no thread of this channel carries it. Use the Crewly thread id from your brief (a message id), or run reply --work-item <your WorkItem id> "<message>"`,
+        brandText(`threadId is a Slack ts, and no thread of this channel carries it. Use the Crewly thread id from your brief (a message id), or run reply --work-item <your WorkItem id> "<message>"`),
         { threadId: trimmed },
       );
     }

@@ -11,6 +11,7 @@
  * @module services/crewly-plugin/plugin-sidecar.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import path from 'path';
 import { createHash } from 'crypto';
 import { readFile, readdir } from 'fs/promises';
@@ -303,7 +304,7 @@ function removalHint(appId: string): string {
  * @returns `ok: false` with the reason when the app could not be removed; never throws
  */
 export async function unpublishSidecar(deps: SidecarDeps, appId: string): Promise<{ ok: boolean; error?: string }> {
-  if (!deps.isSignedIn()) return { ok: false, error: `${removalHint(appId)} (you are signed out of Crewly Cloud)` };
+  if (!deps.isSignedIn()) return { ok: false, error: brand`${removalHint(appId)} (you are signed out of Crewly Cloud)` };
   try {
     await deps.apps.deleteApp(appId, {});
     return { ok: true };

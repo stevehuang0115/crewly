@@ -18,6 +18,7 @@
  * @module controllers/cloud/cloud-device-pairing.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import { rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
 import { CLOUD_CONSTANTS } from '../../constants.js';
@@ -72,7 +73,7 @@ export function setCloudDevicePairingServiceForTests(next: CloudDevicePairingSer
  */
 function refuseAgent(req: Request, res: Response): boolean {
   // An owner credential is required (#999), not just a missing agent header.
-  return rejectNonOwner(req, res, { success: false, error: 'Only the owner can connect this machine to Crewly Cloud' });
+  return rejectNonOwner(req, res, { success: false, error: brandText('Only the owner can connect this machine to Crewly Cloud') });
 }
 
 /**
@@ -91,7 +92,7 @@ export async function startCloudDevicePairing(req: Request, res: Response): Prom
   } catch (error) {
     res.status(HTTP_BAD_GATEWAY).json({
       success: false,
-      error: error instanceof Error ? error.message : 'Could not reach Crewly Cloud',
+      error: error instanceof Error ? error.message : brandText('Could not reach Crewly Cloud'),
     });
   }
 }

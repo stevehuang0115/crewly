@@ -5,6 +5,7 @@
  * @module services/shared-channel/shared-channel.types
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { SHARED_CHANNEL_CONSTANTS } from '../../constants.js';
 
 /** `data` of a `shared_channel_message` push (no body: it is fetched). */
@@ -183,10 +184,10 @@ export function parseSharedChannelPostAnswer(status: number, body: unknown, retr
     const data = unwrapCloudData(body);
     const message = isObj(data) && isObj(data['message']) ? parseSharedChannelMessage(data['message']) : null;
     if (message) return { ok: true, messageId: message.id, createdAt: message.createdAt, duplicate: isObj(data) && data['duplicate'] === true };
-    return { ok: false, status, code: 'malformed', error: 'Crewly Cloud gave an answer this version does not understand' };
+    return { ok: false, status, code: 'malformed', error: brandText('Crewly Cloud gave an answer this version does not understand') };
   }
   const code = isObj(body) && typeof body['code'] === 'string' ? body['code'] : `http_${status}`;
-  const error = isObj(body) && typeof body['error'] === 'string' && body['error'] ? body['error'] : `Crewly Cloud answered ${status}`;
+  const error = isObj(body) && typeof body['error'] === 'string' && body['error'] ? body['error'] : brand`Crewly Cloud answered ${status}`;
   const wait = retryAfter ? Number(retryAfter) : NaN;
   return { ok: false, status, code, error, ...(Number.isFinite(wait) && wait > 0 ? { retryAfterS: wait } : {}) };
 }

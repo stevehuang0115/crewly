@@ -16,6 +16,7 @@
  * @module session-command-helper
  */
 
+import { brand } from '../../../../config/brand.js';
 import { resolveAgentShell } from '../../utils/agent-shell.utils.js';
 import type { ISession, ISessionBackend } from './session-backend.interface.js';
 import { RECOVERY_TERMINAL_COLS, RECOVERY_TERMINAL_ROWS } from './session-backend.interface.js';
@@ -97,7 +98,7 @@ export function writeDeliveryFile(dir: string, sessionName: string, message: str
  */
 export function buildFileReferenceLine(message: string, file: string): string {
 	const tags = leadingTags(message);
-	return `${tags ? `${tags} ` : ''}[Crewly] This message was too long to paste here. Read the whole message in ${file} and act on it as if it had been typed here.`;
+	return brand`${tags ? `${tags} ` : ''}[Crewly] This message was too long to paste here. Read the whole message in ${file} and act on it as if it had been typed here.`;
 }
 
 /**

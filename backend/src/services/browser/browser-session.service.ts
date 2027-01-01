@@ -32,6 +32,7 @@
  * @module services/browser/browser-session.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import { BROWSER_APPROVAL_CONSTANTS, BROWSER_SESSION_CONSTANTS, BROWSER_OUTBOUND_GUARD } from '../../constants.js';
 import {
@@ -1048,7 +1049,7 @@ export class BrowserSessionService {
 		} else if (typed && (tool === 'executeJs' || tool === 'executeScript') && scriptEditsContent(code)) {
 			record(typed);
 		} else if (tool === 'pressKey' && isPasteKey(params)) {
-			record('(pasted from the clipboard — the text is not visible to Crewly)');
+			record(brandText('(pasted from the clipboard — the text is not visible to Crewly)'));
 		}
 
 		// Typing into a search field, then Enter (or a query ending in a newline),

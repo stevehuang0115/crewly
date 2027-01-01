@@ -11,6 +11,7 @@
  * @module services/connector/zoho-draft.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../core/logger.service.js';
 import { RemoteMcpService, type RemoteMcpServer } from './remote-mcp.service.js';
@@ -119,7 +120,7 @@ export async function saveZohoDraft(input: ZohoDraftInput, deps: ZohoDraftDeps =
       return await deps.resolveShared(server!, { force });
     } catch (err) {
       if (err instanceof SharedConnectionError && err.code === 'needs_auth') throw new ZohoDraftError('Zoho needs the owner to sign in once (see Connections).', 503);
-      throw new ZohoDraftError('Crewly Cloud did not give access to Zoho. Try again in a minute.', 502);
+      throw new ZohoDraftError(brandText('Crewly Cloud did not give access to Zoho. Try again in a minute.'), 502);
     }
   };
   if (isShared) server = await resolve(false);

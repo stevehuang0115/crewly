@@ -6,6 +6,7 @@
  * @module controllers/keysync/keysync.controller
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import type { Request, RequestHandler, Response } from 'express';
 import { KeysyncCloudError } from '../../services/keysync/keysync-cloud.client.js';
 import type { KeysyncService } from '../../services/keysync/keysync.service.js';
@@ -32,7 +33,7 @@ export function createKeysyncHandlers(deps: KeysyncControllerDeps): Record<'stat
       try {
         const svc = await deps.getService();
         if (!svc) {
-          res.status(409).json({ success: false, error: 'Sign in to Crewly Cloud first (crewly cloud login).' });
+          res.status(409).json({ success: false, error: brandText('Sign in to Crewly Cloud first (crewly cloud login).') });
           return;
         }
         if (needsBody === 'ids') {
@@ -55,7 +56,7 @@ export function createKeysyncHandlers(deps: KeysyncControllerDeps): Record<'stat
         res.json({ success: true, data: await job(svc, req) });
       } catch (err) {
         if (err instanceof KeysyncCloudError) {
-          res.status(502).json({ success: false, error: `Crewly Cloud refused the request (${err.status} ${err.code})` });
+          res.status(502).json({ success: false, error: brand`Crewly Cloud refused the request (${err.status} ${err.code})` });
           return;
         }
         const message = err instanceof Error ? err.message : 'Key sync failed';

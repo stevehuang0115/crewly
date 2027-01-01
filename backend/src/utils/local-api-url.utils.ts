@@ -29,6 +29,7 @@
  * @module utils/local-api-url
  */
 
+import { brand } from '../../../config/brand.js';
 import { isIP } from 'net';
 import { WEB_CONSTANTS } from '../constants.js';
 
@@ -68,7 +69,7 @@ export function parsePort(value: unknown): number | null {
 export function setLocalApiPort(port: number, bindHost?: string): void {
   const parsed = parsePort(port);
   if (parsed === null) {
-    throw new Error(`Invalid Crewly API port: ${String(port)}`);
+    throw new Error(brand`Invalid Crewly API port: ${String(port)}`);
   }
   runningPort = parsed;
   runningHost = selfCallHost(bindHost);

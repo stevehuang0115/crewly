@@ -6,6 +6,7 @@
  * @module services/team-move/team-move-ask
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { Team, TeamMember } from '../../types/index.js';
 import { pickTeamLead } from '../../utils/team.utils.js';
 import type { PreflightFinding, RepoPreflight } from './team-move.types.js';
@@ -90,7 +91,7 @@ export function buildAskTeamMessage(input: { teamName: string; targetName: strin
     '2. Machine-local or generated files (build output, caches, logs, editor folders, .env copies) must not be committed: add them to .gitignore instead, or delete them if they are junk.',
     '3. Never commit secrets, tokens, passwords or private keys. If a file holds one, remove it from the file first.',
     '4. Push the current branch to its remote (git push). Do not force-push and do not touch other branches.',
-    '5. When everything is pushed, reply with one line saying what you committed and what you ignored. Crewly re-checks the repositories by itself.',
+    brandText('5. When everything is pushed, reply with one line saying what you committed and what you ignored. Crewly re-checks the repositories by itself.'),
   );
   return lines.join('\n');
 }

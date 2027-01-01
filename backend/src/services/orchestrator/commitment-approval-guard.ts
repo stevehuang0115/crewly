@@ -25,6 +25,7 @@
  * @module services/orchestrator/commitment-approval-guard
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { CREWLY_CONSTANTS } from '../../constants.js';
 
 /**
@@ -198,7 +199,7 @@ export function evaluateColdLaunch(args: {
         'NO owner chat messages at all were recorded in the lookback window. This ' +
         'is a channel problem, not a wording problem: approval must be given on a ' +
         'surface that records owner messages (Slack DM or thread, the Chat UI, ' +
-        'WhatsApp, Telegram, Google Chat, or the Crewly portal/mobile app). ' +
+        brandText('WhatsApp, Telegram, Google Chat, or the Crewly portal/mobile app). ') +
         'Approving by typing into the orchestrator\'s terminal cannot satisfy this ' +
         'gate no matter how it is phrased — the guard reads the owner\'s real chat ' +
         'history precisely so the orchestrator cannot fabricate it. Ask the owner to ' +

@@ -33,6 +33,7 @@
  * @module services/cloud/cloud-talk-inbound.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { CLOUD_TALK_CONSTANTS, ORCHESTRATOR_SESSION_NAME, SLACK_AGENT_DM_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import type { ChatChannelDTO, ChatMessageDTO, ChatPrincipal } from '../chat-v2/types.js';
@@ -281,14 +282,14 @@ export class CloudTalkInboundService {
    */
   private async fetchMessage(data: TalkRelayData, instanceId: string): Promise<FetchOutcome> {
     const url = this.url(`/${encodeURIComponent(data.messageId)}?instanceId=${encodeURIComponent(instanceId)}`);
-    if (!url) return { kind: 'error', error: 'not signed in to Crewly Cloud' };
+    if (!url) return { kind: 'error', error: brandText('not signed in to Crewly Cloud') };
     const delays = CLOUD_TALK_CONSTANTS.FETCH_RETRY_DELAYS_MS;
     let refreshed = false;
     let lastError = 'unknown';
     for (let attempt = 0; attempt <= delays.length; attempt++) {
       if (attempt > 0) await this.sleep(delays[attempt - 1]!);
       const token = this.deps.cloud.getToken();
-      if (!token) return { kind: 'error', error: 'not signed in to Crewly Cloud' };
+      if (!token) return { kind: 'error', error: brandText('not signed in to Crewly Cloud') };
       let response: Response;
       try {
         response = await this.fetchImpl(url, {
@@ -311,7 +312,7 @@ export class CloudTalkInboundService {
       if (response.status === 410) return { kind: 'expired' };
       if (response.ok) {
         const parsed = parseTalkFetchResponse(await response.json().catch(() => null));
-        return parsed ? { kind: 'ok', message: parsed } : { kind: 'error', error: 'unusable response from Crewly Cloud' };
+        return parsed ? { kind: 'ok', message: parsed } : { kind: 'error', error: brandText('unusable response from Crewly Cloud') };
       }
       lastError = `HTTP ${response.status}`;
       if (response.status >= 400 && response.status < 500 && response.status !== 429) break;

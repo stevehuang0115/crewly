@@ -14,6 +14,7 @@
  * @module services/project-tickets/ticket-autopilot-contract
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { computeKRProgress, isKRConfirmed, type KeyResult, type KRVerification } from '../../types/v2/key-result.types.js';
 import { ticketMetricRef } from './ticket-autopilot-decision.js';
 
@@ -192,7 +193,7 @@ export function keyResultLine(kr: ContractKeyResult): string {
  */
 export function renderContractForBrief(view: ContractView): string[] {
   const lines: string[] = ['## Key results: what "done" is', ''];
-  lines.push('The owner confirmed these. Crewly reads them to decide whether the goal is reached; saying so in a message changes nothing.', '');
+  lines.push(brandText('The owner confirmed these. Crewly reads them to decide whether the goal is reached; saying so in a message changes nothing.'), '');
   for (const goal of view.goals) {
     const mine = goal.keyResults.filter((kr) => kr.confirmed);
     if (mine.length === 0) continue;
@@ -239,12 +240,12 @@ export function renderKeyResultsAsk(input: { projectId: string; state: ContractS
   const tk = '$AGENT_SKILLS_PATH/core/project-tickets/execute.sh';
   const lines: string[] = ['## First: key results', ''];
   lines.push(
-    'This goal has no key results the owner has confirmed, so nobody can say when it is reached. **Propose them before you open any ticket.** The owner gets one card to confirm them; from then on Crewly reads them to decide whether the goal is reached, and every ticket names the key result it moves.',
+    brandText('This goal has no key results the owner has confirmed, so nobody can say when it is reached. **Propose them before you open any ticket.** The owner gets one card to confirm them; from then on Crewly reads them to decide whether the goal is reached, and every ticket names the key result it moves.'),
     '',
     'A key result is a number that will be true when the goal is reached, and a way to check it that does not depend on whoever does the work:',
     '- `metric`: a number read from somewhere (analytics, a count, a report). Say where.',
     '- `check`: something that can be checked without judgement (a command that passes, a page that is live). Say what is run or opened.',
-    '- `workflow`: the verifier of a Crewly Workflow scores the work. Name the workflow and the lowest score that counts.',
+    brandText('- `workflow`: the verifier of a Crewly Workflow scores the work. Name the workflow and the lowest score that counts.'),
     '',
     'Two to four key results. Each needs a baseline (where it is now), a target, a unit, and how it is accepted.',
     '',

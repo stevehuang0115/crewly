@@ -11,6 +11,7 @@
  * @module services/session/session-handoff.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { startsWithOrcTag } from '../slack/orc-machine-tag.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -755,7 +756,7 @@ export class SessionHandoffService {
       // long after it.
       const labelled = relabelStaleWaiting(content, this.now());
       const message =
-        `[SESSION_CONTEXT] Crewly restarted. Background from the previous session, for continuity only:\n` +
+        brandText(`[SESSION_CONTEXT] Crewly restarted. Background from the previous session, for continuity only:\n`) +
         `- Do NOT message anyone because of this restart: no status report, no recap, no "I'm back".\n` +
         `- Reply only in a conversation marked WAITING FOR A REPLY, and only to what was asked there.\n` +
         `- Everything marked "already answered" or "old" is context. Leave it alone.\n\n` +

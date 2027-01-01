@@ -18,6 +18,7 @@
  * @module services/wiki/channel-page
  */
 
+import { brand } from '../../../../config/brand.js';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { promises as fs } from 'fs';
@@ -335,7 +336,7 @@ export function renderChannelBlock(args: {
   const hasFacts = !!page && (!!page.purpose || !!page.lead || page.covers.length > 0 || !!page.notes);
   if (!hasFacts && recent.length === 0) return '';
   const lines: string[] = [
-    `[What Crewly knows about ${args.channelName} — who leads it and who covers what. Use it to decide whether this message is yours, and to hand it to the right colleague when it is not.]`,
+    brand`[What Crewly knows about ${args.channelName} — who leads it and who covers what. Use it to decide whether this message is yours, and to hand it to the right colleague when it is not.]`,
   ];
   if (page?.purpose) lines.push(`Purpose: ${page.purpose}`);
   lines.push(`Lead: ${page?.lead ?? 'nobody named yet'}`);

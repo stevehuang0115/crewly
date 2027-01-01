@@ -1,5 +1,7 @@
+import { brandText } from '../../../config/brand.js';
 import path from 'path';
 import { readFileSync, existsSync, realpathSync } from 'fs';
+import { isOwnPackageName } from '../../../config/package-name.js';
 
 /**
  * Finds the Crewly package root by walking up from the given directory,
@@ -22,7 +24,7 @@ export function findPackageRoot(startDir: string): string {
 		if (existsSync(pkgPath)) {
 			try {
 				const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
-				if (pkg.name === 'crewly') {
+				if (isOwnPackageName(pkg.name)) {
 					return current;
 				}
 			} catch {
@@ -33,7 +35,7 @@ export function findPackageRoot(startDir: string): string {
 		const parent = path.dirname(current);
 		if (parent === current) {
 			throw new Error(
-				'Could not find Crewly package root (no package.json with name "crewly" found in any parent directory)'
+				brandText('Could not find Crewly package root (no package.json with name "crewly" found in any parent directory)')
 			);
 		}
 		current = parent;
@@ -96,5 +98,5 @@ export function runningPackageRoot(): string {
 			last = error;
 		}
 	}
-	throw last instanceof Error ? last : new Error('Crewly package root not found');
+	throw last instanceof Error ? last : new Error(brandText('Crewly package root not found'));
 }

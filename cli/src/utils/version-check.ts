@@ -12,11 +12,13 @@
  * @module cli/utils/version-check
  */
 
+import { brandText } from '../../../config/brand.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'fs';
 import path from 'path';
 import os from 'os';
 import chalk from 'chalk';
 import { VERSION_CHECK_CONSTANTS, CREWLY_CONSTANTS } from '../../../config/constants.js';
+import { isOwnPackageName, registryLatestUrl } from '../../../config/package-name.js';
 
 // ========================= Types =========================
 
@@ -60,7 +62,7 @@ function findPackageRoot(startDir: string): string {
 		if (existsSync(pkgPath)) {
 			try {
 				const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
-				if (pkg.name === 'crewly') {
+				if (isOwnPackageName(pkg.name)) {
 					return current;
 				}
 			} catch {
@@ -71,7 +73,7 @@ function findPackageRoot(startDir: string): string {
 		const parent = path.dirname(current);
 		if (parent === current) {
 			throw new Error(
-				'Could not find Crewly package root (no package.json with name "crewly" found in any parent directory)'
+				brandText('Could not find Crewly package root (no package.json with name "crewly" found in any parent directory)')
 			);
 		}
 		current = parent;
@@ -132,7 +134,7 @@ function entryScriptDir(): string | null {
 export function getLocalVersion(startDir?: string): string {
 	const from = startDir ?? cliModuleDir ?? entryScriptDir();
 	if (!from) {
-		throw new Error('Could not determine the Crewly CLI module location for version lookup');
+		throw new Error(brandText('Could not determine the Crewly CLI module location for version lookup'));
 	}
 	const root = findPackageRoot(from);
 	const pkgPath = path.join(root, 'package.json');
@@ -246,7 +248,7 @@ export async function checkForUpdate(options: { fresh?: boolean } = {}): Promise
 			VERSION_CHECK_CONSTANTS.REQUEST_TIMEOUT_MS
 		);
 
-		const response = await fetch(VERSION_CHECK_CONSTANTS.NPM_REGISTRY_URL, {
+		const response = await fetch(registryLatestUrl(), {
 			signal: controller.signal,
 			headers: { 'Accept': 'application/json' },
 		});

@@ -36,6 +36,7 @@
  * @module cli/commands/onboard
  */
 
+import { brand, brandText } from '../../../config/brand.js';
 import { findExecutable, probeVersion } from '../../../backend/src/utils/find-executable.utils.js';
 import { createInterface, type Interface as ReadlineInterface } from 'readline';
 import { mkdirSync, writeFileSync, existsSync, copyFileSync, readdirSync, readFileSync } from 'fs';
@@ -155,7 +156,7 @@ export function printBanner(): void {
   \\____|_|  \\___| \\_/\\_/ |_|\\__, |
                               |___/
 `));
-  console.log(chalk.bold('  Welcome to Crewly! Let\'s get you set up.\n'));
+  console.log(chalk.bold(brandText('  Welcome to Crewly! Let\'s get you set up.\n')));
 }
 
 // ========================= Readline helpers =========================
@@ -317,11 +318,11 @@ export async function continueInWebApp(
   };
 
   if (await isRunning()) {
-    console.log(chalk.green(`  ✓ Crewly is running. Setup continues at ${chalk.cyan(url)}\n`));
+    console.log(chalk.green(brand`  ✓ Crewly is running. Setup continues at ${chalk.cyan(url)}\n`));
     await tryOpen();
     return;
   }
-  console.log(chalk.blue('  Starting Crewly; setup continues in the web app at'));
+  console.log(chalk.blue(brandText('  Starting Crewly; setup continues in the web app at')));
   console.log(chalk.cyan(`    ${url}\n`));
   const start = deps.start ?? (async () => (await import('./start.js')).startCommand({ port: String(port), browser: false }));
   const opener = (async () => {
@@ -842,7 +843,7 @@ export function defaultConnectLinks(): ConnectLinks {
  * @param readState - Cloud / Slack state from the running backend
  */
 export async function runConnectStep(links: () => ConnectLinks, readState: () => Promise<ConnectState | null>): Promise<void> {
-  console.log(stepHeader(6, 'Crewly Cloud & Slack'));
+  console.log(stepHeader(6, brandText('Crewly Cloud & Slack')));
   printConnectSteps(links(), await readState());
 }
 

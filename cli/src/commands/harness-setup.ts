@@ -12,6 +12,7 @@
  * @module cli/commands/harness-setup
  */
 
+import { brand, brandText } from '../../../config/brand.js';
 import chalk from 'chalk';
 import { ANTIGRAVITY_CONSTANTS, HARNESS_CONSTANTS } from '../../../backend/src/constants.js';
 import { describeInstallCommand, getBrokerLoginMethod, getHarnessDefinition, resolveHarnessAlias } from '../../../backend/src/services/harness/harness-registry.js';
@@ -308,7 +309,7 @@ export async function driveBrokerLogin(
 				io.log('  Finish on your phone or any browser. The sign-in keeps waiting in the background until the code expires');
 				io.log(`  (15 minutes) and saves the login by itself — no need to keep this terminal open. Check with \`crewly harness\`.`);
 			} else {
-				io.log(`  Finish on your phone or any browser: ${session.needsInput ? 'paste the code you get into Crewly → Setup (web app or phone app) — it shows this same login.' : 'Crewly picks the login up by itself.'}`);
+				io.log(`  Finish on your phone or any browser: ${session.needsInput ? brandText('paste the code you get into Crewly → Setup (web app or phone app) — it shows this same login.') : brandText('Crewly picks the login up by itself.')}`);
 			}
 			return 'pending';
 		}
@@ -329,7 +330,7 @@ export async function driveBrokerLogin(
 		if ((handOff && elapsed >= timing.urlWaitMs) || elapsed >= timing.maxWaitMs) {
 			// A backend session stays for Crewly → Setup; anything else would be left dangling.
 			if (driver.where !== 'backend') await driver.cancel(session.id).catch(() => undefined);
-			io.log(chalk.yellow(handOff ? '  The login did not show a link in time; finish it from Crewly → Setup.' : '  Stopped waiting for the login.'));
+			io.log(chalk.yellow(handOff ? brandText('  The login did not show a link in time; finish it from Crewly → Setup.') : '  Stopped waiting for the login.'));
 			return handOff ? 'pending' : 'failed';
 		}
 		await timing.sleep(timing.pollIntervalMs);
@@ -373,7 +374,7 @@ export async function loginHarness(
 	options: { interactive: boolean; force?: boolean; method?: string; timing?: SetupTiming; detachedDriver?: () => LoginDriver },
 ): Promise<LoginOutcome> {
 	if (status.loginMethods.length === 0) {
-		io.log(chalk.gray(`  ${status.displayName}: Crewly does not log it in. Run \`${getHarnessDefinition(status.id)?.command}\` once and sign in.`));
+		io.log(chalk.gray(brand`  ${status.displayName}: Crewly does not log it in. Run \`${getHarnessDefinition(status.id)?.command}\` once and sign in.`));
 		return 'skipped';
 	}
 	if (status.loginState === 'logged_in' && !options.force) {
@@ -401,7 +402,7 @@ export async function loginHarness(
 
 	if (methodDef.kind === 'api_key') {
 		if (!options.interactive) {
-			io.log(chalk.gray(`  Skipped: an API key has to be pasted. Run \`crewly login ${cliAlias(status.id)}\` or use Crewly → Setup.`));
+			io.log(chalk.gray(brand`  Skipped: an API key has to be pasted. Run \`crewly login ${cliAlias(status.id)}\` or use Crewly → Setup.`));
 			return 'skipped';
 		}
 		const isAntigravity = status.id === HARNESS_CONSTANTS.IDS.ANTIGRAVITY_CLI;
@@ -418,7 +419,7 @@ export async function loginHarness(
 			io.log(chalk.green(`  ✓ ${status.displayName} ${after.loginState === 'logged_in' ? 'is logged in' : 'key saved'}`));
 			if (isAntigravity) {
 				io.log(chalk.gray('  Antigravity now uses this key (modelProvider "gemini" in ~/.gemini/antigravity-cli/settings.json).'));
-				io.log(chalk.gray('  The first time agy runs on a machine it shows Google\'s terms, which only you can accept: Crewly then'));
+				io.log(chalk.gray(brandText('  The first time agy runs on a machine it shows Google\'s terms, which only you can accept: Crewly then')));
 				io.log(chalk.gray('  sends you a card in Slack (or use Settings → Runtimes → Terms of Service) and sets it up with your answer.'));
 			}
 			return 'succeeded';
@@ -433,14 +434,14 @@ export async function loginHarness(
 	if (!options.interactive && driver.where === 'in-process') {
 		if (needsReply) {
 			io.log(chalk.gray(`  Login skipped (--yes): ${status.displayName}'s sign-in needs a code typed back.`));
-			io.log(chalk.gray(`  Finish it from your phone: start Crewly (\`crewly start\`) and open Crewly → Setup, or run \`crewly login ${cliAlias(status.id)}\`.`));
+			io.log(chalk.gray(brand`  Finish it from your phone: start Crewly (\`crewly start\`) and open Crewly → Setup, or run \`crewly login ${cliAlias(status.id)}\`.`));
 			return 'skipped';
 		}
 		// A device-code login needs no reply: run it in the background so
 		// --yes prints the code and returns instead of waiting 15 minutes.
 		driver = (options.detachedDriver ?? (() => createDetachedLoginDriver(service)))();
 	}
-	if (driver.where === 'backend') io.log(chalk.gray('  (Crewly is running: this login is also visible in Crewly → Setup on the web and phone.)'));
+	if (driver.where === 'backend') io.log(chalk.gray(brandText('  (Crewly is running: this login is also visible in Crewly → Setup on the web and phone.)')));
 	try {
 		return await driveBrokerLogin(io, driver, status.id, method, { interactive: options.interactive, timing: options.timing });
 	} catch (error) {

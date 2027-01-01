@@ -10,6 +10,7 @@
  * @module services/agent/crewly-agent/crewly-agent-external-runtime.service
  */
 
+import { brand, brandText } from '../../../../../config/brand.js';
 import { resolveAgentShell } from '../../../utils/agent-shell.utils.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import { promises as fs } from 'fs';
@@ -163,7 +164,7 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
   }
 
   protected getRuntimeReadyPatterns(): string[] {
-    return ['Crewly Agent Ready'];
+    return [brandText('Crewly Agent Ready')];
   }
 
   protected getRuntimeErrorPatterns(): string[] {
@@ -208,13 +209,13 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
     this.initialized = true;
     this.ready = true;
     this.logBuffer.registerSession(sessionName);
-    this.logBuffer.append(sessionName, 'info', `Crewly Agent initialized [external] (${this.currentModelString})`);
+    this.logBuffer.append(sessionName, 'info', brand`Crewly Agent initialized [external] (${this.currentModelString})`);
     this.startHeartbeat(sessionName);
   }
 
   async handleMessage(message: string, metadata?: Record<string, string>): Promise<AgentRunResult> {
     if (!this.isReady() || !this.child) {
-      throw new Error('Crewly Agent runtime not initialized. Call initializeInProcess() first.');
+      throw new Error(brandText('Crewly Agent runtime not initialized. Call initializeInProcess() first.'));
     }
 
     const session = this.currentSessionName!;
@@ -245,7 +246,7 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
       const timer = setTimeout(() => {
         this.pendingRuns.delete(runId);
         const message =
-          `Crewly Agent did not reply within ${timeoutMs}ms — the runtime process is `
+          brand`Crewly Agent did not reply within ${timeoutMs}ms — the runtime process is `
           + `alive but unresponsive. Recycling it.`;
         this.logBuffer.append(session, 'error', message);
         this.logger.error('Crewly Agent IPC timeout — recycling wedged runtime', {
@@ -407,7 +408,7 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
       await this.spawnAgentProcess(config);
       this.initialized = true;
       this.ready = true;
-      this.logBuffer.append(session, 'info', 'Crewly Agent runtime recycled after timeout');
+      this.logBuffer.append(session, 'info', brandText('Crewly Agent runtime recycled after timeout'));
       this.logger.info('Crewly Agent runtime recycled', { sessionName: session });
       this.startHeartbeat(session);
     } catch (error) {
@@ -434,7 +435,7 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
     this.detachSignalForwarders();
 
     if (this.currentSessionName) {
-      this.logBuffer.append(this.currentSessionName, 'info', 'Crewly Agent shutting down');
+      this.logBuffer.append(this.currentSessionName, 'info', brandText('Crewly Agent shutting down'));
     }
 
     if (this.child && !this.child.killed) {
@@ -467,7 +468,7 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
     this.stdoutBuffer = '';
     this.pendingInitResolve = null;
     this.pendingInitReject = null;
-    this.rejectAllPendingRuns(new Error('Crewly Agent runtime shut down'));
+    this.rejectAllPendingRuns(new Error(brandText('Crewly Agent runtime shut down')));
     this.currentSessionName = null;
     this.storedConfig = null;
   }
@@ -804,7 +805,7 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
 
   private sendMessage(message: ParentMessage): void {
     if (!this.child?.stdin.writable) {
-      throw new Error('Crewly Agent process stdin is not writable');
+      throw new Error(brandText('Crewly Agent process stdin is not writable'));
     }
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
@@ -929,7 +930,7 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
     this.ready = false;
     this.stopHeartbeat();
     this.detachSignalForwarders();
-    const error = new Error(`Crewly Agent process exited (${code ?? 'null'}${signal ? `, ${signal}` : ''})`);
+    const error = new Error(brand`Crewly Agent process exited (${code ?? 'null'}${signal ? `, ${signal}` : ''})`);
     if (this.pendingInitReject) this.pendingInitReject(error);
     this.pendingInitResolve = null;
     this.pendingInitReject = null;
@@ -1016,7 +1017,7 @@ export class CrewlyAgentExternalRuntimeService extends RuntimeAgentService {
     try {
       return await fs.readFile(promptPath, 'utf8');
     } catch {
-      return 'You are the Crewly orchestrator agent. Manage teams and delegate tasks.';
+      return brandText('You are the Crewly orchestrator agent. Manage teams and delegate tasks.');
     }
   }
 

@@ -16,6 +16,7 @@
  * @module controllers/ide-local/cloud-compat.routes
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { IDE_LOCAL_CONSTANTS } from '../../constants.js';
 import { LoggerService } from '../../services/core/logger.service.js';
@@ -106,7 +107,7 @@ export function createLocalSessionAuth(sessions: LocalSessionService, peers?: Cl
       .then((verdict) => {
         if (verdict.kind === 'agent') {
           logger.warn('Refused a local IDE token presented by an agent process', { session: verdict.session, signal: verdict.signal, path: req.path });
-          res.status(403).json({ success: false, code: 'forbidden', error: 'Only the owner, from the Crewly IDE.' });
+          res.status(403).json({ success: false, code: 'forbidden', error: brandText('Only the owner, from the Crewly IDE.') });
           return;
         }
         accept();

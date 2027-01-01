@@ -75,6 +75,7 @@
  * @module services/apps/app-wake.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { CREWLY_APPS_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { warnUnlessOfflineRepeat } from '../core/network-status.service.js';
@@ -357,7 +358,7 @@ export class AppWakeService {
       if (!this.passStallNotified) {
         this.passStallNotified = true;
         this.notifyOrc(
-          `[APP CHANGES] Crewly's poll of app changes stalled for ${Math.round(runningFor / 60_000)} min and was restarted. ` +
+          brand`[APP CHANGES] Crewly's poll of app changes stalled for ${Math.round(runningFor / 60_000)} min and was restarted. ` +
             'Owner changes made in that time are being read again now. If this repeats, the backend may need a restart.',
         );
       }
@@ -1130,7 +1131,7 @@ export class AppWakeService {
       this.logger.warn('App change wake given up after repeated failures; the changes stay in the app', { appId: batch.appId, session: batch.session ?? 'orchestrator', failures: batch.failures });
       if (batch.session !== null || batch.room) {
         this.notifyOrc(
-          `[APP CHANGES] Crewly gave up delivering changes in app "${safeAppName(app?.name ?? batch.appId)}" (${batch.appId}) to ` +
+          brand`[APP CHANGES] Crewly gave up delivering changes in app "${safeAppName(app?.name ?? batch.appId)}" (${batch.appId}) to ` +
             `${batch.room ? `the ${batch.room.kind} "${safeAppName(batch.room.name)}"` : batch.session} after ${batch.failures} tries. ` +
             'They are still in the app; if that agent is gone, read them yourself or hand the app to someone.',
         );
@@ -1144,7 +1145,7 @@ export class AppWakeService {
       this.notifyOrc(
         `[APP CHANGES] Changes in app "${safeAppName(app?.name ?? batch.appId)}" (${batch.appId}) could not be delivered to ` +
           `${batch.room ? `the ${batch.room.kind} "${safeAppName(batch.room.name)}" that owns it` : batch.session} after ${batch.failures} tries. ` +
-          'Crewly keeps retrying. Check whether that agent or room is stuck or signed out.',
+          brandText('Crewly keeps retrying. Check whether that agent or room is stuck or signed out.'),
       );
     }
     this.arm(key, batch, retry);
@@ -1243,7 +1244,7 @@ export class AppWakeService {
       if (batch.session !== null) {
         this.notifyOrc(
           `[APP CHANGES] The owner's changes in an app (${batch.appId}: ${batch.commentsTotal} comment(s), ${batch.dataTotal} data change(s), ` +
-            `${batch.eventsTotal} message(s)) have waited ${minutes} min to reach ${batch.session}. Crewly keeps trying. ` +
+            brand`${batch.eventsTotal} message(s)) have waited ${minutes} min to reach ${batch.session}. Crewly keeps trying. ` +
             'Check whether that agent is stuck.',
         );
       }

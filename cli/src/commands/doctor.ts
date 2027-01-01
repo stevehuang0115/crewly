@@ -16,6 +16,8 @@
  * @module cli/commands/doctor
  */
 
+import { brand, brandText } from '../../../config/brand.js';
+import { runningPackageName } from '../../../config/package-name.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -293,8 +295,8 @@ export async function collectDoctorChecks(deps: DoctorDeps = {}): Promise<Doctor
 		checks.push({
 			name: 'package',
 			status: 'fail',
-			detail: 'could not locate the Crewly package root',
-			hint: 'Reinstall with: npm install -g crewly',
+			detail: brandText('could not locate the Crewly package root'),
+			hint: `Reinstall with: npm install -g ${runningPackageName()}`,
 		});
 		return checks;
 	}
@@ -321,7 +323,7 @@ export async function collectDoctorChecks(deps: DoctorDeps = {}): Promise<Doctor
 			name: 'user',
 			status: claudeInstalled ? 'fail' : 'warn',
 			detail: 'running as root — Claude Code refuses to start agents under root/sudo',
-			hint: 'Run Crewly as a normal (non-root) user.',
+			hint: brandText('Run Crewly as a normal (non-root) user.'),
 		});
 	} else {
 		checks.push({ name: 'user', status: 'ok', detail: uid === 0 ? `root, allowed by ${CLAUDE_SETUP.SANDBOX_ENV}=1` : 'not root' });
@@ -448,7 +450,7 @@ export function formatDoctorCheck(check: DoctorCheck): string[] {
  * @param deps - Injection points (tests); the CLI passes none
  */
 export async function doctorCommand(deps: DoctorDeps = {}): Promise<void> {
-	console.log(chalk.blue('Crewly Doctor'));
+	console.log(chalk.blue(brandText('Crewly Doctor')));
 	console.log(chalk.gray('='.repeat(50)));
 
 	const checks = await collectDoctorChecks(deps);
@@ -492,7 +494,7 @@ export interface InputGuardOptions {
 export async function inputGuardCommand(options: InputGuardOptions = {}): Promise<number> {
 	const port = options.port ?? process.env.WEB_PORT ?? '8787';
 	const doFetch = options.fetchImpl ?? fetch;
-	console.log(chalk.blue('Crewly input-guard check'));
+	console.log(chalk.blue(brandText('Crewly input-guard check')));
 	let report: InputGuardReport;
 	try {
 		const res = await doFetch(`http://localhost:${port}/api/system/input-guard-check`, {
@@ -508,7 +510,7 @@ export async function inputGuardCommand(options: InputGuardOptions = {}): Promis
 		}
 		report = body.data;
 	} catch (error) {
-		console.log(chalk.red(`Could not reach the Crewly backend on port ${port}: ${error instanceof Error ? error.message : String(error)}`));
+		console.log(chalk.red(brand`Could not reach the Crewly backend on port ${port}: ${error instanceof Error ? error.message : String(error)}`));
 		process.exitCode = 2;
 		return 2;
 	}

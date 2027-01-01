@@ -1,3 +1,4 @@
+import { brand, brandText } from '../../../config/brand.js';
 /**
  * The inbox tools of the Crewly MCP server: what is waiting for the owner
  * (`crewly_inbox`) and answering a decision an agent asked (`crewly_answer`).
@@ -270,7 +271,7 @@ export class McpInboxTools {
     const option = typeof args.option === 'string' ? args.option.trim() : '';
     if (!decisionId) return { ok: false, error: 'decisionId is required (from crewly_inbox)' };
     if (!option) return { ok: false, error: 'option is required: the key of the option the owner chose' };
-    if (this.deps.agentSession?.()) return { ok: false, error: 'Only the owner answers decisions. This session is a Crewly agent; it asks with ask-owner and waits.' };
+    if (this.deps.agentSession?.()) return { ok: false, error: brandText('Only the owner answers decisions. This session is a Crewly agent; it asks with ask-owner and waits.') };
     const token = this.deps.ownerToken?.() ?? null;
     if (!token) return { ok: false, error: 'There is no owner API token on this machine yet. Run `crewly token` once, then try again.' };
 
@@ -281,7 +282,7 @@ export class McpInboxTools {
     });
     const body = (await response.json().catch(() => ({}))) as { success?: boolean; data?: DecisionData; error?: string; message?: string } & Partial<DecisionData>;
     if (response.status === 401) {
-      return { ok: false, error: `Could not answer ${decisionId}: the backend did not accept this machine's owner token. Check it with \`crewly token\`, or answer in the Crewly dashboard.` };
+      return { ok: false, error: brand`Could not answer ${decisionId}: the backend did not accept this machine's owner token. Check it with \`crewly token\`, or answer in the Crewly dashboard.` };
     }
     if (response.status === 403) {
       return { ok: false, error: `Could not answer ${decisionId}: ${body.error ?? 'only the owner answers decisions'}` };

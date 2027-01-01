@@ -37,6 +37,7 @@
  * @module controllers/connector/remote-mcp-proxy.controller
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import { Readable } from 'stream';
 import { LoggerService } from '../../services/core/logger.service.js';
@@ -182,7 +183,7 @@ async function forwardRemoteMcp(req: Request, res: Response): Promise<void> {
 
   const identity = getCallerIdentity(req);
   if (identity.kind !== 'agent') {
-    res.status(403).json({ success: false, error: 'agents_only', message: 'This endpoint is for Crewly agents. The owner manages servers in Connections.' });
+    res.status(403).json({ success: false, error: 'agents_only', message: brandText('This endpoint is for Crewly agents. The owner manages servers in Connections.') });
     return;
   }
   const caller = await resolveAgentCaller(req);
@@ -275,7 +276,7 @@ async function forwardRemoteMcp(req: Request, res: Response): Promise<void> {
     } catch (err) {
       if (err instanceof SharedConnectionError && err.code === 'needs_auth') return needsSignIn();
       logger.warn('Remote MCP proxy: no credential for a shared connection', { id, code: err instanceof SharedConnectionError ? err.code : 'unknown' });
-      refuse(res, body, err instanceof SharedConnectionError && err.code === 'not_allowed' ? `${server.label} is not offered to this computer.` : `${server.label} cannot be used right now: Crewly Cloud did not give access. Try again in a minute.`, 502);
+      refuse(res, body, err instanceof SharedConnectionError && err.code === 'not_allowed' ? `${server.label} is not offered to this computer.` : brand`${server.label} cannot be used right now: Crewly Cloud did not give access. Try again in a minute.`, 502);
       return;
     }
   }
@@ -464,7 +465,7 @@ async function forwardToOtherComputer(req: Request, res: Response, server: Remot
     if (res.destroyed || res.writableEnded) return;
     const code = err instanceof SharedConnectionError ? err.code : 'unknown';
     logger.info('Remote MCP proxy: a tool on another computer was not reached', { id: server.id, code });
-    const why = ELSEWHERE_MESSAGE[code] ?? (code === 'tool_failed' && err instanceof Error ? err.message : 'Crewly Cloud could not pass the request on');
+    const why = ELSEWHERE_MESSAGE[code] ?? (code === 'tool_failed' && err instanceof Error ? err.message : brandText('Crewly Cloud could not pass the request on'));
     refuse(res, body, `${server.label} cannot be used right now: ${why.replace(/\.$/, '')}.`, 502);
     return;
   }

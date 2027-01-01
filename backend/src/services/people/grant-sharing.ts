@@ -13,6 +13,7 @@
  * @module services/people/grant-sharing
  */
 
+import { brand } from '../../../../config/brand.js';
 import { PEOPLE_CONSTANTS } from '../../constants.js';
 import type { Actor } from './acting-for.service.js';
 import { getPeopleDirectory, isPersonId } from './people-directory.service.js';
@@ -122,8 +123,8 @@ export function notPermittedMessage(what: string, authorizedBy?: string | null):
 		const who = name ?? 'the owner';
 		return `${name ? `${name}'s` : "The owner's"} ${what} isn't shared with you. Ask ${who} to share it in Connections.`;
 	}
-	if (name) return `${name}'s ${what} isn't shared with you. Ask ${name} for what you need, or ask the Crewly owner to share it in Connections.`;
-	return `This ${what} isn't shared with you. Ask the Crewly owner to share it in Connections.`;
+	if (name) return brand`${name}'s ${what} isn't shared with you. Ask ${name} for what you need, or ask the Crewly owner to share it in Connections.`;
+	return brand`This ${what} isn't shared with you. Ask the Crewly owner to share it in Connections.`;
 }
 
 /** Display names of Google products, for refusals. */

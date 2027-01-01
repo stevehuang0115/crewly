@@ -24,6 +24,7 @@
  * @module cli/utils/runtime-auth
  */
 
+import { brand, brandText } from '../../../config/brand.js';
 import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -252,9 +253,9 @@ export function findCrewlyGeminiKey(deps: RuntimeAuthDeps): string | null {
 	if (apiKeys) {
 		const overrides = (apiKeys.runtimeOverrides ?? {}) as Record<string, Record<string, { source?: string; key?: string }> | undefined>;
 		const override = overrides[info.crewlyRuntimeId]?.gemini;
-		if (override && override.source === 'custom' && isSet(override.key)) return 'Crewly settings (Gemini runtime key)';
+		if (override && override.source === 'custom' && isSet(override.key)) return brandText('Crewly settings (Gemini runtime key)');
 		const global = (apiKeys.global ?? {}) as Record<string, unknown>;
-		if (isSet(global.gemini)) return 'Crewly settings';
+		if (isSet(global.gemini)) return brandText('Crewly settings');
 	}
 	const envName = firstSetEnv(deps.env, info.keyEnv);
 	return envName ? `$${envName}` : null;
@@ -274,7 +275,7 @@ export function findAntigravityKey(deps: RuntimeAuthDeps): string | null {
 	const crewlyHome = deps.env.CREWLY_HOME || path.join(deps.homeDir, '.crewly');
 	const credentials = readJsonObject(path.join(crewlyHome, info.credentialsFile));
 	const stored = credentials?.antigravity as Record<string, unknown> | undefined;
-	if (stored && isSet(stored.geminiApiKey)) return 'saved in Crewly';
+	if (stored && isSet(stored.geminiApiKey)) return brandText('saved in Crewly');
 	const settings = readJsonObject(path.join(crewlyHome, 'settings.json'));
 	const apiKeys = settings && typeof settings.apiKeys === 'object' && settings.apiKeys !== null
 		? (settings.apiKeys as Record<string, unknown>)
@@ -282,9 +283,9 @@ export function findAntigravityKey(deps: RuntimeAuthDeps): string | null {
 	if (apiKeys) {
 		const overrides = (apiKeys.runtimeOverrides ?? {}) as Record<string, Record<string, { source?: string; key?: string }> | undefined>;
 		const override = overrides[info.crewlyRuntimeId]?.gemini;
-		if (override && override.source === 'custom' && isSet(override.key)) return 'Crewly settings (Antigravity runtime key)';
+		if (override && override.source === 'custom' && isSet(override.key)) return brandText('Crewly settings (Antigravity runtime key)');
 		const global = (apiKeys.global ?? {}) as Record<string, unknown>;
-		if (isSet(global.gemini)) return 'Crewly settings';
+		if (isSet(global.gemini)) return brandText('Crewly settings');
 	}
 	const envName = firstSetEnv(deps.env, info.keyEnv);
 	return envName ? `$${envName}` : null;
@@ -361,7 +362,7 @@ export function checkGeminiAuth(deps: RuntimeAuthDeps): RuntimeAuthStatus {
 			return {
 				...base,
 				loggedIn: true,
-				detail: selected ? `API key (${key})` : `API key (${key}); Crewly selects "Use Gemini API Key" at launch`,
+				detail: selected ? `API key (${key})` : brand`API key (${key}); Crewly selects "Use Gemini API Key" at launch`,
 			};
 		}
 		return {

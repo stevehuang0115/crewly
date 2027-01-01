@@ -1,3 +1,4 @@
+import { brand, brandText } from '../../../../config/brand.js';
 import { createHash } from 'crypto';
 import { toShellPath, windowsPathsToShell } from '../../utils/shell-path.utils.js';
 import { resolveAgentShell } from '../../utils/agent-shell.utils.js';
@@ -1408,7 +1409,7 @@ export class AgentRegistrationService {
 					`# Handover from your previous conversation`,
 					``,
 					`Your previous conversation (${storedSessionId}) ${closedBecause}`,
-					`Everything Crewly tracks — tasks, teams, OKRs, wiki — is still there; this file keeps only the end of what was said.`,
+					brandText(`Everything Crewly tracks — tasks, teams, OKRs, wiki — is still there; this file keeps only the end of what was said.`),
 					`The full transcript: ${transcript}`,
 					``,
 					body || '_Nothing readable was found at the end of the old conversation._',
@@ -2877,7 +2878,8 @@ export class AgentRegistrationService {
 
 				// Get the prompt file path from team roles configuration
 				const promptPath = await this.getPromptFileForRole(role);
-				const promptTemplate = await readFile(promptPath, 'utf8');
+				// The role files ship with the product and are its own words: they go by the name in use.
+				const promptTemplate = brandText(await readFile(promptPath, 'utf8'));
 				this.promptCache.set(cacheKey, promptTemplate);
 				this.logger.debug('Prompt template cached', { role, cacheKey, promptPath });
 			} else {
@@ -2976,7 +2978,7 @@ export class AgentRegistrationService {
 
 			// Inject skill authorization section — tells agents about available capabilities
 			prompt += '\n\n## Available Capabilities\n\n'
-				+ 'Bash skills in the Crewly skills directory are available for team communication and status reporting.'
+				+ brandText('Bash skills in the Crewly skills directory are available for team communication and status reporting.')
 				+ '\n\n' + BROWSER_PRIORITY_CONSTANTS.promptSection(path.join(agentSkillsPath, 'remote-browser', 'execute.sh'))
 				// specs/2026-10-01-reply-open-items.md — promises and questions in replies are tracked.
 				+ '\n\n' + OPEN_ITEMS_CONSTANTS.PROMPT_LINE
@@ -3286,7 +3288,7 @@ export class AgentRegistrationService {
 			const memberIdJson = memberId ? `,"teamMemberId":"${memberId}"` : '';
 			const skillsPath = path.join(this.projectRoot, 'config', 'skills', 'agent');
 
-			return `Hey! I need your help with some tasks on this project.
+			return brand`Hey! I need your help with some tasks on this project.
 
 ## Quick context about this setup
 
@@ -4022,7 +4024,7 @@ Loop until done, blocked, or explicitly reassigned:
 			return {
 				success: false,
 				sessionName: config.sessionName,
-				error: 'Crewly is shutting down or restarting; the agent starts again after that.',
+				error: brandText('Crewly is shutting down or restarting; the agent starts again after that.'),
 			};
 		}
 
@@ -4709,7 +4711,7 @@ Loop until done, blocked, or explicitly reassigned:
 				return {
 					success: true,
 					sessionName,
-					message: 'Crewly Agent in-process runtime initialized and registered',
+					message: brandText('Crewly Agent in-process runtime initialized and registered'),
 				};
 			}
 
@@ -5621,7 +5623,7 @@ Loop until done, blocked, or explicitly reassigned:
 				if (!crewlyRuntime || !crewlyRuntime.isReady()) {
 					return {
 						success: false,
-						error: `Crewly Agent runtime for '${sessionName}' is not initialized`,
+						error: brand`Crewly Agent runtime for '${sessionName}' is not initialized`,
 					};
 				}
 
@@ -5818,7 +5820,7 @@ Loop until done, blocked, or explicitly reassigned:
 				this.logger.info('Message dispatched to in-process Crewly Agent', {
 					sessionName, messageLength: message.length,
 				});
-				return { success: true, message: 'Message delivered to Crewly Agent' };
+				return { success: true, message: brandText('Message delivered to Crewly Agent') };
 			}
 
 			// Get session helper once for this method

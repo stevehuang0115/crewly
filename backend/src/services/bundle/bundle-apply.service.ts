@@ -28,6 +28,7 @@
  * @module services/bundle/bundle-apply.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import * as path from 'path';
@@ -781,7 +782,7 @@ export class BundleApplyService {
       message: s.status === 'connected' ? 'Connected' : `${s.required ? 'Needs connecting' : 'Recommended to connect'}: ${s.why} → ${s.connectPath}`,
     }));
     if (!this.deps.connectors) {
-      return { status: 'pending', reason: BUNDLE_CONSTANTS.PENDING_REASONS.BACKEND_NOT_RUNNING, items, message: 'Checked once Crewly is running; connect these services at /connections first' };
+      return { status: 'pending', reason: BUNDLE_CONSTANTS.PENDING_REASONS.BACKEND_NOT_RUNNING, items, message: brandText('Checked once Crewly is running; connect these services at /connections first') };
     }
     const missing = states.filter((s) => s.required && s.status !== 'connected');
     if (missing.length > 0) {
@@ -805,7 +806,7 @@ export class BundleApplyService {
     }
     const slack = this.deps.slack;
     if (!slack) {
-      return { status: 'pending', reason: BUNDLE_CONSTANTS.PENDING_REASONS.BACKEND_NOT_RUNNING, message: 'Channels are created automatically once Crewly is running and connected to Slack' };
+      return { status: 'pending', reason: BUNDLE_CONSTANTS.PENDING_REASONS.BACKEND_NOT_RUNNING, message: brandText('Channels are created automatically once Crewly is running and connected to Slack') };
     }
     if (!slack.isConnected()) {
       return { status: 'pending', reason: BUNDLE_CONSTANTS.PENDING_REASONS.SLACK_NOT_CONNECTED, message: 'Slack is not connected yet; once it is, channels are created and members added automatically' };
@@ -862,7 +863,7 @@ export class BundleApplyService {
     }
     const api = this.deps.schedules;
     if (!api) {
-      return { status: 'pending', reason: BUNDLE_CONSTANTS.PENDING_REASONS.BACKEND_NOT_RUNNING, message: 'Scheduled tasks are set up automatically once Crewly is running' };
+      return { status: 'pending', reason: BUNDLE_CONSTANTS.PENDING_REASONS.BACKEND_NOT_RUNNING, message: brandText('Scheduled tasks are set up automatically once Crewly is running') };
     }
     const items: BundleStepItem[] = [];
     let failed = 0;
@@ -995,7 +996,7 @@ export class BundleApplyService {
     const later = deployment.firstWeek.length - sent - failed - overdue;
     if (failed > 0) return { status: 'failed', items, error: `${failed} tasks were not handed over`, message: 'Some tasks were not handed to the team; redeploying will retry' };
     if (overdue > 0) {
-      return { status: 'pending', reason: BUNDLE_CONSTANTS.PENDING_REASONS.BACKEND_NOT_RUNNING, items, message: 'Today\'s tasks are handed to the team as soon as Crewly is running' };
+      return { status: 'pending', reason: BUNDLE_CONSTANTS.PENDING_REASONS.BACKEND_NOT_RUNNING, items, message: brandText('Today\'s tasks are handed to the team as soon as Crewly is running') };
     }
     return { status: 'done', items, message: `Handed ${sent} to the team${later > 0 ? `, and scheduled ${later} more by day` : ''}` };
   }

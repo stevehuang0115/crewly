@@ -23,6 +23,7 @@
  * @module services/slack/slack-agent-identity.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import type {
@@ -533,7 +534,7 @@ export class SlackAgentIdentityService {
     const token = this.deps.cloud.getToken();
     const base = this.deps.cloud.getCloudUrl();
     if (!token || !base) {
-      throw new SlackIdentityCloudError(401, 'not_logged_in', 'Not logged in to Crewly Cloud');
+      throw new SlackIdentityCloudError(401, 'not_logged_in', brandText('Not logged in to Crewly Cloud'));
     }
     const url = `${base.replace(/\/$/, '')}${SLACK_AGENT_IDENTITY_CONSTANTS.CLOUD_PATH}${suffix}`;
     const controller = new AbortController();

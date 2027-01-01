@@ -18,6 +18,7 @@
  * @module services/runtime-fallback/runtime-availability
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { RUNTIME_FALLBACK_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
 import { runtimeTarget } from '../harness/claude-accounts.js';
 import { KNOWN_RUNTIMES, runtimeLabel, type RuntimeAvailability } from './runtime-fallback.types.js';
@@ -80,7 +81,7 @@ export function computeRuntimeAvailability(input: AvailabilityInput): RuntimeAva
 			return { runtime, label, selectable: false, reason: `No ${PROVIDER_NAMES[provider] ?? provider} API key (Settings → API Keys)` };
 		}
 		if (runtime === RUNTIME_TYPES.GEMINI_CLI) return { runtime, label, selectable: false, reason: 'Retired (enterprise only)' };
-		if (runtime === RUNTIME_TYPES.OPENCODE_CLI) return { runtime, label, selectable: false, reason: "Crewly can't check its sign-in" };
+		if (runtime === RUNTIME_TYPES.OPENCODE_CLI) return { runtime, label, selectable: false, reason: brandText("Crewly can't check its sign-in") };
 		const harness = input.harnesses.find((h) => h.id === runtime);
 		if (!harness || !harness.installed) return { runtime, label, selectable: false, reason: 'Not installed', loginProblem: true };
 		if (harness.loginState === 'logged_out') return { runtime, label, selectable: false, reason: 'Not signed in', loginProblem: true };

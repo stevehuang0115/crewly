@@ -8,6 +8,7 @@
  * @module controllers/browser/browser.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import { BrowserBridgeService, type BrowserCommandResponse } from '../../services/browser/browser-bridge.service.js';
 import { IdeRelayLocalGateway } from '../../websocket/ide-relay-local.gateway.js';
@@ -733,7 +734,7 @@ async function sendToolCommand(
  */
 export function classifyDispatchFailure(tool: string, errors: string[]): { status: number; code: string; error: string } {
 	if (errors.length === 0) {
-		return { status: 503, code: 'NO_BROWSER_CLIENT', error: 'No Chrome browser connected. Please connect the Crewly Chrome Extension first.' };
+		return { status: 503, code: 'NO_BROWSER_CLIENT', error: brandText('No Chrome browser connected. Please connect the Crewly Chrome Extension first.') };
 	}
 	const detail = errors.join('; ');
 	if (errors.some((e) => /too large|payload|message size|max.*size|\b1009\b/i.test(e))) {
@@ -1253,7 +1254,7 @@ export async function bindTab(req: Request, res: Response): Promise<void> {
 	if (!bridge.isConnected()) {
 		res.status(503).json({
 			success: false,
-			error: 'No Chrome browser connected. Please connect the Crewly Chrome Extension first.',
+			error: brandText('No Chrome browser connected. Please connect the Crewly Chrome Extension first.'),
 			code: 'NO_BROWSER_CLIENT',
 		});
 		return;
@@ -1611,7 +1612,7 @@ async function sendOwnerCommand(
 	throw new Error(
 		errors.length > 0
 			? `All connection paths failed: ${errors.join('; ')}`
-			: 'No Chrome browser connected. Please connect the Crewly Chrome Extension first.',
+			: brandText('No Chrome browser connected. Please connect the Crewly Chrome Extension first.'),
 	);
 }
 

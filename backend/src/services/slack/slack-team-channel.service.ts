@@ -25,6 +25,7 @@
  * @module services/slack/slack-team-channel.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { isDecisionOwner } from '../decisions/decision.wiring.js';
 import { isRecentSlackTs } from './slack-owner.util.js';
 import { isSessionPaused, pausedTeamOfSession } from '../team/team-pause.registry.js';
@@ -101,6 +102,7 @@ import type { ChannelTokenOps } from './slack-channel-members.js';
 import { trackSlackDelivery, SLACK_DELIVERY_METADATA_KEY, type SlackOutboundDelivery } from './slack-outbound-delivery.js';
 import { classifyAgentAddressing, stripTicketIds, CoordinationDedupe, type AgentAddressing } from './agent-coordination.js';
 import { AGENT_COORDINATION_CONSTANTS } from '../../constants.js';
+import { productName } from '../../../../config/brand.js';
 
 // ---------------------------------------------------------------------------
 // Dependency contracts (narrow so tests can pass plain fakes)
@@ -1577,7 +1579,7 @@ export class SlackTeamChannelService {
         autoCreated = channel.existed !== true;
         if (autoCreated) {
           ownerInvited = await this.inviteOwner(channel.id, channel.name);
-          const purpose = team.description?.trim() || `Crewly team "${team.name}"`;
+          const purpose = team.description?.trim() || `${productName()} team "${team.name}"`;
           await this.deps.slack.setChannelPurpose(channel.id, purpose).catch((err: unknown) => {
             this.logger.debug('setPurpose failed (non-critical)', {
               error: err instanceof Error ? err.message : String(err),
@@ -5295,7 +5297,7 @@ export class SlackTeamChannelService {
       const said = splitOwnerFiles(dto.content ?? '', ownerFilesDir());
       const words = [said.text, ...said.files.map((f) => `📎 ${f.name}`)].filter(Boolean).join('\n');
       const body = await this.linkAgentMentions(toSlackMrkdwn(words), mapping.slackChannelId);
-      const text = `*${owner}* (from Crewly): ${body}`;
+      const text = `*${owner}* (from ${productName()}): ${body}`;
       const send = (botToken?: string) =>
         this.deps.slack.sendMessage({
           channelId: mapping.slackChannelId,
@@ -6247,7 +6249,7 @@ export class SlackTeamChannelService {
       let record = identities.get(member.sessionName);
       if (!record || record.status !== 'installed') {
         try {
-          record = await identities.provision(member.sessionName, member.name, `${member.name} — ${member.role} on ${team.name} (Crewly)`);
+          record = await identities.provision(member.sessionName, member.name, brand`${member.name} — ${member.role} on ${team.name} (Crewly)`);
           result.provisioned += 1;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -6483,7 +6485,7 @@ export class SlackTeamChannelService {
     return this.serialised(`room:${slackChannelId}`, async () => {
       await this.load();
       const mapping = this.findBySlackChannelId(slackChannelId);
-      if (!mapping || !isAdhocMapping(mapping)) throw new Error(`Not a Crewly channel: ${slackChannelId}`);
+      if (!mapping || !isAdhocMapping(mapping)) throw new Error(brand`Not a Crewly channel: ${slackChannelId}`);
       const wanted = [...new Set(sessions.map((x) => x.trim()).filter(Boolean))];
       const before = mapping.members ?? [];
       const added = wanted.filter((x) => !before.includes(x));
@@ -6528,7 +6530,7 @@ export class SlackTeamChannelService {
     return this.serialised(`room:${slackChannelId}`, async () => {
       await this.load();
       const mapping = this.findBySlackChannelId(slackChannelId);
-      if (!mapping || !isAdhocMapping(mapping)) throw new Error(`Not a Crewly channel: ${slackChannelId}`);
+      if (!mapping || !isAdhocMapping(mapping)) throw new Error(brand`Not a Crewly channel: ${slackChannelId}`);
       const desired = slackChannelNameFor(name);
       if (desired === mapping.slackChannelName) return desired;
       let applied: string | null = null;
@@ -6668,8 +6670,8 @@ export class SlackTeamChannelService {
     const ops = this.deps.channelOps;
     if (!ops) return false;
     const text =
-      'Crewly can\'t read this channel\'s name, so it shows as an id in Crewly and renames or member changes made in Crewly can\'t reach Slack. ' +
-      'Add the Crewly app here once to keep them in sync: type `/invite @Crewly` in this channel.';
+      brandText('Crewly can\'t read this channel\'s name, so it shows as an id in Crewly and renames or member changes made in Crewly can\'t reach Slack. ') +
+      brandText('Add the Crewly app here once to keep them in sync: type `/invite @Crewly` in this channel.');
     for (const token of this.memberTokens(mapping)) {
       const res = await ops.post(mapping.slackChannelId, text, token);
       if (res.ok) {

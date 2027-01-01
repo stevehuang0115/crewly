@@ -31,6 +31,7 @@
  * @module services/cloud/conversation-cloud-sync.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { gzipSync } from 'zlib';
 import { randomUUID } from 'crypto';
 import { CLOUD_TALK_CONSTANTS, CONVERSATION_SYNC_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
@@ -642,13 +643,13 @@ export class ConversationCloudSyncService {
     }
     const { status, code } = outcome;
     if (status === 404) {
-      this.pause('not_deployed', 'Crewly Cloud has no conversation store yet; checking again in an hour');
+      this.pause('not_deployed', brandText('Crewly Cloud has no conversation store yet; checking again in an hour'));
     } else if (status === 403 && code === INGEST_ERROR_CODES.SYNC_DISABLED) {
-      this.pause('sync_disabled', 'Conversation sync is switched off for this Crewly Cloud account; checking again in an hour');
+      this.pause('sync_disabled', brandText('Conversation sync is switched off for this Crewly Cloud account; checking again in an hour'));
     } else if (status === 503 && code === INGEST_ERROR_CODES.KEY_MISSING) {
-      this.pause('key_missing', 'Crewly Cloud cannot store conversations right now (key missing); checking again in an hour');
+      this.pause('key_missing', brandText('Crewly Cloud cannot store conversations right now (key missing); checking again in an hour'));
     } else if (status === 400) {
-      this.pause('invalid_batch', `Crewly Cloud refused a conversation batch (${code ?? 'invalid_batch'}); checking again in an hour`);
+      this.pause('invalid_batch', brand`Crewly Cloud refused a conversation batch (${code ?? 'invalid_batch'}); checking again in an hour`);
     } else {
       if (status === 401) void this.deps.cloud.tryRefreshToken?.().catch(() => false);
       this.failures += 1;

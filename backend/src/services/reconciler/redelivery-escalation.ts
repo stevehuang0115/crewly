@@ -14,6 +14,7 @@
  * @module services/reconciler/redelivery-escalation
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { ORCHESTRATOR_SESSION_NAME, RECONCILER_WAKE_CONSTANTS } from '../../constants.js';
 import type { Team } from '../../types/index.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
@@ -60,7 +61,7 @@ export function buildRedeliveryEscalation(miss: RedeliveryMiss, title: string | 
     title: `Brief not reaching ${miss.session}${name ? `: ${name}` : ''}`,
     description: [
       `WorkItem \`${miss.workItemId}\` is still queued for \`${miss.session}\`. ${miss.attempts} redeliveries in a row did not reach it. Last reason: ${reason}.`,
-      'Crewly keeps retrying with a growing wait, but nothing else will tell you. Check whether the agent is stopped, over its usage or budget cap, or paused; then restart it, lift the cap, or re-assign the item.',
+      brandText('Crewly keeps retrying with a growing wait, but nothing else will tell you. Check whether the agent is stopped, over its usage or budget cap, or paused; then restart it, lift the cap, or re-assign the item.'),
     ].join('\n'),
     status: 'queued',
     createdAt: now.toISOString(),

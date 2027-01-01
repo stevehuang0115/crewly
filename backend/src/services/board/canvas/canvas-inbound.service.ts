@@ -31,6 +31,7 @@
  * @module services/board/canvas/canvas-inbound.service
  */
 
+import { brandText } from '../../../../../config/brand.js';
 import { CANVAS_CONSTANTS, ORCHESTRATOR_SESSION_NAME, SLACK_AGENT_DM_CONSTANTS } from '../../../constants.js';
 import { LoggerService, type ComponentLogger } from '../../core/logger.service.js';
 import { recordCloudTalkTurn } from '../../chat-v2/owner-inbound.utils.js';
@@ -288,7 +289,7 @@ export class CanvasInboundService {
 				if (action.kind === 'terminal_renew' && this.deps.terminal.renew(session)) return { instanceId, ok: true };
 				// A renew after a restart opens again: the viewer is still there
 				const r = this.deps.terminal.open(session);
-				return r.ok ? { instanceId, ok: true } : fail(r.code, r.code === 'too_many_streams' ? 'Too many terminals are open' : r.code === 'no_session' ? 'The agent has no terminal right now' : 'Not signed in to Crewly Cloud');
+				return r.ok ? { instanceId, ok: true } : fail(r.code, r.code === 'too_many_streams' ? 'Too many terminals are open' : r.code === 'no_session' ? 'The agent has no terminal right now' : brandText('Not signed in to Crewly Cloud'));
 			}
 			case 'terminal_close':
 				this.deps.terminal.close(session, 'closed');
@@ -310,14 +311,14 @@ export class CanvasInboundService {
 	/** Fetch the action from Cloud with this machine's token; one refresh on 401, a few retries on network / 5xx. */
 	private async fetchAction(data: CanvasActionRelayData, instanceId: string): Promise<FetchOutcome> {
 		const url = this.url(`/${encodeURIComponent(data.actionId)}?instanceId=${encodeURIComponent(instanceId)}`);
-		if (!url) return { kind: 'error', error: 'not signed in to Crewly Cloud' };
+		if (!url) return { kind: 'error', error: brandText('not signed in to Crewly Cloud') };
 		const delays = C.FETCH_RETRY_DELAYS_MS;
 		let refreshed = false;
 		let lastError = 'unknown';
 		for (let attempt = 0; attempt <= delays.length; attempt++) {
 			if (attempt > 0) await this.sleep(delays[attempt - 1] ?? 0);
 			const token = this.deps.cloud.getToken();
-			if (!token) return { kind: 'error', error: 'not signed in to Crewly Cloud' };
+			if (!token) return { kind: 'error', error: brandText('not signed in to Crewly Cloud') };
 			let response: Response;
 			try {
 				response = await this.fetchImpl(url, { method: 'GET', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(C.REQUEST_TIMEOUT_MS) });
@@ -337,7 +338,7 @@ export class CanvasInboundService {
 			if (response.status === 410) return { kind: 'expired' };
 			if (response.ok) {
 				const parsed = parseCanvasFetchResponse(await response.json().catch(() => null));
-				return parsed ? { kind: 'ok', action: parsed } : { kind: 'error', error: 'unusable response from Crewly Cloud' };
+				return parsed ? { kind: 'ok', action: parsed } : { kind: 'error', error: brandText('unusable response from Crewly Cloud') };
 			}
 			lastError = `HTTP ${response.status}`;
 			if (response.status >= 400 && response.status < 500 && response.status !== 429) break;

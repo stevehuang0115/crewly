@@ -24,6 +24,7 @@
  * @module services/connector/shared-connections.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
@@ -297,7 +298,7 @@ export class SharedConnectionsService {
     if (inFlight) return inFlight;
     const ask = this.request<SharedCredential>('POST', `/${encodeURIComponent(id)}/credential`, { ...(options.force ? { force: true } : {}), ...(options.role ? { role: options.role } : {}) })
       .then((data) => {
-        if (!data || typeof data.url !== 'string') throw new SharedConnectionError('unreachable', 'Crewly Cloud gave no usable answer.');
+        if (!data || typeof data.url !== 'string') throw new SharedConnectionError('unreachable', brandText('Crewly Cloud gave no usable answer.'));
         const credential = { url: data.url, headers: data.headers ?? {}, ...(data.bearer ? { bearer: data.bearer } : {}), ...(typeof data.expiresAt === 'number' ? { expiresAt: data.expiresAt } : {}), ...(typeof data.rev === 'number' ? { rev: data.rev } : {}) };
         this.credentials.set(id, { ...credential, at: this.now() });
         return credential;
@@ -408,7 +409,7 @@ export class SharedConnectionsService {
   /** One request to Cloud. Returns null for 304. Bodies are never logged. */
   private async request<T>(method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE', suffix: string, body?: unknown, extra: Record<string, string> = {}): Promise<T | null> {
     const base = this.cloud.getCloudUrl();
-    if (!this.cloud.getToken() || !base) throw new SharedConnectionError('not_signed_in', 'Sign in to Crewly Cloud first.');
+    if (!this.cloud.getToken() || !base) throw new SharedConnectionError('not_signed_in', brandText('Sign in to Crewly Cloud first.'));
     const send = async (): Promise<Response> => {
       try {
         return await this.fetchImpl(`${base.replace(/\/$/, '')}${C.CLOUD_PATH}${suffix}`, {
@@ -418,7 +419,7 @@ export class SharedConnectionsService {
           signal: AbortSignal.timeout(C.REQUEST_TIMEOUT_MS),
         });
       } catch {
-        throw new SharedConnectionError('unreachable', 'Crewly Cloud is unreachable.');
+        throw new SharedConnectionError('unreachable', brandText('Crewly Cloud is unreachable.'));
       }
     };
     let res = await send();
@@ -426,8 +427,8 @@ export class SharedConnectionsService {
     if (res.status === 304) return null;
     const parsed = (await res.json().catch(() => ({}))) as { success?: boolean; data?: T; error?: string; code?: string };
     if (res.ok && parsed.success === true) return (parsed.data ?? {}) as T;
-    if (res.status === 404 && !parsed.code) throw new SharedConnectionError('unsupported', 'Crewly Cloud does not share connections yet.');
+    if (res.status === 404 && !parsed.code) throw new SharedConnectionError('unsupported', brandText('Crewly Cloud does not share connections yet.'));
     const code = parsed.code ?? (res.status >= 500 ? 'unreachable' : `http_${res.status}`);
-    throw new SharedConnectionError(code, (parsed.error ?? `Crewly Cloud answered ${res.status}.`).slice(0, 200), parsed.data as Record<string, unknown> | undefined);
+    throw new SharedConnectionError(code, (parsed.error ?? brand`Crewly Cloud answered ${res.status}.`).slice(0, 200), parsed.data as Record<string, unknown> | undefined);
   }
 }

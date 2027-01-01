@@ -22,6 +22,7 @@
  * @module services/runtime-fallback/runtime-smoke-test.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { randomBytes } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -128,7 +129,7 @@ export function showsAntigravityTerms(screen: string): boolean {
  */
 export function buildSmokeTask(file: string, nonce: string): string {
 	return [
-		'Crewly runtime smoke test. Do exactly these two steps and nothing else:',
+		brandText('Crewly runtime smoke test. Do exactly these two steps and nothing else:'),
 		`1. With your bash / shell tool, run this command: echo ok > ${file}`,
 		`2. Reply with one line made of: the word SMOKE, a dash, the text that file now contains, a dash, and the code ${nonce}` +
 			' (for code 1234 and file text "hi" the line would be SMOKE-hi-1234). Send it with your reply / report-status skill' +

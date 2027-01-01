@@ -15,6 +15,7 @@
  * @module services/board/board-snapshot.builder
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { BOARD_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import { scrubText } from './board-redact.js';
 import { dispatchedOwnerWords } from '../../utils/owner-words.utils.js';
@@ -478,7 +479,7 @@ export class BoardSnapshotBuilder {
 				ticketId: t.label ?? t.id,
 				title,
 				result: resultOf(title, t.kind),
-				team: teamName(t.teamId, t.assignee) ?? 'Crewly',
+				team: teamName(t.teamId, t.assignee) ?? brandText('Crewly'),
 				...(agentName(t.assignee) ? { agent: agentName(t.assignee) } : {}),
 				at: iso(at),
 			});
@@ -499,7 +500,7 @@ export class BoardSnapshotBuilder {
 			items.push({
 				title,
 				result: resultOf(title),
-				team: teamName(undefined, w.target) ?? 'Crewly',
+				team: teamName(undefined, w.target) ?? brandText('Crewly'),
 				...(agentName(w.target) ? { agent: agentName(w.target) } : {}),
 				at: iso(at),
 			});

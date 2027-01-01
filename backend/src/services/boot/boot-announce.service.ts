@@ -19,6 +19,7 @@
  * @module services/boot/boot-announce.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { existsSync, writeFileSync } from 'fs';
 
 /** Inputs describing the just-completed boot. */
@@ -82,8 +83,8 @@ export function composeBootAnnouncement(info: BootAnnounceInfo): BootAnnounceMes
   const machine = info.deviceName?.trim();
   if (info.firstBoot) {
     return {
-      title: machine ? `🎉 Welcome to Crewly! (${machine})` : '🎉 Welcome to Crewly!',
-      message: `Crewly is up and ready.\n• Version: ${info.version}`,
+      title: machine ? brand`🎉 Welcome to Crewly! (${machine})` : brandText('🎉 Welcome to Crewly!'),
+      message: brand`Crewly is up and ready.\n• Version: ${info.version}`,
     };
   }
 
@@ -96,7 +97,7 @@ export function composeBootAnnouncement(info: BootAnnounceInfo): BootAnnounceMes
     lines.push(`• Caught up: ${info.replayedCount} offline message${info.replayedCount === 1 ? '' : 's'}`);
   }
   return {
-    title: machine ? `✅ Crewly is back online (${machine})` : '✅ Crewly is back online',
+    title: machine ? brand`✅ Crewly is back online (${machine})` : brandText('✅ Crewly is back online'),
     message: lines.join('\n'),
   };
 }

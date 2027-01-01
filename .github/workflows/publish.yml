@@ -60,3 +60,14 @@ jobs:
 
       # prepublishOnly runs the full build (backend + frontend + cli).
       - run: npm publish --access public
+
+      # The same build under the second name. Off until the repository variable
+      # PUBLISH_FOR1 is "true", and npmjs.com trusts this workflow for @for1/os
+      # too (its own Trusted Publisher entry). Nothing is rebuilt: only the
+      # name in package.json changes, and a copy reads its own name from there
+      # (config/package-name.ts), so each install upgrades under its own name.
+      - name: Publish the same build as @for1/os
+        if: vars.PUBLISH_FOR1 == 'true'
+        run: |
+          npm pkg set name=@for1/os
+          npm publish --access public --ignore-scripts

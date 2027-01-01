@@ -22,6 +22,7 @@
  * @module services/agent/oauth-relogin-monitor
  */
 
+import { brand } from '../../../../config/brand.js';
 import { v4 as uuidv4 } from 'uuid';
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 import {
@@ -137,7 +138,7 @@ export function formatLoginNotice(info: LoginRequiredInfo, agentName: string | n
 	text += '.';
 	if (phone) {
 		const lead = info.url || info.code ? ' Or reply' : ' Reply';
-		text += `${lead} "${phone.reply}" to Crewly and it will send you a sign-in link.`;
+		text += brand`${lead} "${phone.reply}" to Crewly and it will send you a sign-in link.`;
 	} else if (!info.url && !info.code) {
 		text += ' It is waiting on its sign-in screen on the machine it runs on.';
 	}

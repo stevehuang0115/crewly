@@ -30,6 +30,7 @@
  * @module services/usage-audit/usage-audit.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { USAGE_AUDIT_CONSTANTS as C } from '../../constants.js';
 import { redactSecrets } from '../../utils/secret-redactor.js';
 import { cleanText, cut } from '../usage-ledger/excerpt.js';
@@ -500,7 +501,7 @@ export class UsageAuditService {
 		);
 		findings.push(
 			finding('duplicate-deliveries', titles['duplicate-deliveries'], 'identical colleague messages delivered again to the same agent', dups, (tokens) => [
-				norm('duplicate-deliveries', 'colleague-messages', 'Before re-sending, check whether the first message was delivered (it was, unless send-message failed). If nobody re-sent it, report the double delivery as a Crewly bug.', tokens, WHOLE),
+				norm('duplicate-deliveries', 'colleague-messages', brandText('Before re-sending, check whether the first message was delivered (it was, unless send-message failed). If nobody re-sent it, report the double delivery as a Crewly bug.'), tokens, WHOLE),
 			]),
 		);
 		findings.push(

@@ -7,6 +7,7 @@
  * @module controllers/expert/expert.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { Request, Response } from 'express';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -114,7 +115,7 @@ export async function listExperts(_req: Request, res: Response): Promise<void> {
     let entries: string[];
     try {
       expertsDir = resolveExpertsDir();
-      if (!expertsDir) throw new Error('Crewly package root not found');
+      if (!expertsDir) throw new Error(brandText('Crewly package root not found'));
       logger.debug('Reading experts directory', { expertsDir });
       entries = await fs.readdir(expertsDir);
     } catch (err) {

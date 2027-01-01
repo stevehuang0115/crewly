@@ -8,6 +8,7 @@
  * @module services/crewly-workflow/workflow-fit
  */
 
+import { brand } from '../../../../config/brand.js';
 import type { Team, TeamMember } from '../../types/index.js';
 import { skillRefOf, type WorkflowAgent, type WorkflowAgentFit, type WorkflowDefinition, type WorkflowFit, type WorkflowModelTier, type WorkflowBundledSkill, type WorkflowSkillStatus } from './workflow.types.js';
 
@@ -43,7 +44,7 @@ export function compareVersions(a: string, b: string): number {
 /** Why a skill that is not usable stops the position, in words. */
 function skillGap(status: WorkflowSkillStatus, role: string): string {
   if (status.state === 'installable') {
-    return `skill "${status.id}" is not installed. It is in the Crewly library${status.version ? ` (version ${status.version})` : ''} and can be installed`;
+    return brand`skill "${status.id}" is not installed. It is in the Crewly library${status.version ? ` (version ${status.version})` : ''} and can be installed`;
   }
   if (status.state === 'outdated') {
     return status.version
@@ -51,7 +52,7 @@ function skillGap(status: WorkflowSkillStatus, role: string): string {
       : `skill "${status.id}" does not state its version; this workflow needs ${status.minVersion} or newer`;
   }
   const places = status.privatePlaces?.length ? ` If it is your own skill, put its folder at ${status.privatePlaces.join(' or ')}` : '';
-  return `skill "${status.id}" was not found for any "${role}" member, on this machine or in the Crewly library.${places}`;
+  return brand`skill "${status.id}" was not found for any "${role}" member, on this machine or in the Crewly library.${places}`;
 }
 
 function isLeader(member: TeamMember, team: Team): boolean {

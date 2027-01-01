@@ -7,6 +7,7 @@
  * @see specs/2026-10-10-agent-follow-through.md
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { OPEN_ITEMS_CONSTANTS, PROJECT_TICKET_CONSTANTS } from '../../constants.js';
 import { createWorkItem, TERMINAL_WORK_ITEM_STATUSES, type WorkItem } from '../../types/v2/work-item.types.js';
 import { LoggerService } from '../core/logger.service.js';
@@ -242,7 +243,7 @@ export function releaseWorkDeps(): ReleaseWorkDeps {
 				target: session,
 				title: `Follow through: ${intent.sentence.slice(0, 70)}`,
 				description:
-					`You told the owner: "${intent.sentence}". Crewly stopped you (memory) before you started it. ` +
+					brand`You told the owner: "${intent.sentence}". Crewly stopped you (memory) before you started it. ` +
 					'Start it now; reply to the owner when there is a result or a real blocker.',
 				metadata: { harnessCreated: 'stated-intent' },
 			});
@@ -279,7 +280,7 @@ export function releaseWorkDeps(): ReleaseWorkDeps {
 					owner: 'system',
 					target: session,
 					title,
-					description: `You promised the owner: "${promise.text}". Crewly stopped you (memory) before you delivered. Deliver it; reply in the owner's thread with the result or a real blocker.`,
+					description: brand`You promised the owner: "${promise.text}". Crewly stopped you (memory) before you delivered. Deliver it; reply in the owner's thread with the result or a real blocker.`,
 					metadata: { harnessCreated: 'owner-promise', promiseKey: promise.key },
 				});
 				await pool.addToPool(wi, { creatorSession: session });
@@ -311,7 +312,7 @@ export function owedWorkReminder(items: readonly WorkItem[], session: string): s
 		return `- ${wi.title}${age === null ? '' : ` (asked ${formatReminderAge(age)} ago)`}`;
 	});
 	return (
-		'[FOLLOW-THROUGH] Crewly stopped your session (to free a slot or memory, or your runtime exited) while you still owed the owner this. It is still yours; start it now and reply in the owner thread with the result:\n' +
+		brandText('[FOLLOW-THROUGH] Crewly stopped your session (to free a slot or memory, or your runtime exited) while you still owed the owner this. It is still yours; start it now and reply in the owner thread with the result:\n') +
 		lines.join('\n') +
 		'\nIf you already delivered or answered any of these, send NOTHING to the owner: close the item with the usual command. Never re-post content the owner already has.'
 	);

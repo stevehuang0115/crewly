@@ -27,6 +27,7 @@
  * @module services/skill-setup/skill-install-job.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as fsp from 'fs/promises';
@@ -320,7 +321,7 @@ export class SkillInstallJobService {
 		if (!skill) {
 			throw new SkillInstallError(
 				'not_found',
-				`No skill "${input.skillId}" is bundled with Crewly or listed in the marketplace. Run find-skill --query "<what you need>" to search.`,
+				brand`No skill "${input.skillId}" is bundled with Crewly or listed in the marketplace. Run find-skill --query "<what you need>" to search.`,
 			);
 		}
 		// A job already running for this skill passed the trust check: join it.
@@ -426,7 +427,7 @@ export class SkillInstallJobService {
 		};
 		const name = used.name || skill.name || skill.id;
 		const description = used.description || skill.description || '';
-		const source = `the Crewly marketplace (${skill.id} v${used.version})`;
+		const source = brand`the Crewly marketplace (${skill.id} v${used.version})`;
 		const publisher = { login: used.author || 'unknown', host: 'Marketplace', selfDeclared: true };
 		const drop = async (): Promise<void> => {
 			if (!precheck.isWaiting(sealed.checksum)) await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -621,7 +622,7 @@ export class SkillInstallJobService {
 				let res = heldDir ? await this.installFromDir(item, heldDir) : await this.installMarketplaceItem(item);
 				if (!heldDir && !res.success && item.fallback) {
 					// The public archive can be unavailable; the Cloud copy of the same skill (same id, never paid) may still install.
-					this.append(record, `${res.message}; trying the Crewly Cloud copy…\n`);
+					this.append(record, brand`${res.message}; trying the Crewly Cloud copy…\n`);
 					installed = item.fallback;
 					res = await this.installMarketplaceItem(item.fallback);
 				}

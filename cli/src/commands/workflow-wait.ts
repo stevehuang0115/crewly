@@ -10,6 +10,7 @@
  * @module cli/commands/workflow-wait
  */
 
+import { brand } from '../../../config/brand.js';
 import { inboxFingerprint, readInbox, type Inbox } from '../../../backend/src/services/mcp-inbox-tools.js';
 
 /** Timing of the wait. */
@@ -72,7 +73,7 @@ export async function workflowWait(runId: string | undefined, options: WorkflowW
     } catch (error) {
       failures += 1;
       if (before === null || failures >= WORKFLOW_WAIT.MAX_FAILURES) {
-        deps.print(`Crewly backend is not reachable (${(error as Error).message}). Run \`crewly start\`.`);
+        deps.print(brand`Crewly backend is not reachable (${(error as Error).message}). Run \`crewly start\`.`);
         return WORKFLOW_WAIT_EXIT.UNREACHABLE;
       }
     }

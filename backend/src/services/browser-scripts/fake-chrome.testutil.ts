@@ -4,6 +4,7 @@
  * like a page. So a runner test goes through the same wrapped script and
  * probe a real page would.
  */
+import { brandText } from '../../../../config/brand.js';
 import * as vm from 'vm';
 import type { BrowserScriptRunnerDeps, RunnerCommandResponse } from './browser-script-runner.js';
 
@@ -35,7 +36,7 @@ export class FakeChrome {
 
 	readonly send: BrowserScriptRunnerDeps['send'] = async (tool, params, opts) => {
 		this.calls.push({ tool, params, ...(opts.instance ? { instance: opts.instance } : {}) });
-		if (!this.connected) throw new Error('No Chrome is connected (Crewly in Chrome)');
+		if (!this.connected) throw new Error(brandText('No Chrome is connected (Crewly in Chrome)'));
 		if (this.refuse.has(tool)) return { success: false, error: `${tool} refused` };
 		const ok = (result: unknown): RunnerCommandResponse => ({ success: true, result, instanceId: 'chrome-mini' });
 		const tabId = params.tabId as number;

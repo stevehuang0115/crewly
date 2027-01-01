@@ -7,6 +7,7 @@
  * @module controllers/slack
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { toSlackMrkdwn } from '../../services/slack/slack-mrkdwn.js';
 import { Router, Request, Response, NextFunction } from 'express';
 import { describeSlackError, isSlackPlatformError } from './slack-error.utils.js';
@@ -521,7 +522,7 @@ export function getSlackThreadReplyService(): SlackThreadReplyService {
       filesDir: ownerFilesDir,
       uploadFile: (file) => slack.uploadFile(file),
       onFileNotPosted: (_name, err) =>
-        LoggerService.getInstance().createComponentLogger('SlackController').warn('A file of an owner reply from Crewly was not posted to Slack', { error: describeSlackError(err).slackError }),
+        LoggerService.getInstance().createComponentLogger('SlackController').warn(brandText('A file of an owner reply from Crewly was not posted to Slack'), { error: describeSlackError(err).slackError }),
       deliver: (message) => getSlackOrchestratorBridge().deliverRoutedOwnerMessage(message),
       errorCode: (err) => describeSlackError(err).slackError,
     });
@@ -934,7 +935,7 @@ router.post('/upload-file', async (req: Request, res: Response, next: NextFuncti
         res.status(409).json({
           success: false,
           code: 'thread_unresolved',
-          error: `File NOT sent: no thread named, and Crewly cannot tell which thread of ${String(channelId)} it answers. Pass --thread <ts> (or attach-file --work-item <id>); pass --allow-new-thread only for a deliberate new top-level post.`,
+          error: brand`File NOT sent: no thread named, and Crewly cannot tell which thread of ${String(channelId)} it answers. Pass --thread <ts> (or attach-file --work-item <id>); pass --allow-new-thread only for a deliberate new top-level post.`,
         });
         return;
       }
@@ -1038,7 +1039,7 @@ function requireCloudLogin(res: Response): { token: string; cloudUrl: string } |
   if (!cloud.isConnected() || !token || !cloudUrl) {
     res.status(401).json({
       success: false,
-      error: 'Log in to Crewly Cloud first (Settings → Cloud & devices) — Slack is installed through your Crewly account',
+      error: brandText('Log in to Crewly Cloud first (Settings → Cloud & devices) — Slack is installed through your Crewly account'),
       code: 'CLOUD_NOT_CONNECTED',
     });
     return null;
@@ -1634,7 +1635,7 @@ function requireIdentities(res: Response) {
   if (!service.isAvailable()) {
     res.status(401).json({
       success: false,
-      error: 'Log in to Crewly Cloud first (crewly cloud login) — agent identities are provisioned there',
+      error: brandText('Log in to Crewly Cloud first (crewly cloud login) — agent identities are provisioned there'),
       code: 'CLOUD_NOT_CONNECTED',
     });
     return null;
@@ -1992,7 +1993,7 @@ router.post('/attach', async (req: Request, res: Response, next: NextFunction) =
       res.status(409).json({
         success: false,
         code: 'internal_thread',
-        error: `File NOT sent: thread ${String(id)} is agent-to-agent coordination kept inside Crewly (${why}), so it is not posted to Slack. Give the agent the file path with send-message; to deliver it to the owner, name the work: --work-item <id> or --to <owner message id>.`,
+        error: brand`File NOT sent: thread ${String(id)} is agent-to-agent coordination kept inside Crewly (${why}), so it is not posted to Slack. Give the agent the file path with send-message; to deliver it to the owner, name the work: --work-item <id> or --to <owner message id>.`,
       });
     };
     const internal = await internalCoordinationThread(threadId).catch(() => null);
@@ -2038,7 +2039,7 @@ router.post('/attach', async (req: Request, res: Response, next: NextFunction) =
         ? 'the reference you named does not resolve to a Slack thread'
         : threadId
           ? `thread ${String(threadId)} is not a thread of a conversation you are in, nor one your work was delegated into`
-          : `Crewly cannot tell which thread of ${String(channelId)} this file answers (you are not in that conversation and your current work names no thread there)`;
+          : brand`Crewly cannot tell which thread of ${String(channelId)} this file answers (you are not in that conversation and your current work names no thread there)`;
       res.status(409).json({
         success: false,
         code: 'thread_unresolved',

@@ -21,6 +21,7 @@
  * @module services/runtime-terms/antigravity-terms-driver
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { RUNTIME_TERMS_CONSTANTS } from '../../constants.js';
 import { parseAntigravityTermsScreen, type AntigravityTermsScreen } from './antigravity-terms-screens.js';
 
@@ -92,7 +93,7 @@ type Step = { key: DriverKey } | { wait: true } | { done: true } | { abort: stri
 export function nextTermsStep(s: AntigravityTermsScreen, shareData: boolean, donePressed: boolean): Step {
 	switch (s.kind) {
 		case 'login':
-			return { abort: 'Antigravity CLI asked for a Google account sign-in (Crewly only runs it on a Gemini API key)' };
+			return { abort: brandText('Antigravity CLI asked for a Google account sign-in (Crewly only runs it on a Gemini API key)') };
 		case 'trust':
 			// The folder-trust screen: its pre-selected "Yes, I trust this folder" (the harness's scratch folder).
 			return { key: 'Enter' };

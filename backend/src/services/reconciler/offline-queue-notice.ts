@@ -14,6 +14,7 @@
  * @module services/reconciler/offline-queue-notice
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import type { Team } from '../../types/index.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
@@ -61,7 +62,7 @@ export function buildOfflineQueueNotice(q: OfflineQueue, title: string | undefin
     title: `Work waiting for ${q.session}: its machine is offline${name ? ` (${name})` : ''}`,
     description: [
       `${q.queuedCount} queued work item(s) are waiting for \`${q.session}\`; the oldest, \`${q.workItemId}\`, has waited ${hours(q.queuedForMs)}.${outage}`,
-      'Crewly holds wakes while a machine is offline and delivers the work when it is back; nothing is lost. If this cannot wait, re-assign the item to an agent on a machine that is online.',
+      brandText('Crewly holds wakes while a machine is offline and delivers the work when it is back; nothing is lost. If this cannot wait, re-assign the item to an agent on a machine that is online.'),
     ].join('\n'),
     status: 'queued',
     createdAt: now.toISOString(),

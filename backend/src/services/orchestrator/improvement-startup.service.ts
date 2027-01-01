@@ -8,6 +8,7 @@
  * @module services/orchestrator/improvement-startup
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { spawn } from 'child_process';
 import * as path from 'path';
 import * as fs from 'fs/promises';
@@ -199,7 +200,7 @@ export class ImprovementStartupService {
 
     await this.notifySlack(
       marker,
-      ':hourglass: Crewly restarted after self-improvement. Running validation...',
+      brandText(':hourglass: Crewly restarted after self-improvement. Running validation...'),
       'normal'
     );
 

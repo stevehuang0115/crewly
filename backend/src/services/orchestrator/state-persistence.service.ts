@@ -7,6 +7,7 @@
  * @module services/orchestrator/state-persistence
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -542,7 +543,7 @@ export class StatePersistenceService {
     // Add notification about restart
     instructions.notifications.push({
       type: 'slack',
-      message: `Crewly has restarted (restart #${
+      message: brand`Crewly has restarted (restart #${
         previousState.metadata.restartCount + 1
       }). Resuming ${inProgressTasks.length} tasks and ${
         activeConversations.length

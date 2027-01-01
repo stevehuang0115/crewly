@@ -11,6 +11,7 @@
  * @module services/team-move/team-move-machines
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { TEAM_MOVE_CONSTANTS } from '../../constants.js';
 import { TeamMoveCloudError, type TeamMoveCloudSession } from './team-move-cloud.client.js';
 
@@ -82,7 +83,7 @@ export function selectMachines(rows: readonly CloudInstanceRow[], localInstanceI
  * @returns One line per machine that needs a Crewly update
  */
 export function updateHints(machines: readonly MachineView[]): string[] {
-  return machines.filter((m) => !m.canReceive).map((m) => `Update Crewly on ${m.name}${m.crewlyVersion ? ` (now ${m.crewlyVersion}, needs ${C.MIN_CREWLY_VERSION} or newer)` : ''} to move teams to it.`);
+  return machines.filter((m) => !m.canReceive).map((m) => brand`Update Crewly on ${m.name}${m.crewlyVersion ? ` (now ${m.crewlyVersion}, needs ${C.MIN_CREWLY_VERSION} or newer)` : ''} to move teams to it.`);
 }
 
 /**
@@ -98,7 +99,7 @@ export function updateHints(machines: readonly MachineView[]): string[] {
 export async function fetchMachines(session: TeamMoveCloudSession, localInstanceId: string | null, fetchImpl: typeof fetch = fetch, now: number = Date.now()): Promise<MachineView[]> {
   const token = session.getToken();
   const base = session.getCloudUrl();
-  if (!token || !base) throw new TeamMoveCloudError('Not signed in to Crewly Cloud', 401, 'not_logged_in');
+  if (!token || !base) throw new TeamMoveCloudError(brandText('Not signed in to Crewly Cloud'), 401, 'not_logged_in');
   let response: Response;
   try {
     response = await fetchImpl(`${base.replace(/\/$/, '')}/api/cloud/slack/instances`, {
