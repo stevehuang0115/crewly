@@ -1,4 +1,4 @@
-import { brand } from '../../../../config/brand.js';
+import { brand, withFormerName } from '../../../../config/brand.js';
 import { readFile, access } from 'fs/promises';
 import { toShellPath } from '../../utils/shell-path.utils.js';
 import * as path from 'path';
@@ -527,14 +527,14 @@ Recursion clause: every delegator hop carries this rule — ORC→TL, TL→Worke
 				promptLength: promptContent.length,
 			});
 
-			return promptContent.trim();
+			return withFormerName(promptContent.trim());
 		} catch (error) {
 			// Fallback to generic prompt if specific role prompt not found
 			this.logger.warn(`Role-specific prompt not found: ${promptPath}, using fallback`, {
 				role: config.role,
 			});
 
-			return this.buildFallbackSystemPrompt(config);
+			return withFormerName(this.buildFallbackSystemPrompt(config));
 		}
 	}
 

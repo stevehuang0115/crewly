@@ -2,7 +2,7 @@
  * @module config/brand.test
  */
 
-import { BRANDS, BRAND_ENV, DEFAULT_BRAND, activeBrand, brand, brandText, commandText, productName } from './brand';
+import { formerNameNote, BRANDS, BRAND_ENV, DEFAULT_BRAND, activeBrand, brand, brandText, commandText, productName } from './brand';
 
 describe('brand', () => {
 	it('is the first name until the switch', () => {
@@ -61,5 +61,12 @@ describe('brand', () => {
 	it('leaves a name inside an identifier alone', () => {
 		expect(brandText('every other address must send it (Bearer / X-Crewly-Token / crewly_token cookie)', 'forone')).toBe('every other address must send it (Bearer / X-Crewly-Token / crewly_token cookie)');
 		expect(brandText('Crewly reads the Crewly-Signature header; Crewly-managed teams', 'forone')).toBe('ForOne OS reads the Crewly-Signature header; ForOne OS-managed teams');
+	});
+
+	it('tells an agent the earlier name only when the name has changed', () => {
+		expect(formerNameNote('crewly')).toBe('');
+		const note = formerNameNote('forone');
+		expect(note).toContain('ForOne OS was named Crewly until 2027');
+		expect(note).toContain('`~/.crewly`');
 	});
 });

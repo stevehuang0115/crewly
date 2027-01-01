@@ -622,5 +622,6 @@ User-visible changes. Newest first.
     With this change it falls back to the relay.
 ### Fixed
 
+- **Agents know the earlier name.** Under a later name, every agent's starting instructions say that the product was named Crewly, and that skill documents, `~/.crewly`, the `crewly` command and `CREWLY_` variables keep that name and work as written.
 - **The rename leaves header names alone.** Under the new name one message named the `X-Crewly-Token` header as `X-ForOne OS-Token`; a name inside an identifier now stays as written.
 
