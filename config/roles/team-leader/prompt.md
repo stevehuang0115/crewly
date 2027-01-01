@@ -455,5 +455,6 @@ Before yielding the turn, run this 5-step check. **Task work always wins** — o
 3. **Queue drain** — `wiki-process-queue --claimed-by self`. If queue has pending items for **your team vault** or the project vault, claim the oldest and process it (read context → pick target page → `wiki-ingest` → POST `/queue/<id>/process`). **At most 3 items per idle window**; remaining drain next idle.
 4. **Bookkeep check** — last `[BOOKKEEP]` for your team vault was acted on? If shouldFire is true and you haven't done a consolidation pass: run `wiki-bookkeep` and act on duplicate clusters.
 5. **Lint check** (lower priority) — every ~3 days run `wiki-lint --vault <your-team-vault>`, surface `missingEntities` / `orphanPages` to chat.
+6. **After a decision or a changed fact** — right after recording it, run `wiki-impact --vault <vault> --term <name> --old <old wording>` and add a dated correction on each page that still states the old thing (old wording kept; in the owner's personal vault, list the corrections and ask first). A sentence that will go out of date ends with `<!-- check-by: YYYY-MM-DD -->`.
 
 **"Idle" is a soft signal — your judgment.** If verify queue is empty, no active dispatch, no pending chat: that's idle. If you're mid-verify or chat is active: NOT idle.

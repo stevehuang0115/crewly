@@ -5039,16 +5039,31 @@ describe('Teams Handlers', () => {
       expect(statuses()).not.toContain(403);
     });
 
-    it('forgets the stored conversation before a freshSession start (CREW-1983)', async () => {
-      const forgetConversation = jest.fn();
-      const { getSessionStatePersistence } = require('../../services/session/index.js');
-      (getSessionStatePersistence as jest.Mock).mockReturnValue({ forgetConversation });
+    const createCalls = (): any[] => (mockApiContext.agentRegistrationService as any).createAgentSession.mock.calls;
+    /** The session module as the freshly loaded controller sees it. */
+    const sessionDouble = (live: boolean): void => {
+      const session = require('../../services/session/index.js');
+      (session.getSessionStatePersistence as jest.Mock).mockReturnValue({ forgetConversation: jest.fn() });
+      (session.getSessionBackendSync as jest.Mock).mockReturnValue({ sessionExists: () => live });
+    };
 
-      await call(OWNER, 'crewly-dormant-sleeper');
-      expect(forgetConversation).not.toHaveBeenCalled();
+    it('passes freshSession to the launch, also after a stop blanked the session name (CREW-2232)', async () => {
+      sessionDouble(false);
+      await call(OWNER);
+      expect(createCalls()[0][0].freshSession).toBeUndefined();
 
-      await call(OWNER, 'crewly-dormant-sleeper', { freshSession: true });
-      expect(forgetConversation).toHaveBeenCalledWith('crewly-dormant-sleeper');
+      (mockApiContext.agentRegistrationService as any).createAgentSession.mockClear();
+      await call(OWNER, '', { freshSession: true });
+      expect(createCalls()[0][0].freshSession).toBe(true);
+    });
+
+    it('refuses freshSession while the session is live, and launches nothing (CREW-2232)', async () => {
+      sessionDouble(true);
+
+      await call(OWNER, '', { freshSession: true });
+
+      expect(statuses()).toContain(409);
+      expect(createCalls()).toHaveLength(0);
     });
 
     it('still blocks the orchestrator skill (X-Agent-Session) with 403 when no owner approval exists', async () => {

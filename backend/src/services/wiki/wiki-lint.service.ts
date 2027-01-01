@@ -36,6 +36,17 @@ import { parsePage } from './wiki-page.js';
 import { tokenize } from './wiki-search.service.js';
 import { WIKI_KB_CONSTANTS } from '../../constants.js';
 import type { VaultSchema } from './wiki.types.js';
+import {
+  changedPages,
+  expiredClaims,
+  overdueReviews,
+  readFreshnessPages,
+  summaryDrifts,
+  type ChangedPage,
+  type ExpiredClaim,
+  type OverdueReview,
+  type SummaryDrift,
+} from './wiki-freshness.js';
 
 /** Default age threshold (days) for marking a page stale. */
 export const WIKI_LINT_DEFAULT_STALE_DAYS = 90;
@@ -67,6 +78,8 @@ const WIKILINK_RE = /\[\[([^\]|]+?)(?:\|[^\]]+?)?\]\]/g;
 export interface WikiLintInput {
   vaultPath: string;
   staleDays?: number;
+  /** Also list pages edited in the last N hours, each with the pages to read beside it. */
+  changedSinceHours?: number;
 }
 
 export interface WikiLintFrozenViolation {
@@ -127,6 +140,14 @@ export interface WikiLintReport {
    * one topic. The agent decides: merge, or supersede one with the other.
    */
   contradictionCandidates: WikiLintContradictionCandidate[];
+  /** Pages whose `review_by` date has passed, longest overdue first. */
+  overdueReviews: OverdueReview[];
+  /** Sentences marked `<!-- check-by: DATE -->` whose date has passed. */
+  expiredClaims: ExpiredClaim[];
+  /** Pages whose latest recorded edit changed the title and kept the summary. */
+  summaryDrift: SummaryDrift[];
+  /** With `changedSinceHours`: pages edited in that window and the pages to read beside each. */
+  changedPages?: ChangedPage[];
   /** Pages under `_proposed/` awaiting review. */
   proposalsPending: number;
   /** Index vs. disk. */
@@ -237,6 +258,14 @@ export class WikiLintService {
     const restructureProposals = this.proposeRestructures(files);
     const missingConcepts = this.detectMissingConcepts(unresolvedFrequency);
     const contradictionCandidates = await this.detectContradictionCandidates(vaultPath);
+    const fresh = await readFreshnessPages(vaultPath);
+    const today = new Date().toISOString().slice(0, 10);
+    const driftSince = Date.now() - staleDays * 24 * 60 * 60 * 1000;
+    const summaryDrift = await summaryDrifts(vaultPath, fresh, driftSince);
+    const changed =
+      typeof input.changedSinceHours === 'number' && input.changedSinceHours > 0
+        ? changedPages(fresh, Date.now() - input.changedSinceHours * 60 * 60 * 1000)
+        : undefined;
     const proposalsPending = (await WikiCurationService.getInstance().listProposals(vaultPath)).length;
     const coverage = await WikiIndexService.getInstance().coverage(vaultPath);
 
@@ -256,6 +285,10 @@ export class WikiLintService {
       staleClaims: staleClaims.slice(0, WIKI_LINT_MAX_ROWS_PER_SECTION),
       restructureProposals: restructureProposals.slice(0, WIKI_LINT_MAX_ROWS_PER_SECTION),
       contradictionCandidates: contradictionCandidates.slice(0, WIKI_LINT_MAX_ROWS_PER_SECTION),
+      overdueReviews: overdueReviews(fresh, today).slice(0, WIKI_LINT_MAX_ROWS_PER_SECTION),
+      expiredClaims: expiredClaims(fresh, today).slice(0, WIKI_LINT_MAX_ROWS_PER_SECTION),
+      summaryDrift: summaryDrift.slice(0, WIKI_LINT_MAX_ROWS_PER_SECTION),
+      ...(changed ? { changedPages: changed } : {}),
       proposalsPending,
       index: {
         pages: coverage.pages,

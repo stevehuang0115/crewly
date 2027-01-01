@@ -29,6 +29,7 @@
  */
 
 import * as fs from 'fs';
+import { readTranscriptOwnership } from './conversation-ownership.js';
 import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -957,7 +958,8 @@ export function findPreviousClaudeConversation(args: {
       (args.rememberedCwd && args.rememberedCwd !== args.cwd
         ? findClaudeTranscript({ sessionId: args.rememberedSessionId, cwd: args.rememberedCwd, claudeHomes: args.claudeHomes })
         : null);
-    if (file) {
+    const owner = file ? readTranscriptOwnership(file) : null;
+    if (file && !owner?.unproven && (!owner?.agent || owner.agent === args.sessionName)) {
       try {
         const mtimeMs = fs.statSync(file).mtimeMs;
         if (now - mtimeMs <= maxAge) return { sessionId: args.rememberedSessionId, transcript: file, mtimeMs };
@@ -1007,6 +1009,9 @@ export function findPreviousClaudeConversation(args: {
  * @returns True when the transcript was this session's own conversation
  */
 function transcriptBelongsTo(filePath: string, sessionName: string): boolean {
+  const { agent, unproven } = readTranscriptOwnership(filePath);
+  if (unproven) return false;
+  if (agent) return agent === sessionName;
   try {
     const fd = fs.openSync(filePath, 'r');
     try {
@@ -1074,6 +1079,8 @@ export function rememberLastConversation(file: string, sessionName: string, entr
  *
  * @param file - JSON file
  * @param sessionName - Session
+ * @throws When the file exists but cannot be read, parsed or rewritten: the
+ *   conversation is then still remembered and the caller must know
  */
 export function forgetLastConversation(file: string, sessionName: string): void {
   try {
@@ -1083,8 +1090,8 @@ export function forgetLastConversation(file: string, sessionName: string): void 
     const tmp = `${file}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(all), 'utf-8');
     fs.renameSync(tmp, file);
-  } catch {
-    // no file, or unreadable: nothing to forget
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
   }
 }
 
@@ -1135,6 +1142,21 @@ export function rememberedConversationToResume(args: {
   const maxAge = args.maxAgeMs ?? ORC_CONVERSATION_CONSTANTS.RESTART_HANDOVER_MAX_AGE_MS;
   if (typeof entry.at === 'number' && now - entry.at > maxAge) return null;
   return entry;
+}
+
+/**
+ * Every stopped session's remembered conversation id.
+ *
+ * @param file - JSON file
+ * @returns Pairs of session name and conversation id; empty when unreadable
+ */
+export function readRememberedConversationIds(file: string): Array<[string, string]> {
+  try {
+    const all = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, LastConversationEntry>;
+    return Object.entries(all).flatMap(([name, entry]): Array<[string, string]> => (entry?.sessionId ? [[name, entry.sessionId]] : []));
+  } catch {
+    return [];
+  }
 }
 
 /**

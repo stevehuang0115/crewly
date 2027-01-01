@@ -19,6 +19,10 @@ Per v2.1 spec §3, the third Phase 1 wiki skill (alongside `wiki-ingest` and `wi
 | `missingEntities` | `[[wikilinks]]` that resolve to no page in the vault | Renamed-target or hallucinated link; dead reference must be fixed or removed. |
 | `orphanPages` | Pages with zero incoming wikilinks (excluding `log.md`, `index.md`, `README*`, `SCHEMA.md`) | Either the page should be linked from somewhere or it should be archived — orphans are "did anyone find this useful?" candidates. |
 | `staleClaims` | Files un-touched for `staleDays` (default 90) | Old enough to need a freshness check — the claim may have been superseded by newer pages. |
+| `overdueReviews` | Pages whose frontmatter `review_by: YYYY-MM-DD` has passed | Someone promised to look again by then. A page that is a snapshot of one week should not carry `review_by` at all. |
+| `expiredClaims` | Sentences ending in `<!-- check-by: YYYY-MM-DD -->` whose date has passed | One sentence goes out of date (a deadline, "unsigned", "results in January") while the page stays fine. Mark such a sentence when you write it. |
+| `summaryDrift` | Pages whose latest recorded edit changed the title and left the `summary` | The summary is what search and the index show; it now says the old thing. |
+| `changedPages` | With `--changed-since-hours`: pages edited in that window, each with the pages it links to, links from, or shares a title with | The only pages worth reading side by side for a contradiction. |
 | `restructureProposals` | Heuristic proposals (e.g. "add an index.md" for big folders) | LLM-curated only; lint refuses to alter frozen paths. |
 
 **The skill never modifies the vault.** It produces a JSON report; the agent's LLM reads it, decides what to do, and routes through `wiki-ingest` for any rewrites.
@@ -35,6 +39,7 @@ Per v2.1 spec §3, the third Phase 1 wiki skill (alongside `wiki-ingest` and `wi
 |---|---|---|---|
 | `--vault <path>` | yes | — | Absolute vault path (must contain `SCHEMA.md`). |
 | `--stale-days <n>` | no | 90 | Files older than this count as stale claims. |
+| `--changed-since-hours <n>` | no | — | Also list pages edited in the last n hours with the pages to read beside each. |
 
 ## What you do with the report
 
@@ -43,6 +48,11 @@ Per v2.1 spec §3, the third Phase 1 wiki skill (alongside `wiki-ingest` and `wi
 3. **`orphanPages`** — for each, decide: add an inbound link (edit a parent index page) OR mark for archive in your reply.
 4. **`staleClaims`** — for each, decide if the claim is still true. If superseded, link the newer page; if no longer relevant, mark for archive.
 5. **`restructureProposals`** — pick the high-value ones and act on them via `wiki-ingest`.
+6. **`expiredClaims` / `overdueReviews`** — check the sentence or page against what is true now. Still true: move the date forward. No longer true: add a dated correction next to the old wording and keep the old wording.
+7. **`summaryDrift`** — rewrite the summary to say what the new title says.
+8. **`changedPages`** — read each page next to its related pages; where two disagree, quote both lines and settle it from the later date or the original document.
+
+After a decision or a changed fact, do not wait for lint: run `wiki-impact` to find the pages that still state the old thing.
 
 ## Output
 
