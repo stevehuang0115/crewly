@@ -86,6 +86,31 @@ export function brandText(text: string, brand: BrandId = activeBrand()): string 
 }
 
 /**
+ * A template the product wrote, under the brand in use.
+ *
+ * Only the written parts are renamed; whatever is put in with `${…}` (a team's
+ * name, a person's words, a path) passes through as it is.
+ *
+ * @example
+ * ```ts
+ * brand`Crewly could not reach ${teamName}`;
+ * ```
+ *
+ * @param written - The template's written parts
+ * @param values - The values put in between them
+ * @returns The text, with the product's names replaced in the written parts only
+ */
+export function brand(written: TemplateStringsArray, ...values: unknown[]): string {
+	const to = activeBrand();
+	let out = '';
+	written.forEach((part, i) => {
+		out += brandText(part, to);
+		if (i < values.length) out += String(values[i]);
+	});
+	return out;
+}
+
+/**
  * The product's name under a brand.
  *
  * @param brand - The brand to show (default: the one in use)

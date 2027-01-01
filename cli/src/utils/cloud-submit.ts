@@ -13,6 +13,7 @@
  * @module cli/utils/cloud-submit
  */
 
+import { brand, brandText } from '../../../config/brand.js';
 import path from 'path';
 import { readFileSync, existsSync, readdirSync, statSync } from 'fs';
 import axios from 'axios';
@@ -147,7 +148,7 @@ export async function submitToCloud(
 ): Promise<CloudSubmitResult> {
   const creds = loadCloudToken();
   if (!creds) {
-    throw new Error('Not logged in to Crewly Cloud. Run `crewly cloud login` first.');
+    throw new Error(brandText('Not logged in to Crewly Cloud. Run `crewly cloud login` first.'));
   }
 
   const files = collectSkillFiles(skillDir);
@@ -191,7 +192,7 @@ export async function submitToCloud(
       throw new Error(`Cloud submission failed (${status}): ${serverMsg}`);
     }
     throw new Error(
-      `Could not reach Crewly Cloud: ${err instanceof Error ? err.message : String(err)}`,
+      brand`Could not reach Crewly Cloud: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }

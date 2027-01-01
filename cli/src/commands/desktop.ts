@@ -8,6 +8,7 @@
  * @module cli/commands/desktop
  */
 
+import { brand, brandText } from '../../../config/brand.js';
 import chalk from 'chalk';
 import { WEB_CONSTANTS } from '../../../config/index.js';
 
@@ -34,7 +35,7 @@ export async function desktopCommand(area: string, action: string | undefined, f
         : await fetchImpl(url);
     const body = (await res.json()) as { success?: boolean; data?: { enabled?: boolean }; message?: string };
     if (!res.ok || !body.success) {
-      console.log(chalk.red(body.message ?? `Crewly answered ${res.status}`));
+      console.log(chalk.red(body.message ?? brand`Crewly answered ${res.status}`));
       return 1;
     }
     const on = body.data?.enabled === true;
@@ -45,7 +46,7 @@ export async function desktopCommand(area: string, action: string | undefined, f
     );
     return 0;
   } catch {
-    console.log(chalk.red('Crewly is not running here. Start it with: crewly start'));
+    console.log(chalk.red(brandText('Crewly is not running here. Start it with: crewly start')));
     return 1;
   }
 }

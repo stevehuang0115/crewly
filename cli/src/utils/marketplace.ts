@@ -8,6 +8,7 @@
  * @module cli/utils/marketplace
  */
 
+import { brand } from '../../../config/brand.js';
 import path from 'path';
 import os from 'os';
 import { readFile, writeFile, mkdir, copyFile, rm } from 'fs/promises';
@@ -239,7 +240,7 @@ export function getInstallPath(type: 'skill' | 'model' | 'role' | 'plugin', id: 
   }
   const typeDir = Object.prototype.hasOwnProperty.call(INSTALL_TYPE_DIRS, type) ? INSTALL_TYPE_DIRS[type] : undefined;
   if (typeDir === undefined) {
-    throw new Error(`Unsupported marketplace item type: "${String(type)}". Update Crewly to install it.`);
+    throw new Error(brand`Unsupported marketplace item type: "${String(type)}". Update Crewly to install it.`);
   }
   return path.join(getMarketplaceDir(), typeDir, id);
 }

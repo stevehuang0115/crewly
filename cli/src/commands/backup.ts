@@ -9,6 +9,7 @@
  * @module cli/commands/backup
  */
 
+import { brandText } from '../../../config/brand.js';
 import chalk from 'chalk';
 import os from 'os';
 import path from 'path';
@@ -331,7 +332,7 @@ async function runRestore(target: string | undefined, options: BackupCommandOpti
       console.log(`  ${chalk.bold('Slack')}      ${res.slackSkipped ? 'credentials skipped (--skip-slack)' : 'credentials restored — make sure the source machine no longer runs Slack'}`);
     }
     console.log(`  ${chalk.bold('Rollback')}   ${res.rollbackSnapshotPath}`);
-    console.log(chalk.gray('\n  Restart Crewly so agents pick up the restored workspace.'));
+    console.log(chalk.gray(brandText('\n  Restart Crewly so agents pick up the restored workspace.')));
   } catch (err) {
     if (err instanceof RestoreConflictError) {
       console.log(chalk.red(`\n✗ ${err.message}`));
@@ -349,7 +350,7 @@ async function runRestore(target: string | undefined, options: BackupCommandOpti
 /** Thrown when there's no persisted Crewly Cloud connection. */
 class CloudNotConnectedError extends Error {
   constructor() {
-    super('Not connected to Crewly Cloud.');
+    super(brandText('Not connected to Crewly Cloud.'));
   }
 }
 
@@ -382,7 +383,7 @@ async function withCloudErrors(fn: () => Promise<void>): Promise<void> {
       console.log(chalk.gray(`  ${err.message}`));
       process.exitCode = 1;
     } else if (err instanceof CloudNotConnectedError) {
-      console.log(chalk.red('\nNot connected to Crewly Cloud. Run: crewly cloud login'));
+      console.log(chalk.red(brandText('\nNot connected to Crewly Cloud. Run: crewly cloud login')));
       process.exitCode = 1;
     } else {
       throw err;
@@ -407,7 +408,7 @@ async function runPush(options: BackupCommandOptions): Promise<void> {
     sourceDeviceName: deviceName,
   });
 
-  console.log(chalk.cyan('Uploading to Crewly Cloud…'));
+  console.log(chalk.cyan(brandText('Uploading to Crewly Cloud…')));
   const client = new BackupCloudClient({ baseUrl: auth.baseUrl, token: auth.token });
   const item = await client.push(archivePath, { deviceName, deviceId: deviceId ?? undefined });
 

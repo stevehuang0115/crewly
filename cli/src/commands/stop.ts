@@ -23,6 +23,7 @@
  * @module cli/commands/stop
  */
 
+import { brand, brandText } from '../../../config/brand.js';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import chalk from 'chalk';
@@ -82,7 +83,7 @@ interface StopReport {
  * @param options - `--force` skips the drain and SIGKILLs
  */
 export async function stopCommand(options: StopOptions = {}): Promise<void> {
-	console.log(chalk.yellow('🛑 Stopping Crewly...'));
+	console.log(chalk.yellow(brandText('🛑 Stopping Crewly...')));
 	const report: StopReport = { stopped: [], stillRunning: [], leftAlone: [] };
 
 	// Deliberate stop: keeps the macOS supervisor and the launchd watchdog from
@@ -104,7 +105,7 @@ export async function stopCommand(options: StopOptions = {}): Promise<void> {
 			// A listener that answered /health is a Crewly backend even when its
 			// command line is not the usual entrypoint.
 			if (!isCrewlyBackendCommand(command) && !snapshot?.health) {
-				report.leftAlone.push(`PID ${pid} holds port ${BACKEND_PORT} but is not a Crewly backend (${excerpt(command) || 'unknown command'})`);
+				report.leftAlone.push(brand`PID ${pid} holds port ${BACKEND_PORT} but is not a Crewly backend (${excerpt(command) || 'unknown command'})`);
 				continue;
 			}
 			const children = collectDescendants(table, pid).filter((row) => !protectedPids.has(row.pid));
@@ -126,7 +127,7 @@ export async function stopCommand(options: StopOptions = {}): Promise<void> {
 
 		printReport(report);
 	} catch (error) {
-		console.error(chalk.red('❌ Error stopping Crewly:'), error instanceof Error ? error.message : error);
+		console.error(chalk.red(brandText('❌ Error stopping Crewly:')), error instanceof Error ? error.message : error);
 
 		if (!options.force) {
 			console.log(chalk.yellow('💡 Try running with --force flag for forceful shutdown'));
@@ -145,7 +146,7 @@ async function attemptGracefulShutdown(): Promise<BackendSnapshot> {
 	console.log(chalk.blue('📡 Attempting graceful shutdown...'));
 	const snapshot = await fetchBackendSnapshot(BACKEND_PORT);
 	if (!snapshot.health) {
-		console.log(chalk.gray(`Server not responding on port ${BACKEND_PORT}; stopping any Crewly backend that holds the port`));
+		console.log(chalk.gray(brand`Server not responding on port ${BACKEND_PORT}; stopping any Crewly backend that holds the port`));
 		return snapshot;
 	}
 	console.log(chalk.green(`Server is running (version ${snapshot.health.version ?? 'unknown'}), proceeding with shutdown`));
@@ -321,12 +322,12 @@ function printReport(report: StopReport): void {
 		return;
 	}
 	if (report.stopped.length === 0) {
-		console.log(chalk.yellow(`Nothing to stop: no Crewly backend is listening on port ${BACKEND_PORT}, and no legacy crewly_* tmux sessions exist.`));
-		console.log(chalk.gray('   If Crewly runs as a background service, check it with `crewly service status` and stop it with `crewly service stop`.'));
+		console.log(chalk.yellow(brand`Nothing to stop: no Crewly backend is listening on port ${BACKEND_PORT}, and no legacy crewly_* tmux sessions exist.`));
+		console.log(chalk.gray(brandText('   If Crewly runs as a background service, check it with `crewly service status` and stop it with `crewly service stop`.')));
 		console.log(chalk.gray('   A backend on another port: WEB_PORT=<port> crewly stop'));
 		return;
 	}
-	console.log(chalk.green('✅ Crewly stopped'));
+	console.log(chalk.green(brandText('✅ Crewly stopped')));
 }
 
 /**

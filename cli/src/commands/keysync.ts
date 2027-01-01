@@ -16,6 +16,7 @@
  * @module cli/commands/keysync
  */
 
+import { brandText } from '../../../config/brand.js';
 import chalk from 'chalk';
 import axios from 'axios';
 import { DEFAULT_WEB_PORT } from '../constants.js';
@@ -93,7 +94,7 @@ async function call<T = KeysyncStatusData>(method: 'get' | 'post', path: string,
   } catch (error) {
     if (axios.isAxiosError(error)) {
       if (error.code === 'ECONNREFUSED') {
-        console.log(chalk.red('  ✗ Crewly is not running. Start it with: crewly start'));
+        console.log(chalk.red(brandText('  ✗ Crewly is not running. Start it with: crewly start')));
       } else {
         console.log(chalk.red(`  ✗ ${error.response?.data?.error ?? error.message}`));
       }

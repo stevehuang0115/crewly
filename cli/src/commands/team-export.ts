@@ -14,6 +14,7 @@
  * @module cli/commands/team-export
  */
 
+import { brand } from '../../../config/brand.js';
 import chalk from 'chalk';
 import fs from 'fs/promises';
 import * as path from 'path';
@@ -120,7 +121,7 @@ function errorLine(res: Answer): string {
  * @returns A failed answer
  */
 function notRunning(error: unknown): Answer {
-  return { ok: false, status: 0, json: { error: `Crewly is not running here (${error instanceof Error ? error.message : String(error)})` } };
+  return { ok: false, status: 0, json: { error: brand`Crewly is not running here (${error instanceof Error ? error.message : String(error)})` } };
 }
 
 /**
@@ -234,7 +235,7 @@ export async function teamImportCommand(file: string, options: TeamImportOptions
   }
   const pkg = (parsed && typeof parsed === 'object' && 'data' in (parsed as Record<string, unknown>) ? (parsed as { data: unknown }).data : parsed) as Partial<TeamPackage> | null;
   if (!pkg || typeof pkg !== 'object' || !pkg.version || !pkg.team) {
-    print(chalk.red(`${file} is not a Crewly team package (expected version and team).`));
+    print(chalk.red(brand`${file} is not a Crewly team package (expected version and team).`));
     return 1;
   }
   const res = await call(fetchImpl, 'POST', '/teams/import', pkg).catch(notRunning);

@@ -10,6 +10,7 @@
  * @module cli/utils/license-check
  */
 
+import { brand } from '../../../config/brand.js';
 import chalk from 'chalk';
 import { WEB_CONSTANTS } from '../../../config/constants.js';
 
@@ -131,7 +132,7 @@ function buildFreeTierResult(requiredFeature: string): LicenseCheckResult {
 	return {
 		allowed: false,
 		tier: FREE_TIER_NAME,
-		message: `Feature "${requiredFeature}" is not available on the free tier. Connect to Crewly Cloud to unlock premium features: crewly cloud login`,
+		message: brand`Feature "${requiredFeature}" is not available on the free tier. Connect to Crewly Cloud to unlock premium features: crewly cloud login`,
 	};
 }
 

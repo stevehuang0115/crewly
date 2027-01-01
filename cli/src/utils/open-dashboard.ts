@@ -1,3 +1,4 @@
+import { brand } from '../../../config/brand.js';
 /**
  * Decides whether `crewly start` may open the dashboard in a local browser.
  *
@@ -49,7 +50,7 @@ export function shouldOpenDashboard(input: OpenDashboardInput): boolean {
  * @returns The line to print
  */
 export function dashboardHint(port: number): string {
-	return `Crewly dashboard: http://localhost:${port}  (open it in your browser)`;
+	return brand`Crewly dashboard: http://localhost:${port}  (open it in your browser)`;
 }
 
 /** Where the backend says whether this computer has the new Crewly screens. */

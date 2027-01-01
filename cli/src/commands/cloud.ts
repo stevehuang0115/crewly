@@ -22,6 +22,7 @@
  * @module cli/commands/cloud
  */
 
+import { brand } from '../../../config/brand.js';
 import chalk from 'chalk';
 import axios from 'axios';
 import http from 'http';
@@ -252,7 +253,7 @@ export function openBrowser(url: string): void {
 function handleApiError(error: unknown, action: string): never {
   if (axios.isAxiosError(error)) {
     if (error.code === 'ECONNREFUSED') {
-      console.log(chalk.red(`  ✗ Cannot ${action}: Crewly backend is not running.`));
+      console.log(chalk.red(brand`  ✗ Cannot ${action}: Crewly backend is not running.`));
       console.log(chalk.gray('  Start with: crewly start'));
     } else if (error.response) {
       const msg = error.response.data?.error || error.response.statusText || 'Server error';

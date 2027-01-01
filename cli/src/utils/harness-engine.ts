@@ -16,6 +16,7 @@
  * @module cli/utils/harness-engine
  */
 
+import { brand } from '../../../config/brand.js';
 import axios from 'axios';
 import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
@@ -153,7 +154,7 @@ export function createInProcessLoginDriver(service: HarnessService): LoginDriver
 function unwrap(response: { status: number; body: unknown }): LoginSession {
 	const body = (response.body ?? {}) as { success?: boolean; data?: LoginSession; error?: string };
 	if (response.status >= 200 && response.status < 300 && body.success && body.data) return body.data;
-	throw new Error(body.error ?? `Crewly returned HTTP ${response.status}`);
+	throw new Error(body.error ?? brand`Crewly returned HTTP ${response.status}`);
 }
 
 /**
@@ -296,7 +297,7 @@ export function createDetachedLoginDriver(service: HarnessService, deps: Detache
 			const def = getHarnessDefinition(harnessId);
 			const broker = getLoginMethod(harnessId, method)?.broker;
 			const rules = getLoginRules(harnessId, method);
-			if (!def || !broker || !rules) throw new Error(`${def?.displayName ?? harnessId} has no "${method}" sign-in that Crewly runs`);
+			if (!def || !broker || !rules) throw new Error(brand`${def?.displayName ?? harnessId} has no "${method}" sign-in that Crewly runs`);
 			if (rules.inputPromptPattern) throw new Error(`${def.displayName}'s sign-in needs a code typed back; it cannot run in the background`);
 			const env = deps.env ?? service.broker.buildEnv();
 			const command = resolveExecutable(broker.command, env.PATH);

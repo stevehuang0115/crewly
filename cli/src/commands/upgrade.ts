@@ -8,6 +8,7 @@
  * @module cli/commands/upgrade
  */
 
+import { brandText } from '../../../config/brand.js';
 import { spawn, execSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -127,7 +128,7 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 		return;
 	}
 
-	console.log(chalk.blue('Upgrading Crewly to the latest version...'));
+	console.log(chalk.blue(brandText('Upgrading Crewly to the latest version...')));
 
 	// Upgrade in the prefix the running copy lives in (the user prefix when the
 	// installer could not write the global npm folder).
@@ -147,7 +148,7 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 
 	child.on('exit', (code) => {
 		if (code === 0) {
-			console.log(chalk.green('Crewly upgraded successfully!'));
+			console.log(chalk.green(brandText('Crewly upgraded successfully!')));
 			verifyAfterUpgrade();
 		} else {
 			console.error(
@@ -178,7 +179,7 @@ function verifyAfterUpgrade(): void {
 	});
 	doctor.on('exit', (doctorCode) => {
 		if (doctorCode !== 0) {
-			console.log(chalk.yellow('The new install has a problem (see above). Fix it before restarting Crewly.'));
+			console.log(chalk.yellow(brandText('The new install has a problem (see above). Fix it before restarting Crewly.')));
 			process.exitCode = doctorCode ?? 1;
 		}
 	});

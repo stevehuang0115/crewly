@@ -6,6 +6,7 @@ User-visible changes. Newest first.
 
 ### Added
 
+- **The command line's own messages follow the name in use.** 124 messages in 31 files go through `config/brand.ts`; in a message built from parts, only the written words are renamed, never a team's name, a path or an error passed in. Unchanged under the default name.
 - **A copy upgrades under the name it was installed by** (`config/package-name.ts`). The program can be published under a second npm name, `@for1/os`; finding its own folder, asking npm for the latest version, `upgrade`, `service upgrade`, auto-update and `doctor` all use the running copy's own name. A `crewly` install behaves exactly as before.
 - **The product's name in one place** (`config/brand.ts`). Text the product itself writes can be shown under another name by one value; the default is unchanged. First uses: the command line's help screens and the Slack lines that carry an owner's words. `CREWLY_BRAND=forone` shows the other name on one machine. What people and agents write is never rewritten.
 - **A second command name, `for1`.** The package installs the same program as `crewly` and as `for1`; help and usage lines show the name that was typed. Nothing changes for `crewly`.

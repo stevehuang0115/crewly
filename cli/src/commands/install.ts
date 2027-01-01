@@ -12,6 +12,7 @@
  * @module cli/commands/install
  */
 
+import { brand } from '../../../config/brand.js';
 import chalk from 'chalk';
 import {
   fetchRegistry,
@@ -66,7 +67,7 @@ export async function installCommand(id?: string, options?: InstallOptions, deps
 
   // A skill bundled with Crewly is already on disk: only its setup is missing.
   if (id && !options?.all && (await localSource(id)) === 'bundled') {
-    console.log(chalk.blue(`${id} is bundled with Crewly — no download needed.`));
+    console.log(chalk.blue(brand`${id} is bundled with Crewly — no download needed.`));
     const code = await runSetup(id);
     if (code !== 0) process.exit(1);
     return;

@@ -7,6 +7,7 @@
  * @module cli/commands/search
  */
 
+import { brandText } from '../../../config/brand.js';
 import chalk from 'chalk';
 import { fetchRegistry, loadManifest, type MarketplaceItem } from '../utils/marketplace.js';
 
@@ -60,7 +61,7 @@ export async function searchCommand(query?: string, options?: SearchOptions): Pr
 
     // Print header
     console.log('');
-    console.log(chalk.bold('Crewly Marketplace'));
+    console.log(chalk.bold(brandText('Crewly Marketplace')));
     if (query) {
       console.log(chalk.gray(`Results for "${query}"`));
     }

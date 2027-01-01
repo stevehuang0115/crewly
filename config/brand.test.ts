@@ -2,7 +2,7 @@
  * @module config/brand.test
  */
 
-import { BRANDS, DEFAULT_BRAND, activeBrand, brandText, commandText, productName } from './brand';
+import { BRANDS, BRAND_ENV, DEFAULT_BRAND, activeBrand, brand, brandText, commandText, productName } from './brand';
 
 describe('brand', () => {
 	it('is the first name until the switch', () => {
@@ -34,6 +34,21 @@ describe('brand', () => {
 	it('never touches commands, folders or addresses', () => {
 		const s = 'Run `crewly start`; files live in ~/.crewly; see crewlyai.com and CREWLY_HOME';
 		expect(brandText(s, 'forone')).toBe(s);
+	});
+
+	it('renames only the written parts of a template, never what is put in', () => {
+		const team = 'Crewly Product Team';
+		const before = process.env[BRAND_ENV];
+		try {
+			delete process.env[BRAND_ENV];
+			expect(brand`Crewly could not reach ${team} (${3} tries)`).toBe('Crewly could not reach Crewly Product Team (3 tries)');
+			process.env[BRAND_ENV] = 'forone';
+			expect(brand`Crewly could not reach ${team} (${3} tries)`).toBe('ForOne OS could not reach Crewly Product Team (3 tries)');
+			expect(brand`Sign in to Crewly Cloud`).toBe('Sign in to ForOne Cloud');
+		} finally {
+			if (before === undefined) delete process.env[BRAND_ENV];
+			else process.env[BRAND_ENV] = before;
+		}
 	});
 
 	it('spells example commands the way the program was run', () => {

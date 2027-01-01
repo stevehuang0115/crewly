@@ -20,6 +20,7 @@
  * @module cli/commands/token
  */
 
+import { brand } from '../../../config/brand.js';
 import chalk from 'chalk';
 import * as os from 'os';
 import { resolveApiToken } from '../../../backend/src/services/core/api-token.service.js';
@@ -84,7 +85,7 @@ export async function tokenCommand(options: TokenOptions = {}): Promise<void> {
       console.error(
         chalk.yellow(
           `Note: the server binds to loopback by default, so this link only works from this machine. ` +
-            `To use it from another machine, set ${API_SECURITY_CONSTANTS.ENV.BIND_HOST}=0.0.0.0 and restart Crewly.`
+            brand`To use it from another machine, set ${API_SECURITY_CONSTANTS.ENV.BIND_HOST}=0.0.0.0 and restart Crewly.`
         )
       );
     }
