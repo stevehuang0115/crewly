@@ -76,6 +76,7 @@ import type { ThreadStatusQueueService } from '../messaging/thread-status-queue.
 import type { Request } from '../../types/v2/request.types.js';
 import { deliverForcedMessage } from '../messaging/forced-delivery.js';
 import { inboundFileHint } from '../../utils/inbound-file-hint.utils.js';
+import { productName } from '../../../../config/brand.js';
 
 /**
  * Bridge configuration
@@ -943,7 +944,7 @@ export class SlackOrchestratorBridge extends EventEmitter {
    * @returns Formatted help message for Slack
    */
   getHelpMessage(): string {
-    return `*Crewly Commands:*
+    return `*${productName()} Commands:*
 
 :clipboard: *Status*
 • \`status\` - Get overall status

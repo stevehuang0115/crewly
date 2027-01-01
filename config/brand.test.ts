@@ -1,0 +1,45 @@
+/**
+ * @module config/brand.test
+ */
+
+import { BRANDS, DEFAULT_BRAND, activeBrand, brandText, commandText, productName } from './brand';
+
+describe('brand', () => {
+	it('is the first name until the switch', () => {
+		expect(DEFAULT_BRAND).toBe('crewly');
+		expect(activeBrand({})).toBe('crewly');
+		expect(productName('crewly')).toBe('Crewly');
+	});
+
+	it('reads another brand from the environment, and ignores a name it does not know', () => {
+		expect(activeBrand({ CREWLY_BRAND: 'forone' })).toBe('forone');
+		expect(activeBrand({ CREWLY_BRAND: ' ForOne ' })).toBe('forone');
+		expect(activeBrand({ CREWLY_BRAND: 'something' })).toBe('crewly');
+		expect(activeBrand({ CREWLY_BRAND: 'toString' })).toBe('crewly');
+	});
+
+	it('leaves every string alone under the first name', () => {
+		const s = '*Steve* (from Crewly): see Crewly Cloud';
+		expect(brandText(s, 'crewly')).toBe(s);
+	});
+
+	it('renames the product and its parts', () => {
+		expect(brandText('*Steve* (from Crewly): hi', 'forone')).toBe('*Steve* (from ForOne OS): hi');
+		expect(brandText('Not logged in to Crewly Cloud', 'forone')).toBe('Not logged in to ForOne Cloud');
+		expect(brandText('Login to CrewlyAI Cloud', 'forone')).toBe('Login to ForOne Cloud');
+		expect(brandText('Crewly Pro and Crewly', 'forone')).toBe('ForOne Pro and ForOne OS');
+		for (const to of Object.values(BRANDS.forone.parts)) expect(to).not.toContain('Crewly');
+	});
+
+	it('never touches commands, folders or addresses', () => {
+		const s = 'Run `crewly start`; files live in ~/.crewly; see crewlyai.com and CREWLY_HOME';
+		expect(brandText(s, 'forone')).toBe(s);
+	});
+
+	it('spells example commands the way the program was run', () => {
+		expect(commandText('requires `crewly cloud login`', 'for1')).toBe('requires `for1 cloud login`');
+		expect(commandText('run `crewly`', 'for1')).toBe('run `for1`');
+		expect(commandText('see `~/.crewly/logs` and crewly.json', 'for1')).toBe('see `~/.crewly/logs` and crewly.json');
+		expect(commandText('requires `crewly cloud login`', 'crewly')).toBe('requires `crewly cloud login`');
+	});
+});

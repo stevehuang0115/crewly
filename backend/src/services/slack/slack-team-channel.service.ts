@@ -101,6 +101,7 @@ import type { ChannelTokenOps } from './slack-channel-members.js';
 import { trackSlackDelivery, SLACK_DELIVERY_METADATA_KEY, type SlackOutboundDelivery } from './slack-outbound-delivery.js';
 import { classifyAgentAddressing, stripTicketIds, CoordinationDedupe, type AgentAddressing } from './agent-coordination.js';
 import { AGENT_COORDINATION_CONSTANTS } from '../../constants.js';
+import { productName } from '../../../../config/brand.js';
 
 // ---------------------------------------------------------------------------
 // Dependency contracts (narrow so tests can pass plain fakes)
@@ -1577,7 +1578,7 @@ export class SlackTeamChannelService {
         autoCreated = channel.existed !== true;
         if (autoCreated) {
           ownerInvited = await this.inviteOwner(channel.id, channel.name);
-          const purpose = team.description?.trim() || `Crewly team "${team.name}"`;
+          const purpose = team.description?.trim() || `${productName()} team "${team.name}"`;
           await this.deps.slack.setChannelPurpose(channel.id, purpose).catch((err: unknown) => {
             this.logger.debug('setPurpose failed (non-critical)', {
               error: err instanceof Error ? err.message : String(err),
@@ -5295,7 +5296,7 @@ export class SlackTeamChannelService {
       const said = splitOwnerFiles(dto.content ?? '', ownerFilesDir());
       const words = [said.text, ...said.files.map((f) => `📎 ${f.name}`)].filter(Boolean).join('\n');
       const body = await this.linkAgentMentions(toSlackMrkdwn(words), mapping.slackChannelId);
-      const text = `*${owner}* (from Crewly): ${body}`;
+      const text = `*${owner}* (from ${productName()}): ${body}`;
       const send = (botToken?: string) =>
         this.deps.slack.sendMessage({
           channelId: mapping.slackChannelId,

@@ -27,6 +27,7 @@ import type { SlackIncomingMessage, SlackOutgoingMessage } from '../../types/sla
 import type { SlackService } from './slack.service.js';
 import { OwnerFilesError, parseOwnerFiles, splitOwnerFiles } from '../file-handoff/owner-message-files.js';
 import { toSlackMrkdwn } from './slack-mrkdwn.js';
+import { productName } from '../../../../config/brand.js';
 
 /** What the portal sends. */
 export interface SlackThreadReplyInput {
@@ -163,7 +164,7 @@ export class SlackThreadReplyService {
     const files = fileIds.length > 0 ? splitOwnerFiles(text, this.deps.filesDir()).files : [];
     const said = [words, ...files.map((f) => `📎 ${f.name}`)].filter(Boolean).join('\n');
     const name = (await this.deps.ownerName(owner).catch(() => null)) || 'Owner';
-    const line = `*${name}* (from Crewly): ${toSlackMrkdwn(said)}`;
+    const line = `*${name}* (from ${productName()}): ${toSlackMrkdwn(said)}`;
     // A channel: the workspace bot first, then the agent's own app when the bot is not in the room.
     const tokens: Array<string | undefined> = direct ? [agentToken as string] : [undefined, ...(agentToken ? [agentToken] : [])];
     let ts = '';
