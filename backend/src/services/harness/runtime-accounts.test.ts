@@ -196,7 +196,7 @@ describe('runtime-accounts', () => {
 			const credentials = { listCrewlyAgentProfiles: () => [{ name: 'gpt-oss', model: 'ollama/gpt-oss:20b', apiKey: LOCAL_MODEL_KEY }] };
 			const mine = describeRuntimeAccounts({ credentials } as never).find((a) => a.target === 'crewly-agent@gpt-oss');
 			expect(mine).toMatchObject({ kind: 'local', signedIn: true, model: 'ollama/gpt-oss:20b' });
-			expect(crewlyAgentProfileEnv('gpt-oss', { credentials } as never)).toEqual({});
+			expect(runtimeAccountEnv('crewly-agent@gpt-oss', { credentials } as never)).toEqual({});
 			expect([isLocalModel('ollama/x'), isLocalModel('ollama/'), isLocalModel('deepseek/x')]).toEqual([true, false, false]);
 		});
 
