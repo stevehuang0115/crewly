@@ -1,3 +1,4 @@
+import { isOwnPackageName, runningPackageName } from '../../../config/package-name.js';
 import { spawn, ChildProcess } from 'child_process';
 import chalk from 'chalk';
 import open from 'open';
@@ -45,7 +46,7 @@ function findPackageRoot(startDir: string): string {
 		if (fs.existsSync(pkgPath)) {
 			try {
 				const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
-				if (pkg.name === 'crewly') {
+				if (isOwnPackageName(pkg.name)) {
 					return current;
 				}
 			} catch {
@@ -162,7 +163,7 @@ export async function startCommand(options: StartOptions) {
 			if (result.updateAvailable && result.latestVersion) {
 				if (options.autoUpgrade) {
 					console.log(chalk.blue('Auto-upgrading Crewly...'));
-					const upgradeChild = spawn('npm', selfInstallArgs('crewly@latest'), {
+					const upgradeChild = spawn('npm', selfInstallArgs(`${runningPackageName()}@latest`), {
 						stdio: 'inherit',
 						shell: process.platform === 'win32',
 					});

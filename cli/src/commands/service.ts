@@ -23,6 +23,7 @@
  *   The service sources the user's shell profile for NVM/PATH consistency.
  */
 
+import { runningPackageName } from '../../../config/package-name.js';
 import { exec, execSync, spawn } from 'child_process';
 import { promisify } from 'util';
 import * as fs from 'fs';
@@ -1664,10 +1665,11 @@ async function upgradeService(options: ServiceOptions): Promise<void> {
 	await stopService(options);
 
 	// 2. Run npm install -g
-	console.log(chalk.gray(`  Installing crewly@${targetVersion}...`));
+	const packageName = runningPackageName();
+	console.log(chalk.gray(`  Installing ${packageName}@${targetVersion}...`));
 	try {
 		const { stdout, stderr } = await execAsync(
-			`npm install -g crewly@${targetVersion}`,
+			`npm install -g ${packageName}@${targetVersion}`,
 			{ timeout: 120_000 },
 		);
 		if (stdout) console.log(chalk.gray(`  ${stdout.trim()}`));

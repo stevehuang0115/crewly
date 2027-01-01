@@ -33,6 +33,7 @@ import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import * as tar from 'tar';
 import { MARKETPLACE_CONSTANTS } from '../../../config/constants.js';
+import { isOwnPackageName } from '../../../config/package-name.js';
 
 /** Regex for valid marketplace item IDs (lowercase alphanumeric + hyphens, must start with alphanumeric) */
 const VALID_ID_PATTERN = /^[a-z0-9][a-z0-9\-]*$/;
@@ -463,7 +464,7 @@ function findPackageRoot(startDir: string): string | null {
     if (existsSync(pkgPath)) {
       try {
         const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
-        if (pkg.name === 'crewly') {
+        if (isOwnPackageName(pkg.name)) {
           return current;
         }
       } catch {

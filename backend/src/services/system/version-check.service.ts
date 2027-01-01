@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import path from 'path';
 import os from 'os';
 import { VERSION_CHECK_CONSTANTS, CREWLY_CONSTANTS } from '../../constants.js';
+import { registryLatestUrl } from '../../../../config/package-name.js';
 import { findPackageRoot } from '../../utils/package-root.js';
 
 // ========================= Types =========================
@@ -126,7 +127,7 @@ export class VersionCheckService {
 				VERSION_CHECK_CONSTANTS.REQUEST_TIMEOUT_MS
 			);
 
-			const response = await fetch(VERSION_CHECK_CONSTANTS.NPM_REGISTRY_URL, {
+			const response = await fetch(registryLatestUrl(), {
 				signal: controller.signal,
 				headers: { 'Accept': 'application/json' },
 			});

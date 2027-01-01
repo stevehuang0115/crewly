@@ -17,6 +17,7 @@ import path from 'path';
 import os from 'os';
 import chalk from 'chalk';
 import { VERSION_CHECK_CONSTANTS, CREWLY_CONSTANTS } from '../../../config/constants.js';
+import { isOwnPackageName, registryLatestUrl } from '../../../config/package-name.js';
 
 // ========================= Types =========================
 
@@ -60,7 +61,7 @@ function findPackageRoot(startDir: string): string {
 		if (existsSync(pkgPath)) {
 			try {
 				const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
-				if (pkg.name === 'crewly') {
+				if (isOwnPackageName(pkg.name)) {
 					return current;
 				}
 			} catch {
@@ -246,7 +247,7 @@ export async function checkForUpdate(options: { fresh?: boolean } = {}): Promise
 			VERSION_CHECK_CONSTANTS.REQUEST_TIMEOUT_MS
 		);
 
-		const response = await fetch(VERSION_CHECK_CONSTANTS.NPM_REGISTRY_URL, {
+		const response = await fetch(registryLatestUrl(), {
 			signal: controller.signal,
 			headers: { 'Accept': 'application/json' },
 		});

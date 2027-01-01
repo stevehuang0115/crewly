@@ -27,6 +27,7 @@
  * @module services/system/auto-update.service
  */
 
+import { runningPackageName } from '../../../../config/package-name.js';
 import { cancelDeferredInstall, startDeferredInstall } from './windows-deferred-install.js';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -470,14 +471,14 @@ export class AutoUpdateService {
 			return { ok: false, outcome: 'skipped', reason: 'another install is already running', details: {} };
 		}
 		if (this.deps.deferInstall) {
-			this.log(`Install of ${AUTO_UPDATE_CONSTANTS.PACKAGE_NAME}@${version} waits until Crewly has exited (npm cannot replace a running copy on Windows)`);
+			this.log(`Install of ${runningPackageName()}@${version} waits until Crewly has exited (npm cannot replace a running copy on Windows)`);
 			return { ok: true, deferred: true };
 		}
 		this.installing = true;
 		try {
 			const args = npmInstallArgs(prefix, version);
 			const cwd = this.deps.getInstallCwd();
-			this.log(`Installing ${AUTO_UPDATE_CONSTANTS.PACKAGE_NAME}@${version} (running ${current ?? 'unknown'}): ${this.deps.npmCommand} ${args.join(' ')} (cwd ${cwd})`);
+			this.log(`Installing ${runningPackageName()}@${version} (running ${current ?? 'unknown'}): ${this.deps.npmCommand} ${args.join(' ')} (cwd ${cwd})`);
 			let result: InstallRunResult;
 			try {
 				result = await this.deps.runInstall(this.deps.npmCommand, args, cwd);

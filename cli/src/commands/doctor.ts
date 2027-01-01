@@ -16,6 +16,7 @@
  * @module cli/commands/doctor
  */
 
+import { runningPackageName } from '../../../config/package-name.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -294,7 +295,7 @@ export async function collectDoctorChecks(deps: DoctorDeps = {}): Promise<Doctor
 			name: 'package',
 			status: 'fail',
 			detail: 'could not locate the Crewly package root',
-			hint: 'Reinstall with: npm install -g crewly',
+			hint: `Reinstall with: npm install -g ${runningPackageName()}`,
 		});
 		return checks;
 	}

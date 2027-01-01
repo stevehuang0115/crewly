@@ -16,6 +16,7 @@ import chalk from 'chalk';
 import { checkForUpdate, printUpdateNotification } from '../utils/version-check.js';
 import { selfInstallArgs } from '../utils/self-install.js';
 import { ADDON_CONSTANTS } from '../../../config/constants.js';
+import { runningPackageName } from '../../../config/package-name.js';
 
 /**
  * Options for the upgrade command
@@ -130,7 +131,7 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 
 	// Upgrade in the prefix the running copy lives in (the user prefix when the
 	// installer could not write the global npm folder).
-	const npmArgs = selfInstallArgs('crewly@latest');
+	const npmArgs = selfInstallArgs(`${runningPackageName()}@latest`);
 	// npm is npm.cmd on Windows, which needs a shell; the shell splits on spaces, so quote a
 	// prefix path that holds one. Elsewhere no shell, so it stays one argument.
 	const viaShell = process.platform === 'win32';

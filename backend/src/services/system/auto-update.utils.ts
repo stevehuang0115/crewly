@@ -17,9 +17,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
 import { AUTO_UPDATE_CONSTANTS } from '../../constants.js';
+import { isOwnPackageName, nodeModulesParent, runningPackageName } from '../../../../config/package-name.js';
 
-/** Name of the directory npm installs packages into. */
-const NODE_MODULES_DIR = 'node_modules';
 
 /** Directory between the prefix and node_modules for POSIX global installs. */
 const POSIX_GLOBAL_LIB_DIR = 'lib';
@@ -127,7 +126,7 @@ export function findCrewlyPackageRoot(startDir: string): string | null {
 		if (fs.existsSync(pkgPath)) {
 			try {
 				const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { name?: string };
-				if (pkg.name === AUTO_UPDATE_CONSTANTS.PACKAGE_NAME) return current;
+				if (isOwnPackageName(pkg.name)) return current;
 			} catch {
 				// Malformed package.json — keep walking
 			}
@@ -180,10 +179,9 @@ export function resolveRunningPackageRoot(argv1: string | undefined = process.ar
  */
 export function derivePrefixFromPackageRoot(packageRoot: string, platform: NodeJS.Platform = process.platform): string | null {
 	const p = platform === 'win32' ? path.win32 : path.posix;
-	if (p.basename(packageRoot) !== AUTO_UPDATE_CONSTANTS.PACKAGE_NAME) return null;
-	const nodeModules = p.dirname(packageRoot);
-	if (p.basename(nodeModules) !== NODE_MODULES_DIR) return null;
-	const parent = p.dirname(nodeModules);
+	// `…/node_modules/crewly` or `…/node_modules/@for1/os`: either published name.
+	const parent = nodeModulesParent(packageRoot, p);
+	if (parent === null) return null;
 	if (platform === 'win32') return parent;
 	if (p.basename(parent) !== POSIX_GLOBAL_LIB_DIR) return null;
 	return p.dirname(parent);
@@ -241,8 +239,8 @@ export function detectInstall(packageRoot: string | null, platform: NodeJS.Platf
  * // ['install', '-g', '--prefix', '/usr/local', 'crewly@1.20.144']
  * ```
  */
-export function npmInstallArgs(prefix: string, version: string): string[] {
-	return ['install', '-g', '--prefix', prefix, `${AUTO_UPDATE_CONSTANTS.PACKAGE_NAME}@${version}`];
+export function npmInstallArgs(prefix: string, version: string, packageName: string = runningPackageName()): string[] {
+	return ['install', '-g', '--prefix', prefix, `${packageName}@${version}`];
 }
 
 /**

@@ -1,5 +1,6 @@
 import path from 'path';
 import { readFileSync, existsSync, realpathSync } from 'fs';
+import { isOwnPackageName } from '../../../config/package-name.js';
 
 /**
  * Finds the Crewly package root by walking up from the given directory,
@@ -22,7 +23,7 @@ export function findPackageRoot(startDir: string): string {
 		if (existsSync(pkgPath)) {
 			try {
 				const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
-				if (pkg.name === 'crewly') {
+				if (isOwnPackageName(pkg.name)) {
 					return current;
 				}
 			} catch {

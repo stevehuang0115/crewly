@@ -19,9 +19,8 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { isOwnPackageName } from '../../../config/package-name.js';
 
-/** Package name that identifies the Crewly install root. */
-const CREWLY_PACKAGE_NAME = 'crewly';
 
 /** Module directory registered by the ESM entry point (via `import.meta.url`). */
 let registeredModuleDir: string | null = null;
@@ -53,7 +52,7 @@ export function findPackageRoot(startDir: string): string | null {
 		if (fs.existsSync(pkgPath)) {
 			try {
 				const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as { name?: string };
-				if (pkg.name === CREWLY_PACKAGE_NAME) {
+				if (isOwnPackageName(pkg.name)) {
 					return current;
 				}
 			} catch {
