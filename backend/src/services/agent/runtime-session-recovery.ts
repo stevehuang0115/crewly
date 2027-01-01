@@ -29,6 +29,7 @@
  */
 
 import * as fs from 'fs';
+import { readTranscriptOwnership } from './conversation-ownership.js';
 import * as os from 'os';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -957,7 +958,8 @@ export function findPreviousClaudeConversation(args: {
       (args.rememberedCwd && args.rememberedCwd !== args.cwd
         ? findClaudeTranscript({ sessionId: args.rememberedSessionId, cwd: args.rememberedCwd, claudeHomes: args.claudeHomes })
         : null);
-    if (file) {
+    const agent = file ? readTranscriptOwnership(file).agent : null;
+    if (file && (!agent || agent === args.sessionName)) {
       try {
         const mtimeMs = fs.statSync(file).mtimeMs;
         if (now - mtimeMs <= maxAge) return { sessionId: args.rememberedSessionId, transcript: file, mtimeMs };
@@ -1007,6 +1009,8 @@ export function findPreviousClaudeConversation(args: {
  * @returns True when the transcript was this session's own conversation
  */
 function transcriptBelongsTo(filePath: string, sessionName: string): boolean {
+  const { agent } = readTranscriptOwnership(filePath);
+  if (agent) return agent === sessionName;
   try {
     const fd = fs.openSync(filePath, 'r');
     try {
@@ -1135,6 +1139,21 @@ export function rememberedConversationToResume(args: {
   const maxAge = args.maxAgeMs ?? ORC_CONVERSATION_CONSTANTS.RESTART_HANDOVER_MAX_AGE_MS;
   if (typeof entry.at === 'number' && now - entry.at > maxAge) return null;
   return entry;
+}
+
+/**
+ * Every stopped session's remembered conversation id.
+ *
+ * @param file - JSON file
+ * @returns Pairs of session name and conversation id; empty when unreadable
+ */
+export function readRememberedConversationIds(file: string): Array<[string, string]> {
+  try {
+    const all = JSON.parse(fs.readFileSync(file, 'utf-8')) as Record<string, LastConversationEntry>;
+    return Object.entries(all).flatMap(([name, entry]): Array<[string, string]> => (entry?.sessionId ? [[name, entry.sessionId]] : []));
+  } catch {
+    return [];
+  }
 }
 
 /**

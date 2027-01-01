@@ -676,7 +676,7 @@ async function _startTeamMemberCore(
   team: Team,
   member: TeamMember,
   projectPath?: string,
-  options: { ownerStart?: boolean } = {},
+  options: { ownerStart?: boolean; freshSession?: boolean } = {},
 ): Promise<TeamMemberOperationResult> {
   // A paused team's members are started only by the owner
   // (specs/2026-10-04-team-pause.md). Every automated start — the queued-
@@ -908,6 +908,7 @@ async function _startTeamMemberCore(
         // member's last start was blocked on the user, instead of being run
         // into the same menu again.
         automatic: !options.ownerStart,
+        ...(options.freshSession ? { freshSession: true } : {}),
       });
 
       if (createResult.success) {
@@ -2543,6 +2544,22 @@ export async function startTeamMember(this: ApiContext, req: Request, res: Respo
       }
     }
 
+    // `freshSession: true` starts the member on a new conversation, for one
+    // whose stored conversation is wedged (CREW-1983). It needs the member
+    // stopped: a running or starting session keeps its conversation. A stop
+    // blanks `sessionName`, so ask for the name the start is going to use.
+    const freshSession = req.body?.freshSession === true;
+    if (freshSession) {
+      const name = member.sessionName || memberAgentId(team.name, { ...member, sessionName: '' });
+      if (getSessionBackendSync()?.sessionExists(name)) {
+        res.status(409).json({
+          success: false,
+          error: `Team member ${member.name} is running or starting; stop it first, then start it with freshSession.`,
+        } as ApiResponse);
+        return;
+      }
+    }
+
     // Skip members that are already active to avoid interrupting running agents
     const skipStatuses: Set<string> = new Set([
       CREWLY_CONSTANTS.AGENT_STATUSES.ACTIVE,
@@ -2555,13 +2572,6 @@ export async function startTeamMember(this: ApiContext, req: Request, res: Respo
       const sessions = await this.tmuxService.listSessions();
       const hasLiveSession = sessions.some(s => s.sessionName === member.sessionName);
       if (hasLiveSession) {
-        if (req.body?.freshSession === true) {
-          res.status(409).json({
-            success: false,
-            error: `Team member ${member.name} is running; stop it first, then start it with freshSession.`,
-          } as ApiResponse);
-          return;
-        }
         res.json({
           success: true,
           message: `Team member ${member.name} is already active`,
@@ -2573,12 +2583,6 @@ export async function startTeamMember(this: ApiContext, req: Request, res: Respo
         } as ApiResponse);
         return;
       }
-    }
-
-    // `freshSession: true` starts the member on a new conversation, for one
-    // whose stored conversation is wedged (CREW-1983).
-    if (req.body?.freshSession === true && member.sessionName) {
-      getSessionStatePersistence().forgetConversation(member.sessionName);
     }
 
     // Set target member to 'starting' for instant UI feedback
@@ -2604,7 +2608,7 @@ export async function startTeamMember(this: ApiContext, req: Request, res: Respo
     }
 
     // Use the internal helper function to start the team member
-    const result = await _startTeamMemberCore(this, team, member, projectPath, { ownerStart: ownerDashboardCall });
+    const result = await _startTeamMemberCore(this, team, member, projectPath, { ownerStart: ownerDashboardCall, freshSession });
 
     // Handle the result and respond appropriately
     if (result.success) {
