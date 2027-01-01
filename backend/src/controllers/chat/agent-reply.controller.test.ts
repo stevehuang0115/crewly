@@ -225,6 +225,22 @@ describe('POST /api/chat/reply', () => {
     expect(watchdog.size).toBe(0);
   });
 
+  describe('--none --delivered (CREW-2112)', () => {
+    it.each([
+      [{ closed: 1 }, { none: true, ticket: 'TKT-298', delivered: 'post-1234' }, 200],
+      [{ closed: 0, reason: 'post is not in the thread' }, { none: true, ticket: 'TKT-298', delivered: 'post-1234' }, 409],
+      [{ closed: 1 }, { none: true, delivered: 'post-1234' }, 409],
+    ])('%j for %j answers %i and posts nothing', async (out, body, status) => {
+      const ticketDelivered = jest.fn(async () => out);
+      const { deps, deliver } = makeDeps({ ticketDelivered });
+      const res = mockRes();
+      await createAgentReplyHandler(deps)(req(body), res, next);
+      expect(res.statusCode).toBe(status);
+      expect(deliver).not.toHaveBeenCalled();
+      if ('ticket' in body) expect(ticketDelivered).toHaveBeenCalledWith('ella', 'TKT-298', 'post-1234');
+    });
+  });
+
   describe('--none with --ticket (CREW-1078)', () => {
     const owed = () => {
       const watchdog = new OwnerMessageWatchdogService({ isBusy: () => false, nudge: async () => ({ outcome: 'sent' }), postNote: async () => true });

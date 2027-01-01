@@ -528,3 +528,42 @@ describe('next steps with no deliverable and no time are promises (crewly#1386, 
     expect(extractOpenItems('The three clips are submitted. They are still queued.', { now }).commitments).toEqual([]);
   });
 });
+
+describe('late news is not a promise (CREW-2112)', () => {
+  const owed = (text: string): number => extractOpenItems(text, { now: new Date(2026, 11, 30, 10, 0) }).commitments.length;
+
+  it.each([
+    'Ella 独立看过并确认，今天上午就已上线，是我漏了在这里告诉你，抱歉。',
+    '今天上午就已上线，告诉你一声。',
+    '今天上午就已经上线，是我漏了告诉你。',
+    '今天上午就上线了，忘了告诉你。',
+    '今天下午就修好了，没及时告诉你。',
+    '今天漏了告诉你：已修复。',
+    '已上线', '已经上线', '上线了，忘了告诉你', '修好了，没及时告诉你', '漏了告诉你：已修复',
+    '抱歉今天忘记告诉你，下午那版发布了。',
+    '修好了，今天没能及时同步给你。',
+    'It went live this morning, I forgot to tell you.',
+    "I'll admit I forgot to let you know it shipped this morning.",
+    "I'll own that: I failed to update you today.",
+  ])('%s', (text) => {
+    expect(owed(text)).toBe(0);
+  });
+
+  it.each([
+    '今天上午上线，上线后告诉你。',
+    '抱歉漏了，今天下午发给你。',
+    '修好了告诉你，今天晚上之前。',
+    '上线了告诉你，今天下午。',
+    '等今天上线了，我告诉你。',
+    '预计今天下午发版，上线了，我告诉你。',
+    '首页已上线，数据报告今天下午发给你。',
+    '首页修好了，明天发你截图。',
+    '忘了告诉你，明天发你清单。',
+    '昨天忘了发你，今天下午补给你。',
+    "Sorry I missed it, I'll send it to you this afternoon.",
+    "I forgot to tell you it shipped; I'll send the numbers this afternoon.",
+    "I'll let you know once it goes live.",
+  ])('still a promise: %s', (text) => {
+    expect(owed(text)).toBe(1);
+  });
+});

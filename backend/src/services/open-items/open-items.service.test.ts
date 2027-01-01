@@ -2053,3 +2053,95 @@ describe('a post that restates the promise as still to come is not its delivery 
     expect((await script()).map((i) => i.status)).toContain('delivered');
   });
 });
+
+describe('a follow-up closes although the request has other open work (CREW-2112)', () => {
+  const AT = new Date(2026, 11, 30, 10, 0).getTime();
+  const DELIVERY = '发好了：清单在 https://example.com/list';
+  const post = (id: string, senderId: string, offsetS: number, content: string, extra: Partial<OpenItemsChatMessage> = {}): OpenItemsChatMessage =>
+    ({ id, channelId: CHANNEL, threadId: ROOT, senderType: 'agent', senderId, content, createdAt: AT + offsetS * 1000, ...extra });
+
+  /** A ticket awaiting one promise, with an unrelated blocked child. */
+  async function setup(posts: OpenItemsChatMessage[], item: Partial<RequestOpenItem> = {}) {
+    const h = harness({ threadPosts: async () => posts });
+    h.requests.setTaskPoolService({ findWorkItem: async (id: string) => h.pool.find((w) => w.id === id) ?? null });
+    h.clock.now = new Date(AT + 3 * HOUR);
+    const t = await h.requests.create({ sourceConversationItemId: 'src', title: 'list', description: 'list', ticketNumber: 298 });
+    const other = { ...createWorkItem({ type: 'delegate', owner: 'system', target: KAI, title: 'other', requestId: t.id }), id: 'other-1', status: 'blocked' } as WorkItem;
+    h.pool.push(other);
+    const promise: RequestOpenItem = {
+      id: 'c-1', type: 'commitment', status: 'open', agent: ATLAS, sourceMessageId: 'promise-post', createdAt: new Date(AT).toISOString(),
+      text: '今天下午把清单发给你。', due: new Date(AT + HOUR).toISOString(), workItemId: 'fu-1', ...item,
+    };
+    await h.requests.update(t.id, { chatRef: { channelId: CHANNEL, messageId: ROOT, threadRootId: ROOT }, status: 'awaiting_followup', openItems: [promise] });
+    for (const [key, value] of mockFiles) {
+      const r = JSON.parse(value) as Request;
+      if (r.id === t.id) mockFiles.set(key, JSON.stringify({ ...r, workItemIds: ['other-1'] }));
+    }
+    const read = async () => (await h.requests.getById(t.id))!;
+    return { h, t, other, read };
+  }
+
+  it('keeps the delivered item, waits for the child, then closes the ticket', async () => {
+    const { h, t, other, read } = await setup([post('delivery-post', ATLAS, 600, DELIVERY)]);
+    const update = jest.spyOn(h.requests, 'update');
+    await h.service.sweep();
+    expect((await read()).openItems![0].status).toBe('delivered');
+    expect((await read()).status).toBe('awaiting_followup');
+    // No refused close, and no write at all, on the following minutes.
+    update.mockClear();
+    await h.service.sweep();
+    await h.service.sweep();
+    expect(update).not.toHaveBeenCalled();
+    // No stall rung can be stamped (the watcher only climbs active items).
+    for (const step of ['agent', 'lead', 'owner'] as const) expect(await h.service.recordStallStep(t.id, 'c-1', step)).toBe(false);
+    expect(h.woken).toEqual([]);
+    expect(h.ownerNotes).toEqual([]);
+    other.status = 'done';
+    await h.service.sweep();
+    expect((await read()).status).toBe('done');
+  });
+
+  it('`--none` closing and the agent closing its follow-up work item both succeed', async () => {
+    const a = await setup([post('delivery-post', ATLAS, 600, DELIVERY)]);
+    expect(await a.h.service.closeDelivered('TKT-298')).toBe(1);
+    expect((await a.read()).openItems![0].status).toBe('delivered');
+    const b = await setup([]);
+    await expect(b.h.service.closeByAgent('fu-1', ATLAS, 'posted earlier')).resolves.toBe(true);
+    expect((await b.read()).openItems![0].status).toBe('delivered');
+  });
+
+  it('closes by naming the delivered post, posting nothing', async () => {
+    const { h, read } = await setup([post('delivery-post', ATLAS, 30, '好了。')]);
+    expect(await h.service.closeByPost('TKT-298', ATLAS, 'delivery')).toEqual({ closed: 1 });
+    expect((await read()).openItems![0]).toMatchObject({ status: 'delivered', closedReason: expect.stringContaining('delivery-post') });
+    expect(h.closed).toEqual([{ id: 'fu-1', outcome: 'delivered' }]);
+    expect(h.ownerNotes).toEqual([]);
+    expect(h.woken).toEqual([]);
+  });
+
+  it('accepts the source post only when it no longer reads as a promise', async () => {
+    const apology = '今天上午就已上线，是我漏了在这里告诉你，抱歉。';
+    const late = await setup([post('promise-post', ATLAS, 0, apology)], { text: apology });
+    expect(await late.h.service.closeByPost('298', ATLAS, 'promise-post')).toEqual({ closed: 1 });
+    const real = await setup([post('promise-post', ATLAS, 0, '今天下午把清单发给你。')]);
+    expect((await real.h.service.closeByPost('298', ATLAS, 'promise-post')).closed).toBe(0);
+  });
+
+  it.each([
+    ['a post that does not exist', [], ATLAS, 'delivery-post'],
+    ['too short an id', [post('delivery-post', ATLAS, 600, DELIVERY)], ATLAS, 'deliv'],
+    ["the owner's message", [post('delivery-post', ATLAS, 600, DELIVERY, { senderType: 'user' })], ATLAS, 'delivery-post'],
+    ['an interim note', [post('delivery-post', ATLAS, 600, DELIVERY, { metadata: { interim: true } })], ATLAS, 'delivery-post'],
+    ['a post before the promise', [post('delivery-post', ATLAS, -600, DELIVERY)], ATLAS, 'delivery-post'],
+    ["a bystander's post", [post('delivery-post', KAI, 600, DELIVERY)], ATLAS, 'delivery-post'],
+    ["another agent's promise", [post('delivery-post', KAI, 600, DELIVERY)], KAI, 'delivery-post'],
+    ['a post saying it is still to come', [post('delivery-post', ATLAS, 600, '明天下午把清单发给你。')], ATLAS, 'delivery-post'],
+  ])('refuses %s', async (_name, posts, agent, id) => {
+    const { h, read } = await setup(posts);
+    const out = await h.service.closeByPost('TKT-298', agent, id);
+    expect(out.closed).toBe(0);
+    expect(out.reason).toBeTruthy();
+    expect((await read()).openItems![0].status).toBe('open');
+    expect(h.closed).toEqual([]);
+  });
+});
