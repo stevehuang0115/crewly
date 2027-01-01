@@ -958,8 +958,8 @@ export function findPreviousClaudeConversation(args: {
       (args.rememberedCwd && args.rememberedCwd !== args.cwd
         ? findClaudeTranscript({ sessionId: args.rememberedSessionId, cwd: args.rememberedCwd, claudeHomes: args.claudeHomes })
         : null);
-    const agent = file ? readTranscriptOwnership(file).agent : null;
-    if (file && (!agent || agent === args.sessionName)) {
+    const owner = file ? readTranscriptOwnership(file) : null;
+    if (file && !owner?.unproven && (!owner?.agent || owner.agent === args.sessionName)) {
       try {
         const mtimeMs = fs.statSync(file).mtimeMs;
         if (now - mtimeMs <= maxAge) return { sessionId: args.rememberedSessionId, transcript: file, mtimeMs };
@@ -1009,7 +1009,8 @@ export function findPreviousClaudeConversation(args: {
  * @returns True when the transcript was this session's own conversation
  */
 function transcriptBelongsTo(filePath: string, sessionName: string): boolean {
-  const { agent } = readTranscriptOwnership(filePath);
+  const { agent, unproven } = readTranscriptOwnership(filePath);
+  if (unproven) return false;
   if (agent) return agent === sessionName;
   try {
     const fd = fs.openSync(filePath, 'r');

@@ -18,59 +18,64 @@ import * as path from 'path';
 /** Bytes read from each end of a transcript; they reach hundreds of MB. */
 const SCAN_BYTES = 1024 * 1024;
 
-/** Bytes read from the start of a transcript to see what it was copied from. */
-const FORK_SCAN_BYTES = 256 * 1024;
-
 /** What a Claude Code transcript says about itself. */
 export interface TranscriptOwnership {
 	/** Agent the conversation was first launched as, or null. */
 	agent: string | null;
 	/** Anthropic account that owns the conversation, or null. */
 	accountUuid: string | null;
+	/** The transcript names agents, but nothing proves which one made it. */
+	unproven: boolean;
 }
 
 /**
  * Read a transcript's own record of its agent and account.
  *
- * The agent is the first `agentSetting` entry found (whoever made the
- * conversation, not whoever was later put into it); the account is the latest
- * `session-owner` entry (a copied conversation is re-owned).
+ * The agent is whoever made the conversation, not whoever was later put into
+ * it. A copy ("Copy to <account>", a fork) is owned by the owner of its source,
+ * followed back through `forkedFrom`. Only when the source is gone does the
+ * copy's own opening speak. An `agentSetting` found only in the end of a file
+ * proves nothing (it says who ran it last): such a transcript is `unproven`.
+ * The account is the latest `session-owner` entry (a copy is re-owned).
  *
  * @param file - Transcript path
+ * @param seen - Sources already followed (a cycle ends the walk)
  * @returns Ownership; nulls when the transcript does not say or cannot be read
  */
-export function readTranscriptOwnership(file: string): TranscriptOwnership {
-	const result: TranscriptOwnership = { agent: null, accountUuid: null };
-	try {
-		const fd = fs.openSync(file, 'r');
-		try {
-			const size = fs.fstatSync(fd).size;
-			const read = (from: number): string[] => {
-				const buf = Buffer.alloc(Math.min(SCAN_BYTES, size - from));
-				const n = fs.readSync(fd, buf, 0, buf.length, from);
-				return buf.subarray(0, n).toString('utf8').split('\n');
-			};
-			const head = read(0);
-			const tail = size > SCAN_BYTES ? read(size - SCAN_BYTES) : head;
-			// A copied conversation can open with a very large block of carried-over
-			// entries, its first agentSetting far past the head: then use the tail.
-			for (const lines of [head, tail]) {
-				for (let i = 0; i < lines.length && !result.agent; i++) {
-					result.agent = entryField(lines[i], 'agent-setting', 'agentSetting');
-				}
-			}
-			for (const lines of [tail, head]) {
-				for (let i = lines.length - 1; i >= 0 && !result.accountUuid; i--) {
-					result.accountUuid = entryField(lines[i], 'session-owner', 'accountUuid');
-				}
-			}
-		} finally {
-			fs.closeSync(fd);
+export function readTranscriptOwnership(file: string, seen: Set<string> = new Set()): TranscriptOwnership {
+	const head = readSlice(file, false, SCAN_BYTES).split('\n');
+	const tail = readSlice(file, true, SCAN_BYTES).split('\n');
+	const result: TranscriptOwnership = { agent: null, accountUuid: null, unproven: false };
+	for (const lines of [tail, head]) {
+		for (let i = lines.length - 1; i >= 0 && !result.accountUuid; i--) {
+			result.accountUuid = entryField(lines[i], 'session-owner', 'accountUuid');
 		}
-	} catch {
-		// unreadable: the transcript proves nothing
 	}
+
+	seen.add(file);
+	const source = copiedFrom(head);
+	const sourceFile = source ? path.join(path.dirname(file), `${source}.jsonl`) : null;
+	if (sourceFile && !seen.has(sourceFile) && fs.existsSync(sourceFile)) {
+		const root = readTranscriptOwnership(sourceFile, seen);
+		if (root.agent || root.unproven) return { ...result, agent: root.agent, unproven: root.unproven };
+	}
+	result.agent = firstAgent(head);
+	result.unproven = !result.agent && firstAgent(tail) !== null;
 	return result;
+}
+
+/**
+ * The first agent a run of transcript lines names.
+ *
+ * @param lines - JSONL lines
+ * @returns Agent name, or null
+ */
+function firstAgent(lines: readonly string[]): string | null {
+	for (const line of lines) {
+		const agent = entryField(line, 'agent-setting', 'agentSetting');
+		if (agent) return agent;
+	}
+	return null;
 }
 
 /**
@@ -133,10 +138,13 @@ export function conversationRefusal(args: {
 	/** Account of the login the agent will run on, when known */
 	loginAccountUuid?: string | null;
 }): string | null {
-	const owner = args.transcript ? readTranscriptOwnership(args.transcript) : { agent: null, accountUuid: null };
+	const owner = args.transcript
+		? readTranscriptOwnership(args.transcript)
+		: { agent: null, accountUuid: null, unproven: false };
 	if (owner.agent && owner.agent !== args.sessionName) {
 		return `the conversation belongs to ${owner.agent}`;
 	}
+	if (owner.unproven) return 'nothing proves which agent made the conversation';
 	const holder = args.claimedByOthers.get(args.sessionId);
 	if (!owner.agent && holder) return `the conversation is held by ${holder}`;
 	if (owner.accountUuid && args.loginAccountUuid && owner.accountUuid !== args.loginAccountUuid) {
@@ -165,12 +173,15 @@ export function latestOwnCopy(args: {
 	transcript: string;
 	loginAccountUuid?: string | null;
 }): string {
+	// An id on file proven another agent's ends there: its copies are theirs too.
+	const onFile = readTranscriptOwnership(args.transcript);
+	if (onFile.unproven || (onFile.agent && onFile.agent !== args.sessionName)) return args.sessionId;
 	const dir = path.dirname(args.transcript);
 	const copies = new Map<string, string[]>();
 	try {
 		for (const name of fs.readdirSync(dir)) {
 			if (!name.endsWith('.jsonl')) continue;
-			const source = copiedFrom(path.join(dir, name));
+			const source = copiedFrom(readSlice(path.join(dir, name), false, SCAN_BYTES).split('\n'));
 			const id = name.slice(0, -'.jsonl'.length);
 			if (source && source !== id) copies.set(source, [...(copies.get(source) ?? []), id]);
 		}
@@ -186,7 +197,8 @@ export function latestOwnCopy(args: {
 		const file = id === args.sessionId ? args.transcript : path.join(dir, `${id}.jsonl`);
 		const owner = readTranscriptOwnership(file);
 		const isCopy = id !== args.sessionId;
-		if (isCopy ? owner.agent !== args.sessionName || lastAgent(file) !== args.sessionName : owner.agent !== null && owner.agent !== args.sessionName) continue;
+		// The id on file was judged above; a copy must be made and last run by this agent.
+		if (isCopy && (owner.agent !== args.sessionName || lastAgent(file) !== args.sessionName)) continue;
 		if (owner.accountUuid && args.loginAccountUuid && owner.accountUuid !== args.loginAccountUuid) continue;
 		try {
 			const at = fs.statSync(file).mtimeMs;
@@ -201,12 +213,16 @@ export function latestOwnCopy(args: {
 /**
  * The conversation a transcript was copied from.
  *
- * @param file - Transcript path
+ * @param head - Lines from the start of the transcript
  * @returns Source conversation id, or null when it is not a copy
  */
-function copiedFrom(file: string): string | null {
-	const match = /"forkedFrom":\{"sessionId":"([^"\\]+)"/.exec(readSlice(file, false, FORK_SCAN_BYTES));
-	return match ? match[1] : null;
+function copiedFrom(head: readonly string[]): string | null {
+	for (const line of head) {
+		// A quoted "forkedFrom" inside a message is escaped and does not match.
+		const match = /"forkedFrom":\{"sessionId":"([A-Za-z0-9_-]+)"/.exec(line);
+		if (match) return match[1];
+	}
+	return null;
 }
 
 /**

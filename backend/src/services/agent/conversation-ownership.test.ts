@@ -30,13 +30,13 @@ describe('conversation-ownership', () => {
 			{ type: 'agent-setting', agentSetting: 'ella' },
 			{ type: 'session-owner', accountUuid: 'latest' },
 		]);
-		expect(readTranscriptOwnership(file)).toEqual({ agent: 'sage', accountUuid: 'latest' });
+		expect(readTranscriptOwnership(file)).toEqual({ agent: 'sage', accountUuid: 'latest', unproven: false });
 	});
 
 	it('ignores the same words quoted inside a message, and a missing file', () => {
 		const file = write('t.jsonl', [{ type: 'user', agentSetting: 'sage', accountUuid: 'a', message: 'quoted' }]);
-		expect(readTranscriptOwnership(file)).toEqual({ agent: null, accountUuid: null });
-		expect(readTranscriptOwnership(path.join(dir, 'gone'))).toEqual({ agent: null, accountUuid: null });
+		expect(readTranscriptOwnership(file)).toEqual({ agent: null, accountUuid: null, unproven: false });
+		expect(readTranscriptOwnership(path.join(dir, 'gone'))).toEqual({ agent: null, accountUuid: null, unproven: false });
 	});
 
 	it('reads the account of the default login and of an account home', () => {
@@ -101,6 +101,55 @@ describe('conversation-ownership', () => {
 		it('keeps the id on file when there is no copy', () => {
 			copyOf('c9', 'someone-else', ['ella']);
 			expect(follow()).toBe('c0');
+		});
+	});
+
+	describe("copies of another agent's conversation (CREW-2232 review)", () => {
+		const setting = (agentSetting: string) => ({ type: 'agent-setting', agentSetting });
+		/** A copy with a large carried-over block that `runner` has since run. */
+		const copy = (id: string, source: string, runner: string): string =>
+			write(`${id}.jsonl`, [
+				...Array.from({ length: 12 }, () => ({ forkedFrom: { sessionId: source }, type: 'user', t: 'y'.repeat(100000) })),
+				setting('sage'),
+				{ type: 'user', t: 'z'.repeat(1100000) },
+				setting(runner),
+			]);
+		const refusal = (id: string, sessionName = 'ella'): string | null =>
+			conversationRefusal({ sessionName, sessionId: id, transcript: path.join(dir, `${id}.jsonl`), claimedByOthers: new Map() });
+		const resumeFor = (id: string): { id: string; refusal: string | null } => {
+			const next = latestOwnCopy({ sessionName: 'ella', sessionId: id, transcript: path.join(dir, `${id}.jsonl`) });
+			return { id: next, refusal: refusal(next) };
+		};
+
+		it('original on file: its copies are not followed', () => {
+			write('orig.jsonl', [setting('sage')]);
+			copy('c1', 'orig', 'ella');
+			expect(resumeFor('orig')).toEqual({ id: 'orig', refusal: 'the conversation belongs to sage' });
+		});
+
+		it('copy on file: owned by its source', () => {
+			write('orig.jsonl', [setting('sage')]);
+			copy('c1', 'orig', 'ella');
+			expect(resumeFor('c1').refusal).toBe('the conversation belongs to sage');
+		});
+
+		it('copy of a copy: followed back to the first source', () => {
+			write('orig.jsonl', [setting('sage')]);
+			copy('c1', 'orig', 'ella');
+			copy('c2', 'c1', 'ella');
+			expect(resumeFor('c2').refusal).toBe('the conversation belongs to sage');
+		});
+
+		it('source gone and only the end names an agent: unproven, not resumed', () => {
+			write('c1.jsonl', [{ forkedFrom: { sessionId: 'gone' }, type: 'user', t: 'y'.repeat(1100000) }, setting('ella')]);
+			expect(resumeFor('c1').refusal).toBe('nothing proves which agent made the conversation');
+		});
+
+		it("an agent's own copy with a large start still resumes", () => {
+			write('orig.jsonl', [setting('ella')]);
+			copy('c1', 'orig', 'ella');
+			expect(resumeFor('orig')).toEqual({ id: 'c1', refusal: null });
+			expect(resumeFor('c1')).toEqual({ id: 'c1', refusal: null });
 		});
 	});
 });

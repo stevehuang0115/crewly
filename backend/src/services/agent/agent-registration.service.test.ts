@@ -3484,6 +3484,24 @@ describe('AgentRegistrationService', () => {
 			expect((await plan()).resumeSessionId).toBeNull();
 		});
 
+		it('a freshSession start of an agent waiting in the restore queue is the only launch', async () => {
+			persistenceWith('conv');
+			const queue = require('./restore-queue.js');
+			spies.push(jest.spyOn(queue, 'getRestoreQueue').mockReturnValue({ isPending: () => true, wake: () => true }));
+			let finish!: (value: unknown) => void;
+			const impl = jest.fn(() => new Promise((resolve) => { finish = resolve; }));
+			(service as any)._createAgentSessionImpl = impl;
+
+			const fresh = service.createAgentSession({ sessionName: 'ella', role: 'developer', freshSession: true } as any);
+			await new Promise((resolve) => setImmediate(resolve));
+			// What the queue does when it reaches the agent: skip a live or launching one.
+			expect(await service.isSessionLiveOrLaunching('ella')).toBe(true);
+			finish({ success: true });
+			await fresh;
+
+			expect(impl).toHaveBeenCalledTimes(1);
+		});
+
 		it('refuses freshSession while the session is registering, and keeps the stored id', async () => {
 			const persistence = persistenceWith('conv');
 			(service as any).registrationFlows.begin('ella', undefined);
