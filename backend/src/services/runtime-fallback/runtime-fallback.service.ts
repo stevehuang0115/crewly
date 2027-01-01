@@ -573,6 +573,23 @@ export class RuntimeFallbackService implements RuntimeFallbackHooks {
 	}
 
 	/**
+	 * The owner asked to check a marked login now (they topped a key up, or
+	 * signed in somewhere Crewly did not see): probe it, whatever its reset
+	 * time says, and bring it back when it answers.
+	 *
+	 * @param target - Runtime target
+	 * @returns True when its mark was ended
+	 */
+	async recheckNow(target: string): Promise<boolean> {
+		if (!this.state.exhausted[target]) return false;
+		this.availability = null;
+		await this.recheckAfterLogin(target);
+		const back = !this.state.exhausted[target];
+		if (!back) this.save();
+		return back;
+	}
+
+	/**
 	 * A login of a runtime target was signed in again: if it is marked (signed
 	 * out or out of usage), probe it and bring it back when it answers.
 	 *

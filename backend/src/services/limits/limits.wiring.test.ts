@@ -41,6 +41,7 @@ describe('runLimitChecks', () => {
 			store: { merge: async (c) => void merged.push(c) },
 			marked: async () => [],
 			provenBack: jest.fn(async () => true),
+			recheck: jest.fn(async () => false),
 			changed: jest.fn(),
 			...over,
 		};
@@ -71,6 +72,17 @@ describe('runLimitChecks', () => {
 		});
 		await runLimitChecks({ spend: true }, d);
 		expect((d.provenBack as jest.Mock).mock.calls).toEqual([['claude-code@work']]);
+		// Codex answered "not allowed": it stays. Antigravity gave no answer: it is probed.
+		expect((d.recheck as jest.Mock).mock.calls).toEqual([['antigravity-cli']]);
+	});
+
+	it('probes a marked API key when the owner asked, never on the timer', async () => {
+		const asked = deps({ marked: async () => ['claude-code@key'] });
+		await runLimitChecks({ spend: true }, asked);
+		expect((asked.recheck as jest.Mock).mock.calls).toEqual([['claude-code@key']]);
+		const timer = deps({ marked: async () => ['claude-code@key'] });
+		await runLimitChecks({ spend: false }, timer);
+		expect(timer.recheck).not.toHaveBeenCalled();
 	});
 
 	it('stores nothing when no program answered', async () => {

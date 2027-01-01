@@ -163,6 +163,8 @@ export interface CheckLimitsDeps {
 	/** Logins marked as out or signed out now */
 	marked: () => Promise<string[]>;
 	provenBack: (target: string) => Promise<boolean>;
+	/** Probe a marked login that no check covers (an API key), and bring it back when it answers */
+	recheck: (target: string) => Promise<boolean>;
 	changed: () => void;
 }
 
@@ -190,8 +192,10 @@ export async function runLimitChecks(opts: { spend: boolean }, deps: CheckLimits
 	);
 	if (Object.keys(found).length > 0) await deps.store.merge(found);
 	// A marked login the vendor says works comes back now, not at its reset time.
+	// The others (API keys: topped up since?) are probed when the owner asked.
 	for (const target of await deps.marked()) {
 		if (found[target]?.allowed === true) await deps.provenBack(target);
+		else if (opts.spend && !found[target]) await deps.recheck(target).catch(() => false);
 	}
 	deps.changed();
 	return found;
@@ -238,6 +242,7 @@ export async function checkLimits(opts: { spend: boolean }): Promise<void> {
 		store: new LimitChecksStore(home),
 		marked: async () => (await fallback.snapshot()).exhausted.map((e) => e.runtime),
 		provenBack: (target) => fallback.provenBack(target),
+		recheck: (target) => fallback.recheckNow(target),
 		changed: clearLimitsCache,
 	}).catch((err: unknown) => {
 		LoggerService.getInstance().createComponentLogger('Limits').warn('A limit check failed', { error: err instanceof Error ? err.message : String(err) });

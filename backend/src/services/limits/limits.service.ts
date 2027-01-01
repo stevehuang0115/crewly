@@ -129,7 +129,7 @@ export class LimitsService {
 			this.deps.claudeReadings(nowMs).catch(() => new Map<string, LimitReading>()),
 			this.codexReadings(snap, nowMs),
 			this.deps.teams().catch(() => []),
-			(this.deps.checks ? this.deps.checks(nowMs) : Promise.resolve({})).catch((): Record<string, LimitCheck> => ({})),
+			(this.deps.checks ? this.deps.checks(nowMs) : Promise.resolve<Record<string, LimitCheck>>({})).catch((): Record<string, LimitCheck> => ({})),
 		]);
 		const { start: monthStart, end: monthEnd } = monthOf(nowMs);
 		const spend = this.deps.spendSince(monthStart);
