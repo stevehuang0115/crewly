@@ -12,7 +12,7 @@ import type { Request } from '../../types/v2/request.types.js';
 import type { RequestOpenItem } from '../../types/v2/open-item.types.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
 import type { ComponentLogger } from '../core/logger.service.js';
-import { OpenItemsService, isConcreteInterimPromise, markRestartReminded, owedCommitments, plausiblyFulfils, supersededReason, withCanonicalSender, type OpenItemsDeps, type OpenItemsChatMessage, type QuestionCardInput, type FollowUpInput } from './open-items.service.js';
+import { OpenItemsService, alreadyDeliveredHint, isConcreteInterimPromise, markRestartReminded, owedCommitments, plausiblyFulfils, supersededReason, withCanonicalSender, type OpenItemsDeps, type OpenItemsChatMessage, type QuestionCardInput, type FollowUpInput } from './open-items.service.js';
 import { planCommitmentNotes } from '../restart/interrupted-turns.js';
 import { buildFollowUpWorkItem, followUpBlockedReason } from './open-items.wiring.js';
 import { AgentPromptReferenceService } from '../orc/agent-prompt-reference.service.js';
@@ -2143,5 +2143,57 @@ describe('a follow-up closes although the request has other open work (CREW-2112
     expect(out.reason).toBeTruthy();
     expect((await read()).openItems![0].status).toBe('open');
     expect(h.closed).toEqual([]);
+  });
+});
+
+describe('naming a delivered post closes only its own promise (CREW-2112 review)', () => {
+  const AT = new Date(2026, 11, 30, 10, 0).getTime();
+  const post: OpenItemsChatMessage = { id: 'delivery-post', channelId: CHANNEL, threadId: ROOT, senderType: 'agent', senderId: ATLAS, content: 'Ella 已经在自己的新对话里了，记录我查过。', createdAt: AT + 600_000 };
+  const promise = (id: string, text: string, agent = ATLAS): RequestOpenItem => ({
+    id, type: 'commitment', status: 'open', agent, sourceMessageId: `src-${id}`, createdAt: new Date(AT).toISOString(), text, due: new Date(AT + HOUR).toISOString(), workItemId: `fu-${id}`,
+  });
+
+  async function setup() {
+    const h = harness({ threadPosts: async () => [post] });
+    h.clock.now = new Date(AT + HOUR);
+    const t = await h.requests.create({ sourceConversationItemId: 'src', title: 'two', description: 'two', ticketNumber: 298 });
+    await h.requests.update(t.id, {
+      chatRef: { channelId: CHANNEL, messageId: ROOT, threadRootId: ROOT },
+      status: 'awaiting_followup',
+      openItems: [promise('c-1', '我确认她进了新对话，再告诉你。'), promise('c-2', '你删完后我会重新量一次占用，把结果发在这里。'), promise('c-9', '明天发你清单。', KAI)],
+    });
+    const statuses = async () => (await h.requests.getById(t.id))!.openItems!.map((i) => i.status);
+    return { h, statuses };
+  }
+
+  it('closes none and lists each candidate with its command when several could match', async () => {
+    const { h, statuses } = await setup();
+    const out = await h.service.closeByPost('TKT-298', ATLAS, 'delivery-post');
+    expect(out.closed).toBe(0);
+    for (const id of ['c-1', 'c-2']) expect(out.reason).toContain(`reply --ticket TKT-298 --none --delivered delivery-post --item ${id}`);
+    expect(out.reason).toContain('重新量一次占用');
+    expect(out.reason).not.toContain('c-9');
+    expect(await statuses()).toEqual(['open', 'open', 'open']);
+    expect(h.closed).toEqual([]);
+  });
+
+  it('closes only the named item and only its follow-up', async () => {
+    const { h, statuses } = await setup();
+    expect(await h.service.closeByPost('TKT-298', ATLAS, 'delivery-post', ['c-1'])).toEqual({ closed: 1 });
+    expect(await statuses()).toEqual(['delivered', 'open', 'open']);
+    expect(h.closed).toEqual([{ id: 'fu-c-1', outcome: 'delivered' }]);
+  });
+
+  it.each([['c-404'], ['c-9'], ['c-1', 'c-9']])('refuses an unknown or another agent\'s item: %s %s', async (...ids) => {
+    const { h, statuses } = await setup();
+    const out = await h.service.closeByPost('TKT-298', ATLAS, 'delivery-post', ids);
+    expect(out.closed).toBe(0);
+    expect(await statuses()).toEqual(['open', 'open', 'open']);
+    expect(h.closed).toEqual([]);
+  });
+
+  it('the command a follow-up prints names its item', () => {
+    expect(alreadyDeliveredHint({ ticket: 'TKT-298' }, 'c-1')).toContain('--item c-1');
+    expect(alreadyDeliveredHint({}, 'c-1')).toBe('');
   });
 });

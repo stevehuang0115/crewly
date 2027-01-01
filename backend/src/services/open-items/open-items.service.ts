@@ -622,10 +622,22 @@ export function followUpCommand(ref: ReplyReference): string {
  * @param ref - Follow-up reference
  * @returns A sentence with the command, or '' without a ticket number
  */
-export function alreadyDeliveredHint(ref: ReplyReference): string {
+export function alreadyDeliveredHint(ref: ReplyReference, itemId: string): string {
   return ref.ticket
-    ? ` If you already delivered it, do not post again: run reply --ticket ${ref.ticket} --none --delivered <message id of that post>.`
+    ? ` If you already delivered it, do not post again: run ${deliveredCommand(ref.ticket, '<message id of that post>', itemId)}.`
     : '';
+}
+
+/**
+ * The command that closes one promise by naming its delivered post.
+ *
+ * @param ticket - `TKT-185`, or the request id
+ * @param messageId - The delivering post
+ * @param itemId - The promise
+ * @returns Command text
+ */
+function deliveredCommand(ticket: string, messageId: string, itemId: string): string {
+  return `reply --ticket ${ticket} --none --delivered ${messageId} --item ${itemId}`;
 }
 
 /**
@@ -1567,8 +1579,11 @@ export class OpenItemsService {
   }
 
   /**
-   * The promising agent closes its promise as already delivered by naming the
-   * post that delivered it (`reply --ticket <id> --none --delivered <messageId>`).
+   * The promising agent closes a promise as already delivered by naming the
+   * post that delivered it (`reply --ticket <id> --none --delivered <messageId>
+   * [--item <itemId>]`). Without `itemIds`, it closes only when exactly one of
+   * the caller's promises could match; otherwise it closes none and lists them,
+   * so a promise still owed is never lost with another's delivery.
    * Nothing is posted to the owner. The post must be in the ticket's thread, by
    * the agent or its delegate, and made after the promise. The promise's own
    * source post counts only when it no longer reads as a promise (a false
@@ -1577,9 +1592,10 @@ export class OpenItemsService {
    * @param ref - `TKT-123`, `123` or request id
    * @param agent - The session closing it
    * @param messageId - The delivering post (full id, or a unique prefix of it)
+   * @param itemIds - The promises the post delivered (empty: the only candidate)
    * @returns How many promises were closed, and why none when zero
    */
-  async closeByPost(ref: string, agent: string, messageId: string): Promise<{ closed: number; reason?: string }> {
+  async closeByPost(ref: string, agent: string, messageId: string, itemIds: readonly string[] = []): Promise<{ closed: number; reason?: string }> {
     return this.serial(async () => {
       const key = ref.trim();
       const number = /^(?:tkt-)?0*(\d+)$/i.exec(key)?.[1];
@@ -1596,8 +1612,22 @@ export class OpenItemsService {
       if (post.senderType !== 'agent' || isInterim(post)) return { closed: 0, reason: 'that post is not a delivery by an agent (owner messages and interim notes do not count)' };
       const pool = await this.deps.listWorkItems().catch(() => [] as WorkItem[]);
       const at = post.createdAt ?? 0;
-      const done = new Set(mine.filter((item) => this.postCanDeliver(item, post, at, pool)).map((i) => i.id));
-      if (done.size === 0) return { closed: 0, reason: 'that post cannot be the delivery: it was made before the promise, by someone outside the work, or still says the thing is to come' };
+      const unknown = itemIds.filter((id) => !mine.some((i) => i.id === id));
+      if (unknown.length > 0) return { closed: 0, reason: `${unknown.join(', ')} is not an open promise of yours on ${key}` };
+      const wantedItems = itemIds.length > 0 ? mine.filter((i) => itemIds.includes(i.id)) : mine;
+      const candidates = wantedItems.filter((item) => this.postCanDeliver(item, post, at, pool));
+      const cannot = 'that post cannot be the delivery: it was made before the promise, by someone outside the work, or still says the thing is to come';
+      if (candidates.length === 0) return { closed: 0, reason: cannot };
+      if (itemIds.length > 0 && candidates.length < wantedItems.length) {
+        const refused = wantedItems.filter((i) => !candidates.includes(i)).map((i) => i.id);
+        return { closed: 0, reason: `for ${refused.join(', ')}, ${cannot}` };
+      }
+      if (itemIds.length === 0 && candidates.length > 1) {
+        const label = typeof request.ticketNumber === 'number' ? formatTicketNumber(request.ticketNumber) : request.id;
+        const list = candidates.map((i) => `\n- ${i.id} "${short(i.text, 80)}": ${deliveredCommand(label, post.id, i.id)}`).join('');
+        return { closed: 0, reason: `${candidates.length} of your open promises could match that post. Run the command for each one it really delivered:${list}` };
+      }
+      const done = new Set(candidates.map((i) => i.id));
       const items = (request.openItems ?? []).map((i) =>
         done.has(i.id) ? { ...i, status: 'delivered' as const, closedAt: this.now().toISOString(), closedReason: `closed by ${session}: delivered in message ${post.id}` } : i,
       );
@@ -1802,7 +1832,7 @@ export class OpenItemsService {
     const text =
       `[FOLLOW-UP ${ticketLabel(request)}] The work you promised the owner is ready (${what}) — deliver it now. ` +
       brand`You said: "${short(item.text, 200)}". Run: ${followUpCommand(ref)} — Crewly posts it in the ticket's thread; that closes the follow-up.` +
-      alreadyDeliveredHint(ref) +
+      alreadyDeliveredHint(ref, item.id) +
       staleCommitmentNotice(item, now) +
       reminderFooter(1, item.createdAt, now.getTime());
     const ok = await this.remindAgent(request, item.agent, text);
@@ -2277,6 +2307,7 @@ export class OpenItemsService {
         `[FOLLOW-UP ${ticketLabel(request)}] You promised the owner: "${short(current.text, 200)}" — due ${formatWhen(new Date(due), now)}, and it hasn't been delivered. ` +
         brand`Deliver it now, or tell the owner plainly when it will come and why. Run: ${followUpCommand(ref)} — Crewly posts it in the ticket's thread. ` +
         'First read that thread (search-chat): a teammate you handed this to may already have delivered it there — then say so and close this, never say it is undone from memory (2026-10-22: "没送到她手里" when Pia had posted twice).' +
+        alreadyDeliveredHint(ref, current.id) +
         staleCommitmentNotice(current, now) +
         reminderFooter(current.wokeAt ? 2 : 1, current.createdAt, now.getTime());
       const ok = await this.remindAgent(request, current.agent, text);

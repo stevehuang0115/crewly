@@ -220,7 +220,8 @@ Shared helper: `utils/orchestrator-alias.utils.ts` (`isOrchestratorSender`,
   the deliverable clause, or a conditional wording, keeps it a promise.
 - Closing the last item of a request with open child work stores the items and
   leaves the request `awaiting_followup`; the sweep closes it when the children end.
-- `reply --ticket <id> --none --delivered <messageId>` closes the caller's
-  promises naming the post that delivered them. Nothing is posted. The post must
+- `reply --ticket <id> --none --delivered <messageId> [--item <itemId>]` closes one
+  of the caller's promises (more than one match and no `--item`: nothing closes and
+  each is listed with its command), naming the post that delivered them. Nothing is posted. The post must
   be in the ticket's thread, by the agent or its delegate, after the promise (the
   source post only if it no longer reads as a promise).

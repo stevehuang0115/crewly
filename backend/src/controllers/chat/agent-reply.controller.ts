@@ -54,8 +54,8 @@ export interface AgentReplyDeps {
   settleNoReply?: (agentSession: string, slackChannelId: string, threadTs: string) => Promise<number>;
   /** `reply --ticket <id> --none`: settle that ticket's pending confirmation; null when not a chat ticket */
   ticketNoReply?: (agentSession: string, ticket: string) => Promise<NoReplyResult | null>;
-  /** `reply --ticket <id> --none --delivered <messageId>`: close a promise by naming the post that delivered it */
-  ticketDelivered?: (agentSession: string, ticket: string, messageId: string) => Promise<{ closed: number; reason?: string }>;
+  /** `reply --ticket <id> --none --delivered <messageId> [--item <itemId>]`: close a promise by naming the post that delivered it */
+  ticketDelivered?: (agentSession: string, ticket: string, messageId: string, itemIds: string[]) => Promise<{ closed: number; reason?: string }>;
   /** `reply --drive <session>`: the answer goes to the owner's Drive mode session (their phone), not Slack */
   driveReply?: (agentSession: string, sessionId: string, input: { text: string; interim: boolean; recap: boolean; ack?: boolean }) => Promise<{ conversationId: string; closed: boolean }>;
 }
@@ -136,10 +136,10 @@ const defaultDeps: AgentReplyDeps = {
     const delivered = (await OpenItemsService.getInstance()?.closeDelivered(ticket)) ?? 0;
     return withDeliveredPromises(await review.noReplyNeeded(ticket, agentSession), delivered);
   },
-  ticketDelivered: async (agentSession, ticket, messageId) => {
+  ticketDelivered: async (agentSession, ticket, messageId, itemIds) => {
     const open = OpenItemsService.getInstance();
     if (!open) throw new Error('open-item tracking is not ready yet');
-    return open.closeByPost(ticket, agentSession, messageId);
+    return open.closeByPost(ticket, agentSession, messageId, itemIds);
   },
   settleNoReply: async (agentSession, slackChannelId, threadTs) => {
     const { getSlackTypingPlaceholderService } = await import('../../services/slack/slack-typing-placeholder.service.js');
@@ -364,10 +364,15 @@ export function createAgentReplyHandler(deps: AgentReplyDeps = defaultDeps) {
         }
         case 'none': {
           const delivered = typeof body.delivered === 'string' ? body.delivered.trim() : '';
+          const itemIds = typeof body.item === 'string' ? body.item.split(',').map((i) => i.trim()).filter(Boolean) : [];
+          if (itemIds.length > 0 && !delivered) {
+            res.status(409).json({ success: false, error: 'Nothing closed: --item needs --delivered <messageId>' });
+            return;
+          }
           if (delivered) {
             const ticket = referenceOf(body)?.ticket;
             const out = ticket && deps.ticketDelivered
-              ? await deps.ticketDelivered(session, ticket, delivered)
+              ? await deps.ticketDelivered(session, ticket, delivered, itemIds)
               : { closed: 0, reason: '--delivered needs --ticket' };
             if (out.closed === 0) {
               res.status(409).json({ success: false, error: `Nothing closed: ${out.reason}` });

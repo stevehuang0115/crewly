@@ -230,6 +230,7 @@ describe('POST /api/chat/reply', () => {
       [{ closed: 1 }, { none: true, ticket: 'TKT-298', delivered: 'post-1234' }, 200],
       [{ closed: 0, reason: 'post is not in the thread' }, { none: true, ticket: 'TKT-298', delivered: 'post-1234' }, 409],
       [{ closed: 1 }, { none: true, delivered: 'post-1234' }, 409],
+      [{ closed: 1 }, { none: true, ticket: 'TKT-298', item: 'c-1' }, 409],
     ])('%j for %j answers %i and posts nothing', async (out, body, status) => {
       const ticketDelivered = jest.fn(async () => out);
       const { deps, deliver } = makeDeps({ ticketDelivered });
@@ -237,7 +238,14 @@ describe('POST /api/chat/reply', () => {
       await createAgentReplyHandler(deps)(req(body), res, next);
       expect(res.statusCode).toBe(status);
       expect(deliver).not.toHaveBeenCalled();
-      if ('ticket' in body) expect(ticketDelivered).toHaveBeenCalledWith('ella', 'TKT-298', 'post-1234');
+      if ('ticket' in body && 'delivered' in body) expect(ticketDelivered).toHaveBeenCalledWith('ella', 'TKT-298', 'post-1234', []);
+    });
+
+    it('passes the named items through', async () => {
+      const ticketDelivered = jest.fn(async () => ({ closed: 2 }));
+      const { deps } = makeDeps({ ticketDelivered });
+      await createAgentReplyHandler(deps)(req({ none: true, ticket: 'TKT-298', delivered: 'post-1234', item: 'c-1,c-2' }), mockRes(), next);
+      expect(ticketDelivered).toHaveBeenCalledWith('ella', 'TKT-298', 'post-1234', ['c-1', 'c-2']);
     });
   });
 
