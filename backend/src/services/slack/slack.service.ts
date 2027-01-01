@@ -3038,19 +3038,22 @@ export class SlackService extends EventEmitter {
   }
 
   /**
-   * A user's display name and whether it is a bot (`users.info`).
+   * A user's display name, profile picture and whether it is a bot (`users.info`).
    *
    * @param userId - Slack user id
    * @returns Name + bot flag, or null when Slack does not know the id
    */
-  async getUserBasic(userId: string): Promise<{ name: string; isBot: boolean } | null> {
+  async getUserBasic(userId: string): Promise<{ name: string; isBot: boolean; image?: string } | null> {
     if (!this.client) throw new Error('Slack client not initialized');
     try {
       const res = await this.client.users.info({ user: userId });
       const u = res.user;
       if (!u) return null;
       const name = u.profile?.display_name || u.real_name || u.name || userId;
-      return { name, isBot: !!u.is_bot || u.id === 'USLACKBOT' };
+      // The client's own type names only the fields used so far; Slack sends the pictures in the same profile.
+      const pictures = (u.profile ?? {}) as { image_72?: unknown; image_48?: unknown };
+      const image = [pictures.image_72, pictures.image_48].find((x): x is string => typeof x === 'string' && x !== '');
+      return { name, isBot: !!u.is_bot || u.id === 'USLACKBOT', ...(image ? { image } : {}) };
     } catch {
       return null;
     }

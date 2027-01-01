@@ -54,6 +54,23 @@ describe('presentSlackMessages', () => {
     expect(asked).toEqual([[OWNER]]);
   });
 
+  it('adds the person\'s Slack photo once it is known, and never to an agent\'s post', async () => {
+    cache.set('U0IRIS0001', 'Iris Ran');
+    const photo = 'https://avatars.slack-edge.com/2026-01-01/iris_72.jpg';
+    deps.names.picture = (id) => (id === 'U0IRIS0001' ? photo : undefined);
+    const out = await presentSlackMessages(
+      [
+        row({ id: 'a', senderId: 'U0IRIS0001', metadata: slack('U0IRIS0001') }),
+        row({ id: 'b', senderId: 'U0NOPHOTO1', metadata: { ...slack('U0NOPHOTO1'), slackUserName: 'Sam' } }),
+        row({ id: 'c', senderType: 'agent', senderId: 'ella', metadata: slack('U0IRIS0001') }),
+      ],
+      deps,
+    );
+    expect(out[0].metadata).toMatchObject({ slackUserName: 'Iris Ran', slackUserImage: photo });
+    expect(out[1].metadata).not.toHaveProperty('slackUserImage');
+    expect(out[2].metadata).not.toHaveProperty('slackUserImage');
+  });
+
   it('answers synchronously when every name is already known', () => {
     cache.set('U0IRIS0001', 'Iris');
     const out = presentSlackMessages(

@@ -11,6 +11,8 @@
  *
  * This adds, on the way out and without touching what is stored:
  *  - `metadata.slackUserName`: the author's display name;
+ *  - `metadata.slackUserImage`: their Slack profile picture, once it is known
+ *    (the first read asks Slack in the background; a later read has it);
  *  - `metadata.slackAuthorIsOwner`: true when the author is the owner's Slack
  *    user. Naming only — it is NOT `ownerVerified` and proves nothing about
  *    who approved what (an old post read back from Slack is deliberately not
@@ -32,7 +34,7 @@ import type { ChatMessageDTO } from './types.js';
 /** Collaborators (injectable for tests). */
 export interface SlackMessagePresenterDeps {
   /** The Slack name cache */
-  names: Pick<SlackUserNamesService, 'peek' | 'unknown' | 'resolveMany'>;
+  names: Pick<SlackUserNamesService, 'peek' | 'unknown' | 'resolveMany'> & Partial<Pick<SlackUserNamesService, 'picture'>>;
   /** The existing owner check for a Slack user id (`isDecisionOwner`) */
   isOwner: (slackUserId: string) => boolean;
 }
@@ -85,6 +87,8 @@ function present(m: ChatMessageDTO, deps: SlackMessagePresenterDeps): ChatMessag
       const name = storedName(m) ?? safely(() => deps.names.peek(author));
       if (name) extra[C.USER_NAME_METADATA_KEY] = name;
     }
+    const image = safely(() => deps.names.picture?.(author));
+    if (image) extra[C.USER_IMAGE_METADATA_KEY] = image;
     if (safely(() => deps.isOwner(author)) === true) extra[C.AUTHOR_IS_OWNER_METADATA_KEY] = true;
   }
 
