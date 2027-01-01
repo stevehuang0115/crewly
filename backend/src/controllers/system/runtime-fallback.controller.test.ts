@@ -442,7 +442,7 @@ describe('runtime-fallback routes', () => {
 			expect((await post({ runtime: 'antigravity-cli', name: 'api' })).status).toBe(400);
 			expect((await post({ runtime: 'opencode-cli', name: 'work' })).status).toBe(400);
 			expect((await post({ runtime: 'crewly-agent', name: 'ds2', apiKey: 'sk-123456789' })).status).toBe(400);
-			expect((await post({ runtime: 'crewly-agent', name: 'ds2', model: 'ollama/llama3', apiKey: 'sk-123456789' })).status).toBe(400);
+			expect((await post({ runtime: 'crewly-agent', name: 'ds2', model: 'nobody/llama3', apiKey: 'sk-123456789' })).status).toBe(400);
 			expect((await post({ runtime: 'crewly-agent', name: 'ds2', model: 'deepseek/deepseek-chat' })).status).toBe(400);
 		});
 
