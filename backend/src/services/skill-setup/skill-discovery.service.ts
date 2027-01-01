@@ -25,6 +25,7 @@
  * @module services/skill-setup/skill-discovery.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -576,7 +577,7 @@ export class SkillDiscoveryService {
 		let officialReason: string;
 		if (local.source === 'bundled') {
 			official = true;
-			officialReason = 'bundled with Crewly';
+			officialReason = brandText('bundled with Crewly');
 		} else if (item) {
 			({ official, reason: officialReason } = registryOfficial(item));
 		} else {

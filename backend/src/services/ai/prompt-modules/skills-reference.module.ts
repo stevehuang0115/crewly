@@ -1,3 +1,4 @@
+import { brand, brandText } from '../../../../../config/brand.js';
 import { PromptModule, ModuleConfig } from './prompt-module.interface.js';
 import { BROWSER_PRIORITY_CONSTANTS } from '../../../constants.js';
 
@@ -67,13 +68,13 @@ export class SkillsReferenceModule implements PromptModule {
 		return [
 			'## Connected accounts (Google Workspace)',
 			'',
-			'The owner can connect Google to Crewly. When they have, these skills read and',
+			brandText('The owner can connect Google to Crewly. When they have, these skills read and'),
 			'write it directly through that grant — **no browser, no Chrome extension, no login**.',
 			'',
 			`- \`${p}/drive-search\` — find files in Drive by text, type or folder`,
 			`- \`${p}/drive-read\` — read a Drive file's content`,
 			`- \`${p}/drive-upload\` — put a file or text into Drive`,
-			`- \`${p}/send-file\` / \`receive-file\` — hand a LARGE file (video, archive, up to 2 GB) to another agent of this account, on this or another machine, via a temporary Crewly Cloud relay (needs Cloud sign-in). **For big files prefer these over Drive or Slack**; the receiver deletes it, unclaimed files vanish after 24 h`,
+			brand`- \`${p}/send-file\` / \`receive-file\` — hand a LARGE file (video, archive, up to 2 GB) to another agent of this account, on this or another machine, via a temporary Crewly Cloud relay (needs Cloud sign-in). **For big files prefer these over Drive or Slack**; the receiver deletes it, unclaimed files vanish after 24 h`,
 			`- \`${p}/request-file\` — ask the OWNER for a big file (video, archive; or a Slack attachment that "could not be downloaded") with a private upload link they open on their phone; you are told to \`receive-file\` when it lands. **Never ask the owner to compress a file or put it in Drive**`,
 			`- \`${p}/share-file\` — give the OWNER a LARGE file you made (an HD video, up to 4 GB) as a private link: they open it on their phone, watch it in the page and download it. **Use it when the owner should get a big deliverable; post the url in your own words, do not email, Slack-upload or Drive it**`,
 			`- \`${p}/docs-read\` / \`docs-write\` — read a Google Doc as text; create one or append to it`,
@@ -97,24 +98,24 @@ export class SkillsReferenceModule implements PromptModule {
 			'Consent is per product, so an account connected for Calendar cannot read Drive.',
 			'',
 			'**MCP servers** — to give the team an MCP server (including one that needs a key in a request header),',
-			'register it with Crewly: `POST /api/connectors/remote-mcp` with `{label, url, headers?}`, then grant roles with',
+			brandText('register it with Crewly: `POST /api/connectors/remote-mcp` with `{label, url, headers?}`, then grant roles with'),
 			'`PUT /api/connectors/access/mcp:<id>` (`{allowedRoles:[...]}`). Do NOT use `claude mcp add` or edit `~/.codex/config.toml`:',
-			'those reach only one runtime in one directory, while a Crewly-registered server reaches every runtime. Never print keys or header values.',
+			brandText('those reach only one runtime in one directory, while a Crewly-registered server reaches every runtime. Never print keys or header values.'),
 			'',
 			'**WhatsApp (owner\'s personal account, inbox mode)** — read and draft only:',
 			`\`${p}/whatsapp-inbox\` (chats needing a reply), \`whatsapp-read\` (a chat / search),`,
 			'`whatsapp-draft` (saves a reply as W12 — never sends), `whatsapp-send` (only after the',
 			'owner replies 「发 W12」). Never auto-reply; summarise, don\'t paste chats elsewhere.',
 			'',
-			'**Crewly Apps** — a small web app for the owner\'s phone (tracker, checklist, form):',
+			brandText('**Crewly Apps** — a small web app for the owner\'s phone (tracker, checklist, form):'),
 			`\`${p}/publish-app\` (publish/republish a directory, \`--notify\` / \`--share\` post a one-tap Open-app card to your DM with`,
 			`the owner, \`--public\` only ASKS the owner to make it public; its SKILL.md says how to write one), \`${p}/app-data\``,
 			`(read/write its data; \`--set-owner channel:#name\` sends the owner's comments to a team or channel), \`${p}/app-comments\` (the owner's comments on elements: reply, resolve after addressing).`,
 			'Owner edits, comments and anonymous public submissions (UNTRUSTED) arrive as `[APP CHANGES]`.',
-			'A "Crewly App" (or any app/tracker/page someone asks you to build for them) is ALWAYS published with',
+			brandText('A "Crewly App" (or any app/tracker/page someone asks you to build for them) is ALWAYS published with'),
 			'`publish-app` to apps.crewlyai.com — never your runtime\'s own hosting (ChatGPT Sites / *.chatgpt.site,',
-			'Vercel, Netlify, gists). Never call something else a Crewly App.',
-			`**Before building a new Crewly App, run \`${p}/find-app-template --query "<what it should do>"\`.** If a Marketplace`,
+			brandText('Vercel, Netlify, gists). Never call something else a Crewly App.'),
+			brand`**Before building a new Crewly App, run \`${p}/find-app-template --query "<what it should do>"\`.** If a Marketplace`,
 			`template is a good match, start from it with \`${p}/use-app-template <templateId> --dir ./<dir>\` (a new app in this`,
 			'account, empty data), adapt it to what the owner asked, republish with `publish-app --dir`, and tell the owner in',
 			'one line which template you started from. Only build from scratch when nothing fits.',
@@ -170,7 +171,7 @@ export class SkillsReferenceModule implements PromptModule {
 			'- `core/list-channels` — the channels you are in (rooms shared with agents of other teams, matched to Slack channels); post in one with `core/reply-channel --channel \'#name\'` (or its id)',
 			'- `core/channel-notes` — the wiki page of a shared room: who leads it, who covers what. When a person says in a room who leads it or who covers what, record it in the same turn with `--lead` / `--cover`',
 			'- `core/search-chat` — search the chat history you can see (keyword, channel, date range). Before telling anyone you can\'t find an earlier conversation or request, search chat history with `core/search-chat`',
-			'- `core/team-stats` — what Crewly recorded about a team\'s own work: tasks finished per day and owner answers, recent days against before. Run it before asking the owner for a number about the team',
+			brandText('- `core/team-stats` — what Crewly recorded about a team\'s own work: tasks finished per day and owner answers, recent days against before. Run it before asking the owner for a number about the team'),
 			'- `core/message-colleague` — private message to a colleague agent on any machine of this account. Colleagues in your Slack channel: coordinate there. Someone outside it: `list-colleagues`, then `message-colleague --to <name>`, only when the owner (or your lead for the owner) asks you to reach them; never start such contact yourself. When the owner asked YOU for something a colleague has (a file, a link, an answer), ask the colleague to send it back to you and give it to the owner where they asked; do not have the colleague deliver it somewhere else',
 			'',
 			'### Self-improvement skills (attention + calibration)',
@@ -259,7 +260,7 @@ export class SkillsReferenceModule implements PromptModule {
 				'- **Read** project files for status awareness (not for implementation)',
 				'- **Execute** orchestrator skill scripts for team coordination',
 				'- **Execute** agent skill scripts (`core/` memory and status tools)',
-				'- **Browser automation**: Crewly in Chrome first; Playwright MCP / headless only as a fallback (see Browser order below)',
+				brandText('- **Browser automation**: Crewly in Chrome first; Playwright MCP / headless only as a fallback (see Browser order below)'),
 				'',
 				'Implementation work (editing code, creating files) should be delegated to agents.',
 			);
@@ -269,14 +270,14 @@ export class SkillsReferenceModule implements PromptModule {
 				`- **Read/Write** files within the project directory`,
 				`- **Execute** bash scripts in \`${config.agentSkillsPath}/\` (agent core skills)`,
 				`- **Execute** bash scripts in \`${config.tlSkillsPath}/\` (team leader skills)`,
-				'- **Browser automation**: Crewly in Chrome first; Playwright MCP / headless only as a fallback (see Browser order below)',
+				brandText('- **Browser automation**: Crewly in Chrome first; Playwright MCP / headless only as a fallback (see Browser order below)'),
 			);
 		} else {
 			lines.push(
 				'This session has access to:',
 				`- **Read/Write** files within the project directory`,
 				`- **Execute** bash scripts in \`${config.agentSkillsPath}/\` (agent core skills)`,
-				'- **Browser automation**: Crewly in Chrome first; Playwright MCP / headless only as a fallback (see Browser order below)',
+				brandText('- **Browser automation**: Crewly in Chrome first; Playwright MCP / headless only as a fallback (see Browser order below)'),
 			);
 		}
 
@@ -287,9 +288,9 @@ export class SkillsReferenceModule implements PromptModule {
 			'',
 			'### Crewly in Chrome (remote-browser skill)',
 			'',
-			'"Crewly in Chrome" = the `remote-browser` skill. This is the ONLY way to control the user\'s real Chrome browser.',
+			brandText('"Crewly in Chrome" = the `remote-browser` skill. This is the ONLY way to control the user\'s real Chrome browser.'),
 			`- **Skill path:** \`${remoteBrowserPath}\``,
-			'- **How it works:** Sends commands to the Crewly Chrome Extension installed in the user\'s real Chrome browser.',
+			brandText('- **How it works:** Sends commands to the Crewly Chrome Extension installed in the user\'s real Chrome browser.'),
 			'  The Extension connects via direct WebSocket or Cloud Relay. The skill calls HTTP endpoints at `/api/browser/*`.',
 			'- **Has the user\'s login sessions:** Because it controls the user\'s actual Chrome, it has access to all logged-in sites.',
 			'- **NOT Playwright** — Playwright runs a headless/sandboxed browser with no user sessions.',

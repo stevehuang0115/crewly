@@ -10,6 +10,7 @@
  * @module services/system/input-guard-release-check
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawn } from 'child_process';
@@ -196,7 +197,7 @@ export function failingAgents(report: InputGuardReport): InputGuardAgentResult[]
  * @returns English sentence
  */
 export function onDiskWarning(version: string, running?: string | null): string {
-	return `Version ${version} is already installed on disk${running ? ` (Crewly keeps running ${running})` : ''}, so any restart (a crash, the supervisor, or a manual restart) will load ${version}.`;
+	return `Version ${version} is already installed on disk${running ? brand` (Crewly keeps running ${running})` : ''}, so any restart (a crash, the supervisor, or a manual restart) will load ${version}.`;
 }
 
 /**

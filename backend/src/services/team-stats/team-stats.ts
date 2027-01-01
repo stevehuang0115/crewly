@@ -1,3 +1,4 @@
+import { brandText } from '../../../../config/brand.js';
 /**
  * Team stats: what Crewly itself has recorded about a team's work, so an
  * agent can measure a before/after number instead of asking the owner for it
@@ -176,9 +177,9 @@ export function buildTeamStats(input: { team: StatsTeam; workItems: StatsWorkIte
   answers.forEach((t) => bump(t, 'ownerAnswers'));
 
   const notes = [
-    'tasksFinished counts tasks given to this team through Crewly that reached done or verified. Reviews and work done outside Crewly are not counted.',
+    brandText('tasksFinished counts tasks given to this team through Crewly that reached done or verified. Reviews and work done outside Crewly are not counted.'),
     'ownerAnswers counts decision cards the owner answered. Messages the owner wrote in chat are not counted, so the owner stepped in at least this often.',
-    'Hours spent by the owner are not recorded anywhere in Crewly: do not state hours from these numbers.',
+    brandText('Hours spent by the owner are not recorded anywhere in Crewly: do not state hours from these numbers.'),
   ];
   if (tasksFromMs !== null && team.createdAt && startOfDay(tasksFromMs) > startOfDay(Date.parse(team.createdAt)) + DAY_MS) {
     notes.push(`Task records start on ${dayOf(tasksFromMs)}; the team was created on ${dayOf(Date.parse(team.createdAt))}. Older tasks are no longer on record.`);

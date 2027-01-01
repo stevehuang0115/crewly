@@ -35,6 +35,7 @@
  * @module services/shared-channel/shared-channel-send.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { ORCHESTRATOR_SESSION_NAME, SHARED_CHANNEL_CONSTANTS } from '../../constants.js';
 import type { OwnerDecision, SharedSendSubject } from '../../types/decision.types.js';
 import type { DecisionKindHandler } from '../decisions/decision.service.js';
@@ -273,7 +274,7 @@ export class SharedChannelSendService implements DecisionKindHandler {
       return { success: false, code: 'too_long', error: `A message is at most ${SHARED_CHANNEL_CONSTANTS.MAX_TEXT_LENGTH} characters.` };
     }
     const links = await this.deps.listLinks();
-    if (!links) return { success: false, code: 'cloud_unavailable', error: 'Crewly Cloud cannot be reached from this machine right now. Try again later.' };
+    if (!links) return { success: false, code: 'cloud_unavailable', error: brandText('Crewly Cloud cannot be reached from this machine right now. Try again later.') };
     const link = links.find((l) => (linkId && l.linkId === linkId) || (!!ref.channelId && externalChannelIdOf(l.linkId) === ref.channelId));
     if (!link) return { success: false, code: 'not_found', error: `No shared channel with link id ${linkId || ref.channelId} on this account.` };
     if (link.status !== 'active') return { success: false, code: 'link_not_active', error: 'This link was revoked; nothing can be sent on it.' };

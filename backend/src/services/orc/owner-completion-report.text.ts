@@ -13,6 +13,7 @@
  * @module services/orc/owner-completion-report.text
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { OWNER_COMPLETION_REPORT_CONSTANTS as C } from '../../constants.js';
 
 /** Languages the fallback line is written in. */
@@ -193,10 +194,10 @@ export function fallbackLine(input: FallbackLineInput): string {
   const what = joinDeliverables(plainDeliverablesIn(input.deliverables, input.language), input.language);
   if (input.language === 'zh') {
     const sentence = what ? `${input.agentName} 做完了${what}。` : `${input.agentName} 把你要的事做完了。`;
-    return `${sentence}\n— 由 Crewly 代发`;
+    return brand`${sentence}\n— 由 Crewly 代发`;
   }
   const sentence = what ? `${input.agentName} finished ${what}.` : `${input.agentName} finished what you asked for.`;
-  return `${sentence}\n— sent by Crewly`;
+  return brand`${sentence}\n— sent by Crewly`;
 }
 
 /** Inputs of {@link leadFallbackLine}. */
@@ -231,8 +232,8 @@ export function leadFallbackLine(input: LeadFallbackLineInput): string {
   const link = input.approvalLink?.trim();
   if (input.language === 'zh') {
     const sentence = what ? `${input.workerName} 做完了你批准的${what}。` : `${input.workerName} 把你批准的事做完了。`;
-    return [sentence, ...(link ? [`批准的对话：${link}`] : []), '— 由 Crewly 代发'].join('\n');
+    return [sentence, ...(link ? [`批准的对话：${link}`] : []), brandText('— 由 Crewly 代发')].join('\n');
   }
   const sentence = what ? `${input.workerName} finished ${what}, which you approved.` : `${input.workerName} finished what you approved.`;
-  return [sentence, ...(link ? [`Where you approved it: ${link}`] : []), '— sent by Crewly'].join('\n');
+  return [sentence, ...(link ? [`Where you approved it: ${link}`] : []), brandText('— sent by Crewly')].join('\n');
 }

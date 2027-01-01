@@ -13,6 +13,7 @@
  * @module services/browser/browser-bridge.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { BrowserTargetError, matchBrowsers } from './browser-target.js';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer } from 'http';
@@ -1242,7 +1243,7 @@ export class BrowserBridgeService {
 		// Clear all pending commands
 		for (const [id, pending] of this.pendingCommands) {
 			clearTimeout(pending.timer);
-			pending.reject(new Error('Crewly in Chrome bridge shutting down'));
+			pending.reject(new Error(brandText('Crewly in Chrome bridge shutting down')));
 			this.pendingCommands.delete(id);
 		}
 

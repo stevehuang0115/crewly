@@ -13,6 +13,7 @@
  * @module utils/ensure-local-backend
  */
 
+import { brand } from '../../../config/brand.js';
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -139,7 +140,7 @@ export async function ensureLocalBackend(deps: EnsureBackendDeps = {}): Promise<
 	try {
 		logFile = (deps.startDetached ?? startBackendDetached)();
 	} catch (error) {
-		throw new BackendStartError(`Could not start Crewly: ${error instanceof Error ? error.message : String(error)}`, null);
+		throw new BackendStartError(brand`Could not start Crewly: ${error instanceof Error ? error.message : String(error)}`, null);
 	}
 	const deadline = now() + timeoutMs;
 	while (now() < deadline) {
@@ -147,7 +148,7 @@ export async function ensureLocalBackend(deps: EnsureBackendDeps = {}): Promise<
 		if (await isBackendUp(baseUrl, fetchImpl)) return 'started';
 	}
 	throw new BackendStartError(
-		`Crewly was started but did not answer on ${baseUrl} within ${Math.round(timeoutMs / 1000)}s.${logFile ? ` Its output is in ${logFile}.` : ''} Run \`crewly start\` in a terminal to see why.`,
+		brand`Crewly was started but did not answer on ${baseUrl} within ${Math.round(timeoutMs / 1000)}s.${logFile ? ` Its output is in ${logFile}.` : ''} Run \`crewly start\` in a terminal to see why.`,
 		logFile,
 	);
 }

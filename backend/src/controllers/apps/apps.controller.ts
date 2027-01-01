@@ -11,6 +11,7 @@
  * @module controllers/apps/apps.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import { LoggerService } from '../../services/core/logger.service.js';
 import { callerAgentSession } from '../../middleware/caller-identity.middleware.js';
@@ -44,7 +45,7 @@ export function sendAppsError(res: Response, err: unknown): void {
   if (err instanceof AppsCloudError) {
     const hint =
       err.code === CREWLY_APPS_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN
-        ? 'Ask the owner to sign this machine in to Crewly Cloud (`crewly cloud login`).'
+        ? brandText('Ask the owner to sign this machine in to Crewly Cloud (`crewly cloud login`).')
         : err.code === 'not_found'
           ? 'No such app, document or version for this account.'
           : undefined;
@@ -55,7 +56,7 @@ export function sendAppsError(res: Response, err: unknown): void {
   }
   const message = redactOpenLinkTokens(err instanceof Error ? err.message : String(err));
   logger.error('Unexpected Crewly Apps failure', { error: message });
-  res.status(500).json({ success: false, error: 'internal', message: 'Crewly Apps failed unexpectedly; check the backend log.' });
+  res.status(500).json({ success: false, error: 'internal', message: brandText('Crewly Apps failed unexpectedly; check the backend log.') });
 }
 
 /**

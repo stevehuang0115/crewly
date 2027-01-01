@@ -27,6 +27,7 @@
  * @module services/wiki/wiki-migrate.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -358,7 +359,7 @@ export class WikiMigrateService {
       return {
         ok: false,
         reason: 'project_root_missing',
-        message: `${crewlySrc} doesn't look like Crewly source (no config/ dir)`,
+        message: brand`${crewlySrc} doesn't look like Crewly source (no config/ dir)`,
       };
     }
 

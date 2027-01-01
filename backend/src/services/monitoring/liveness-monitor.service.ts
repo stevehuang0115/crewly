@@ -30,6 +30,7 @@
  * @see specs/2026-10-03-harness-drop-gaps.md §12
  */
 
+import { brand } from '../../../../config/brand.js';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
 import * as path from 'path';
 import { LIVENESS_MONITOR_CONSTANTS as C } from '../../constants.js';
@@ -113,17 +114,17 @@ export function livenessAlertText(gap: LivenessGap, machine: string, timeZone?: 
 	const dur = formatDuration(gap.to - gap.from);
 	const tail = ' Messages sent in that time were delayed; agents are picking them up now.';
 	if (gap.kind === 'stalled') {
-		return `⚠️ Crewly on ${machine} was stuck from ${fmt(gap.from)} to ${fmt(gap.to)} (${dur}) and did not handle anything in that time.${tail}`;
+		return brand`⚠️ Crewly on ${machine} was stuck from ${fmt(gap.from)} to ${fmt(gap.to)} (${dur}) and did not handle anything in that time.${tail}`;
 	}
 	if (gap.kind === 'crashed') {
 		if ((gap.count ?? 1) > 1) {
 			const last = gap.reason ? ` (last: ${gap.reason})` : '';
-			return `⚠️ Crewly on ${machine} crashed ${gap.count} times between ${fmt(gap.from)} and ${fmt(gap.to)}${last} and is running again.${tail}`;
+			return brand`⚠️ Crewly on ${machine} crashed ${gap.count} times between ${fmt(gap.from)} and ${fmt(gap.to)}${last} and is running again.${tail}`;
 		}
 		const why = gap.reason ? ` (${gap.reason})` : '';
-		return `⚠️ Crewly on ${machine} crashed at ${fmt(gap.from)}${why} and was back at ${fmt(gap.to)}.${tail}`;
+		return brand`⚠️ Crewly on ${machine} crashed at ${fmt(gap.from)}${why} and was back at ${fmt(gap.to)}.${tail}`;
 	}
-	return `⚠️ Crewly on ${machine} stopped without shutting down at ${fmt(gap.from)} and was back at ${fmt(gap.to)} (${dur} offline).${tail}`;
+	return brand`⚠️ Crewly on ${machine} stopped without shutting down at ${fmt(gap.from)} and was back at ${fmt(gap.to)} (${dur} offline).${tail}`;
 }
 
 /**

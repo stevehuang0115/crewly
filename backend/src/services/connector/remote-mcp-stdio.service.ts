@@ -21,6 +21,7 @@
  * @module services/connector/remote-mcp-stdio.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { spawn, type ChildProcess } from 'child_process';
 import { createHash } from 'crypto';
 import * as os from 'os';
@@ -231,7 +232,7 @@ export class StdioMcpClient {
     if (typeof msg.method === 'string') {
       if (msg.id === undefined || msg.id === null) return;
       if (msg.method === 'ping') this.write({ jsonrpc: '2.0', id: msg.id, result: {} });
-      else this.write({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Not supported through Crewly.' } });
+      else this.write({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: brandText('Not supported through Crewly.') } });
       return;
     }
     const waiting = this.pending.get(JSON.stringify(msg.id ?? null));

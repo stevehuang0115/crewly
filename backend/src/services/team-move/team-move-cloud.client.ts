@@ -7,6 +7,7 @@
  * @module services/team-move/team-move-cloud.client
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { createWriteStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -103,7 +104,7 @@ export class TeamMoveCloudClient {
 
   private url(suffix: string): string {
     const base = this.options.session.getCloudUrl();
-    if (!base) throw new TeamMoveCloudError('Not signed in to Crewly Cloud', 401, 'not_logged_in');
+    if (!base) throw new TeamMoveCloudError(brandText('Not signed in to Crewly Cloud'), 401, 'not_logged_in');
     return `${base.replace(/\/$/, '')}${C.CLOUD_PATH}${suffix}`;
   }
 
@@ -118,7 +119,7 @@ export class TeamMoveCloudClient {
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (attempt > 0) await this.sleep(this.retryBaseMs * 2 ** (attempt - 1));
       const token = this.options.session.getToken();
-      if (!token) throw new TeamMoveCloudError('Not signed in to Crewly Cloud', 401, 'not_logged_in');
+      if (!token) throw new TeamMoveCloudError(brandText('Not signed in to Crewly Cloud'), 401, 'not_logged_in');
       const instanceId = await this.options.getInstanceId();
       let response: Response;
       try {
@@ -160,7 +161,7 @@ export class TeamMoveCloudClient {
       return new TeamMoveCloudError(`Cloud redirected the request (HTTP ${response.status}${where ? ` to ${where.slice(0, 200)}` : ''}); refusing to follow it`, response.status, 'unexpected_redirect');
     }
     let message = `Cloud request failed (HTTP ${response.status})`;
-    if (response.status === 503) message = 'Crewly Cloud has no storage for team moves yet (storage_unavailable); try again later';
+    if (response.status === 503) message = brandText('Crewly Cloud has no storage for team moves yet (storage_unavailable); try again later');
     let code: string | undefined;
     try {
       const body = (await response.json()) as Json;

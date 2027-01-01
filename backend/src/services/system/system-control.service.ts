@@ -26,6 +26,7 @@
  * @module services/system/system-control.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
@@ -329,13 +330,13 @@ export class SystemControlService {
 		const running = this.deps.currentVersion;
 		let settled: SystemActionRecord;
 		if (record.status === 'stopping') {
-			settled = { ...record, status: 'completed', message: `Crewly was shut down and was started again at ${now}.` };
+			settled = { ...record, status: 'completed', message: brand`Crewly was shut down and was started again at ${now}.` };
 		} else if (record.status === 'restarting') {
 			if (record.kind === 'upgrade' && record.toVersion && running !== record.toVersion) {
 				settled = {
 					...record,
 					status: 'failed',
-					message: `Crewly came back on ${running ?? 'an unknown version'} instead of ${record.toVersion}.`,
+					message: brand`Crewly came back on ${running ?? 'an unknown version'} instead of ${record.toVersion}.`,
 				};
 			} else {
 				settled = {
@@ -350,10 +351,10 @@ export class SystemControlService {
 				status: 'interrupted',
 				message:
 					record.kind === 'upgrade'
-						? 'Crewly stopped before the upgrade finished. Nothing was installed or the install was not confirmed; try again.'
+						? brandText('Crewly stopped before the upgrade finished. Nothing was installed or the install was not confirmed; try again.')
 						: record.kind === 'shutdown'
-							? 'Crewly stopped before the shutdown finished.'
-							: 'Crewly stopped before the restart started.',
+							? brandText('Crewly stopped before the shutdown finished.')
+							: brandText('Crewly stopped before the restart started.'),
 			};
 		}
 		settled = { ...settled, completedAt: now, updatedAt: now, resultVersion: running };
@@ -423,7 +424,7 @@ export class SystemControlService {
 		else if (installKind === 'other') upgradeBlockedReason = SYSTEM_CONTROL_CONSTANTS.MESSAGES.NOT_NPM_GLOBAL;
 		else if (busy) upgradeBlockedReason = busy;
 		else if (!latest) upgradeBlockedReason = SYSTEM_CONTROL_CONSTANTS.MESSAGES.REGISTRY_UNREACHABLE;
-		else if (!updateAvailable) upgradeBlockedReason = `Crewly is up to date (${currentVersion}).`;
+		else if (!updateAvailable) upgradeBlockedReason = brand`Crewly is up to date (${currentVersion}).`;
 		else if (!this.deps.getInstaller()) upgradeBlockedReason = SYSTEM_CONTROL_CONSTANTS.MESSAGES.UNAVAILABLE;
 
 		return {
@@ -555,7 +556,7 @@ export class SystemControlService {
 			return { ok: false, httpStatus: 502, code: SYSTEM_CONTROL_CONSTANTS.CODES.REGISTRY_UNREACHABLE, error: SYSTEM_CONTROL_CONSTANTS.MESSAGES.REGISTRY_UNREACHABLE };
 		}
 		if (!currentVersion || !isNewerVersion(latest, currentVersion)) {
-			return { ok: false, httpStatus: 409, code: SYSTEM_CONTROL_CONSTANTS.CODES.UP_TO_DATE, error: `Crewly is already up to date (${currentVersion ?? latest}).` };
+			return { ok: false, httpStatus: 409, code: SYSTEM_CONTROL_CONSTANTS.CODES.UP_TO_DATE, error: brand`Crewly is already up to date (${currentVersion ?? latest}).` };
 		}
 		// The registry await gave another request a chance to start.
 		const raced = this.busyRefusal();
@@ -652,14 +653,14 @@ export class SystemControlService {
 		try {
 			this.deps.writeShutdownMarker?.();
 		} catch (error) {
-			this.fail(`Could not write the shutdown marker (${errorText(error)}); Crewly would come back by itself, so it was not shut down.`);
+			this.fail(brand`Could not write the shutdown marker (${errorText(error)}); Crewly would come back by itself, so it was not shut down.`);
 			return;
 		}
 		this.update({
 			status: 'stopping',
 			relaunch: null,
 			idleWaitEndedBy: ended === 'skipped' ? 'now' : ended === 'grace' ? 'cap' : 'idle',
-			message: 'Stopping the agents and Crewly…',
+			message: brandText('Stopping the agents and Crewly…'),
 		});
 		this.deps.logger.info('Shutting Crewly down', { requestedBy: this.action?.requestedBy, windDownEnded: ended });
 		let started = false;
@@ -726,7 +727,7 @@ export class SystemControlService {
 	private async runUpgrade(installer: UpgradeInstaller, version: string): Promise<void> {
 		if (this.action?.when === 'idle') await this.waitForIdle();
 		if (this.deps.isShutdownInProgress()) {
-			this.fail('Crewly started shutting down for another reason before the upgrade began.');
+			this.fail(brandText('Crewly started shutting down for another reason before the upgrade began.'));
 			return;
 		}
 		let deferred = false;
@@ -739,7 +740,7 @@ export class SystemControlService {
 				const attempt = await installer.installVersion(version);
 				if (!attempt.ok) {
 					this.deps.logger.warn('Manual upgrade install failed; not restarting', { version, outcome: attempt.outcome, reason: attempt.reason, ...attempt.details });
-					this.fail(`Could not install ${version}: ${attempt.reason}. Crewly keeps running ${this.deps.currentVersion}.`);
+					this.fail(brand`Could not install ${version}: ${attempt.reason}. Crewly keeps running ${this.deps.currentVersion}.`);
 					return;
 				}
 				deferred = attempt.deferred === true;
@@ -751,13 +752,13 @@ export class SystemControlService {
 				const handed = installer.beginDeferredInstall?.(version) ?? { ok: false as const, reason: 'no deferred install path' };
 				if (!handed.ok) {
 					installer.clearUpgradeMarker();
-					this.fail(`Could not install ${version}: ${handed.reason}. Crewly keeps running ${this.deps.currentVersion}.`);
+					this.fail(brand`Could not install ${version}: ${handed.reason}. Crewly keeps running ${this.deps.currentVersion}.`);
 					return;
 				}
 			}
 			const restarted = this.restartNow(
 				`owner upgrade ${this.deps.currentVersion} -> ${version}`,
-				deferred ? `Stopping to install ${version}; Crewly starts again by itself in a few minutes.` : `Installed ${version}. Restarting…`,
+				deferred ? brand`Stopping to install ${version}; Crewly starts again by itself in a few minutes.` : `Installed ${version}. Restarting…`,
 				deferred ? { helperRelaunches: true } : {},
 			);
 			if (!restarted) {
@@ -867,7 +868,7 @@ export class SystemControlService {
 			}
 		}
 		if (this.deps.isShutdownInProgress()) {
-			this.fail('Crewly started shutting down for another reason before the restart began.');
+			this.fail(brandText('Crewly started shutting down for another reason before the restart began.'));
 			return;
 		}
 		await this.deps.sleep(SYSTEM_CONTROL_CONSTANTS.RESPONSE_FLUSH_MS);
@@ -893,7 +894,7 @@ export class SystemControlService {
 					supervisor: supervisor.kind,
 				});
 			} catch (error) {
-				this.fail(`Could not arrange for Crewly to come back (${errorText(error)}), so it was not restarted.`);
+				this.fail(brand`Could not arrange for Crewly to come back (${errorText(error)}), so it was not restarted.`);
 				return false;
 			}
 		}

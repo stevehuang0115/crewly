@@ -13,6 +13,7 @@
  * @module services/apps/app-collaborators.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { AppCollaboratorSubject, DecisionOption, OwnerDecision } from '../../types/decision.types.js';
 import type { DecisionKindHandler, PrebuiltAsk } from '../decisions/decision.service.js';
 import type { AppsCloudClient } from './apps-cloud.client.js';
@@ -81,7 +82,7 @@ export class AppCollaboratorsService implements DecisionKindHandler {
     if (!me) throw validation('You are not a member of a team on this machine.');
     if (scope === 'team' && !me.team) throw validation('You have no team; ask for access for yourself with scope "agent".');
     const instanceId = await this.deps.instanceId();
-    if (!instanceId) throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, 'This machine has no Crewly Cloud instance id yet. Try again in a minute.');
+    if (!instanceId) throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, brandText('This machine has no Crewly Cloud instance id yet. Try again in a minute.'));
     // Cloud answers 404 when the app is not this account's.
     const view = await this.deps.client.request<{ name?: string }>('GET', `/apps/${appId}`, { agent: agentSession });
     const decisions = this.deps.decisions();
@@ -152,7 +153,7 @@ export class AppCollaboratorsService implements DecisionKindHandler {
   async add(appId: unknown, body: Record<string, unknown>): Promise<CollaboratorList> {
     const id = requireAppId(appId);
     const instanceId = typeof body['instanceId'] === 'string' && body['instanceId'] ? body['instanceId'] : await this.deps.instanceId();
-    if (!instanceId) throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, 'This machine has no Crewly Cloud instance id yet.');
+    if (!instanceId) throw new AppsCloudError(409, C.ERROR_CODES.NO_INSTANCE, brandText('This machine has no Crewly Cloud instance id yet.'));
     return this.deps.client.request<CollaboratorList>('PUT', `/apps/${id}/collaborators`, { body: { ...body, instanceId }, asOwner: true });
   }
 

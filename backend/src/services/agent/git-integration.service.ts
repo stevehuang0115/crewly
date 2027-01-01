@@ -1,3 +1,4 @@
+import { brandText } from '../../../../config/brand.js';
 import { spawn, exec, execFile } from 'child_process';
 import { promisify } from 'util';
 import * as path from 'path';
@@ -272,7 +273,7 @@ export class GitIntegrationService {
       // Perform the commit
       await this.commitChanges(projectPath, {
         autoGenerate: config.autoMessage,
-        co_authors: ['Crewly <noreply@crewly.com>']
+        co_authors: [brandText('Crewly <noreply@crewly.com>')]
       });
 
       this.logger.info('Scheduled commit completed', { projectPath: projectPath });

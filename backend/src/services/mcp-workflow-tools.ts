@@ -8,6 +8,7 @@
  * @module services/mcp-workflow-tools
  */
 
+import { brand } from '../../../config/brand.js';
 import path from 'node:path';
 
 /** Timing of `crewly_run_workflow` while a new team starts. */
@@ -221,7 +222,7 @@ export class McpWorkflowTools {
     const known = (listed.body.data ?? []).find((p) => path.resolve(p.path) === projectPath);
     if (known) return known;
     const added = await this.call<{ id: string; path: string }>('/api/projects', json({ path: projectPath }));
-    if (!added.ok || !added.body.data?.id) return `Could not add the folder ${projectPath} as a Crewly project: ${added.body.error ?? `HTTP ${added.status}`}`;
+    if (!added.ok || !added.body.data?.id) return brand`Could not add the folder ${projectPath} as a Crewly project: ${added.body.error ?? `HTTP ${added.status}`}`;
     return added.body.data;
   }
 

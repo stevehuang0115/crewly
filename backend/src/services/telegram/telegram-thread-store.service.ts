@@ -11,6 +11,7 @@
  * @module services/telegram/telegram-thread-store
  */
 
+import { brand } from '../../../../config/brand.js';
 import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
@@ -127,7 +128,7 @@ export class TelegramThreadStoreService {
 		}
 
 		const timestamp = formatMessageTimestamp();
-		const entry = `\n**Crewly** (${timestamp}):\n${message}\n`;
+		const entry = brand`\n**Crewly** (${timestamp}):\n${message}\n`;
 		await fs.appendFile(filePath, entry, 'utf-8');
 	}
 

@@ -56,6 +56,7 @@
  * @module services/harness/harness-relogin.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import type { ReloginSiblingRelay } from './relogin-reply.relay.js';
 import type { SlackBlock } from '../../types/slack.types.js';
 import {
@@ -632,12 +633,12 @@ export function formatLinkDm(session: LoginSession, _waiting: readonly string[] 
 	if (session.method === 'device') {
 		lines.push('1. Open this link on your phone:', session.url ?? '', '', '2. Enter this code:', session.userCode ?? '', '');
 		if (wording.switchAccount) lines.push('To use a different account, switch to it on that page first.');
-		lines.push('Finish signing in on your phone; Crewly continues by itself.');
+		lines.push(brandText('Finish signing in on your phone; Crewly continues by itself.'));
 	} else {
 		lines.push('1. Open this link on your phone and approve:', session.url ?? '', '');
 		if (wording.switchAccount) lines.push('   To use a different account, switch to it on that page before approving.', '');
 		lines.push('2. Reply here with the code the page shows (just the code).', '');
-		lines.push('The link works for 15 minutes. Crewly enters the code and the agents carry on.');
+		lines.push(brandText('The link works for 15 minutes. Crewly enters the code and the agents carry on.'));
 	}
 	return lines.join('\n');
 }
@@ -655,7 +656,7 @@ export function formatScreenDm(session: LoginSession, _waiting: readonly string[
 	return [
 		loginDmHeader(session.harnessId, wording),
 		'',
-		"Crewly started the sign-in but doesn't recognise its screen. It shows:",
+		brandText("Crewly started the sign-in but doesn't recognise its screen. It shows:"),
 		'```',
 		screen,
 		'```',
@@ -761,7 +762,7 @@ const WHICH_HARNESS_HINT = 'Reply `relogin claude`, `relogin codex`, or `relogin
  * @returns Slack mrkdwn text
  */
 export function formatWhichHarnessDm(name: string | null): string {
-	return name ? `Crewly doesn't run "${name}". Which one should I sign in? ${WHICH_HARNESS_HINT}` : `Which one should I sign in? ${WHICH_HARNESS_HINT}`;
+	return name ? brand`Crewly doesn't run "${name}". Which one should I sign in? ${WHICH_HARNESS_HINT}` : `Which one should I sign in? ${WHICH_HARNESS_HINT}`;
 }
 
 /**
@@ -773,9 +774,9 @@ export function formatWhichHarnessDm(name: string | null): string {
 export function formatNoBrokerLoginDm(harnessId: HarnessId): string {
 	const name = displayName(harnessId);
 	if (harnessId === HARNESS_CONSTANTS.IDS.GEMINI_CLI) {
-		return `${name} is enterprise-only; Crewly can't sign it in. ${WHICH_HARNESS_HINT}`;
+		return brand`${name} is enterprise-only; Crewly can't sign it in. ${WHICH_HARNESS_HINT}`;
 	}
-	return `${name} has no sign-in link Crewly can use. ${WHICH_HARNESS_HINT}`;
+	return brand`${name} has no sign-in link Crewly can use. ${WHICH_HARNESS_HINT}`;
 }
 
 /** DM after the login failed (sent once per failure).
@@ -1705,7 +1706,7 @@ export class HarnessReloginService {
 		}
 		const account = options.account ?? null;
 		if (account && !ACCOUNT_HARNESSES.includes(harnessId)) {
-			return { status: 'no_broker_login', harnessId, message: `Only Claude Code, Codex and Antigravity can have more than one account in Crewly. ${WHICH_HARNESS_HINT}` };
+			return { status: 'no_broker_login', harnessId, message: brand`Only Claude Code, Codex and Antigravity can have more than one account in Crewly. ${WHICH_HARNESS_HINT}` };
 		}
 		const existing = this.flows.get(flowKey(harnessId, account));
 		const restarted = Boolean(existing && existing.phase === 'running');
@@ -2366,7 +2367,7 @@ export class HarnessReloginService {
 			}
 			this.logger.warn('Re-login: could not start the login', { harnessId: flow.harnessId, error: reason });
 			flow.phase = 'signed_out';
-			void this.dm(flow, formatFailureDm(flow.harnessId, `Crewly could not start the sign-in (${reason})`));
+			void this.dm(flow, formatFailureDm(flow.harnessId, brand`Crewly could not start the sign-in (${reason})`));
 			return;
 		}
 		flow.sessionId = session.id;

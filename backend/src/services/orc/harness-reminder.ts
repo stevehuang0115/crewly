@@ -8,6 +8,7 @@
  * @module services/orc/harness-reminder
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { HARNESS_REMINDER_CONSTANTS } from '../../constants.js';
 
 /**
@@ -90,7 +91,7 @@ export function leadStaleNotice(what: string, agent: string, since: string | num
   const age = reminderAgeMs(since, now);
   return (
     `[STALE ITEM] ${agent} still has an item from ${age === null ? 'a while' : `${formatReminderAge(age)}`} ago open: "${what.slice(0, 200)}". ` +
-    'Crewly stopped reminding the agent (too old). Decide whether it is still needed: close it or re-assign it. ' +
+    brandText('Crewly stopped reminding the agent (too old). Decide whether it is still needed: close it or re-assign it. ') +
     'Do not message the owner about it unless it is still wanted and nobody has told them.'
   );
 }

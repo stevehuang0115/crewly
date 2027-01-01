@@ -8,6 +8,7 @@
  * @module controllers/cloud/cloud.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { Request, Response, NextFunction } from 'express';
 import { CloudClientService } from '../../services/cloud/cloud-client.service.js';
 import { DeviceIdentityService } from '../../services/cloud/device-identity.service.js';
@@ -705,7 +706,7 @@ export async function mobilePair(req: Request, res: Response, next: NextFunction
   if (rejectNonOwner(req, res, {
     success: false,
     error: 'owner_only',
-    message: 'Mobile pairing hands out the Cloud session and is owner-only. Crewly credentials are not available to agents.',
+    message: brandText('Mobile pairing hands out the Cloud session and is owner-only. Crewly credentials are not available to agents.'),
   })) return;
   try {
     const identityService = DeviceIdentityService.getInstance();
@@ -768,7 +769,7 @@ const CLOUD_SEARCH_TIMEOUT_MS = 30_000;
  * @param res - Cloud's JSON response with Cloud's status; 503 when not connected
  */
 export async function cloudSearch(req: Request, res: Response): Promise<void> {
-  if (rejectUnverifiedCaller(req, res, 'Web search through Crewly Cloud')) return;
+  if (rejectUnverifiedCaller(req, res, brandText('Web search through Crewly Cloud'))) return;
   const body = (req.body ?? {}) as { query?: unknown; max_results?: unknown };
   if (typeof body.query !== 'string' || body.query.trim().length === 0) {
     res.status(400).json({ success: false, error: 'query is required' });
@@ -780,7 +781,7 @@ export async function cloudSearch(req: Request, res: Response): Promise<void> {
   if (!token || !cloudUrl) {
     res.status(503).json({
       success: false,
-      error: 'Crewly Cloud is not connected. Ask the owner to sign in (crewly cloud login) to enable web search.',
+      error: brandText('Crewly Cloud is not connected. Ask the owner to sign in (crewly cloud login) to enable web search.'),
     });
     return;
   }

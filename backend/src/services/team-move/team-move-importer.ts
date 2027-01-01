@@ -16,6 +16,7 @@
  * @module services/team-move/team-move-importer
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -237,7 +238,7 @@ export function leftOutMemory(project: PackageProject): { files: SkippedFile[]; 
  * @returns The folder, in words
  */
 function sourceDataDir(project: PackageProject): string {
-  return project.dataDir === 'home' ? "the source's Crewly home" : `${project.sourcePath}/${project.dataDir} on the source`;
+  return project.dataDir === 'home' ? brandText("the source's Crewly home") : `${project.sourcePath}/${project.dataDir} on the source`;
 }
 
 /** The importer. */
@@ -332,7 +333,7 @@ export class TeamMoveImporter {
     }
     if (manifest.kind !== C.PACKAGE_KIND) throw new TeamMoveImportError('not a team move package', 'invalid_package');
     if (manifest.schemaVersion !== C.SCHEMA_VERSION) {
-      throw new TeamMoveImportError(`package schema ${manifest.schemaVersion} is not supported (this machine reads ${C.SCHEMA_VERSION}); update Crewly here`, 'unsupported');
+      throw new TeamMoveImportError(brand`package schema ${manifest.schemaVersion} is not supported (this machine reads ${C.SCHEMA_VERSION}); update Crewly here`, 'unsupported');
     }
     if (manifest.moveId !== input.moveId) throw new TeamMoveImportError('the package belongs to another move', 'invalid_package');
     if (manifest.noSecrets !== true) throw new TeamMoveImportError('the package was not secret-scanned', 'invalid_package');
@@ -978,7 +979,7 @@ export class TeamMoveImporter {
       reconnect.push({
         label: `${label} login on ${machine}`,
         kind: 'runtime',
-        detail: meanwhile + 'Tell Crewly Orc in Slack "log in to ' + runtime.replace(/-cli$/, '').replace(/-code$/, '') + '"; it sends you a login link for your phone.',
+        detail: meanwhile + brandText('Tell Crewly Orc in Slack "log in to ') + runtime.replace(/-cli$/, '').replace(/-code$/, '') + '"; it sends you a login link for your phone.',
       });
     }
     for (const connector of manifest.requiredConnectors ?? []) {
@@ -1000,7 +1001,7 @@ export class TeamMoveImporter {
       reconnect.push({
         label: `Sign in to ${service} on ${machine}`,
         kind: 'git',
-        detail: `${names.join(', ')}: ${machine} has no ${service} credentials. Tell Crewly Orc in Slack "sign in to ${service} on ${machine}"; it runs ${host === 'github.com' ? '`gh auth login`' : 'the login'} and sends you a code link for your phone. Then push/pull from ${machine}.`,
+        detail: brand`${names.join(', ')}: ${machine} has no ${service} credentials. Tell Crewly Orc in Slack "sign in to ${service} on ${machine}"; it runs ${host === 'github.com' ? '`gh auth login`' : 'the login'} and sends you a code link for your phone. Then push/pull from ${machine}.`,
       });
     }
 
@@ -1016,7 +1017,7 @@ export class TeamMoveImporter {
         const names = left.slice(0, 5).map((f) => `${f.path} (${f.reason.replace('_', ' ')})`).join(', ');
         warnings.push(`${p.name}: ${left.length} working file(s) were not moved: ${names}${left.length > 5 ? ', ...' : ''}. Copy them by hand if needed.`);
       }
-      if (p.sharedWithTeams.length > 0) warnings.push(`${p.name} is also used by ${p.sharedWithTeams.join(', ')}; its Crewly data was copied and stays on the source too.`);
+      if (p.sharedWithTeams.length > 0) warnings.push(brand`${p.name} is also used by ${p.sharedWithTeams.join(', ')}; its Crewly data was copied and stays on the source too.`);
     }
     if ((data['ticketsKept'] ?? 0) > 0) warnings.push(`${data['ticketsKept']} ticket(s) from the source were not copied: this machine already has the project and keeps its own ticket backlog.`);
     if ((data['filesReplaced'] ?? 0) > 0) warnings.push(`${data['filesReplaced']} existing file(s) were replaced by the moved version; the old copies are next to them as *.pre-move-*.`);

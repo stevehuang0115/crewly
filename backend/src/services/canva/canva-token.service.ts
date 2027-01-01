@@ -9,6 +9,7 @@
  * @module services/canva/canva-token.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { PEOPLE_CONSTANTS } from '../../constants.js';
 import { actingForHeaders, actorCacheSuffix } from '../people/acting-for.service.js';
 import { notPermittedMessage, readNotPermitted, type GrantOwnership, type GrantSharing } from '../people/grant-sharing.js';
@@ -82,13 +83,13 @@ export class CanvaError extends Error {
 export function mapCloudFailure(httpStatus: number, code: string | undefined, message: string | undefined): CanvaError {
   const CODES = CANVA_CONSTANTS.ERROR_CODES;
   if (httpStatus === 401 || httpStatus === 403) {
-    return new CanvaError(401, CODES.NOT_LOGGED_IN, 'Crewly Cloud session expired. Sign in to Crewly Cloud again.');
+    return new CanvaError(401, CODES.NOT_LOGGED_IN, brandText('Crewly Cloud session expired. Sign in to Crewly Cloud again.'));
   }
   if (httpStatus === 404 || httpStatus === 409 || code === CODES.NOT_CONNECTED || code === 'grant_revoked') {
-    return new CanvaError(409, CODES.NOT_CONNECTED, 'Canva is not connected for this Crewly Cloud account.');
+    return new CanvaError(409, CODES.NOT_CONNECTED, brandText('Canva is not connected for this Crewly Cloud account.'));
   }
   if (httpStatus === 503 || code === CODES.NOT_CONFIGURED) {
-    return new CanvaError(503, CODES.NOT_CONFIGURED, 'Crewly Cloud is not configured for Canva.');
+    return new CanvaError(503, CODES.NOT_CONFIGURED, brandText('Crewly Cloud is not configured for Canva.'));
   }
   if (httpStatus === 502 || code === CODES.CANVA_ERROR) {
     return new CanvaError(502, CODES.CANVA_ERROR, message || 'Canva rejected the token request.');
@@ -204,7 +205,7 @@ export class CanvaTokenService {
     const token = this.cloud.getToken();
     const base = this.cloud.getCloudUrl();
     if (!this.isCloudAvailable() || !token || !base) {
-      throw new CanvaError(401, CANVA_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, 'Sign in to Crewly Cloud first.');
+      throw new CanvaError(401, CANVA_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, brandText('Sign in to Crewly Cloud first.'));
     }
     const url = new URL(`${base.replace(/\/$/, '')}${CANVA_CONSTANTS.CLOUD_PATH}${CANVA_CONSTANTS.CLOUD_ENDPOINTS.START}`);
     url.searchParams.set('token', token);
@@ -245,7 +246,7 @@ export class CanvaTokenService {
     const token = this.cloud.getToken();
     const base = this.cloud.getCloudUrl();
     if (!this.isCloudAvailable() || !token || !base) {
-      throw new CanvaError(401, CANVA_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, 'Not signed in to Crewly Cloud.');
+      throw new CanvaError(401, CANVA_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, brandText('Not signed in to Crewly Cloud.'));
     }
     const url = `${base.replace(/\/$/, '')}${CANVA_CONSTANTS.CLOUD_PATH}${suffix}`;
     let res: Response;
@@ -258,7 +259,7 @@ export class CanvaTokenService {
         signal: AbortSignal.timeout(CANVA_CONSTANTS.REQUEST_TIMEOUT_MS),
       });
     } catch (err) {
-      throw new CanvaError(502, CANVA_CONSTANTS.ERROR_CODES.NETWORK, `Crewly Cloud unreachable: ${err instanceof Error ? err.message : String(err)}`);
+      throw new CanvaError(502, CANVA_CONSTANTS.ERROR_CODES.NETWORK, brand`Crewly Cloud unreachable: ${err instanceof Error ? err.message : String(err)}`);
     }
     const text = await res.text();
     let parsed: { success?: boolean; data?: T; error?: string; code?: string } = {};

@@ -13,6 +13,7 @@
  * @module services/worktree/low-disk-guard
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import { WORKTREE_JANITOR_CONSTANTS } from '../../constants.js';
 import { formatBytes } from './worktree-janitor.git.js';
@@ -288,7 +289,7 @@ export function buildLowDiskNotice(input: {
 	const title = input.urgent ? 'URGENT: disk almost full' : 'Disk space is running low';
 	const lines: string[] = [];
 	const ofDisk = input.totalBytes ? ` of ${formatBytes(input.totalBytes)}` : '';
-	lines.push(`Only ${formatBytes(input.freeBytes)}${ofDisk} free on this machine.${input.urgent ? ' Crewly and the agents may stop working soon.' : ''}`);
+	lines.push(`Only ${formatBytes(input.freeBytes)}${ofDisk} free on this machine.${input.urgent ? brandText(' Crewly and the agents may stop working soon.') : ''}`);
 	const breakdown = input.freed ? describeFreed(input.freed) : '';
 	lines.push(
 		breakdown
@@ -305,6 +306,6 @@ export function buildLowDiskNotice(input: {
 	} else {
 		lines.push('Please free up some space.');
 	}
-	lines.push('I only clean what agents left behind (worktrees, scratch dirs, agent transcripts, Crewly temp files and logs); your own files, downloads and app caches I never touch.');
+	lines.push(brandText('I only clean what agents left behind (worktrees, scratch dirs, agent transcripts, Crewly temp files and logs); your own files, downloads and app caches I never touch.'));
 	return { title, message: lines.join('\n') };
 }

@@ -21,6 +21,7 @@
  * @module services/talk/talk-live-token.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { TALK_LIVE_CONSTANTS } from '../../constants.js';
 import { getHarnessCredentialsStore } from '../harness/harness-credentials.store.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
@@ -116,7 +117,7 @@ export function driveToolDeclarations(): LiveFunctionDeclaration[] {
   return [
     {
       name: 'list_targets',
-      description: 'Everyone the owner can talk to: agents (with team and machine), teams (answered by their lead) and Crewly channels. Use it when you are not sure who the owner means.',
+      description: brandText('Everyone the owner can talk to: agents (with team and machine), teams (answered by their lead) and Crewly channels. Use it when you are not sure who the owner means.'),
     },
     {
       name: 'send_to',
@@ -196,7 +197,7 @@ const LANGUAGE_NAMES: Record<LiveLanguage, string> = { zh: 'Mandarin Chinese', e
  */
 export function driveSystemInstruction(language: LiveLanguage): string {
   return [
-    "You are Crewly's voice orchestrator. The owner talks to their agents through you, on a phone, often while driving: they cannot look at the screen.",
+    brandText("You are Crewly's voice orchestrator. The owner talks to their agents through you, on a phone, often while driving: they cannot look at the screen."),
     `Speak ${LANGUAGE_NAMES[language]} to start; if the owner speaks another language, switch to it and stay in it.`,
     'Be brief: one or two short sentences, natural spoken language, no lists. Never read URLs, ids, file paths or ticket numbers aloud.',
     'Start with one short greeting and listen. Do not read anything out on your own.',

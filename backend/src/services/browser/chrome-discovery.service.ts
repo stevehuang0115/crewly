@@ -14,6 +14,7 @@
  * @module services/browser/chrome-discovery.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { execSync } from 'child_process';
 import { existsSync } from 'fs';
 import * as path from 'path';
@@ -150,7 +151,7 @@ export class ChromeDiscoveryService {
 			result.suggestion =
 				'Chrome is running but without CDP. Restart Chrome with: ' +
 				`"open -a 'Google Chrome' --args --remote-debugging-port=9222" ` +
-				'or use Crewly\'s launch-chrome-cdp.sh';
+				brandText('or use Crewly\'s launch-chrome-cdp.sh');
 		} else if (!result.found) {
 			result.suggestion = 'No Chrome detected. Install Chrome or launch with CDP enabled.';
 		}

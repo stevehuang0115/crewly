@@ -12,6 +12,7 @@
  * @module services/wiki/channel-pages-nightly.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { CHANNEL_PAGE_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
@@ -136,7 +137,7 @@ export function buildNightlyBrief(day: string, rooms: readonly NightlyRoom[]): s
   const out: string[] = [
     `# Channel pages: nightly update (${day})`,
     '',
-    'Each shared room has a wiki page saying who leads it, who covers what, and what was decided. Crewly attaches it to every message a person writes in the room, so agents know whose question it is. Bring the pages below up to date from what was said since the last pass.',
+    brandText('Each shared room has a wiki page saying who leads it, who covers what, and what was decided. Crewly attaches it to every message a person writes in the room, so agents know whose question it is. Bring the pages below up to date from what was said since the last pass.'),
     '',
     'For each room, with the `channel-notes` skill (`bash config/skills/agent/core/channel-notes/execute.sh --channel <room id> …`):',
     '- `--cover "<name>: <what>"` for each agent whose standing part in the room shows in the messages (what they answered, what they took on). One line per agent; skip an agent whose line is already right.',

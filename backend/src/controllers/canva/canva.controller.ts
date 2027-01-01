@@ -8,6 +8,7 @@
  * @module controllers/canva/canva.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { PEOPLE_CONSTANTS } from '../../constants.js';
 import { connectingPerson, createSharingHandler } from '../connector/grant-sharing.handler.js';
 import { actorFromRequest, recordActivity } from '../../services/activity/activity-log.service.js';
@@ -72,13 +73,13 @@ export function sendCanvaError(req: Request, res: Response, err: unknown): void 
     let hint: string;
     switch (err.code) {
       case CODES.NOT_CONNECTED:
-        hint = connectUrlOrNull(req) ?? 'Sign in to Crewly Cloud (Settings → Cloud & devices), then connect Canva under Connections.';
+        hint = connectUrlOrNull(req) ?? brandText('Sign in to Crewly Cloud (Settings → Cloud & devices), then connect Canva under Connections.');
         break;
       case CODES.NOT_LOGGED_IN:
-        hint = 'Sign in to Crewly Cloud first (Settings → Cloud & devices).';
+        hint = brandText('Sign in to Crewly Cloud first (Settings → Cloud & devices).');
         break;
       case CODES.NOT_CONFIGURED:
-        hint = 'Crewly Cloud is not configured for Canva; nothing to do on this instance.';
+        hint = brandText('Crewly Cloud is not configured for Canva; nothing to do on this instance.');
         break;
       case CODES.VALIDATION:
         hint = 'Fix the request and retry.';
@@ -89,7 +90,7 @@ export function sendCanvaError(req: Request, res: Response, err: unknown): void 
         getConnectorUseAudit().refused({ connectorId: CANVA_CONSTANTS.CONNECTOR_ID, actor: actorFromRequest(req), reason: 'grant_not_shared', what: req.path });
         break;
       default:
-        hint = err.status === 401 ? 'The Canva token was rejected; retry once — the cache has been cleared.' : 'Canva or Crewly Cloud failed; retry later.';
+        hint = err.status === 401 ? 'The Canva token was rejected; retry once — the cache has been cleared.' : brandText('Canva or Crewly Cloud failed; retry later.');
     }
     res.status(err.status).json({ success: false, error: err.code, message: err.message, hint });
     return;

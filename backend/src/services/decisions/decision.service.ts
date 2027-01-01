@@ -15,6 +15,7 @@
  * @module services/decisions/decision.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { isAudioOrVideo } from '../../utils/inbound-file-hint.utils.js';
 import { AgentPromptReferenceService } from '../orc/agent-prompt-reference.service.js';
 import { withQueueMeta, type QueueMessageMeta } from '../messaging/queue-priority.js';
@@ -2259,7 +2260,7 @@ export class DecisionService {
    */
   private whereLine(d: OwnerDecision): string {
     if (!d.card) return '';
-    return ` To post an update for the owner, run: reply --decision ${d.id} "<your message>" — Crewly posts it in the card's thread.`;
+    return brand` To post an update for the owner, run: reply --decision ${d.id} "<your message>" — Crewly posts it in the card's thread.`;
   }
 
   // ---------------------------------------------------------------------------
@@ -2343,7 +2344,7 @@ export class DecisionService {
     // One short note, so a ticket closed by mistake is recoverable.
     await this.tellAsker(
       d,
-      `[DECISION ${d.id}] Crewly closed your question "${d.question}" without asking the owner: ${reason}. Nothing was posted to the owner. If that is wrong and the work is still open, ask again with ask-owner.`,
+      brand`[DECISION ${d.id}] Crewly closed your question "${d.question}" without asking the owner: ${reason}. Nothing was posted to the owner. If that is wrong and the work is still open, ask again with ask-owner.`,
     );
     return true;
   }
@@ -2777,7 +2778,7 @@ function systemChoiceFromText(d: OwnerDecision, text: string): DecisionChoice | 
  */
 function siblingsLine(ids: readonly string[]): string {
   if (ids.length === 0) return '';
-  return ` Crewly closed your other open card${ids.length === 1 ? '' : 's'} on this (${ids.join(', ')}): this answer covers ${ids.length === 1 ? 'it' : 'them'} — don't ask again.`;
+  return brand` Crewly closed your other open card${ids.length === 1 ? '' : 's'} on this (${ids.join(', ')}): this answer covers ${ids.length === 1 ? 'it' : 'them'} — don't ask again.`;
 }
 
 /**

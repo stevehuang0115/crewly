@@ -27,6 +27,7 @@
  * @module services/team-move/team-move-exporter
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createWriteStream } from 'node:fs';
@@ -871,7 +872,7 @@ export class TeamMoveExporter {
   private notMovedList(): string[] {
     return [
       'Credentials, API keys, OAuth/connector grants and runtime logins (Claude, Codex, ...)',
-      'Slack bot tokens (Crewly Cloud re-points the agents\' Slack apps to the target)',
+      brandText('Slack bot tokens (Crewly Cloud re-points the agents\' Slack apps to the target)'),
       'Source code of git projects that have a remote (cloned from it on the target; projects that are not git repositories, and repositories without a remote or with unpushed commits, travel in the package)',
       "Chat message history beyond the team's Slack room (channels and rooms move; the room's recent messages come along, other messages stay on the source)",
       'Running sessions, logs, build output and node_modules (each member\'s latest Claude Code conversation does come along)',

@@ -18,6 +18,7 @@
  * @module services/harness/sealed-key-box
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { createDecipheriv, createECDH, createHash, hkdfSync, type ECDH } from 'crypto';
 
 /** What the page needs to seal a key. */
@@ -87,7 +88,7 @@ export class SealedKeyBox {
 		const s = sealed as Partial<Record<keyof SealedKey, unknown>> | null;
 		if (!s || typeof s !== 'object' || [s.keyId, s.eph, s.iv, s.ct].some((v) => typeof v !== 'string')) throw new SealedKeyError('The sealed API key is incomplete. Try again.');
 		const { ecdh, pub } = this.keys();
-		if (s.keyId !== pub.keyId) throw new SealedKeyError('Crewly restarted in between. Save the key again.');
+		if (s.keyId !== pub.keyId) throw new SealedKeyError(brandText('Crewly restarted in between. Save the key again.'));
 		const [eph, iv, ct] = [s.eph, s.iv, s.ct].map((v) => Buffer.from(v as string, 'base64'));
 		if (eph.length !== POINT_BYTES || iv.length !== IV_BYTES || ct.length <= TAG_BYTES || ct.length > MAX_CT_BYTES) throw new SealedKeyError('The sealed API key is incomplete. Try again.');
 		try {

@@ -9,6 +9,7 @@
  * @module controllers/skill-setup/skill-setup.controller
  */
 
+import { brand } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import { isOwnerDashboardRequest, readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
 import { getSkillDiscoveryService, type SkillCandidate, type SkillDiscoveryService } from '../../services/skill-setup/skill-discovery.service.js';
@@ -429,7 +430,7 @@ export function createSkillSetupController(deps: SkillSetupControllerDeps = {}):
 					return;
 				}
 				if (skill.source === 'bundled') {
-					res.status(409).json({ success: false, error: `${skill.name} comes with Crewly and cannot be removed`, code: 'bundled' });
+					res.status(409).json({ success: false, error: brand`${skill.name} comes with Crewly and cannot be removed`, code: 'bundled' });
 					return;
 				}
 				const result = await removeSkill(skill.registryId ?? skill.id);

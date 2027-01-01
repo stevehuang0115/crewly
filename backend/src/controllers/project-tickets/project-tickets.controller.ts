@@ -9,6 +9,7 @@
  * @module controllers/project-tickets/project-tickets.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { getSpendCapService } from '../../services/spend/spend-cap.service.js';
 import type { Request, Response } from 'express';
 import { readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
@@ -220,7 +221,7 @@ export function createAutopilotRetroDeps(): AutopilotRetroDeps {
         callerSession: by,
         targetRelativePath: relativePath,
         title: path.basename(relativePath, '.md'),
-        summary: 'Weekly cross-team autopilot retro: what repeated across projects and what belongs to Crewly.',
+        summary: brandText('Weekly cross-team autopilot retro: what repeated across projects and what belongs to Crewly.'),
         keepBecause: TICKET_AUTOPILOT_CONSTANTS.RETRO_WIKI_KEEP_BECAUSE,
         replace: true,
       });
@@ -611,7 +612,7 @@ export async function askOwnerProjectTicket(req: Request, res: Response): Promis
   }
   try {
     const service = DecisionService.getInstance();
-    if (!service) throw new DecisionError(503, 'Decision cards are not ready yet — Crewly is still starting');
+    if (!service) throw new DecisionError(503, brandText('Decision cards are not ready yet — Crewly is still starting'));
     const decision = await service.ask(caller.session, {
       question: b.question,
       options: b.options,

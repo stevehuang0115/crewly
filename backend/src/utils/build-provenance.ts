@@ -26,6 +26,7 @@
  * moved and nobody rebuilt.
  */
 
+import { brand } from '../../../config/brand.js';
 import { execFileSync } from 'child_process';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
@@ -170,8 +171,8 @@ export function formatWrongBranchHint(repoRoot: string, state: CheckoutState): s
 export function formatBootAlertLine(repoRoot: string, state: CheckoutState): string | null {
   if (!state.branch || state.dirty || EXPECTED_BRANCHES.has(state.branch)) return null;
   return (
-    `Crewly did not start: its install checkout is on branch "${state.branch}" instead of main, so the build is stale. ` +
-    `Fix on the machine: git -C ${repoRoot} switch main, then restart Crewly.`
+    brand`Crewly did not start: its install checkout is on branch "${state.branch}" instead of main, so the build is stale. ` +
+    brand`Fix on the machine: git -C ${repoRoot} switch main, then restart Crewly.`
   );
 }
 

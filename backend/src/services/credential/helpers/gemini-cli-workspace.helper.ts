@@ -18,6 +18,7 @@
  * @module services/credential/helpers/gemini-cli-workspace.helper
  */
 
+import { brandText } from '../../../../../config/brand.js';
 import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
@@ -315,7 +316,7 @@ export class GeminiCliWorkspaceHelper implements CredentialHelper {
         throw new CredentialRevokedError(
           entry.id,
           entry.name,
-          `Log in to the Gemini CLI Workspace extension again and re-import this credential in Crewly.`,
+          brandText(`Log in to the Gemini CLI Workspace extension again and re-import this credential in Crewly.`),
         );
       }
       throw new Error(

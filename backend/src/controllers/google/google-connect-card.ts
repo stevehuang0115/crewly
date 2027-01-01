@@ -14,6 +14,7 @@
  * @module controllers/google/google-connect-card
  */
 
+import { brand } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import { GOOGLE_PRODUCTS, GOOGLE_WORKSPACE_CONSTANTS, ONBOARDING_CONSTANTS, type GoogleProduct } from '../../constants.js';
 import { LoggerService } from '../../services/core/logger.service.js';
@@ -90,7 +91,7 @@ export function buildConnectCard(
     };
   }
   return {
-    text: `${label} needs access — open the link to authorize Crewly.`,
+    text: brand`${label} needs access — open the link to authorize Crewly.`,
     blocks: [
       {
         type: 'section',

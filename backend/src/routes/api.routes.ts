@@ -1,3 +1,4 @@
+import { brandText } from '../../../config/brand.js';
 import { createPeopleRouter } from '../controllers/people/people.routes.js';
 import { createExperimentsRouter } from '../controllers/experiments/experiments.routes.js';
 import { Router } from 'express';
@@ -582,7 +583,7 @@ export function createApiRoutes(apiController: ApiController): Router {
         requestRoomJoin: async (body) => {
           const { getSlackInstanceRegistryService } = await import('../services/slack/slack-instance-registry.service.js');
           const registry = getSlackInstanceRegistryService();
-          if (!registry) throw new Error('Not connected to Crewly Cloud');
+          if (!registry) throw new Error(brandText('Not connected to Crewly Cloud'));
           await registry.requestRoomJoin(body);
         },
       });

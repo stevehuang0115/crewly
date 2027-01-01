@@ -12,6 +12,7 @@
  * @module controllers/ide-local/cloud-compat.apps.routes
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import type { AppsCloudClient } from '../../services/apps/apps-cloud.client.js';
 import { LoggerService } from '../../services/core/logger.service.js';
@@ -92,7 +93,7 @@ export function appsRoutes(client: () => AppsCloudClient | null): (router: Route
         .then((data) => res.json({ success: true, data: data ?? {} }))
         .catch((err: unknown) => {
           logger.warn('Could not mark the app seen', { error: err instanceof Error ? err.message : String(err) });
-          res.status(502).json({ success: false, code: 'cloud_unreachable', error: 'Crewly Cloud did not answer' });
+          res.status(502).json({ success: false, code: 'cloud_unreachable', error: brandText('Crewly Cloud did not answer') });
         });
     });
   };

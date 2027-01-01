@@ -14,6 +14,7 @@
  * @module services/open-items/open-item-card
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { DECISION_CONSTANTS, OPEN_ITEMS_CONSTANTS } from '../../constants.js';
 import type { DecisionOption, DecisionSensitiveKind } from '../../types/decision.types.js';
 import type { ExtractedQuestion } from './open-item-extractor.js';
@@ -670,7 +671,7 @@ export function questionContextBlocks(input: QuestionContextInput): string[] {
   }
   const links: string[] = [];
   if (input.messageLink) links.push(`<${input.messageLink}|${input.linkIsThread ? `Open the thread with ${name}'s message` : `Open ${name}'s full message`}>`);
-  else links.push('_Full message in Crewly chat._');
+  else links.push(brandText('_Full message in Crewly chat._'));
   if (input.oldThreadLink) links.push(`<${input.oldThreadLink}|Earlier ticket thread>`);
   out.push(links.join(' · '));
   return out;

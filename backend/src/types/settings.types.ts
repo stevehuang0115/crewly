@@ -7,6 +7,7 @@
  * @module types/settings.types
  */
 
+import { brandText } from '../../../config/brand.js';
 import { ANTIGRAVITY_CONSTANTS, CREWLY_AGENT_MANAGED_COMMAND } from '../constants.js';
 
 /**
@@ -995,7 +996,7 @@ export function getAIRuntimeDisplayName(runtime: AIRuntime): string {
     case 'antigravity-cli':
       return 'Antigravity CLI';
     case 'crewly-agent':
-      return 'Crewly Agent';
+      return brandText('Crewly Agent');
     default:
       return runtime;
   }

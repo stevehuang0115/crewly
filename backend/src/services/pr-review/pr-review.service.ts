@@ -8,6 +8,7 @@
  * @module services/pr-review/pr-review.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { execFileSync } from 'child_process';
 import { assertValidPrTarget } from './pr-review.validation.js';
 import * as crypto from 'crypto';
@@ -370,7 +371,7 @@ export function formatReviewComment(result: ReviewResult): string {
   }
 
   lines.push('---');
-  lines.push('*Automated review by Crewly PR Review*');
+  lines.push(brandText('*Automated review by Crewly PR Review*'));
 
   return lines.join('\n');
 }

@@ -26,7 +26,7 @@ export function cleanText(text: string): string {
 	return text
 		.replace(/\[(?:G?CHAT|TICKET|TRACE|WI|DECISION)[^\]]*\]/g, ' ')
 		.replace(/<[A-Z0-9]+@[^>\s]*>/g, ' ')
-		.replace(/\(Crewly [^)]*\)/g, ' ')
+		.replace(/\((?:Crewly|ForOne OS) [^)]*\)/g, ' ')
 		.replace(/\s+/g, ' ')
 		.trim();
 }

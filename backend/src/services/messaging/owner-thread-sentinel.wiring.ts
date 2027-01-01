@@ -8,6 +8,7 @@
  * @see specs/2026-10-08-owner-thread-sentinel.md
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as path from 'path';
 import { readdirSync, readFileSync } from 'fs';
 import { ORCHESTRATOR_SESSION_NAME, OWNER_THREAD_SENTINEL_CONSTANTS as C, TEAM_MOVE_CONSTANTS } from '../../constants.js';
@@ -106,7 +107,7 @@ export function sentinelEventForDecision(d: OwnerDecision, what: 'posted' | 'set
   }
   switch (d.status) {
     case 'expired':
-      return { kind: 'card_expired', decisionId: d.id, question: d.question, ...(link ? { link } : {}), ...(browser ? { browser: true, why: 'Crewly restarted and the held action was lost' } : {}) };
+      return { kind: 'card_expired', decisionId: d.id, question: d.question, ...(link ? { link } : {}), ...(browser ? { browser: true, why: brandText('Crewly restarted and the held action was lost') } : {}) };
     case 'parked':
       return { kind: 'card_parked', decisionId: d.id, question: d.question, ...(link ? { link } : {}) };
     case 'resolved':

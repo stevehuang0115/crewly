@@ -42,6 +42,7 @@
  * @module services/drive/drive-agent.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { DRIVE_CONSTANTS, MEETING_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { clip, speakable } from '../briefing/briefing.utils.js';
@@ -528,7 +529,7 @@ export class DriveAgentService {
   private async cloudCall(method: 'GET' | 'POST', path: string, body?: unknown, refreshed = false): Promise<unknown> {
     const base = this.deps.cloud.getCloudUrl();
     const token = this.deps.cloud.getToken();
-    if (!base || !token) throw new DriveAgentError(503, 'This machine is not signed in to Crewly Cloud.');
+    if (!base || !token) throw new DriveAgentError(503, brandText('This machine is not signed in to Crewly Cloud.'));
     let res: Response;
     try {
       res = await this.fetchImpl(`${base.replace(/\/+$/, '')}${C.CLOUD_BASE_PATH}${path}`, {
@@ -538,7 +539,7 @@ export class DriveAgentService {
         signal: AbortSignal.timeout(C.REQUEST_TIMEOUT_MS),
       });
     } catch {
-      throw new DriveAgentError(502, 'Could not reach Crewly Cloud — try again in a moment.');
+      throw new DriveAgentError(502, brandText('Could not reach Crewly Cloud — try again in a moment.'));
     }
     if (res.status === 401 && !refreshed && this.deps.cloud.tryRefreshToken && (await this.deps.cloud.tryRefreshToken())) {
       return this.cloudCall(method, path, body, true);
@@ -550,7 +551,7 @@ export class DriveAgentService {
       json = {};
     }
     if (!res.ok || json.success === false) {
-      const why = typeof json.error === 'string' ? json.error : `Crewly Cloud answered ${res.status}`;
+      const why = typeof json.error === 'string' ? json.error : brand`Crewly Cloud answered ${res.status}`;
       throw new DriveAgentError(res.status >= 500 ? 502 : res.status, why);
     }
     return json.data;

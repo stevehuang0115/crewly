@@ -7,6 +7,7 @@
  * @module services/project-tickets/ticket-autopilot-retro
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { formatIdList } from '../../utils/id-list.js';
 import { TICKET_AUTOPILOT_CONSTANTS, TRACE_CONSTANTS } from '../../constants.js';
 import type { AutopilotDayStats, AutopilotPeriodStats } from './ticket-autopilot-stats.js';
@@ -414,7 +415,7 @@ export function buildRetroBrief(input: RetroBriefInput): string {
     '2. Each problem with ONE class:',
     '   - `agent_judgment` — an agent chose badly (wrong owner, skipped a check, wrong scope);',
     '   - `missing_skill` — an agent lacked a skill or tool it needed;',
-    '   - `harness_gap` — Crewly itself got in the way or failed to help (lost message, missed wake, wrong routing, missing guard);',
+    brandText('   - `harness_gap` — Crewly itself got in the way or failed to help (lost message, missed wake, wrong routing, missing guard);'),
     '   - `owner_dependency` — the work waited on the owner.',
     '   Give evidence (trace ids, ticket ids, the event line).',
     '',
@@ -427,7 +428,7 @@ export function buildRetroBrief(input: RetroBriefInput): string {
     '  --problem "harness_gap|Triage brief listed a stopped member as busy||tr-…"',
     '```',
     '',
-    'Crewly writes the retro to the project wiki. Harness gaps become backlog tickets on the Crewly project; the owner approves them with one card (deduplicated, at most 3 a day). Do not file them yourself.',
+    brandText('Crewly writes the retro to the project wiki. Harness gaps become backlog tickets on the Crewly project; the owner approves them with one card (deduplicated, at most 3 a day). Do not file them yourself.'),
     '',
     'Then complete this WorkItem (no verification).',
   ].join('\n');
@@ -670,7 +671,7 @@ export function buildWeeklyRetroBrief(input: WeeklyRetroBriefInput): string {
   return [
     `# Weekly autopilot retro: ${week} (${start} → ${end})`,
     '',
-    `The team leads filed daily retros for ${input.projects.length} project${input.projects.length === 1 ? '' : 's'} this week. Read them across teams and file ONE weekly retro: what repeated, what one team learned that the others still trip over, and which problems belong to Crewly rather than to a team.`,
+    brand`The team leads filed daily retros for ${input.projects.length} project${input.projects.length === 1 ? '' : 's'} this week. Read them across teams and file ONE weekly retro: what repeated, what one team learned that the others still trip over, and which problems belong to Crewly rather than to a team.`,
     '',
     '## Projects',
     '',
@@ -695,7 +696,7 @@ export function buildWeeklyRetroBrief(input: WeeklyRetroBriefInput): string {
     '  --problem "owner_dependency|Copy approvals waited a day in two projects"',
     '```',
     '',
-    `Crewly writes the retro to the global wiki (\`${C.WEEKLY_RETRO_WIKI_DIR}/${week}.md\`). Harness gaps become backlog tickets on the ${C.RETRO_HARNESS_PROJECT} project, deduplicated against open tickets and earlier retros, at most ${C.RETRO_MAX_GAPS_PER_DAY} a day; the owner approves them with one card. Do not file them yourself.`,
+    brand`Crewly writes the retro to the global wiki (\`${C.WEEKLY_RETRO_WIKI_DIR}/${week}.md\`). Harness gaps become backlog tickets on the ${C.RETRO_HARNESS_PROJECT} project, deduplicated against open tickets and earlier retros, at most ${C.RETRO_MAX_GAPS_PER_DAY} a day; the owner approves them with one card. Do not file them yourself.`,
     '',
     'Then complete this WorkItem (no verification).',
   ].join('\n');

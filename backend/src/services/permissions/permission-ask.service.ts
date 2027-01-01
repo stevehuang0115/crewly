@@ -25,6 +25,7 @@
  * @module services/permissions/permission-ask.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { randomUUID } from 'crypto';
 import { DECISION_CONSTANTS, PERMISSION_ASK_CONSTANTS } from '../../constants.js';
 import type { DecisionOption, OwnerDecision, ToolPermissionSubject } from '../../types/decision.types.js';
@@ -231,7 +232,7 @@ export class PermissionAskService {
 		if (!decisions) return 0;
 		const known = new Set([...this.asks.values()].map((a) => a.askId));
 		return decisions
-			.cancelWhere((d) => d.kind === 'tool_permission' && !known.has(d.permission?.askId ?? ''), 'Crewly restarted — answer in the agent\'s terminal, or it will ask again.')
+			.cancelWhere((d) => d.kind === 'tool_permission' && !known.has(d.permission?.askId ?? ''), brandText('Crewly restarted — answer in the agent\'s terminal, or it will ask again.'))
 			.catch((err) => {
 				this.logger.warn('Could not withdraw old permission cards', { error: errText(err) });
 				return 0;

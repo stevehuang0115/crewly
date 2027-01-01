@@ -14,6 +14,7 @@
  * @module services/bundle/bundle-skill-installer
  */
 
+import { brand } from '../../../../config/brand.js';
 import { existsSync, readdirSync, statSync } from 'fs';
 import * as path from 'path';
 import type { MarketplaceItem, MarketplaceRegistry } from '../../types/marketplace.types.js';
@@ -155,7 +156,7 @@ export function createSkillSetupInstaller<S extends { installed: boolean; ready?
     },
     async install(skillId) {
       const skill = await deps.discovery.resolve(skillId);
-      if (!skill) return { ok: false, message: `"${skillId}" is not bundled with Crewly or listed in the marketplace` };
+      if (!skill) return { ok: false, message: brand`"${skillId}" is not bundled with Crewly or listed in the marketplace` };
       // A download from the marketplace lands in ~/.crewly whatever CREWLY_HOME
       // says — refuse rather than write into the real home from a test deploy.
       if (!skill.installed && path.resolve(deps.crewlyHome) !== path.resolve(deps.marketplaceHome)) {

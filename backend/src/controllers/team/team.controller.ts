@@ -1,3 +1,4 @@
+import { brandText } from '../../../../config/brand.js';
 import { memberAgentId, resolveMemberSessionName } from '../../utils/member-session-name.utils.js';
 import { isPersonId } from '../../services/people/people-directory.service.js';
 import { canMemberDelegate, getTeamLeadIds, isLeadRole, type SetTeamLeadMode } from '../../utils/team.utils.js';
@@ -506,7 +507,7 @@ function buildOrchestratorTeam(
       name: ORCHESTRATOR_WINDOW_NAME,
       sessionName: CREWLY_CONSTANTS.SESSIONS.ORCHESTRATOR_NAME,
       role: 'orchestrator',
-      systemPrompt: 'You are the Crewly Orchestrator responsible for coordinating teams and managing project workflows.',
+      systemPrompt: brandText('You are the Crewly Orchestrator responsible for coordinating teams and managing project workflows.'),
       agentStatus: actualAgentStatus as TeamMember['agentStatus'],
       workingStatus: (orchestratorStatus?.workingStatus || CREWLY_CONSTANTS.WORKING_STATUSES.IDLE) as TeamMember['workingStatus'],
       runtimeType: (orchestratorStatus?.runtimeType || 'claude-code') as TeamMember['runtimeType'],
@@ -523,7 +524,7 @@ function buildOrchestratorTeam(
       name: 'Assistant',
       sessionName: 'crewly-orc-assistant',
       role: 'orchestrator',
-      systemPrompt: 'Shadow orchestrator running in-process via Crewly Agent runtime (AI SDK)',
+      systemPrompt: brandText('Shadow orchestrator running in-process via Crewly Agent runtime (AI SDK)'),
       agentStatus: assistantStatus,
       workingStatus: CREWLY_CONSTANTS.WORKING_STATUSES.IDLE as TeamMember['workingStatus'],
       runtimeType: 'crewly-agent' as TeamMember['runtimeType'],
@@ -3372,7 +3373,7 @@ export async function updateTeamMemberRuntime(this: ApiContext, req: Request, re
         name: ORCHESTRATOR_WINDOW_NAME,
         sessionName: CREWLY_CONSTANTS.SESSIONS.ORCHESTRATOR_NAME,
         role: 'orchestrator',
-        systemPrompt: 'You are the Crewly Orchestrator responsible for coordinating teams and managing project workflows.',
+        systemPrompt: brandText('You are the Crewly Orchestrator responsible for coordinating teams and managing project workflows.'),
         agentStatus: orchestratorStatus?.agentStatus || CREWLY_CONSTANTS.AGENT_STATUSES.INACTIVE,
         workingStatus: orchestratorStatus?.workingStatus || CREWLY_CONSTANTS.WORKING_STATUSES.IDLE,
         runtimeType: runtimeType,

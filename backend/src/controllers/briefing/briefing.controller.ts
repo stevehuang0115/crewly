@@ -14,6 +14,7 @@
  * @module controllers/briefing/briefing.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { Router, type Request, type Response } from 'express';
 import { BRIEFING_CONSTANTS } from '../../constants.js';
 import { rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
@@ -33,7 +34,7 @@ async function handle(req: Request, res: Response, fn: (service: BriefingService
 	if (rejectNonOwner(req, res, { success: false, code: C.CODES.OWNER_ONLY, error: 'Only the owner can use Drive mode.' })) return;
 	const service = getBriefingService();
 	if (!service) {
-		res.status(503).json({ success: false, code: C.CODES.NOT_READY, error: 'Drive mode is not ready yet — Crewly is still starting.' });
+		res.status(503).json({ success: false, code: C.CODES.NOT_READY, error: brandText('Drive mode is not ready yet — Crewly is still starting.') });
 		return;
 	}
 	try {

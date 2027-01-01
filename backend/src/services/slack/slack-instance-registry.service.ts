@@ -24,6 +24,7 @@
  * @module services/slack/slack-instance-registry.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as path from 'path';
 import { promises as fs } from 'fs';
 import type { Team } from '../../types/index.js';
@@ -523,7 +524,7 @@ export class SlackInstanceRegistryService {
       instanceId = found.instanceId;
     }
     if (!(await this.putAccountPrimary(instanceId))) {
-      throw new Error('Crewly Cloud does not keep the primary machine as an account setting yet; set it on that machine instead.');
+      throw new Error(brandText('Crewly Cloud does not keep the primary machine as an account setting yet; set it on that machine instead.'));
     }
     const settings = await this.loadSettings();
     const self = this.instanceId ? this.accountInstances.find((i) => i.instanceId === this.instanceId) : undefined;
@@ -882,7 +883,7 @@ export class SlackInstanceRegistryService {
     const token = this.deps.cloud.getToken();
     const base = this.deps.cloud.getCloudUrl();
     if (!token || !base) {
-      throw new SlackIdentityCloudError(401, 'not_logged_in', 'Not logged in to Crewly Cloud');
+      throw new SlackIdentityCloudError(401, 'not_logged_in', brandText('Not logged in to Crewly Cloud'));
     }
     const url = `${base.replace(/\/$/, '')}${SLACK_CLOUD_CONSTANTS.CLOUD_PATH}${suffix}`;
     const controller = new AbortController();

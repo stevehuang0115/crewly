@@ -20,6 +20,7 @@
  * @module services/runtime-terms/runtime-terms-consent.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { RUNTIME_TERMS_CONSTANTS } from '../../constants.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
@@ -216,7 +217,7 @@ export class RuntimeTermsConsentService {
 	 * @throws Error for a runtime without Terms handling
 	 */
 	async requestConsent(runtime: string): Promise<RuntimeTermsRecord> {
-		if (!this.supports(runtime)) throw new Error(`Crewly has no Terms flow for ${runtime}`);
+		if (!this.supports(runtime)) throw new Error(brand`Crewly has no Terms flow for ${runtime}`);
 		return (await this.reportTermsScreen(runtime, { source: 'settings', ownerInitiated: true })) as RuntimeTermsRecord;
 	}
 
@@ -232,9 +233,9 @@ export class RuntimeTermsConsentService {
 	 */
 	async probe(runtime: string): Promise<TermsProbeResult> {
 		const profile = this.deps.profiles[runtime];
-		if (!profile) throw new Error(`Crewly has no Terms flow for ${runtime}`);
+		if (!profile) throw new Error(brand`Crewly has no Terms flow for ${runtime}`);
 		if (this.running.has(runtime) || this.deps.store.get(runtime)?.status === 'accepting') {
-			throw new Error('Crewly is already accepting these Terms; wait for it to finish');
+			throw new Error(brandText('Crewly is already accepting these Terms; wait for it to finish'));
 		}
 		const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 		const timeout = this.deps.probeTimeoutMs ?? C.DRIVE.LAUNCH_TIMEOUT_MS;
@@ -272,9 +273,9 @@ export class RuntimeTermsConsentService {
 	 * @returns The record after the answer was taken (driving continues in the background)
 	 */
 	async answer(runtime: string, choice: TermsChoice): Promise<RuntimeTermsRecord> {
-		if (!this.supports(runtime)) throw new Error(`Crewly has no Terms flow for ${runtime}`);
+		if (!this.supports(runtime)) throw new Error(brand`Crewly has no Terms flow for ${runtime}`);
 		const rec = this.deps.store.get(runtime);
-		if (rec?.status === 'accepting') throw new Error('Crewly is already accepting these Terms; wait for it to finish');
+		if (rec?.status === 'accepting') throw new Error(brandText('Crewly is already accepting these Terms; wait for it to finish'));
 		const decisions = this.deps.decisions();
 		if (rec?.decisionId && decisions) {
 			const d = await decisions.get(rec.decisionId);

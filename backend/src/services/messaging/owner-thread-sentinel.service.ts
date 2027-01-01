@@ -26,6 +26,7 @@
  * @see specs/2026-10-08-owner-thread-sentinel.md
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { ORCHESTRATOR_SESSION_NAME, OWNER_THREAD_SENTINEL_CONSTANTS as C } from '../../constants.js';
@@ -268,9 +269,9 @@ export function statusLineFor(event: SentinelEvent, name: string): string | null
     case 'delivery_held': {
       const why =
         event.why === 'unreadable'
-          ? "Crewly can't read its input box and is recovering it"
+          ? brandText("Crewly can't read its input box and is recovering it")
           : event.why === 'foreign'
-            ? 'its input box has text Crewly did not type — check its terminal'
+            ? brandText('its input box has text Crewly did not type — check its terminal')
             : event.why === 'busy'
               ? 'it has looked busy for a long time and may be stuck'
               : 'its input is blocked';
@@ -646,7 +647,7 @@ export class OwnerThreadSentinelService {
         if (entry.restartPending) {
           entry.restartPending = false;
           const name = this.nameOf(entry.agent);
-          if (await this.emit(entry, 'restarted', `🔄 Crewly restarted while ${name} was on this. Your request is kept; ${name} picks it up when it is back — reply here if you need it sooner.`, false)) acted++;
+          if (await this.emit(entry, 'restarted', brand`🔄 Crewly restarted while ${name} was on this. Your request is kept; ${name} picks it up when it is back — reply here if you need it sooner.`, false)) acted++;
         }
         acted += await this.checkDeadline(entry, now);
         acted += await this.checkReask(entry, now);

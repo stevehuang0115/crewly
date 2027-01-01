@@ -14,6 +14,7 @@
  * @module controllers/team-move/team-move.controller
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -117,7 +118,7 @@ export function createTeamMovesRouter(deps: Partial<TeamMoveControllerDeps> = {}
 
   const needDriver = (res: Response): TeamMoveDriver | null => {
     const d = driver();
-    if (!d) fail(res, 503, 'Team moves are not available: sign in to Crewly Cloud first');
+    if (!d) fail(res, 503, brandText('Team moves are not available: sign in to Crewly Cloud first'));
     return d;
   };
 
@@ -152,7 +153,7 @@ export function createTeamMovesRouter(deps: Partial<TeamMoveControllerDeps> = {}
       all.find((m) => m.instanceId === body['targetInstanceId']) ??
       (typeof body['targetName'] === 'string' ? all.filter((m) => m.name.toLowerCase() === (body['targetName'] as string).toLowerCase()) : []).at(0);
     if (!target) return { error: `Target machine not found. Machines that can receive a team: ${all.filter((m) => m.canReceive).map((m) => m.name).join(', ') || 'none'}` };
-    if (!target.canReceive) return { error: `Update Crewly on ${target.name} first: it does not support team moves yet${target.crewlyVersion ? ` (it runs ${target.crewlyVersion})` : ''}.` };
+    if (!target.canReceive) return { error: brand`Update Crewly on ${target.name} first: it does not support team moves yet${target.crewlyVersion ? ` (it runs ${target.crewlyVersion})` : ''}.` };
     return { teamId: team.id, targetInstanceId: target.instanceId, targetName: target.name };
   };
 

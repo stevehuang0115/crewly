@@ -7,6 +7,7 @@
  * @module services/slack
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { EventEmitter } from 'events';
 import { localAgentSession } from './slack-team-channel.service.js';
 import { createReadStream } from 'fs';
@@ -805,7 +806,7 @@ export class SlackService extends EventEmitter {
       this.status.degradedReason = code;
       this.status.lastError =
         `${this.deliveryFailures.consecutive} consecutive posts failed with ${code}: the connected bot (${botUserId}, ` +
-        `${this.transport === 'cloud' ? 'Crewly Cloud app' : 'self-hosted app'}) cannot see these channels. ` +
+        `${this.transport === 'cloud' ? brandText('Crewly Cloud app') : 'self-hosted app'}) cannot see these channels. ` +
         `If another Slack app is in them, the wrong app is connected.`;
       this.status.lastErrorAt = now;
       this.degradedByDelivery = true;

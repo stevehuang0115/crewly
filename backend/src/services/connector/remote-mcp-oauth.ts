@@ -20,6 +20,7 @@
  * @module services/connector/remote-mcp-oauth
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { createHash, randomBytes } from 'crypto';
 import { REMOTE_MCP_CONSTANTS } from '../../constants.js';
 
@@ -261,7 +262,7 @@ export async function discoverAuthorization(serverUrl: string, challenge: Bearer
  */
 export async function registerClient(metadata: AuthorizationServerMetadata, redirectUri: string, fetchImpl: OAuthFetch): Promise<OAuthClient> {
   if (!metadata.registration_endpoint) {
-    throw new RemoteMcpOAuthError('registration_unsupported', 'This server does not let Crewly register itself. Enter a client ID from the server\'s developer console.');
+    throw new RemoteMcpOAuthError('registration_unsupported', brandText('This server does not let Crewly register itself. Enter a client ID from the server\'s developer console.'));
   }
   const methods = metadata.token_endpoint_auth_methods_supported;
   const wanted: OAuthClient['tokenAuthMethod'] = !methods || methods.includes('none') ? 'none' : methods.includes('client_secret_post') ? 'client_secret_post' : 'client_secret_basic';
@@ -280,12 +281,12 @@ export async function registerClient(metadata: AuthorizationServerMetadata, redi
       signal: AbortSignal.timeout(C.OAUTH_REQUEST_TIMEOUT_MS),
     });
   } catch {
-    throw new RemoteMcpOAuthError('network', 'Could not reach the authorization server to register Crewly.');
+    throw new RemoteMcpOAuthError('network', brandText('Could not reach the authorization server to register Crewly.'));
   }
   const body = (await res.text().then((t) => JSON.parse(t) as Record<string, unknown>).catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || typeof body['client_id'] !== 'string' || !body['client_id']) {
     const why = typeof body['error'] === 'string' ? ` (${String(body['error']).slice(0, 60)})` : '';
-    throw new RemoteMcpOAuthError('registration_failed', `The authorization server refused to register Crewly: ${res.status}${why}.`);
+    throw new RemoteMcpOAuthError('registration_failed', brand`The authorization server refused to register Crewly: ${res.status}${why}.`);
   }
   const secret = typeof body['client_secret'] === 'string' && body['client_secret'] ? (body['client_secret'] as string) : undefined;
   const method = body['token_endpoint_auth_method'];

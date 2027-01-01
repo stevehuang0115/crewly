@@ -30,6 +30,7 @@
  * @module services/project-tickets/ticket-autopilot.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import * as path from 'path';
 import { ORCHESTRATOR_SESSION_NAME, TICKET_AUTOPILOT_CONSTANTS, USAGE_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
@@ -2408,7 +2409,7 @@ export class TicketAutopilotService {
       owner: 'orchestrator',
       target: ORCHESTRATOR_SESSION_NAME,
       title: `Weekly autopilot retro: ${week}`,
-      description: `Read the ${week} daily retros of ${briefProjects.length} project${briefProjects.length === 1 ? '' : 's'} across teams: what repeated, what belongs to Crewly; classify each problem and submit the weekly retro.`,
+      description: brand`Read the ${week} daily retros of ${briefProjects.length} project${briefProjects.length === 1 ? '' : 's'} across teams: what repeated, what belongs to Crewly; classify each problem and submit the weekly retro.`,
       briefMarkdown: capBrief(brief),
       metadata: {
         kind: C.WEEKLY_RETRO_METADATA_KIND,
@@ -2647,7 +2648,7 @@ export class TicketAutopilotService {
   async proposeKeyResults(ref: string, body: unknown, caller: ProjectTicketCaller): Promise<{ missionId: string; objective: string; keyResults: KeyResult[]; asked: boolean; decisionId?: string }> {
     const C = TICKET_AUTOPILOT_CONSTANTS;
     const contract = this.deps.contract;
-    if (!contract) throw new ProjectTicketError(501, 'Key results are not available on this Crewly');
+    if (!contract) throw new ProjectTicketError(501, brandText('Key results are not available on this Crewly'));
     const project = await this.deps.workflow.resolveProject(ref);
     await this.requireReader(caller, project);
     const proposal = readKeyResultsProposal(body);
@@ -2697,7 +2698,7 @@ export class TicketAutopilotService {
    * @throws ProjectTicketError(403/404/501)
    */
   async contractOf(ref: string, caller: ProjectTicketCaller): Promise<ContractView> {
-    if (!this.deps.contract) throw new ProjectTicketError(501, 'Key results are not available on this Crewly');
+    if (!this.deps.contract) throw new ProjectTicketError(501, brandText('Key results are not available on this Crewly'));
     const project = await this.deps.workflow.resolveProject(ref);
     await this.requireReader(caller, project);
     const tickets = (await this.deps.tickets.list(project.path).catch(() => null))?.tickets ?? [];

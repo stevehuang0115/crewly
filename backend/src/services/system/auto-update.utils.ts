@@ -13,6 +13,7 @@
  * @module services/system/auto-update.utils
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
@@ -476,7 +477,7 @@ export function consumePendingMarker(file: string): PendingUpgradeMarker | null 
  * @returns The one-line notice
  */
 export function composeUpgradedNotice(version: string, deviceName: string): string {
-	return `Crewly auto-upgraded to ${version} (machine: ${deviceName})`;
+	return brand`Crewly auto-upgraded to ${version} (machine: ${deviceName})`;
 }
 
 /**
@@ -490,9 +491,9 @@ export function composeUpgradedNotice(version: string, deviceName: string): stri
  */
 export function composeFailureNotice(version: string, deviceName: string, failures: number, reason: string, stopped = false): string {
 	if (stopped) {
-		return `Crewly could not auto-upgrade to ${version} (machine: ${deviceName}, failed the same way ${failures} times): ${reason}. It has stopped retrying ${version}; it tries again when a newer version is published. To upgrade now, close Crewly and run npm install -g crewly@${version} on this machine.`;
+		return brand`Crewly could not auto-upgrade to ${version} (machine: ${deviceName}, failed the same way ${failures} times): ${reason}. It has stopped retrying ${version}; it tries again when a newer version is published. To upgrade now, close Crewly and run npm install -g crewly@${version} on this machine.`;
 	}
-	return `Crewly could not auto-upgrade to ${version} (machine: ${deviceName}, ${failures} failures in a row): ${reason}. It will retry later; you can also run crewly upgrade on this machine.`;
+	return brand`Crewly could not auto-upgrade to ${version} (machine: ${deviceName}, ${failures} failures in a row): ${reason}. It will retry later; you can also run crewly upgrade on this machine.`;
 }
 
 /**

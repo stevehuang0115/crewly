@@ -7,6 +7,7 @@
  * @module terminal-controller
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { Request, Response } from 'express';
 import { ApiResponse } from '../../types/index.js';
 import { getSessionBackendSync, getSessionBackend, createSessionCommandHelper } from '../../services/session/index.js';
@@ -485,7 +486,7 @@ async function agentDeliverSenderOf(target: string, req: Request): Promise<Agent
 		if (isOwnerCaller(req)) return null;
 		const sender = readAgentSessionHeader(req);
 		if (!sender || sender === target) return null;
-		if (sender === ORCHESTRATOR_SESSION_NAME) return await withSenderRoute({ session: sender, name: 'Orc', team: 'Crewly orchestrator' });
+		if (sender === ORCHESTRATOR_SESSION_NAME) return await withSenderRoute({ session: sender, name: 'Orc', team: brandText('Crewly orchestrator') });
 		const found = await describeAgentSender(sender, (session) => StorageService.getInstance().findMemberBySessionName(session));
 		return found ? await withSenderRoute(found) : null;
 	} catch {
@@ -1626,7 +1627,7 @@ export async function deliverMessage(this: ApiContext, req: Request, res: Respon
 				} catch (agentErr) {
 					res.status(500).json({
 						success: false,
-						error: `Crewly Agent error: ${agentErr instanceof Error ? agentErr.message : String(agentErr)}`,
+						error: brand`Crewly Agent error: ${agentErr instanceof Error ? agentErr.message : String(agentErr)}`,
 					} as ApiResponse);
 				}
 				return;

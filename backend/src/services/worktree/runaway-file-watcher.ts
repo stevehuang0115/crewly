@@ -28,6 +28,7 @@
  * @module services/worktree/runaway-file-watcher
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { WORKTREE_JANITOR_CONSTANTS as K } from '../../constants.js';
@@ -197,7 +198,7 @@ export class RunawayFileWatcher {
 			out.notifiedAgents = await (this.deps.notifyAgents ?? (async () => []))(
 				f.path,
 				`[DISK GUARD] ${f.path} was growing without bound (${formatBytes(f.bytes)}, +${formatBytes(f.growthPerMin)}/min). ` +
-					`Crewly stopped the process writing it${out.truncated ? ' and cut the file to its first 1 MB' : ''}. ` +
+					brand`Crewly stopped the process writing it${out.truncated ? ' and cut the file to its first 1 MB' : ''}. ` +
 					'Find what was producing the output, fix it, and cap anything you redirect (| head -c 50M).',
 			).catch(() => [] as string[]);
 		}
@@ -206,7 +207,7 @@ export class RunawayFileWatcher {
 			const what =
 				f.kind === 'growing'
 					? `A file was growing out of control in an agent's working dir: ${f.path} (${formatBytes(f.bytes)}${f.growthPerMin ? `, +${formatBytes(f.growthPerMin)}/min` : ''}). ` +
-						`Crewly stopped ${out.stoppedPids.length} process(es) writing it${out.truncated ? ` and cut the file, freeing ${formatBytes(out.freedBytes)}` : ' but could not cut it (still open)'}.` +
+						brand`Crewly stopped ${out.stoppedPids.length} process(es) writing it${out.truncated ? ` and cut the file, freeing ${formatBytes(out.freedBytes)}` : ' but could not cut it (still open)'}.` +
 						(out.notifiedAgents.length ? ` Told: ${out.notifiedAgents.join(', ')}.` : '')
 					: `A very large file sits in an agent's working dir: ${f.path} (${formatBytes(f.bytes)}). It is not growing, so nothing was touched; delete it if it is not needed.`;
 			out.ownerNotified = await (this.deps.notifyOwner ?? (async () => false))({

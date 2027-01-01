@@ -16,6 +16,7 @@
  * @module services/decisions/recurring-change-handoff
  */
 
+import { brand } from '../../../../config/brand.js';
 import { RECURRING_CHANGE_HANDOFF_CONSTANTS as C } from '../../constants.js';
 import type { Trigger } from '../../types/v2/trigger.types.js';
 import type { OwnerDecision } from '../../types/decision.types.js';
@@ -188,7 +189,7 @@ export async function handOffRecurringChange(d: OwnerDecision, deps: HandoffDeps
 		const s = scheduleOfDecision(d, schedules, otherTeam);
 		if (!s) return null;
 		if (!(await deps.assign(s, handoffBrief(d, s), d))) return null;
-		return `That change belongs to "${s.label}", which ${s.owner} runs. Crewly handed it to ${s.owner} as a WorkItem — you do not need to do it yourself.`;
+		return brand`That change belongs to "${s.label}", which ${s.owner} runs. Crewly handed it to ${s.owner} as a WorkItem — you do not need to do it yourself.`;
 	} catch {
 		return null;
 	}

@@ -7,6 +7,7 @@
  * @module services/autorun/autorun-gate.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import { AUTORUN_CONSTANTS as C } from '../../constants.js';
@@ -141,7 +142,7 @@ export interface AutorunWaitingCard {
 export function describeWaitingCard(card: AutorunWaitingCard): { card: string; what: string } {
 	const parts: string[] = [];
 	if (card.commands) parts.push(`${card.commands} new or changed auto-run command(s)`);
-	if (card.unreadable) parts.push(`${card.unreadable} config file(s) Crewly cannot read`);
+	if (card.unreadable) parts.push(brand`${card.unreadable} config file(s) Crewly cannot read`);
 	const where = card.project ? ` in ${card.project}` : '';
 	const others = card.agents > 1 ? ` ${card.agents} agents are stopped on it.` : '';
 	return {
@@ -195,7 +196,7 @@ export class AutorunGateService {
 		const files = [...new Set([...held.items.map((i) => i.file), ...scan.problems.map((p) => p.file)])].map(cleanLabel).join(', ');
 		throw this.blocked(
 			`Waiting for your approval: ${held.items.length} new or changed auto-run command(s), ${scan.problems.length} unreadable file(s) in ${files}.` +
-				(asked ? ` Card ${asked}.` : ' The card could not be posted yet; Crewly will post it.'),
+				(asked ? ` Card ${asked}.` : brandText(' The card could not be posted yet; Crewly will post it.')),
 		);
 	}
 
@@ -268,7 +269,7 @@ export class AutorunGateService {
 			await decisions
 				.cancelWhere(
 					(d) => d.kind === 'autorun_command' && Boolean(d.system && stale.has(d.system.key)),
-					'Withdrawn: Crewly now starts the listed public tools without asking.',
+					brandText('Withdrawn: Crewly now starts the listed public tools without asking.'),
 				)
 				.catch((err) => this.logger.warn('Could not withdraw old auto-run cards', { error: String(err) }));
 		}
@@ -453,7 +454,7 @@ export class AutorunGateService {
 			title: 'Auto-run command needs your approval',
 			question: approvable
 				? `Allow ${shown.length} command(s) that run on their own when an agent opens ${cleanLabel(path.basename(projectPath))}?`
-				: `${cleanLabel(path.basename(projectPath))} has config Crewly cannot read, so its agent is not started. Fix it, then check again.`,
+				: brand`${cleanLabel(path.basename(projectPath))} has config Crewly cannot read, so its agent is not started. Fix it, then check again.`,
 			body: cardBody(scan, shown, items.length - shown.length),
 			options: [approvable ? C.OPTIONS.APPROVE : C.OPTIONS.RECHECK, C.OPTIONS.DECLINE],
 			default: C.OPTIONS.DECLINE,

@@ -2,6 +2,7 @@
 
 // Load environment variables from .env file BEFORE any other imports
 // This ensures env vars are available when services initialize
+import { brand, brandText } from '../../config/brand.js';
 import dotenv from 'dotenv';
 import path from 'path';
 
@@ -2996,7 +2997,7 @@ void (async () => {
 				relogin.setAgentLister(async () => {
 					const agents: Array<{ sessionName: string; harnessId: string; displayName?: string }> = [];
 					const orcHarness = await getHarnessService().orc.get().catch(() => null);
-					if (orcHarness) agents.push({ sessionName: ORCHESTRATOR_SESSION_NAME, harnessId: orcHarness, displayName: 'Crewly Orc' });
+					if (orcHarness) agents.push({ sessionName: ORCHESTRATOR_SESSION_NAME, harnessId: orcHarness, displayName: brandText('Crewly Orc') });
 					for (const team of await this.storageService.getTeams()) {
 						for (const m of team.members ?? []) {
 							if (m.sessionName && m.runtimeType) agents.push({ sessionName: m.sessionName, harnessId: m.runtimeType, displayName: m.name });
@@ -3317,7 +3318,7 @@ void (async () => {
 								return browserBridge.sendCommand(tool, params, opts.timeoutMs, undefined, undefined, opts.instance ? { instance: opts.instance } : {});
 							}
 							if (proxy.isAvailable()) return proxy.sendCommand(tool, params, opts.instance, opts.timeoutMs);
-							throw new Error('No Chrome is connected (Crewly in Chrome)');
+							throw new Error(brandText('No Chrome is connected (Crewly in Chrome)'));
 						},
 						browserReady: () => browserBridge.hasDirectClient() || BrowserProxyService.getInstance().getInstances().length > 0,
 						notifyOwner: slackOwnerAlertNotifier,
@@ -7307,7 +7308,7 @@ void (async () => {
 					if (!ownerUserId || !botToken) return;
 					const minutes = Math.round((Date.now() - since) / 60_000);
 					await createOwnerDirectDm({ botToken, ownerUserId }).send(
-						`This machine has been unable to reach its Crewly Cloud message queue for ${minutes} minutes, so new Slack messages are not arriving. Once it reconnects I will read back what you sent in the meantime.`,
+						brand`This machine has been unable to reach its Crewly Cloud message queue for ${minutes} minutes, so new Slack messages are not arriving. Once it reconnects I will read back what you sent in the meantime.`,
 					);
 				})().catch((error) => {
 					this.logger.warn('Queue outage notice failed (non-fatal)', {
@@ -9118,7 +9119,7 @@ void (async () => {
 					if (notice.state === 'stuck') {
 						tell(
 							notice.sessionName,
-							`Needs you: ${notice.sessionName} is idle, but its input box has held ${notice.inputLength} characters for ${minutes} min that Crewly cannot match to its own messages, and nobody typed into its terminal since Crewly's last message. Crewly did not submit it. Check the agent's terminal: submit or clear what is in the box.`,
+							brand`Needs you: ${notice.sessionName} is idle, but its input box has held ${notice.inputLength} characters for ${minutes} min that Crewly cannot match to its own messages, and nobody typed into its terminal since Crewly's last message. Crewly did not submit it. Check the agent's terminal: submit or clear what is in the box.`,
 							undefined,
 						);
 						return;
@@ -9126,11 +9127,11 @@ void (async () => {
 					if (notice.state === 'circuit-open') {
 						const what = notice.blockedState === 'unknown'
 							? 'its input box cannot be read (a dialog or an unfamiliar screen)'
-							: `its input box holds ${notice.inputLength} characters that Crewly did not write`;
+							: brand`its input box holds ${notice.inputLength} characters that Crewly did not write`;
 						const maxMin = Math.round(INPUT_CIRCUIT_CONSTANTS.PROBE_MAX_MS / 60000);
 						tell(
 							notice.sessionName,
-							`Needs you: ${notice.sessionName} has not received any message for ${minutes} min: ${what}, so Crewly refused to type over it (${notice.refusals} attempts). Crewly has stopped retrying every few seconds and now tries again only every few minutes (at most every ${maxMin} min). To fix it, open ${notice.sessionName}'s terminal and clear the input box (Ctrl+U), or press Enter if that text is yours. Delivery resumes on its own after that.${screenNote(notice.sessionName, notice.blockedState)}`,
+							brand`Needs you: ${notice.sessionName} has not received any message for ${minutes} min: ${what}, so Crewly refused to type over it (${notice.refusals} attempts). Crewly has stopped retrying every few seconds and now tries again only every few minutes (at most every ${maxMin} min). To fix it, open ${notice.sessionName}'s terminal and clear the input box (Ctrl+U), or press Enter if that text is yours. Delivery resumes on its own after that.${screenNote(notice.sessionName, notice.blockedState)}`,
 							notice.message || undefined,
 						);
 						return;
@@ -9146,10 +9147,10 @@ void (async () => {
 					}
 					const what = notice.state === 'unknown'
 						? 'its input box cannot be read (a dialog or an unfamiliar screen)'
-						: `its input box holds ${notice.inputLength} characters of text not written by Crewly`;
+						: brand`its input box holds ${notice.inputLength} characters of text not written by Crewly`;
 					tell(
 						notice.sessionName,
-						`Needs you: messages to ${notice.sessionName} are waiting because ${what}. Crewly will not type over it. Tried ${notice.refusals} times over ${minutes} min; it keeps retrying. Clear the agent's input (or answer its screen) to let them through.${screenNote(notice.sessionName, notice.state)}`,
+						brand`Needs you: messages to ${notice.sessionName} are waiting because ${what}. Crewly will not type over it. Tried ${notice.refusals} times over ${minutes} min; it keeps retrying. Clear the agent's input (or answer its screen) to let them through.${screenNote(notice.sessionName, notice.state)}`,
 						notice.message,
 					);
 				},

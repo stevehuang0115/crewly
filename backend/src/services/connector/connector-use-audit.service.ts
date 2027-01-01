@@ -15,6 +15,7 @@
  * @module services/connector/connector-use-audit.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { ACTIVITY_LOG_CONSTANTS } from '../../constants.js';
 import { recordActivity, type ActivityActor, type ActivityEntryInput } from '../activity/activity-log.service.js';
 import { currentActor, type Actor } from '../people/acting-for.service.js';
@@ -158,7 +159,7 @@ function personFields(person: Actor | null): Record<string, unknown> {
 function describe(actor: ActivityActor): string {
   if (actor.type === 'owner') return 'the owner';
   if (actor.type === 'agent') return `agent ${actor.id ?? '(unknown)'}`;
-  return `Crewly${actor.id ? ` (${actor.id})` : ''}`;
+  return brand`Crewly${actor.id ? ` (${actor.id})` : ''}`;
 }
 
 let instance: ConnectorUseAuditService | null = null;

@@ -20,6 +20,7 @@
  * @module services/desktop/desktop-permissions.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { execFile } from 'child_process';
 import { promises as fs } from 'fs';
 import * as path from 'path';
@@ -330,7 +331,7 @@ export class DesktopPermissionsService {
 		const after = await this.pointerAt();
 		await this.deps.runSkill({ action: 'move', x: start.x, y: start.y });
 		if (!after || Math.abs(after.x - there.x) > 2 || Math.abs(after.y - there.y) > 2) {
-			return { id: 'pointer', ok: false, detail: 'The pointer did not move. macOS drops the move when Accessibility is off for the app that started Crewly.' };
+			return { id: 'pointer', ok: false, detail: brandText('The pointer did not move. macOS drops the move when Accessibility is off for the app that started Crewly.') };
 		}
 		return { id: 'pointer', ok: true, detail: 'Moved the pointer and put it back' };
 	}
@@ -360,7 +361,7 @@ export class DesktopPermissionsService {
 		if (last !== undefined && now - last < DESKTOP_PERMISSION_CONSTANTS.NOTICE_EVERY_MS) return { ownerTold: true };
 		if (!this.deps.notifyOwner) return { ownerTold: false };
 		const label = PERMISSION_LABELS[input.permission];
-		const app = (await this.grantTarget()).name ?? 'the app that started Crewly';
+		const app = (await this.grantTarget()).name ?? brandText('the app that started Crewly');
 		const can = input.permission === 'accessibility' ? "can't click or type" : "can't see the screen";
 		const url = this.deps.setupUrl?.();
 		let sent = false;

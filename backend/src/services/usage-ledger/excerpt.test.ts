@@ -24,4 +24,9 @@ describe('excerpt', () => {
 		expect(titleFromSummary(`${wrapper} ${end} Ship it today --- Reply to this channel: use the \`reply-chat\` skill`)).toBe('Ship it today');
 		expect(titleFromSummary(`${wrapper.slice(0, 200)}…`)).toBe('');
 	});
+
+	it('drops the trailing note under either product name', () => {
+		expect(cleanText('hello (Crewly internal record T-1)')).toBe('hello');
+		expect(cleanText('hello (ForOne OS internal record T-1)')).toBe('hello');
+	});
 });

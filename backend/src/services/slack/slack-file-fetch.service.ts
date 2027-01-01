@@ -22,6 +22,7 @@
  * @module services/slack/slack-file-fetch
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -167,7 +168,7 @@ export class SlackFileFetchService {
       throw localError ??
         new SlackFileGetError(
           'not_visible',
-          'No bot on this machine can see that file, and this machine is not signed in to Crewly Cloud (which could try the account\'s other bots).',
+          brandText('No bot on this machine can see that file, and this machine is not signed in to Crewly Cloud (which could try the account\'s other bots).'),
         );
     }
     return this.getViaCloud(fileRef, cloud, opts.requesterAgent, maxBytes);
@@ -316,7 +317,7 @@ export class SlackFileFetchService {
       });
     } catch (err) {
       clearTimeout(timer);
-      throw new SlackFileGetError('cloud_unavailable', `Crewly Cloud did not answer: ${err instanceof Error ? err.message : String(err)}`);
+      throw new SlackFileGetError('cloud_unavailable', brand`Crewly Cloud did not answer: ${err instanceof Error ? err.message : String(err)}`);
     }
     try {
       if (!response.ok) {
@@ -327,7 +328,7 @@ export class SlackFileFetchService {
           throw new SlackFileGetError(code as SlackFileGetErrorCode, body?.error ?? code);
         }
         // 404 without a code = a Cloud that does not have this endpoint yet.
-        throw new SlackFileGetError('cloud_unavailable', `Crewly Cloud could not fetch the file (HTTP ${response.status}${body?.error ? `: ${body.error}` : ''})`);
+        throw new SlackFileGetError('cloud_unavailable', brand`Crewly Cloud could not fetch the file (HTTP ${response.status}${body?.error ? `: ${body.error}` : ''})`);
       }
       const metaHeader = response.headers.get(SLACK_FILE_FETCH_CONSTANTS.CLOUD_META_HEADER);
       let cloudMeta: Partial<SlackFetchedFileMeta> & { via?: string } = {};

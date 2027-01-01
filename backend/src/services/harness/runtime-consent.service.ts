@@ -25,6 +25,7 @@
  * @module services/harness/runtime-consent
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { randomUUID } from 'crypto';
 import * as os from 'os';
 import { RUNTIME_CONSENT_CONSTANTS } from '../../constants.js';
@@ -148,7 +149,7 @@ export function formatConsentAskDm(machine: string, waiting: number): string {
 	const who = waiting > 1 ? `${waiting} agents are` : 'An agent is';
 	return [
 		`*Claude Code on ${machine} needs your OK before agents can start.* ${who} waiting.`,
-		'Claude Code asks once per computer to accept Bypass Permissions mode. In that mode an agent runs commands and changes files on that computer without asking each time. Every Crewly agent runs this way.',
+		brandText('Claude Code asks once per computer to accept Bypass Permissions mode. In that mode an agent runs commands and changes files on that computer without asking each time. Every Crewly agent runs this way.'),
 		'Claude Code\'s own warning: it "will not ask for your approval before running potentially dangerous commands", and by proceeding you accept responsibility for what is done in this mode.',
 		'Reply `accept bypass` (or 「同意跳过权限」) and I will choose "Yes, I accept" there and start the agents.',
 		'Reply `decline bypass` (or 「不同意跳过权限」) to leave them stopped.',

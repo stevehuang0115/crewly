@@ -12,6 +12,7 @@
  * @module controllers/google/google.controller
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { PEOPLE_CONSTANTS } from '../../constants.js';
 import { connectingPerson, createSharingHandler } from '../connector/grant-sharing.handler.js';
 import type { Request, Response } from 'express';
@@ -246,11 +247,11 @@ function notConnectedHint(req: Request, err: GoogleWorkspaceError): string {
   const product = err.details?.product;
   if (isOwnerCaller(req)) {
     return connectUrlOrNull(req)
-      ?? 'Sign in to Crewly Cloud (Settings → Cloud & devices), then connect Google Workspace under Connections.';
+      ?? brandText('Sign in to Crewly Cloud (Settings → Cloud & devices), then connect Google Workspace under Connections.');
   }
   const products = product ? [product] : [];
   const flag = product ? ` --product ${product}` : ' --product <gmail|calendar|drive>';
-  return `Google is not connected for this. Ask the owner to connect it: run the google-connect skill with${flag}; it posts a one-tap card in Slack. Never send the owner to Crewly settings or the Connections page. Manual fallback: ${buildPortalConnectUrl(products, err.details?.account ?? accountOf(req))}`;
+  return brand`Google is not connected for this. Ask the owner to connect it: run the google-connect skill with${flag}; it posts a one-tap card in Slack. Never send the owner to Crewly settings or the Connections page. Manual fallback: ${buildPortalConnectUrl(products, err.details?.account ?? accountOf(req))}`;
 }
 
 /**
@@ -355,10 +356,10 @@ export function reauthHint(trigger: ReauthTrigger, result: ReauthNotifyResult | 
   const label = PRODUCT_LABELS[trigger.product] ?? trigger.product;
   const portal = buildPortalConnectUrl([trigger.product], trigger.account);
   if (result?.status === 'posted') {
-    return `A reconnect card was sent to the owner in Slack, in the conversation you are answering them in. Tell them in one line that you need them to tap it; its link does not expire. Never send them to Crewly settings or the Connections page. You will get a message saying ${label} is reconnected — then retry. If they say the card did not work, run the google-connect skill with --product ${trigger.product} for a fresh one, or give them ${portal} to open directly.`;
+    return brand`A reconnect card was sent to the owner in Slack, in the conversation you are answering them in. Tell them in one line that you need them to tap it; its link does not expire. Never send them to Crewly settings or the Connections page. You will get a message saying ${label} is reconnected — then retry. If they say the card did not work, run the google-connect skill with --product ${trigger.product} for a fresh one, or give them ${portal} to open directly.`;
   }
   if (result?.status === 'already_sent') {
-    return `A reconnect card was already sent to the owner in Slack at ${result.sentAt}. Do not ask again unless the owner says it did not work — then run the google-connect skill with --product ${trigger.product} for a fresh one, or give them ${portal} to open directly (never Crewly settings or the Connections page). You will get a message saying ${label} is reconnected, then retry.`;
+    return brand`A reconnect card was already sent to the owner in Slack at ${result.sentAt}. Do not ask again unless the owner says it did not work — then run the google-connect skill with --product ${trigger.product} for a fresh one, or give them ${portal} to open directly (never Crewly settings or the Connections page). You will get a message saying ${label} is reconnected, then retry.`;
   }
   return null;
 }
@@ -386,10 +387,10 @@ export async function sendGoogleError(req: Request, res: Response, err: unknown)
         hint = reauthText ?? notConnectedHint(req, err);
         break;
       case CODES.NOT_LOGGED_IN:
-        hint = 'Sign in to Crewly Cloud first (Settings → Cloud & devices).';
+        hint = brandText('Sign in to Crewly Cloud first (Settings → Cloud & devices).');
         break;
       case CODES.NOT_CONFIGURED:
-        hint = 'Crewly Cloud is not configured for Google Workspace; nothing to do on this instance.';
+        hint = brandText('Crewly Cloud is not configured for Google Workspace; nothing to do on this instance.');
         break;
       case CODES.VALIDATION:
         hint = 'Fix the request and retry.';
@@ -415,7 +416,7 @@ export async function sendGoogleError(req: Request, res: Response, err: unknown)
       default:
         hint = err.status === 401
           ? 'The Google token was rejected; retry once — the cache has been cleared.'
-          : 'Google or Crewly Cloud failed; retry later.';
+          : brandText('Google or Crewly Cloud failed; retry later.');
     }
     res.status(err.status).json({
       success: false,

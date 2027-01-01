@@ -16,6 +16,7 @@
  * @module services/messaging/owner-hook-message
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { OWNER_HOOK_MESSAGE_CONSTANTS } from '../../constants.js';
@@ -66,9 +67,9 @@ export function buildOwnerHookNote(
 		: options.leadNote
 			? `${C.TAG} ${options.leadNote}`
 			: message.surfaceCount > 1
-			? `${C.TAG} Reminder: Crewly handed you this message from the owner a few minutes ago and you have not answered it yet. ` +
+			? brand`${C.TAG} Reminder: Crewly handed you this message from the owner a few minutes ago and you have not answered it yet. ` +
 				'Answer it now, in the conversation it came from, before your next step of the current work; then carry on.'
-			: `${C.TAG} Crewly delivered this message from the owner while you were working. ` +
+			: brand`${C.TAG} Crewly delivered this message from the owner while you were working. ` +
 				'Answer it now, in the conversation it came from, before your next step of the current work; then carry on with that work.';
 	const sep = '\n\n';
 	const room = maxChars - head.length - sep.length;
@@ -352,5 +353,5 @@ export const HOOK_NOTE_JOIN_RESERVE = DROPPED_NOTICE_ROOM + 2;
 function droppedNotice(dropped: string[]): string {
 	const n = dropped.length;
 	const openings = dropped.map((d) => d.replace(/\s+/g, ' ').trim().slice(0, 60)).join(' | ');
-	return `[Left out to fit: ${n} more Crewly note${n === 1 ? '' : 's'} — ${openings}]`.slice(0, DROPPED_NOTICE_ROOM);
+	return brand`[Left out to fit: ${n} more Crewly note${n === 1 ? '' : 's'} — ${openings}]`.slice(0, DROPPED_NOTICE_ROOM);
 }

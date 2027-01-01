@@ -5,6 +5,7 @@
  * @module services/shared-channel/shared-channel.wiring
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { randomUUID } from 'crypto';
 import { homedir } from 'os';
 import { join } from 'path';
@@ -113,7 +114,7 @@ export async function cloudPostSharedMessage(linkId: string, body: SharedChannel
     const client = CloudClientService.getInstance();
     const token = client.getToken();
     const base = client.getCloudUrl();
-    if (!token || !base) return { ok: false, status: 0, code: 'not_signed_in', error: 'this machine is not signed in to Crewly Cloud' };
+    if (!token || !base) return { ok: false, status: 0, code: 'not_signed_in', error: brandText('this machine is not signed in to Crewly Cloud') };
     const response = await fetch(`${base.replace(/\/$/, '')}${SHARED_CHANNEL_CONSTANTS.LINKS_PATH}/${encodeURIComponent(linkId)}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -124,7 +125,7 @@ export async function cloudPostSharedMessage(linkId: string, body: SharedChannel
     return parseSharedChannelPostAnswer(response.status, json, response.headers.get('retry-after'));
   } catch (err) {
     logger.debug('Shared-channel send to Cloud failed', { error: err instanceof Error ? err.message : String(err) });
-    return { ok: false, status: 0, code: 'network', error: 'Crewly Cloud cannot be reached right now' };
+    return { ok: false, status: 0, code: 'network', error: brandText('Crewly Cloud cannot be reached right now') };
   }
 }
 

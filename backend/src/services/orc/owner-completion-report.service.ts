@@ -48,6 +48,7 @@
  * @module services/orc/owner-completion-report.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import * as path from 'path';
 import { ORCHESTRATOR_SESSION_NAME, OWNER_COMPLETION_REPORT_CONSTANTS as C, TEAM_LEAD_REPORT_CONSTANTS } from '../../constants.js';
@@ -717,7 +718,7 @@ export class OwnerCompletionReportService {
       `Post one or two plain lines in the owner's language (${language === 'zh' ? 'Chinese' : 'English'}): what the owner approved, the outcome with its link` +
       `${link ? `, and the link to the thread the approval came from (${link})` : ''}. ` +
       `No ticket or work item ids, no status lines. Run: reply --work-item ${record.replyWorkItemId} "<your message>" — it posts a new message in #${report.channelName}. ` +
-      `If you do not post it within ${Math.round(C.NUDGE_GRACE_MS / 60_000)} minutes, Crewly posts one line there for you.` +
+      brand`If you do not post it within ${Math.round(C.NUDGE_GRACE_MS / 60_000)} minutes, Crewly posts one line there for you.` +
       reminderFooter(1, record.finishedAt, now)
     );
   }
@@ -765,7 +766,7 @@ export class OwnerCompletionReportService {
       `[OWNER REPORT DUE] The work the owner asked for in ${place.label} is finished (${record.titles}). ` +
       `Tell the owner there yourself, now: one short message in the owner's language saying what they got and where it is, in plain words — ` +
       `no work item ids, no internal links, file paths, codecs, sizes or logs. Run: ${cmd}. ` +
-      `If nothing is posted there within ${Math.round(C.NUDGE_GRACE_MS / 60_000)} minutes, Crewly posts one line there for you.` +
+      brand`If nothing is posted there within ${Math.round(C.NUDGE_GRACE_MS / 60_000)} minutes, Crewly posts one line there for you.` +
       reminderFooter(1, record.finishedAt, now)
     );
   }

@@ -22,6 +22,7 @@
  * @module services/drive/drive-meeting-pack
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { MEETING_CONSTANTS } from '../../constants.js';
 import { redactSecrets } from '../../utils/secret-redactor.js';
 import { clip, speakable } from '../briefing/briefing.utils.js';
@@ -199,9 +200,9 @@ function sideOf(row: MeetingTimelineRow, agentSession: string): 'owner' | 'agent
 /** Where a thread is, in words. */
 function whereOf(row: MeetingTimelineRow): string {
   const slack = slackThreadOfMetadata(row.metadata);
-  if (row.channelType === 'dm') return slack ? 'Slack DM' : 'Crewly chat';
+  if (row.channelType === 'dm') return slack ? 'Slack DM' : brandText('Crewly chat');
   const name = (row.channelName ?? '').trim();
-  return name ? (slack ? `Slack #${name}` : `#${name}`) : slack ? 'Slack' : 'Crewly chat';
+  return name ? (slack ? `Slack #${name}` : `#${name}`) : slack ? 'Slack' : brandText('Crewly chat');
 }
 
 /**

@@ -15,6 +15,7 @@
  * @module controllers/shared-channel/shared-channel.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { isOwnerCaller, readAgentSessionHeader } from '../../utils/agent-caller.utils.js';
 import { getSharedChannelSendService } from '../../services/shared-channel/shared-channel.wiring.js';
@@ -137,7 +138,7 @@ export function createSharedChannelRouter(options: SharedChannelRouterOptions = 
       }
       const links = await service.listLinks();
       if (!links) {
-        res.status(503).json({ success: false, code: 'cloud_unavailable', error: 'Crewly Cloud cannot be reached from this machine right now.' });
+        res.status(503).json({ success: false, code: 'cloud_unavailable', error: brandText('Crewly Cloud cannot be reached from this machine right now.') });
         return;
       }
       res.json({ success: true, links });

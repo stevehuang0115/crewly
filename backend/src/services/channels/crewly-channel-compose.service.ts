@@ -28,6 +28,7 @@
  * @module services/channels/crewly-channel-compose.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import type { CrewlyChannelDTO } from '../../types/crewly-channel.types.js';
 import {
   CrewlyChannelError,
@@ -250,7 +251,7 @@ export class ChannelComposeService {
         continue;
       }
       if (!this.deps.requestRoomJoin) {
-        fail('not connected to Crewly Cloud');
+        fail(brandText('not connected to Crewly Cloud'));
         continue;
       }
       try {

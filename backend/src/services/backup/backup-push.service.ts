@@ -10,6 +10,7 @@
  * @module services/backup/backup-push.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -91,7 +92,7 @@ export class BackupPushService {
   async run(options: { chatDb?: boolean } = {}): Promise<void> {
     const auth = this.deps.cloudAuth();
     if (!auth) {
-      this.finish({ state: 'failed', errorCode: 'not_connected', error: 'This machine is not signed in to Crewly Cloud' });
+      this.finish({ state: 'failed', errorCode: 'not_connected', error: brandText('This machine is not signed in to Crewly Cloud') });
       return;
     }
     const home = this.deps.home();

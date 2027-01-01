@@ -7,6 +7,7 @@
  * @module services/slack/initializer
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { createChannelTokenOps, listChannelMembersWithToken } from './slack-channel-members.js';
 import { SlackDeliveryAuditService, getSlackDeliveryAuditService, setSlackDeliveryAuditService } from './slack-delivery-audit.service.js';
 import { getSlackService, type SlackService } from './slack.service.js';
@@ -399,7 +400,7 @@ export async function resolveSlackConfig(): Promise<ResolvedSlackConfig | null> 
  * @returns The label
  */
 function describeSource(source: SlackSource): string {
-  return source === 'cloud' ? 'the Crewly Cloud app' : 'the self-hosted app';
+  return source === 'cloud' ? brandText('the Crewly Cloud app') : 'the self-hosted app';
 }
 
 /**
@@ -834,7 +835,7 @@ export async function switchSlackSource(source: SlackSource): Promise<SlackSourc
       success: false,
       activeSource,
       code: 'source_unavailable',
-      error: source === 'env' ? 'No self-hosted Slack credentials are configured' : 'This Crewly account has no Cloud Slack workspace',
+      error: source === 'env' ? 'No self-hosted Slack credentials are configured' : brandText('This Crewly account has no Cloud Slack workspace'),
     };
   }
 
@@ -1084,7 +1085,7 @@ export async function startSlackTeamChannels(): Promise<void> {
         refreshIdentities: () => identities.refreshFromCloud(),
         handoffViaCloud: async (body) => {
           const registry = getSlackInstanceRegistryService();
-          if (!registry) throw new Error('Not connected to Crewly Cloud');
+          if (!registry) throw new Error(brandText('Not connected to Crewly Cloud'));
           await registry.handoff(body);
         },
         // One responder per owner message: a reply in a decision card's

@@ -12,6 +12,7 @@
  * @module services/messaging/gchat-thread-store
  */
 
+import { brand } from '../../../../config/brand.js';
 import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
@@ -194,7 +195,7 @@ export class GoogleChatThreadStoreService {
     }
 
     const timestamp = formatMessageTimestamp();
-    const entry = `\n**Crewly** (${timestamp}):\n${message}\n`;
+    const entry = brand`\n**Crewly** (${timestamp}):\n${message}\n`;
     await fs.appendFile(filePath, entry, 'utf-8');
   }
 }

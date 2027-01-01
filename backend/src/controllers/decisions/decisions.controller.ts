@@ -16,6 +16,7 @@
  * @module controllers/decisions/decisions.controller
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { Router, type Request, type Response } from 'express';
 import { ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
@@ -88,7 +89,7 @@ export function verifySlackSignature(secret: string, timestamp: string | undefin
  */
 function svc(deps: DecisionsControllerDeps): DecisionService {
   const s = deps.service();
-  if (!s) throw new DecisionError(503, 'Decision cards are not ready yet — Crewly is still starting');
+  if (!s) throw new DecisionError(503, brandText('Decision cards are not ready yet — Crewly is still starting'));
   return s;
 }
 

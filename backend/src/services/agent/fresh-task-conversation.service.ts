@@ -48,6 +48,7 @@
  * @module services/agent/fresh-task-conversation.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
@@ -1277,7 +1278,7 @@ export class FreshTaskConversationService {
         ``,
         `Your previous conversation (${oldSessionId}) was closed ${why}; its last task was ${previousRoot}.` +
           (tokens !== null ? ` It had grown to ${tokens.toLocaleString('en-US')} tokens per turn.` : ''),
-        `Everything Crewly tracks — tasks, teams, OKRs, wiki — is still there; this file keeps only the end of what was said.`,
+        brandText(`Everything Crewly tracks — tasks, teams, OKRs, wiki — is still there; this file keeps only the end of what was said.`),
         `The full transcript: ${transcript}`,
         ``,
         withHandoverPointers(body || '_Nothing readable was found at the end of the old conversation._', {

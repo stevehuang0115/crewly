@@ -19,6 +19,7 @@
  * @module services/backup/backup-restore.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
@@ -100,7 +101,7 @@ export class BackupRestoreService {
       const manifest = await this.readManifest(temp);
       if (manifest.schemaVersion > BACKUP_SCHEMA_VERSION) {
         throw new Error(
-          `Backup schemaVersion ${manifest.schemaVersion} is newer than supported ${BACKUP_SCHEMA_VERSION}; upgrade Crewly to restore it`,
+          brand`Backup schemaVersion ${manifest.schemaVersion} is newer than supported ${BACKUP_SCHEMA_VERSION}; upgrade Crewly to restore it`,
         );
       }
       await this.verifyChecksums(temp, manifest);

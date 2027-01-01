@@ -1,3 +1,4 @@
+import { brandText } from '../../../../config/brand.js';
 import { Router, Request, Response, NextFunction } from 'express';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -263,7 +264,7 @@ export function createMessengerRouter(): Router {
       }
 
       const space = String(req.body?.space || '');
-      const text = String(req.body?.text || 'Test message from Crewly');
+      const text = String(req.body?.text || brandText('Test message from Crewly'));
       if (!space) {
         res.status(400).json({ success: false, error: 'space is required' });
         return;

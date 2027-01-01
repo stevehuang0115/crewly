@@ -6,6 +6,7 @@
  * @module services/orc/owner-completion-report.wiring
  */
 
+import { brand } from '../../../../config/brand.js';
 import { OWNER_COMPLETION_REPORT_CONSTANTS as C, SLACK_THREAD_KEY_CONSTANTS, SLACK_TYPING_CONSTANTS } from '../../constants.js';
 import type { ChatMessageDTO } from '../chat-v2/types.js';
 import { parseSlackThreadKey, slackThreadTag } from '../slack/slack-thread-key.js';
@@ -102,7 +103,7 @@ export async function resolveReportPlace(origin: OwnerOrigin, commentLink: Comme
       kind: 'chat',
       conversationId: origin.conversationId,
       ...(origin.chatThreadId ? { chatThreadId: origin.chatThreadId } : {}),
-      label: `the owner's Crewly chat (conversation ${origin.conversationId})`,
+      label: brand`the owner's Crewly chat (conversation ${origin.conversationId})`,
     };
   }
   return null;

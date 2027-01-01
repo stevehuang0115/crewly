@@ -13,6 +13,7 @@
  * @module services/google/google-workspace-token.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { CloudClientService } from '../cloud/cloud-client.service.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import { GOOGLE_WORKSPACE_CONSTANTS, PEOPLE_CONSTANTS, type GoogleProduct } from '../../constants.js';
@@ -135,7 +136,7 @@ export function mapCloudFailure(
 ): GoogleWorkspaceError {
   const CODES = GOOGLE_WORKSPACE_CONSTANTS.ERROR_CODES;
   if (httpStatus === 401 || httpStatus === 403) {
-    return new GoogleWorkspaceError(401, CODES.NOT_LOGGED_IN, 'Crewly Cloud session expired. Sign in to Crewly Cloud again.');
+    return new GoogleWorkspaceError(401, CODES.NOT_LOGGED_IN, brandText('Crewly Cloud session expired. Sign in to Crewly Cloud again.'));
   }
   // Google refused the stored refresh token (expired or revoked) and Cloud
   // deleted the grant. Still "not connected", but it was connected a moment
@@ -149,10 +150,10 @@ export function mapCloudFailure(
     });
   }
   if (httpStatus === 404 || httpStatus === 409 || code === CODES.NOT_CONNECTED || code === 'grant_revoked') {
-    return new GoogleWorkspaceError(409, CODES.NOT_CONNECTED, 'Google Workspace is not connected for this Crewly Cloud account.');
+    return new GoogleWorkspaceError(409, CODES.NOT_CONNECTED, brandText('Google Workspace is not connected for this Crewly Cloud account.'));
   }
   if (httpStatus === 503 || code === CODES.NOT_CONFIGURED) {
-    return new GoogleWorkspaceError(503, CODES.NOT_CONFIGURED, 'Crewly Cloud is not configured for Google Workspace.');
+    return new GoogleWorkspaceError(503, CODES.NOT_CONFIGURED, brandText('Crewly Cloud is not configured for Google Workspace.'));
   }
   if (httpStatus === 502 || code === CODES.GOOGLE_ERROR) {
     return new GoogleWorkspaceError(502, CODES.GOOGLE_ERROR, message || 'Google rejected the token request.');
@@ -444,7 +445,7 @@ export class GoogleWorkspaceTokenService {
     const token = this.cloud.getToken();
     const base = this.cloud.getCloudUrl();
     if (!this.isCloudAvailable() || !token || !base) {
-      throw new GoogleWorkspaceError(401, GOOGLE_WORKSPACE_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, 'Sign in to Crewly Cloud first.');
+      throw new GoogleWorkspaceError(401, GOOGLE_WORKSPACE_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, brandText('Sign in to Crewly Cloud first.'));
     }
     const url = new URL(
       `${base.replace(/\/$/, '')}${GOOGLE_WORKSPACE_CONSTANTS.CLOUD_PATH}${GOOGLE_WORKSPACE_CONSTANTS.CLOUD_ENDPOINTS.START}`,
@@ -542,7 +543,7 @@ export class GoogleWorkspaceTokenService {
     const token = this.cloud.getToken();
     const base = this.cloud.getCloudUrl();
     if (!this.isCloudAvailable() || !token || !base) {
-      throw new GoogleWorkspaceError(401, GOOGLE_WORKSPACE_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, 'Not signed in to Crewly Cloud.');
+      throw new GoogleWorkspaceError(401, GOOGLE_WORKSPACE_CONSTANTS.ERROR_CODES.NOT_LOGGED_IN, brandText('Not signed in to Crewly Cloud.'));
     }
     const url = `${base.replace(/\/$/, '')}${GOOGLE_WORKSPACE_CONSTANTS.CLOUD_PATH}${suffix}`;
     let res: Response;
@@ -560,7 +561,7 @@ export class GoogleWorkspaceTokenService {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      throw new GoogleWorkspaceError(502, GOOGLE_WORKSPACE_CONSTANTS.ERROR_CODES.NETWORK, `Crewly Cloud unreachable: ${message}`);
+      throw new GoogleWorkspaceError(502, GOOGLE_WORKSPACE_CONSTANTS.ERROR_CODES.NETWORK, brand`Crewly Cloud unreachable: ${message}`);
     }
     const text = await res.text();
     let parsed: { success?: boolean; data?: T; error?: string; code?: string; message?: string; details?: { email?: unknown } } = {};

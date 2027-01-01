@@ -63,6 +63,7 @@
  * @module controllers/apps/apps.routes
  */
 
+import { brandText } from '../../../../config/brand.js';
 import express, { Router, type NextFunction, type Request, type RequestHandler, type Response } from 'express';
 import { ownerOrVerifiedAgent, rejectNonOwner } from '../../middleware/caller-identity.middleware.js';
 import { CREWLY_APPS_CONSTANTS } from '../../constants.js';
@@ -221,7 +222,7 @@ function ownerOnly(message: string): RequestHandler {
  */
 export function createAppsRouter(): Router {
   const router = Router();
-  router.use(gateClosingLargeRejects(ownerOrVerifiedAgent('Crewly Apps')));
+  router.use(gateClosingLargeRejects(ownerOrVerifiedAgent(brandText('Crewly Apps'))));
   router.post('/publish', rejectOversizedPublish, express.json({ limit: C.PUBLISH_BODY_LIMIT }), publishApp);
   router.post('/:appId/files', rejectOversizedUpload, express.raw({ type: () => true, limit: C.UPLOAD_BODY_LIMIT }), uploadFile);
   router.get('/', listApps);

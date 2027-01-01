@@ -33,6 +33,7 @@
  * @module services/harness/claude-token-migration.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { HARNESS_CONSTANTS } from '../../constants.js';
@@ -303,7 +304,7 @@ export class ClaudeTokenMigrationService {
 		if (!notifier) return false;
 		const lines = pending.map((account) => `• ${account ? `Claude account "${account}"` : 'The default Claude login'}: reply \`${loginCommandFor(account)}\``);
 		const text = [
-			'Anthropic requires Claude sign-in to finish inside Claude Code itself, so Crewly no longer saves Claude sign-in tokens.',
+			brandText('Anthropic requires Claude sign-in to finish inside Claude Code itself, so Crewly no longer saves Claude sign-in tokens.'),
 			'Everything keeps working as before. Please sign these in once more, when you have a minute:',
 			...lines,
 			'After that, the old saved token is deleted from this machine.',

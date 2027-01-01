@@ -18,6 +18,7 @@
  * @module services/colleague/colleague-message.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import { randomUUID } from 'crypto';
 import { COLLEAGUE_MESSAGE_CONSTANTS } from '../../constants.js';
 import type { DirectoryEntry } from '../slack/slack-directory.service.js';
@@ -143,7 +144,7 @@ export class ColleagueMessageService {
     if (resolved.kind === 'none') {
       const hint = cloud
         ? 'Run list-colleagues to see who exists.'
-        : 'Crewly Cloud is not reachable, so only agents on this machine can be found. Run list-colleagues, or try again when this machine is back online.';
+        : brandText('Crewly Cloud is not reachable, so only agents on this machine can be found. Run list-colleagues, or try again when this machine is back online.');
       const names = resolved.candidates.length > 0 ? ` Closest: ${describeCandidates(resolved.candidates)}.` : '';
       return { ...fail('not_found', `No colleague named "${input.to}" in this account.${names} ${hint}`), candidates: resolved.candidates };
     }
@@ -217,7 +218,7 @@ export class ColleagueMessageService {
       success: true, messageId: wire.id, route: 'remote', to,
       note:
         online === false
-          ? `${target.machine ?? 'That machine'} looks offline. The message is held by Crewly Cloud and ${target.name} gets it when the machine is back.`
+          ? brand`${target.machine ?? 'That machine'} looks offline. The message is held by Crewly Cloud and ${target.name} gets it when the machine is back.`
           : `Sent to ${target.name} on ${target.machine ?? 'another machine'}. ${target.name}'s answer arrives as a message from your colleague.`,
     };
   }

@@ -5,6 +5,7 @@
  * @module services/colleague/colleague.wiring
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { COLLEAGUE_MESSAGE_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
 import { LoggerService } from '../core/logger.service.js';
 import type { DirectoryEntry } from '../slack/slack-directory.service.js';
@@ -82,7 +83,7 @@ async function localAgents(): Promise<DirectoryEntry[]> {
   for (const team of await StorageService.getInstance().getTeams()) {
     for (const m of team.members ?? []) if (m.sessionName && m.name) add(m.name, m.sessionName, team.name);
   }
-  add('Orc', ORCHESTRATOR_SESSION_NAME, 'Crewly orchestrator');
+  add('Orc', ORCHESTRATOR_SESSION_NAME, brandText('Crewly orchestrator'));
   return entries;
 }
 
@@ -110,7 +111,7 @@ export function buildColleagueDeps(): ColleagueDeps {
     },
     listLocalAgents: localAgents,
     describeLocal: async (session) => {
-      if (session === ORCHESTRATOR_SESSION_NAME) return { name: 'Orc', team: 'Crewly orchestrator' };
+      if (session === ORCHESTRATOR_SESSION_NAME) return { name: 'Orc', team: brandText('Crewly orchestrator') };
       const { StorageService } = await import('../core/storage.service.js');
       const found = await StorageService.getInstance().findMemberBySessionName(session);
       return found ? { name: found.member.name ?? session, ...(found.team?.name ? { team: found.team.name } : {}) } : null;
@@ -119,7 +120,7 @@ export function buildColleagueDeps(): ColleagueDeps {
     sendRemote: async (instanceId, wire) => {
       const { CloudSyncService } = await import('../cloud/cloud-sync.service.js');
       const sync = CloudSyncService.getInstance();
-      if (!sync.isStarted()) return { ok: false, code: 'cloud_unavailable', error: 'this machine is not connected to Crewly Cloud' };
+      if (!sync.isStarted()) return { ok: false, code: 'cloud_unavailable', error: brandText('this machine is not connected to Crewly Cloud') };
       // Only a machine of this account is ever addressed, and the relay queue
       // id comes from the account's machine list, never from the message. The
       // machine list carries the queue the machine polls now; the device list's
@@ -128,7 +129,7 @@ export function buildColleagueDeps(): ColleagueDeps {
       const queueId = (await accountInstances()).get(instanceId)
         ?? sync.getDevices().find((d) => d.deviceId === instanceId && !!d.sessionId)?.sessionId;
       if (!queueId) {
-        return { ok: false, code: 'machine_unknown', error: 'that machine is not in the list of this account\'s machines (is it signed in to the same Crewly account?)' };
+        return { ok: false, code: 'machine_unknown', error: brandText('that machine is not in the list of this account\'s machines (is it signed in to the same Crewly account?)') };
       }
       try {
         await sync.sendToPeerQueueId(queueId, COLLEAGUE_MESSAGE_CONSTANTS.MESSAGE_TYPE, wire);

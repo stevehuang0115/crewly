@@ -12,6 +12,7 @@
  * @module services/browser/browser-proxy.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { EventEmitter } from 'events';
 import WebSocket from 'ws';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
@@ -639,7 +640,7 @@ export class BrowserProxyService {
       pending.reject(
         new Error(
           imageTool
-            ? `Browser extension disconnected while capturing '${tool}': the result was probably too large for the relay's 1 MiB frame limit. Update the Crewly Chrome extension to 0.4.24 or newer and retry.`
+            ? brand`Browser extension disconnected while capturing '${tool}': the result was probably too large for the relay's 1 MiB frame limit. Update the Crewly Chrome extension to 0.4.24 or newer and retry.`
             : `Browser extension disconnected while running '${tool}'. Retry once it reconnects.`,
         ),
       );

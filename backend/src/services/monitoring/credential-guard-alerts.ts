@@ -12,6 +12,7 @@
  * @module services/monitoring/credential-guard-alerts
  */
 
+import { brand } from '../../../../config/brand.js';
 import { CREDENTIAL_GUARD_CONSTANTS } from '../../constants.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 
@@ -104,7 +105,7 @@ export class CredentialGuardAlertService {
 			}
 		}
 		const message =
-			`Agent ${report.sessionName} tried to read Crewly's own credentials (${report.rule}) and was blocked` +
+			brand`Agent ${report.sessionName} tried to read Crewly's own credentials (${report.rule}) and was blocked` +
 			`${count > 1 ? ` (${count} attempts)` : ''}. ` +
 			'This usually means a connector skill could not do what it needed. Ask the agent what it was trying to do. ' +
 			'You will not hear about this agent again for 24 hours; every attempt is in the backend log.';

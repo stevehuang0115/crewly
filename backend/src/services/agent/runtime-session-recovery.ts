@@ -28,6 +28,7 @@
  * @module services/agent/runtime-session-recovery
  */
 
+import { brandText } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import { readTranscriptOwnership } from './conversation-ownership.js';
 import * as os from 'os';
@@ -1204,7 +1205,7 @@ export function writeRestartHandover(args: {
       '# Handover: restart',
       '',
       `You were stopped and started again, so this is a fresh conversation. Your previous one (${previous.sessionId}, last active ${new Date(previous.mtimeMs).toISOString()}) is summarised below.`,
-      'Everything Crewly tracks — tasks, teams, OKRs, wiki, chat history (search-chat) — is still there; this file keeps only the end of what was said before.',
+      brandText('Everything Crewly tracks — tasks, teams, OKRs, wiki, chat history (search-chat) — is still there; this file keeps only the end of what was said before.'),
       `The full transcript: ${previous.transcript}`,
       '',
       withHandoverPointers(body, { sessionName: args.sessionName, crewlyHome: path.dirname(args.handoverDir) }),

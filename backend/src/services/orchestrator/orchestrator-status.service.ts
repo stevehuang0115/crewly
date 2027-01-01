@@ -8,6 +8,7 @@
  * @module services/orchestrator/orchestrator-status.service
  */
 
+import { brand } from '../../../../config/brand.js';
 import { StorageService } from '../core/storage.service.js';
 import { CREWLY_CONSTANTS, WEB_CONSTANTS } from '../../../../config/index.js';
 import { getSessionBackendSync } from '../session/index.js';
@@ -360,7 +361,7 @@ export async function isAgentActive(sessionName: string): Promise<boolean> {
 export function getOrchestratorOfflineMessage(includeUrl = true): string {
   const baseMessage = 'The orchestrator is currently offline.';
   if (includeUrl) {
-    return `${baseMessage} Please start it from the Crewly dashboard at ${DASHBOARD_URL}`;
+    return brand`${baseMessage} Please start it from the Crewly dashboard at ${DASHBOARD_URL}`;
   }
-  return `${baseMessage} Please start it from the Crewly dashboard.`;
+  return brand`${baseMessage} Please start it from the Crewly dashboard.`;
 }

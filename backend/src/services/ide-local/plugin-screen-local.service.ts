@@ -25,6 +25,7 @@
  * @module services/ide-local/plugin-screen-local.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import path from 'path';
 import { randomBytes, timingSafeEqual } from 'crypto';
 import { readFile, realpath } from 'fs/promises';
@@ -169,7 +170,7 @@ export class PluginScreenLocalService {
    * @throws PluginScreenError 404 when no installed plugin has that screen
    */
   async openScreen(appId: unknown): Promise<{ key: string; expiresAt: string }> {
-    if (typeof appId !== 'string' || !/^[a-km-np-z2-9]{10}$/.test(appId)) throw fail(400, 'validation', 'appId must be a 10-character Crewly app id.');
+    if (typeof appId !== 'string' || !/^[a-km-np-z2-9]{10}$/.test(appId)) throw fail(400, 'validation', brandText('appId must be a 10-character Crewly app id.'));
     const record = (await this.deps.installed()).find((r) => r.type === 'plugin' && r.pluginAppId === appId);
     if (!record) throw fail(404, 'not_found', 'No plugin on this computer has that screen.');
     let manifest: PluginManifest;

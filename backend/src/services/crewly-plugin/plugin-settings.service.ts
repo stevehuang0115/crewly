@@ -11,6 +11,7 @@
  *   prompts-meta.json      hash of the default each override was edited from
  */
 
+import { brand } from '../../../../config/brand.js';
 import { createHash, randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { homedir } from 'os';
@@ -126,7 +127,7 @@ export class PluginSettingsService {
 		for (const key of keys) {
 			if (!C.SETTING_KEY_PATTERN.test(key)) throw new PluginDataError(`Invalid setting key: ${key}`);
 			if (C.SECRET_KEY_PATTERN.test(key)) {
-				throw new PluginDataError(`Setting "${key}" looks like a secret; secrets belong in Crewly's key store, not plugin settings`);
+				throw new PluginDataError(brand`Setting "${key}" looks like a secret; secrets belong in Crewly's key store, not plugin settings`);
 			}
 			const prop = props[key];
 			if (!prop || !['string', 'number', 'boolean'].includes(prop.type)) throw new PluginDataError(`Setting "${key}" has an unsupported type`);

@@ -8,6 +8,7 @@
  * @module services/orc/triggered-by
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { ORCHESTRATOR_SESSION_NAME, TURN_TRIGGER_CONSTANTS } from '../../constants.js';
 import type { WorkItem } from '../../types/v2/work-item.types.js';
 import { memberNameFromSession } from '../../utils/member-session-name.utils.js';
@@ -112,9 +113,9 @@ export function triggeredByPhrase(trigger: TurnTrigger | null, ctx: TriggeredByC
     case 'decision':
       return 'your answer on a decision card';
     case 'restart':
-      return 'a Crewly restart (resuming interrupted work)';
+      return brandText('a Crewly restart (resuming interrupted work)');
     case 'app_change':
-      return 'a change in a Crewly App';
+      return brandText('a change in a Crewly App');
     case 'status':
       return "a teammate's status report";
     case 'system':

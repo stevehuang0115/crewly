@@ -19,6 +19,7 @@
  * @module services/messaging/agent-ask-ledger.service
  */
 
+import { brand, brandText } from '../../../../config/brand.js';
 import * as fsSync from 'fs';
 import * as path from 'path';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
@@ -104,12 +105,12 @@ export function renderReturnedAnswer(input: { target: string; excerpt: string; m
 	const head = `[ANSWER FROM ${input.target.toUpperCase()}] ${input.target} worked on your message for about ${input.minutes} min and ended without writing back to you or posting anywhere.`;
 	const asked = `Your message: "${input.excerpt}"`;
 	if (!input.lastWords) {
-		return `${head} Crewly could not read what it said. ${asked}\nAsk ${input.target} for the result.`;
+		return brand`${head} Crewly could not read what it said. ${asked}\nAsk ${input.target} for the result.`;
 	}
 	return (
-		`${head} Crewly is passing on its last words. ${asked}\n\n` +
+		brand`${head} Crewly is passing on its last words. ${asked}\n\n` +
 		`--- ${input.target} ---\n${input.lastWords}\n---\n\n` +
-		`If this is what you were waiting for, carry it on (for example, post it where the owner asked). No need to answer Crewly.`
+		brandText(`If this is what you were waiting for, carry it on (for example, post it where the owner asked). No need to answer Crewly.`)
 	);
 }
 

@@ -6,6 +6,7 @@
  * @module services/runtime-terms/runtime-terms.wiring
  */
 
+import { brand } from '../../../../config/brand.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import { ANTIGRAVITY_CONSTANTS, RUNTIME_TERMS_CONSTANTS, RUNTIME_TYPES } from '../../constants.js';
@@ -39,7 +40,7 @@ export function antigravityTermsCard(machine: string): TermsCardText {
 			`*Links:* <${A.TERMS_URL}|Terms of Service> · <${A.PRIVACY_URL}|Privacy Policy>`,
 			`*A separate item, pre-checked on the screen:*\n> ${A.DATA_ITEM_FULL}\n` +
 				`*${RUNTIME_TERMS_CONSTANTS.OPTIONS.AGREE_NO_DATA}* unchecks it. *${RUNTIME_TERMS_CONSTANTS.OPTIONS.AGREE_SHARE_DATA}* leaves it checked. ` +
-				`*${RUNTIME_TERMS_CONSTANTS.OPTIONS.DECLINE}* accepts nothing, and Crewly stops using Antigravity CLI on this machine.`,
+				brand`*${RUNTIME_TERMS_CONSTANTS.OPTIONS.DECLINE}* accepts nothing, and Crewly stops using Antigravity CLI on this machine.`,
 		],
 	};
 }
