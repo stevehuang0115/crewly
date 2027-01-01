@@ -1,0 +1,34 @@
+# The same app under the new name. Everything not set here comes from
+# electron-builder.yml.
+#
+# appId stays the same on purpose: on Windows the installer then replaces the
+# copy installed as "Crewly" instead of installing a second app beside it, and
+# on macOS the system treats it as the same app. What is on disk (the runtime
+# folder, settings) also stays under the first name; see src/main/brand.ts.
+extends: ./electron-builder.yml
+productName: ForOne OS
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.png
+  artifactName: ForOne-OS-Setup-${version}.${ext}
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.productivity
+  icon: build/icon.icns
+  identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  minimumSystemVersion: "11.0"
+  artifactName: ForOne-OS-${version}-${arch}.${ext}
+nsis:
+  oneClick: true
+  perMachine: false
+  runAfterFinish: true
+  createDesktopShortcut: true
+  shortcutName: ForOne OS
+  include: build/installer.nsh
