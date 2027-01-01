@@ -105,6 +105,12 @@ describe('install check rules', () => {
 		expect(checkBrand('gmail', 'Gmail 官方 skill', 'example-dev')).toEqual({ brand: 'Google', matches: false, claimsOfficial: true });
 		expect(checkBrand('slack-notify', 'Published by Slack.', 'example-dev')).toEqual({ brand: 'Slack', matches: false, claimsOfficial: true });
 		expect(checkBrand('gmail-helper', 'Official Google skill for Gmail', 'googleworkspace')).toEqual({ brand: 'Google', matches: true, claimsOfficial: true });
+		// The product under either name, published from the first account or the new organisation.
+		for (const who of ['stevehuang0115', 'for1ai']) {
+			expect(checkBrand('crewly-notes', 'Official Crewly skill', who)).toEqual({ brand: 'Crewly', matches: true, claimsOfficial: true });
+			expect(checkBrand('for1-notes', 'Official ForOne skill', who)).toEqual({ brand: 'ForOne', matches: true, claimsOfficial: true });
+		}
+		expect(checkBrand('for1-notes', 'Official ForOne skill', 'example-dev')).toEqual({ brand: 'ForOne', matches: false, claimsOfficial: true });
 		// A word inside another word is not a mention.
 		expect(checkBrand('linearize', 'Flatten nested lists', 'acme')).toBeNull();
 	});
