@@ -543,3 +543,16 @@ describe('recentAutoCompactions', () => {
 		expect(recentAutoCompactions(write([{ type: 'user', timestamp: at(0) }]), opts)).toBe(0);
 	});
 });
+
+describe('forgetLastConversation failures (CREW-2232)', () => {
+  it('is silent for a missing file and throws when the file cannot be rewritten', () => {
+    const recovery = require('./runtime-session-recovery.js');
+    const realFs = require('fs');
+    const dir = realFs.mkdtempSync(require('path').join(require('os').tmpdir(), 'forget-'));
+    const file = require('path').join(dir, 'last.json');
+    expect(() => recovery.forgetLastConversation(file, 'ella')).not.toThrow();
+    realFs.writeFileSync(file, 'not json');
+    expect(() => recovery.forgetLastConversation(file, 'ella')).toThrow();
+    realFs.rmSync(dir, { recursive: true, force: true });
+  });
+});

@@ -3312,20 +3312,212 @@ describe('AgentRegistrationService', () => {
 		});
 	});
 
-	describe('detectAndStoreSessionId', () => {
-		it('never overwrites a known (preset or resumed) session id with a filesystem guess', async () => {
-			const updateSessionId = jest.fn();
-			(sessionModule.getSessionStatePersistence as any).mockReturnValue({
+	describe('an agent only ever gets its own conversation (CREW-2232)', () => {
+		const os = jest.requireActual('os');
+		const nodeFs = jest.requireActual('fs');
+		const nodePath = jest.requireActual('path');
+		const recovery = require('./runtime-session-recovery.js');
+		const ownership = require('./conversation-ownership.js');
+		let dir: string;
+		let lastFile: string;
+		let transcript: string;
+		const spies: Array<{ mockRestore: () => void }> = [];
+
+		/** Write the transcript of the conversation under test. */
+		const madeBy = (agent: string | null, accountUuid?: string) => {
+			const lines = [
+				...(agent ? [{ type: 'agent-setting', agentSetting: agent }] : []),
+				...(accountUuid ? [{ type: 'session-owner', accountUuid }] : []),
+			];
+			nodeFs.writeFileSync(transcript, lines.map((l) => JSON.stringify(l)).join('\n'));
+		};
+		const persistenceWith = (storedId?: string) => {
+			const double = {
 				registerSession: jest.fn(),
 				unregisterSession: jest.fn(),
-				isSessionRegistered: jest.fn().mockReturnValue(true),
+				isSessionRegistered: jest.fn().mockReturnValue(false),
 				isRestoredSession: jest.fn().mockReturnValue(false),
-				getSessionId: jest.fn().mockReturnValue('preset-uuid'),
+				getSessionId: jest.fn().mockReturnValue(storedId),
 				getSessionAccount: jest.fn().mockReturnValue(''),
-				updateSessionId,
+				getSessionMetadata: jest.fn().mockReturnValue(undefined),
+				getRegisteredSessionsMap: () => new Map(),
+				lastConversationsFile: () => lastFile,
+				updateSessionId: jest.fn(),
+				forgetConversation: jest.fn(),
+			};
+			(sessionModule.getSessionStatePersistence as any).mockReturnValue(double);
+			return double;
+		};
+		const remember = (entries: Record<string, string>) => {
+			const all = Object.fromEntries(Object.entries(entries).map(([name, sessionId]) => [name, { sessionId, cwd: dir, at: Date.now() }]));
+			nodeFs.writeFileSync(lastFile, JSON.stringify(all));
+		};
+		const plan = async () => (service as any).planSessionRecovery('ella', RUNTIME_TYPES.CLAUDE_CODE, [], dir);
+
+		beforeEach(() => {
+			dir = nodeFs.mkdtempSync(nodePath.join(os.tmpdir(), 'owner-resume-'));
+			lastFile = nodePath.join(dir, 'last-conversations.json');
+			transcript = nodePath.join(dir, 'conv.jsonl');
+			spies.push(jest.spyOn(recovery, 'findClaudeTranscript').mockReturnValue(transcript));
+			spies.push(jest.spyOn(recovery, 'writeRestartHandover').mockReturnValue(null));
+		});
+		afterEach(() => {
+			spies.splice(0).forEach((s) => s.mockRestore());
+			nodeFs.rmSync(dir, { recursive: true, force: true });
+		});
+
+		it('never stores the newest transcript of the shared project folder after a launch', async () => {
+			const persistence = persistenceWith(undefined);
+			(fsPromises.readdir as jest.Mock).mockResolvedValue(['sages-conversation.jsonl']);
+			(fsPromises.stat as jest.Mock).mockResolvedValue({ mtimeMs: 5, isDirectory: () => true });
+			mockSessionHelper.sessionExists.mockReturnValueOnce(false).mockReturnValue(true);
+			mockRuntimeService.waitForRuntimeReady.mockResolvedValue(true);
+			mockReadFile.mockResolvedValue('Register {{SESSION_ID}}');
+			const realSetTimeout = global.setTimeout;
+			const delayed: Array<() => unknown> = [];
+			const timers = jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => unknown, ms?: number) => {
+				if (ms !== 10000) return realSetTimeout(fn, ms);
+				delayed.push(fn);
+				return realSetTimeout(() => undefined, 0);
+			}) as unknown as typeof setTimeout);
+			spies.push(timers);
+
+			const result = await service.createAgentSession({ sessionName: 'ella', role: 'developer', projectPath: '/test/project' });
+			for (const fn of delayed) await fn();
+			await new Promise((resolve) => realSetTimeout(resolve, 20));
+
+			expect(result.success).toBe(true);
+			expect(persistence.updateSessionId.mock.calls.map((c: unknown[]) => c[1])).not.toContain('sages-conversation');
+		});
+
+		it('refuses a stored conversation that another agent made', async () => {
+			persistenceWith('conv');
+			madeBy('sage');
+			const result = await plan();
+			expect(result.resumeSessionId).toBeNull();
+			expect(result.presetSessionId).toBeTruthy();
+		});
+
+		it('refuses a remembered conversation that another agent made', async () => {
+			persistenceWith(undefined);
+			remember({ ella: 'conv' });
+			madeBy('sage');
+			expect((await plan()).resumeSessionId).toBeNull();
+		});
+
+		it('refuses a conversation another stopped agent remembers when the transcript names nobody', async () => {
+			persistenceWith('conv');
+			remember({ sage: 'conv' });
+			madeBy(null);
+			expect((await plan()).resumeSessionId).toBeNull();
+		});
+
+		it('still resumes its own conversation, even when a wrong record elsewhere points at it', async () => {
+			persistenceWith('conv');
+			remember({ sage: 'conv' });
+			madeBy('ella');
+			expect((await plan()).resumeSessionId).toBe('conv');
+		});
+
+		it('refuses an id stored without an account when another Anthropic account made it', async () => {
+			persistenceWith('conv');
+			madeBy('ella', 'old-account');
+			spies.push(jest.spyOn(ownership, 'readLoginAccountUuid').mockReturnValue('new-account'));
+			expect((await plan()).resumeSessionId).toBeNull();
+		});
+
+		it('resumes when the login is the account that made the conversation, or cannot be known', async () => {
+			persistenceWith('conv');
+			madeBy('ella', 'same-account');
+			const login = jest.spyOn(ownership, 'readLoginAccountUuid').mockReturnValue('same-account');
+			spies.push(login);
+			expect((await plan()).resumeSessionId).toBe('conv');
+			login.mockReturnValue(null);
+			expect((await plan()).resumeSessionId).toBe('conv');
+		});
+
+		it('resumes its own copy of the conversation on the signed-in account, and records the copy', async () => {
+			const persistence = persistenceWith('conv');
+			madeBy('ella', 'old-account');
+			jest.spyOn(recovery, 'findClaudeTranscript').mockImplementation((args: any) => nodePath.join(dir, `${args.sessionId}.jsonl`));
+			nodeFs.writeFileSync(
+				nodePath.join(dir, 'copy.jsonl'),
+				[
+					{ forkedFrom: { sessionId: 'conv' }, type: 'user' },
+					{ type: 'agent-setting', agentSetting: 'ella' },
+					{ type: 'session-owner', accountUuid: 'new-account' },
+				].map((l) => JSON.stringify(l)).join('\n'),
+			);
+			spies.push(jest.spyOn(ownership, 'readLoginAccountUuid').mockReturnValue('new-account'));
+			expect((await plan()).resumeSessionId).toBe('copy');
+			expect(persistence.updateSessionId).toHaveBeenCalledWith('ella', 'copy');
+		});
+
+		it('drops the ids at the launch of a freshSession start', async () => {
+			const persistence = persistenceWith(undefined);
+			mockSessionHelper.sessionExists.mockReturnValueOnce(false).mockReturnValue(true);
+			mockRuntimeService.waitForRuntimeReady.mockResolvedValue(true);
+			mockReadFile.mockResolvedValue('Register {{SESSION_ID}}');
+			const result = await service.createAgentSession({ sessionName: 'ella', role: 'developer', projectPath: '/test/project', freshSession: true } as any);
+			expect(result.success).toBe(true);
+			expect(persistence.forgetConversation).toHaveBeenCalledWith('ella');
+		});
+
+		it('never resumes on a freshSession start, even when the records cannot be cleared', async () => {
+			const persistence = persistenceWith('conv');
+			remember({ ella: 'conv' });
+			madeBy('ella');
+			persistence.forgetConversation.mockImplementation(() => {
+				throw new Error('disk full');
 			});
-			await (service as any).detectAndStoreSessionId('test-session', '/test/project');
-			expect(updateSessionId).not.toHaveBeenCalled();
+			(service as any).freshSessionRequests.add('ella');
+			const result = await plan();
+			expect(result.resumeSessionId).toBeNull();
+			expect(result.presetSessionId).toBeTruthy();
+			expect((service as any).logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not forget'), expect.anything());
+		});
+
+		it("refuses another agent's transcript that no stored record claims", async () => {
+			persistenceWith('conv');
+			remember({ sage: 'sages-current-conv' });
+			madeBy('think-tank-sage');
+			expect((await plan()).resumeSessionId).toBeNull();
+		});
+
+		it('a freshSession start of an agent waiting in the restore queue is the only launch', async () => {
+			persistenceWith('conv');
+			const queue = require('./restore-queue.js');
+			spies.push(jest.spyOn(queue, 'getRestoreQueue').mockReturnValue({ isPending: () => true, wake: () => true }));
+			let finish!: (value: unknown) => void;
+			const impl = jest.fn(() => new Promise((resolve) => { finish = resolve; }));
+			(service as any)._createAgentSessionImpl = impl;
+
+			const fresh = service.createAgentSession({ sessionName: 'ella', role: 'developer', freshSession: true } as any);
+			await new Promise((resolve) => setImmediate(resolve));
+			// What the queue does when it reaches the agent: skip a live or launching one.
+			expect(await service.isSessionLiveOrLaunching('ella')).toBe(true);
+			finish({ success: true });
+			await fresh;
+
+			expect(impl).toHaveBeenCalledTimes(1);
+		});
+
+		it('refuses freshSession while the session is registering, and keeps the stored id', async () => {
+			const persistence = persistenceWith('conv');
+			(service as any).registrationFlows.begin('ella', undefined);
+			const result = await service.createAgentSession({ sessionName: 'ella', role: 'developer', freshSession: true } as any);
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('freshSession');
+			expect(persistence.forgetConversation).not.toHaveBeenCalled();
+		});
+
+		it('refuses freshSession while another start of the session is in flight', async () => {
+			const persistence = persistenceWith('conv');
+			(service as any).sessionCreationLocks.set('ella', Promise.resolve({ success: true }));
+			const result = await service.createAgentSession({ sessionName: 'ella', role: 'developer', freshSession: true } as any);
+			(service as any).sessionCreationLocks.delete('ella');
+			expect(result.success).toBe(false);
+			expect(persistence.forgetConversation).not.toHaveBeenCalled();
 		});
 	});
 

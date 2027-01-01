@@ -143,6 +143,8 @@ import {
 	claudeTranscriptPath,
 	conversationExists,
 	defaultClaudeHome,
+	findClaudeTranscript,
+	readRememberedConversationIds,
 	writeRestartHandover,
 	lastTurnContextTokens,
 	recentAutoCompactions,
@@ -155,6 +157,7 @@ import {
 	waitForCodexSessionId,
 	type RuntimeSessionPlan,
 } from './runtime-session-recovery.js';
+import { conversationRefusal, latestOwnCopy, readLoginAccountUuid } from './conversation-ownership.js';
 import { isTextInAntigravityInputBox } from './antigravity-runtime.service.js';
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
 import { RegistrationFlowRegistry, type RegistrationFlowCancelReason } from './registration-flow-registry.js';
@@ -296,6 +299,8 @@ export class AgentRegistrationService {
 	// was started for. An orphaned flow (its PTY killed and replaced under the
 	// same name) must never type into the replacement (2026-09-25).
 	private registrationFlows = new RegistrationFlowRegistry<object>();
+	/** Sessions whose next conversation plan must start fresh. */
+	private readonly freshSessionRequests = new Set<string>();
 
 	// Background stuck-message detector timer
 	private stuckMessageDetectorTimer: ReturnType<typeof setInterval> | null = null;
@@ -1102,7 +1107,33 @@ export class AgentRegistrationService {
 				error: err instanceof Error ? err.message : String(err),
 			});
 		}
-		let storedSessionId = persistence?.getSessionId(sessionName) ?? null;
+		// A fresh request resumes nothing for this whole launch, whether or not
+		// the records could be cleared.
+		const fresh = this.freshSessionRequests.has(sessionName);
+		if (fresh) {
+			try {
+				persistence?.forgetConversation(sessionName);
+			} catch (err) {
+				this.logger.warn('Could not forget the stored conversation; still starting a fresh one', {
+					sessionName,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+		const claimed = persistence ? this.conversationsHeldByOthers(sessionName, persistence) : new Map<string, string>();
+		// Whatever the record says, an agent is never resumed inside a
+		// conversation that is not its own, or that its login cannot open.
+		const allowed = (sessionId: string): boolean => {
+			const reason = this.refuseConversation(sessionName, runtimeType, sessionId, cwd, claimed);
+			if (reason) this.logger.warn('Not resuming this conversation', { sessionName, sessionId, reason });
+			return !reason;
+		};
+		// A conversation Claude Code copied to another account lives on under a
+		// new id: follow it before judging the id on file.
+		const current = (sessionId: string): string => this.ownCopyOf(sessionName, runtimeType, sessionId, cwd);
+		const onFile = fresh ? null : (persistence?.getSessionId(sessionName) ?? null);
+		let storedSessionId = onFile ? current(onFile) : null;
+		if (storedSessionId && !allowed(storedSessionId)) storedSessionId = null;
 		// A conversation is resumed only on the Claude account that made it: on
 		// another one Claude Code stops on "This session belongs to another
 		// account" and the agent hangs. The hand-over file carries the context.
@@ -1115,20 +1146,16 @@ export class AgentRegistrationService {
 		// stored id; the last-conversations file still has it. Without this a
 		// stopped agent started a fresh conversation on every start.
 		let storedFromLastConversation = false;
-		if (!storedSessionId && autoResume && cwd && persistence) {
+		if (!storedSessionId && !fresh && autoResume && cwd && persistence) {
 			try {
-				const claimed = new Set<string>();
-				for (const [name, info] of persistence.getRegisteredSessionsMap()) {
-					if (name !== sessionName && info.claudeSessionId) claimed.add(info.claudeSessionId);
-				}
 				const remembered = rememberedConversationToResume({
 					file: persistence.lastConversationsFile(),
 					sessionName,
 					account,
-					claimedByOthers: claimed,
 				});
-				if (remembered) {
-					storedSessionId = remembered.sessionId;
+				const rememberedId = remembered ? current(remembered.sessionId) : null;
+				if (rememberedId && allowed(rememberedId)) {
+					storedSessionId = rememberedId;
 					storedFromLastConversation = true;
 				}
 			} catch {
@@ -1151,7 +1178,7 @@ export class AgentRegistrationService {
 				storedSessionId && cwd ? conversationExists({ runtimeType, sessionId: storedSessionId, cwd, ...this.claudeHomeOverride(sessionName, runtimeType) }) : undefined,
 		});
 		effectiveFlags.push(...plan.flags);
-		if (storedFromLastConversation && plan.resumeSessionId && persistence) {
+		if ((storedFromLastConversation || plan.resumeSessionId !== onFile) && plan.resumeSessionId && persistence) {
 			try {
 				persistence.updateSessionId(sessionName, plan.resumeSessionId);
 			} catch {
@@ -1179,9 +1206,98 @@ export class AgentRegistrationService {
 			sessionName,
 			runtimeType,
 			note: plan.note,
+			freshRequested: fresh,
 			sessionId: plan.presetSessionId ?? plan.resumeSessionId ?? null,
 		});
 		return plan;
+	}
+
+	/**
+	 * Conversation ids other sessions hold now, or held when they were stopped.
+	 *
+	 * @param sessionName - Session being launched
+	 * @param persistence - Session persistence
+	 * @returns Conversation id -> the session that holds or remembers it
+	 */
+	private conversationsHeldByOthers(
+		sessionName: string,
+		persistence: ReturnType<typeof getSessionStatePersistence>,
+	): Map<string, string> {
+		const held = new Map<string, string>();
+		try {
+			for (const [name, sessionId] of readRememberedConversationIds(persistence.lastConversationsFile())) {
+				if (name !== sessionName) held.set(sessionId, name);
+			}
+			for (const [name, info] of persistence.getRegisteredSessionsMap()) {
+				if (name !== sessionName && info.claudeSessionId) held.set(info.claudeSessionId, name);
+			}
+		} catch {
+			// the transcript's own record still applies
+		}
+		return held;
+	}
+
+	/**
+	 * Why this launch must not resume a conversation.
+	 *
+	 * @param sessionName - Session being launched
+	 * @param runtimeType - Its runtime
+	 * @param sessionId - Conversation about to be resumed
+	 * @param cwd - Working directory, when known
+	 * @param claimedByOthers - Conversation id -> other session
+	 * @returns A reason, or null when it may be resumed
+	 */
+	private refuseConversation(
+		sessionName: string,
+		runtimeType: string,
+		sessionId: string,
+		cwd: string | undefined,
+		claimedByOthers: ReadonlyMap<string, string>,
+	): string | null {
+		const claude = runtimeType === RUNTIME_TYPES.CLAUDE_CODE;
+		const { claudeHome } = this.claudeHomeOverride(sessionName, runtimeType);
+		const transcript = this.claudeTranscriptFor(sessionName, runtimeType, sessionId, cwd);
+		return conversationRefusal({
+			sessionName,
+			sessionId,
+			transcript,
+			claimedByOthers,
+			loginAccountUuid: claude ? readLoginAccountUuid(claudeHome) : null,
+		});
+	}
+
+	/**
+	 * The transcript of a Claude Code conversation in the login the agent runs on.
+	 *
+	 * @param sessionName - Session being launched
+	 * @param runtimeType - Its runtime
+	 * @param sessionId - Conversation id
+	 * @param cwd - Working directory of the launch
+	 * @returns Transcript path, or null (other runtime, no cwd, no file)
+	 */
+	private claudeTranscriptFor(sessionName: string, runtimeType: string, sessionId: string, cwd: string | undefined): string | null {
+		if (runtimeType !== RUNTIME_TYPES.CLAUDE_CODE || !cwd) return null;
+		const { claudeHome } = this.claudeHomeOverride(sessionName, runtimeType);
+		return findClaudeTranscript({ sessionId, cwd, claudeHomes: [claudeHome ?? defaultClaudeHome()] });
+	}
+
+	/**
+	 * The id to resume for a conversation on file: the agent's own newest copy
+	 * of it, when Claude Code has copied it since.
+	 *
+	 * @param sessionName - Session being launched
+	 * @param runtimeType - Its runtime
+	 * @param sessionId - Conversation id on file
+	 * @param cwd - Working directory of the launch
+	 * @returns The same id, or the copy's
+	 */
+	private ownCopyOf(sessionName: string, runtimeType: string, sessionId: string, cwd: string | undefined): string {
+		const transcript = this.claudeTranscriptFor(sessionName, runtimeType, sessionId, cwd);
+		if (!transcript) return sessionId;
+		const { claudeHome } = this.claudeHomeOverride(sessionName, runtimeType);
+		const id = latestOwnCopy({ sessionName, sessionId, transcript, loginAccountUuid: readLoginAccountUuid(claudeHome) });
+		if (id !== sessionId) this.logger.info('Resuming the copy of the conversation on file', { sessionName, from: sessionId, to: id });
+		return id;
 	}
 
 	/**
@@ -1928,14 +2044,6 @@ export class AgentRegistrationService {
 			runtimeType,
 		});
 
-		// Background: detect and store session ID for resume-on-restart
-		if (runtimeType === RUNTIME_TYPES.CLAUDE_CODE) {
-			const detectPath = projectPath || process.cwd();
-			setTimeout(() => {
-				this.detectAndStoreSessionId(sessionName, detectPath).catch(() => {});
-			}, 10000);
-		}
-
 		// Send the registration prompt in background (don't block on it)
 		this.sendRegistrationPromptAsync(sessionName, role, memberId, runtimeType).catch((err) => {
 			this.logger.warn('Background registration prompt failed (non-blocking)', {
@@ -1960,69 +2068,6 @@ export class AgentRegistrationService {
 		}
 
 		return true;
-	}
-
-	/**
-	 * Detect and store the Claude Code session ID by scanning the filesystem.
-	 * Claude Code stores conversations as <UUID>.jsonl files in
-	 * ~/.claude/projects/<path-slug>/ where path-slug is the absolute
-	 * project path with / replaced by -.
-	 *
-	 * Runs in background after agent init to capture the session ID
-	 * for resume-on-restart support.
-	 *
-	 * @param sessionName - PTY session name
-	 * @param projectPath - Absolute path to the agent's project directory
-	 */
-	private async detectAndStoreSessionId(sessionName: string, projectPath: string): Promise<void> {
-		try {
-			// A launch with a preset or resumed id already knows the answer. The
-			// "newest transcript in the project dir" guess below is only for
-			// legacy sessions — with several agents sharing a cwd it picks the
-			// wrong agent's (or an older) conversation, and did exactly that 17 s
-			// after a preset launch on 2026-09-18.
-			if (getSessionStatePersistence().getSessionId(sessionName)) {
-				this.logger.debug('Session id already known — skipping filesystem detection', { sessionName });
-				return;
-			}
-			const slug = projectPath.replace(/\//g, '-');
-			const claudeProjectDir = path.join(os.homedir(), '.claude', 'projects', slug);
-
-			const files = await readdir(claudeProjectDir);
-			const jsonlFiles = files.filter(f => f.endsWith('.jsonl'));
-
-			if (jsonlFiles.length === 0) return;
-
-			// Find most recent .jsonl by mtime
-			let latestFile = '';
-			let latestMtime = 0;
-			for (const file of jsonlFiles) {
-				const fileStat = await stat(path.join(claudeProjectDir, file));
-				if (fileStat.mtimeMs > latestMtime) {
-					latestMtime = fileStat.mtimeMs;
-					latestFile = file;
-				}
-			}
-
-			if (!latestFile) return;
-
-			// Extract UUID from filename (remove .jsonl extension)
-			const sessionId = latestFile.replace('.jsonl', '');
-
-			const persistence = getSessionStatePersistence();
-			persistence.updateSessionId(sessionName, sessionId);
-
-			this.logger.info('Detected and stored Claude session ID from filesystem', {
-				sessionName,
-				sessionId,
-				claudeProjectDir,
-			});
-		} catch (error) {
-			this.logger.debug('Could not detect Claude session ID from filesystem (non-fatal)', {
-				sessionName,
-				error: error instanceof Error ? error.message : String(error),
-			});
-		}
 	}
 
 	/**
@@ -2602,14 +2647,6 @@ export class AgentRegistrationService {
 			role,
 			runtimeType,
 		});
-
-		// Background: detect and store session ID for resume-on-restart
-		if (runtimeType === RUNTIME_TYPES.CLAUDE_CODE) {
-			const detectPath = projectPath || process.cwd();
-			setTimeout(() => {
-				this.detectAndStoreSessionId(sessionName, detectPath).catch(() => {});
-			}, 10000);
-		}
 
 		// Send the registration prompt in background (don't block on it)
 		this.sendRegistrationPromptAsync(sessionName, role, memberId, runtimeType).catch((err) => {
@@ -3941,6 +3978,13 @@ Loop until done, blocked, or explicitly reassigned:
 		 * @default false
 		 */
 		automatic?: boolean;
+		/**
+		 * Launch on a new conversation, dropping the stored and remembered ids.
+		 * They are dropped only at the launch itself; a start that cannot
+		 * launch leaves them (CREW-2232).
+		 * @default false
+		 */
+		freshSession?: boolean;
 	}): Promise<{
 		success: boolean;
 		sessionName?: string;
@@ -3995,6 +4039,20 @@ Loop until done, blocked, or explicitly reassigned:
 			}
 		}
 
+		// A fresh conversation needs a launch of its own. Joining a start that
+		// is already running would resume whatever that one resumes, so refuse
+		// and leave the stored id; otherwise replace anything left behind.
+		if (config.freshSession) {
+			if (this.sessionCreationLocks.has(config.sessionName) || this.registrationFlows.has(config.sessionName)) {
+				return {
+					success: false,
+					sessionName: config.sessionName,
+					error: `${config.sessionName} is still starting; stop it first, then start it with freshSession.`,
+				};
+			}
+			config = { ...config, forceRecreate: true };
+		}
+
 		// Staggered boot restore: an agent still waiting in the restore queue is
 		// started by the queue, not in parallel by whoever woke it. An owner
 		// message waiting for it moves it to the front; other wakes keep order.
@@ -4045,7 +4103,8 @@ Loop until done, blocked, or explicitly reassigned:
 		// orchestrator start after every backend restart — `crewly start` and
 		// the reconciler call /orchestrator/setup while the boot auto-start is
 		// still in flight (Windows host 2026-12-13: 1–2 min longer each time).
-		const joins = !config.forceRecreate || config.automatic === true;
+		this.logger.info('Agent start requested', { sessionName: config.sessionName, freshSession: config.freshSession === true });
+		const joins = !config.freshSession && (!config.forceRecreate || config.automatic === true);
 		if (existingLock && joins) {
 			this.logger.info('Joining in-flight session creation (single-flight)', { sessionName: config.sessionName, forceRecreate: config.forceRecreate === true });
 			try {
@@ -4070,9 +4129,15 @@ Loop until done, blocked, or explicitly reassigned:
 		if (predecessor) {
 			this.logger.info('forceRecreate queued behind in-flight session creation', { sessionName: config.sessionName });
 		}
-		const creationPromise = predecessor
-			? predecessor.catch(() => undefined).then(() => this._createAgentSessionImpl(config))
-			: this._createAgentSessionImpl(config);
+		const create = async (): ReturnType<AgentRegistrationService['createAgentSession']> => {
+			if (config.freshSession) this.freshSessionRequests.add(config.sessionName);
+			try {
+				return await this._createAgentSessionImpl(config);
+			} finally {
+				this.freshSessionRequests.delete(config.sessionName);
+			}
+		};
+		const creationPromise = predecessor ? predecessor.catch(() => undefined).then(create) : create();
 		this.sessionCreationLocks.set(config.sessionName, creationPromise);
 		try {
 			const result = await creationPromise;
@@ -4772,8 +4837,11 @@ Loop until done, blocked, or explicitly reassigned:
 							if (repeat === 2) void this.tellLeadAgentKeepsStalling(sessionName);
 							try {
 								getSessionStatePersistence().forgetConversation(sessionName);
-							} catch {
-								// Persistence unavailable
+							} catch (err) {
+								this.logger.warn('Could not forget the dropped conversation', {
+									sessionName,
+									error: err instanceof Error ? err.message : String(err),
+								});
 							}
 						},
 						loadFreshKickoff: async () => {
