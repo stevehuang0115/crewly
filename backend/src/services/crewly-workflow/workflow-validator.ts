@@ -23,11 +23,16 @@ const SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
 const TOP_LEVEL_KEYS = new Set([
   'schemaVersion', 'id', 'name', 'description', 'version', 'author', 'category', 'tags', 'crewly',
-  'inputs', 'outputs', 'agents', 'steps', 'decomposer', 'verifier', 'standard', 'calibration', 'rework', 'stop', 'humanGates',
+  'flow', 'program', 'inputs', 'outputs', 'agents', 'steps', 'decomposer', 'verifier', 'standard', 'calibration', 'rework', 'stop', 'humanGates',
 ]);
 const AGENT_KEYS = new Set(['id', 'role', 'description', 'canDelegate', 'needs', 'count']);
 const NEEDS_KEYS = new Set(['skills', 'tools', 'connectors', 'model', 'runtime']);
-const STEP_KEYS = new Set(['id', 'agent', 'does', 'consumes', 'produces', 'next', 'forEach', 'timeout']);
+const STEP_KEYS = new Set(['id', 'agent', 'does', 'consumes', 'produces', 'next', 'forEach', 'timeout', 'checks', 'gate', 'backTo']);
+const STEP_CHECK_KEYS = new Set(['id', 'run', 'says', 'timeout']);
+const PROGRAM_KEYS = new Set(['kind', 'path', 'note']);
+/** Most checks one step may name, and the longest one may run (seconds): as in workflow-keeper.ts. */
+const CHECKS_MAX = 12;
+const CHECK_MAX_SECONDS = 3600;
 const VERIFIER_KEYS = new Set(['method', 'agent', 'step', 'skill', 'scale', 'tiers', 'checks', 'passPolicy', 'independence', 'cite']);
 const STANDARD_KEYS = new Set(['kind', 'checks', 'sources', 'scope', 'min', 'research', 'confirm', 'refreshDays']);
 const STANDARD_CHECK_KEYS = new Set(['id', 'says', 'verify']);
@@ -128,6 +133,12 @@ export function validateWorkflow(raw: unknown): WorkflowValidationResult {
   };
 
   unknownKeys(raw, TOP_LEVEL_KEYS, '');
+  if (raw.flow !== undefined && raw.flow !== 'brief' && raw.flow !== 'kept' && raw.flow !== 'program') err('flow', 'must be brief, kept or program');
+  if (raw.program !== undefined) {
+    if (!isObj(raw.program) || !isText(raw.program.kind)) err('program', 'must be { kind, path?, note? }');
+    else unknownKeys(raw.program, PROGRAM_KEYS, 'program');
+    if (raw.flow !== 'program') err('program', 'only a workflow with flow: program names its program');
+  }
 
   // ----- header -----
   if (raw.schemaVersion !== 1 && raw.schemaVersion !== 2) err('schemaVersion', 'must be 1 or 2');
@@ -216,6 +227,35 @@ export function validateWorkflow(raw: unknown): WorkflowValidationResult {
     if (!isText(step.agent) || !agents.has(step.agent)) err(`${at}.agent`, `"${String(step.agent)}" is not one of the agents`);
     if (!isText(step.does)) err(`${at}.does`, 'is required: what the agent does in this step');
     if (step.timeout !== undefined && !isCount(step.timeout)) err(`${at}.timeout`, 'must be whole minutes, 1 or more');
+    if (step.checks !== undefined) {
+      if (!Array.isArray(step.checks)) err(`${at}.checks`, 'must be a list');
+      else {
+        if (step.checks.length > CHECKS_MAX) err(`${at}.checks`, `at most ${CHECKS_MAX} checks`);
+        if (raw.flow !== 'kept') err(`${at}.checks`, 'checks are run by Crewly, so the workflow must say flow: kept');
+        const seenChecks = new Set<string>();
+        step.checks.forEach((check, c) => {
+          const where = `${at}.checks[${c}]`;
+          if (!isObj(check)) return err(where, 'must be a mapping');
+          unknownKeys(check, STEP_CHECK_KEYS, where);
+          if (!isText(check.id) || !SLUG.test(check.id)) err(`${where}.id`, 'must be a slug');
+          else if (seenChecks.has(check.id)) err(`${where}.id`, `"${check.id}" is used twice`);
+          else seenChecks.add(check.id);
+          if (!isText(check.run)) err(`${where}.run`, 'is required: the command that exits 0 when the work is in order');
+          if (check.says !== undefined && !isText(check.says)) err(`${where}.says`, 'must be non-empty text');
+          if (check.timeout !== undefined && (!isCount(check.timeout) || check.timeout > CHECK_MAX_SECONDS)) err(`${where}.timeout`, `must be whole seconds, 1 to ${CHECK_MAX_SECONDS}`);
+        });
+      }
+    }
+    if (step.gate !== undefined) {
+      if (!isObj(step.gate) || typeof step.gate.minScore !== 'number' || !Number.isFinite(step.gate.minScore)) err(`${at}.gate`, 'must be { minScore: <number> }');
+      else for (const key of Object.keys(step.gate)) if (key !== 'minScore') err(`${at}.gate.${key}`, 'unknown field');
+      if (raw.flow !== 'kept') err(`${at}.gate`, 'a gate is kept by Crewly, so the workflow must say flow: kept');
+    }
+    if (step.backTo !== undefined) {
+      const target = isText(step.backTo) ? steps.get(step.backTo) : undefined;
+      if (!target) err(`${at}.backTo`, `"${String(step.backTo)}" is not a step`);
+      else if (target.index >= i) err(`${at}.backTo`, 'must name an earlier step');
+    }
 
     const consumes = textList(step.consumes, `${at}.consumes`, ARTIFACT);
     consumes.forEach((name, c) => {

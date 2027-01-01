@@ -58,6 +58,15 @@ export function describeWorkflowRules(def: WorkflowDefinition): WorkflowRule[] {
     keptBy: 'crewly',
   });
   rules.push({ id: 'decompose', text: `The ${def.decomposer} breaks the job down and hands out the work.`, keptBy: 'agents' });
+  if (def.flow === 'kept') {
+    rules.push({ id: 'order', text: brand`Crewly opens one step at a time: a step cannot be handed in before the one before it passed, and only by a member who holds its position.`, keptBy: 'crewly' });
+    if (def.steps.some((step) => step.checks?.length)) {
+      rules.push({ id: 'checks', text: brand`Crewly runs each step's checks on what is handed in, the cheap ones first; work that fails one does not move on.`, keptBy: 'crewly' });
+    }
+    rules.push({ id: 'rounds', text: brand`Crewly holds a judged step to its score, sends work below it back to its author, and counts the rework rounds.`, keptBy: 'crewly' });
+  } else if (def.flow === 'program') {
+    rules.push({ id: 'program', text: brand`The workflow's own program walks the steps${def.program?.note ? ` (${def.program.note})` : ''} and reports each one; Crewly shows the run and does not start it.`, keptBy: 'agents' });
+  }
 
   if (v.method === 'scored' && v.scale && v.tiers) {
     for (const tier of v.tiers) {

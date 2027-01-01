@@ -9,6 +9,10 @@ author: Crewly
 category: engineering
 tags: [engineering, review, example]
 
+# Crewly walks the steps: the build opens when the plan is handed in, the review
+# when the build is, and nobody hands in a step that is not open.
+flow: kept
+
 inputs:
   - { id: change, label: What to build, type: text, required: true }
   - { id: repo, label: Repository or folder, type: text, required: false }

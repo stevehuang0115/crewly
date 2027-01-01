@@ -14,6 +14,10 @@
  *   crewly workflow standard <id> --team <teamId> --confirm        # the owner's yes
  *   crewly workflow standard <id> --team <teamId> --calibrate '{"a1": 62}'  # a verifier's scores of the known examples
  *   crewly workflow owner-said <run id> --accepted|--rejected --note "<the owner's words>"  # pass the owner's decision on
+ *   crewly workflow hand-in <run id> --step <step> --output name=<where> [--score <n>] [--note <text>]  # hand in a step Crewly keeps
+ *   crewly workflow open <id> --team <teamId> [--title <text>] [--program <what runs it>]   # a run its own program walks
+ *   crewly workflow report <run id> --step <step> --state working|done|sent-back|stuck [--score <n>] [--spend <usd>] [--note <text>]
+ *   crewly workflow finish <run id> --outcome done|failed [--note <text>]
  *
  * list, show, validate and install read files directly (no backend needed).
  * fit and run ask the running backend, which knows the teams.
@@ -53,6 +57,21 @@ export interface WorkflowOptions {
   port?: string;
   /** wait: minutes before it gives up */
   timeout?: string;
+  /** hand-in, report: the step */
+  step?: string;
+  /** hand-in: `name=where`, repeatable */
+  output?: string[];
+  /** report: where the step stands */
+  state?: string;
+  /** report: what the step cost, in dollars */
+  spend?: string;
+  /** open: what the run is about, and what walks it */
+  title?: string;
+  program?: string;
+  /** open: folder the work is in */
+  folder?: string;
+  /** finish: done or failed */
+  outcome?: string;
   /** verdict: the score, which piece of work it is about, and a note */
   score?: string;
   item?: string;
@@ -420,6 +439,84 @@ export async function workflowCommand(
       return 0;
     }
 
+    case 'hand-in':
+    case 'open':
+    case 'report':
+    case 'finish': {
+      const by = process.env.CREWLY_SESSION_NAME || 'cli';
+      const number = (value: string | undefined): number | undefined => (value === undefined ? undefined : Number(value));
+      const score = number(options.score);
+      const spend = number(options.spend);
+      let urlPath: string;
+      let body: Record<string, unknown>;
+      if (action === 'hand-in') {
+        const outputs: Record<string, string> = {};
+        for (const pair of options.output ?? []) {
+          const at = pair.indexOf('=');
+          if (at > 0) outputs[pair.slice(0, at).trim()] = pair.slice(at + 1).trim();
+        }
+        if (!target || !options.step || (score !== undefined && !Number.isFinite(score)) || (options.output ?? []).some((pair) => pair.indexOf('=') <= 0)) {
+          print(chalk.red('Use: crewly workflow hand-in <run id> --step <step> [--output name=<where>]... [--score <number>] [--rejected] [--note <text>]'));
+          return 1;
+        }
+        urlPath = `/api/workflows/runs/${encodeURIComponent(target)}/steps/${encodeURIComponent(options.step)}/hand-in`;
+        body = { outputs, ...(score !== undefined ? { score } : {}), ...(options.rejected ? { rejected: true } : {}), ...(options.note ? { note: options.note } : {}), by };
+      } else if (action === 'open') {
+        if (!target || !options.team) {
+          print(chalk.red('Use: crewly workflow open <workflow id> --team <teamId> [--title <text>] [--program <what runs it>] [--folder <path>]'));
+          return 1;
+        }
+        urlPath = `/api/workflows/${encodeURIComponent(target)}/program-run`;
+        body = { teamId: options.team, ...(options.title ? { title: options.title } : {}), ...(options.program ? { program: options.program } : {}), ...(options.folder ? { folder: options.folder } : {}), by };
+      } else if (action === 'report') {
+        if (!target || !options.step || !options.state || (score !== undefined && !Number.isFinite(score)) || (spend !== undefined && !Number.isFinite(spend))) {
+          print(chalk.red('Use: crewly workflow report <run id> --step <step> --state working|done|sent-back|stuck [--score <number>] [--spend <usd>] [--note <text>]'));
+          return 1;
+        }
+        urlPath = `/api/workflows/runs/${encodeURIComponent(target)}/steps/${encodeURIComponent(options.step)}/report`;
+        body = { state: options.state, ...(score !== undefined ? { score } : {}), ...(spend !== undefined ? { spendUsd: spend } : {}), ...(options.note ? { note: options.note } : {}), by };
+      } else {
+        if (!target || !options.outcome) {
+          print(chalk.red('Use: crewly workflow finish <run id> --outcome done|failed [--note <text>]'));
+          return 1;
+        }
+        urlPath = `/api/workflows/runs/${encodeURIComponent(target)}/finish`;
+        body = { outcome: options.outcome, ...(options.note ? { note: options.note } : {}) };
+      }
+      let res: { status: number; body: any };
+      try {
+        res = await deps.post(urlPath, body, port);
+      } catch (error) {
+        print(chalk.red(brand`Could not reach the Crewly backend on port ${port}: ${(error as Error).message}. Is Crewly running?`));
+        return 1;
+      }
+      if (options.json) {
+        print(JSON.stringify(res.body, null, 2));
+        return res.status < 300 && res.body?.data?.accepted !== false ? 0 : 1;
+      }
+      if (res.status >= 300) {
+        print(chalk.red(res.body?.error ?? `The backend answered ${res.status}`));
+        return 1;
+      }
+      const data = res.body.data ?? {};
+      if (action === 'hand-in') {
+        for (const check of data.checks ?? []) {
+          print(`${check.ok ? chalk.green('  passed') : chalk.red('  failed')}  ${check.says ?? check.id}${typeof check.seconds === 'number' ? chalk.gray(` (${check.seconds}s)`) : ''}`);
+          if (!check.ok && check.tail) print(chalk.gray(String(check.tail).split('\n').map((line: string) => `          ${line}`).join('\n')));
+        }
+        print(data.accepted ? chalk.green(data.message) : chalk.red(data.message));
+        return data.accepted ? 0 : 1;
+      }
+      if (action === 'open') {
+        print(chalk.green(`Run ${data.runId} is open. Steps: ${(data.steps ?? []).join(', ')}.`));
+        print(`Report each step:  crewly workflow report ${data.runId} --step <step> --state working|done|sent-back|stuck`);
+        print(`When it is over:   crewly workflow finish ${data.runId} --outcome done|failed`);
+        return 0;
+      }
+      print(chalk.green(action === 'report' ? `Recorded: ${options.step} is ${options.state}.` : `The run is closed as ${data.outcome}.`));
+      return 0;
+    }
+
     case 'owner-said': {
       if (!target || options.accepted === options.rejected || !options.note?.trim()) {
         print(chalk.red('Use: crewly workflow owner-said <run id> --accepted | --rejected --note "<what the owner said, in their words>" [--item <which piece>]'));
@@ -458,7 +555,7 @@ export async function workflowCommand(
       });
 
     default:
-      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run | wait | standard | verdict | owner-said`));
+      print(chalk.red(`Unknown action "${action}". Use: list | show | validate | install | fit | run | wait | standard | verdict | owner-said | hand-in | open | report | finish`));
       return 1;
   }
 }
