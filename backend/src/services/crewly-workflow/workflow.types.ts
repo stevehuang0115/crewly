@@ -79,6 +79,26 @@ export interface WorkflowStep {
   forEach?: string;
   /** Minutes one run of the step may take. */
   timeout?: number;
+  /**
+   * Commands Crewly runs on a hand-in before it counts, in this order, stopping
+   * at the first that fails: write the cheap ones first (`flow: kept`).
+   */
+  checks?: WorkflowStepCheck[];
+  /** The score this step needs to move on (`flow: kept`). */
+  gate?: { minScore: number };
+  /** The step a score below the gate sends the work back to (default: the step that made what this one judges). */
+  backTo?: string;
+}
+
+/** One check of a step: a command that exits 0 when the work is in order. */
+export interface WorkflowStepCheck {
+  id: string;
+  /** The command, run through the shell in the run's folder */
+  run: string;
+  /** What it checks, in words */
+  says?: string;
+  /** Longest it may run, in seconds */
+  timeout?: number;
 }
 
 /** One band of the pass bar. `from` is inclusive, `below` exclusive. */
@@ -200,6 +220,14 @@ export interface WorkflowDefinition {
   category?: string;
   tags?: string[];
   crewly?: { minVersion?: string };
+  /**
+   * Who keeps the flow: `brief` (the decomposer reads the steps; the default),
+   * `kept` (Crewly walks them) or `program` (the workflow's own program walks
+   * them and reports). See workflow-keeper.ts.
+   */
+  flow?: 'brief' | 'kept' | 'program';
+  /** For `flow: program`: what runs the steps, for people to read. */
+  program?: { kind: string; path?: string; note?: string };
   inputs?: WorkflowInput[];
   outputs?: WorkflowOutput[];
   agents: WorkflowAgent[];
