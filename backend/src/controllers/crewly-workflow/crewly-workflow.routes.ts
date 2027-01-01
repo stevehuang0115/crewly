@@ -275,6 +275,112 @@ export function createCrewlyWorkflowRouter(deps: CrewlyWorkflowRouterDeps): Rout
     }
   });
 
+  /** Who calls: the caller's own identity, else what the body says, else unknown. */
+  const whoCalls = (req: Request): string => {
+    const body = (req.body ?? {}) as { by?: unknown };
+    return (deps.callerOf ? deps.callerOf(req) : undefined) ?? (typeof body.by === 'string' && body.by.trim() ? body.by.trim().slice(0, 120) : 'unknown');
+  };
+  /** Answers an error of the step routes with the status its code calls for. */
+  const stepFailed = (res: Response, error: unknown): void => {
+    if (error instanceof WorkflowRunError) {
+      const status = error.code === 'run-not-found' || error.code === 'team-not-found' ? 404 : error.code === 'bad-input' ? 400 : 409;
+      res.status(status).json({ success: false, error: error.message, code: error.code });
+      return;
+    }
+    res.status(500).json({ success: false, error: (error as Error).message });
+  };
+  /** The run and its workflow as it is now, or null once it has answered 404. */
+  const runAndWorkflow = async (req: Request, res: Response) => {
+    const run = (await deps.runs.listRuns()).find((r) => r.runId === req.params.runId);
+    const workflow = run ? await get(run.workflowId) : undefined;
+    if (!run || !workflow?.definition) {
+      res.status(404).json({ success: false, error: run ? `The workflow "${run.workflowId}" of this run can no longer be read` : `There is no workflow run "${req.params.runId}"` });
+      return null;
+    }
+    return { run, workflow, def: workflow.definition };
+  };
+
+  /**
+   * POST /runs/:runId/steps/:stepId/hand-in — a member hands in a step of a
+   * run whose steps Crewly keeps: `{ outputs?: { name: where }, score?, note? }`.
+   * Answers whether it counted, why not, the checks that ran and the steps it opened.
+   */
+  router.post('/runs/:runId/steps/:stepId/hand-in', async (req, res) => {
+    try {
+      const at = await runAndWorkflow(req, res);
+      if (!at) return;
+      const isOwner = deps.isOwner ? deps.isOwner(req) : false;
+      const result = await deps.runs.handIn(at.run.runId, at.def, req.params.stepId, req.body, isOwner ? 'owner' : whoCalls(req), { runChecks: at.workflow.source !== 'plugin' });
+      res.json({ success: true, data: { runId: result.run.runId, accepted: result.accepted, message: result.message, checks: result.checks, opened: result.opened } });
+    } catch (error) {
+      stepFailed(res, error);
+    }
+  });
+
+  /**
+   * POST /runs/:runId/owner-answer — the owner lets a waiting run go on
+   * (`{ answer: "yes" }`) or ends it (`{ answer: "no" }`), with their words in `note`.
+   */
+  router.post('/runs/:runId/owner-answer', deps.ownerOnly ?? requireOwnerToken, async (req, res) => {
+    try {
+      const at = await runAndWorkflow(req, res);
+      if (!at) return;
+      const body = (req.body ?? {}) as { answer?: unknown; note?: unknown };
+      if (body.answer !== 'yes' && body.answer !== 'no') {
+        res.status(400).json({ success: false, error: 'answer must be yes or no' });
+        return;
+      }
+      const result = await deps.runs.answerOwner(at.run.runId, at.def, body.answer, typeof body.note === 'string' ? body.note : undefined);
+      res.json({ success: true, data: { runId: result.run.runId, opened: result.opened, closed: Boolean(result.run.closedAt) } });
+    } catch (error) {
+      stepFailed(res, error);
+    }
+  });
+
+  /**
+   * POST /runs/:runId/steps/:stepId/report — the program of a run it walks
+   * itself says where a step stands: `{ state, note?, score?, spendUsd? }`.
+   */
+  router.post('/runs/:runId/steps/:stepId/report', async (req, res) => {
+    try {
+      const run = await deps.runs.reportStep(req.params.runId, req.params.stepId, req.body, whoCalls(req));
+      res.json({ success: true, data: { runId: run.runId, step: req.params.stepId, progress: run.progress?.[req.params.stepId] } });
+    } catch (error) {
+      stepFailed(res, error);
+    }
+  });
+
+  /** POST /runs/:runId/finish — the program of a run it walks itself says it is over: `{ outcome: done | failed, note? }`. */
+  router.post('/runs/:runId/finish', async (req, res) => {
+    try {
+      const run = await deps.runs.finishRun(req.params.runId, req.body);
+      res.json({ success: true, data: { runId: run.runId, outcome: run.outcome, closedAt: run.closedAt } });
+    } catch (error) {
+      stepFailed(res, error);
+    }
+  });
+
+  /**
+   * POST /:id/program-run — opens a run of a workflow that its own program
+   * walks: `{ teamId, title?, program?, folder? }`. Answers the run id the
+   * program reports under.
+   */
+  router.post('/:id/program-run', async (req, res) => {
+    try {
+      const teamId = teamIdOf(req);
+      if (!teamId) {
+        res.status(400).json({ success: false, error: 'teamId is required' });
+        return;
+      }
+      const workflow = await runnable(req, res);
+      if (!workflow?.definition) return;
+      const run = await deps.runs.openProgramRun(workflow.definition, teamId, req.body, whoCalls(req));
+      res.status(201).json({ success: true, data: { runId: run.runId, steps: (run.steps ?? []).map((s) => s.id) } });
+    } catch (error) {
+      stepFailed(res, error);
+    }
+  });
+
   /**
    * POST /runs/:runId/owner-verdict — what the owner decided about a run's
    * work: `{ verdict: accepted | rejected, item?, title?, ref?, note?, keep? }`.
