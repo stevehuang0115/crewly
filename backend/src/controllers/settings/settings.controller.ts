@@ -536,12 +536,7 @@ router.post('/test-api-key', async (req: Request, res: Response, next: NextFunct
 router.get('/ollama-models', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const queryBaseUrl = typeof req.query.baseUrl === 'string' ? req.query.baseUrl.trim() : '';
-    const settings = await getSettingsService().getSettings();
-    const rawUrl =
-      queryBaseUrl ||
-      settings.general?.ollamaBaseUrl?.trim() ||
-      process.env.OLLAMA_BASE_URL?.trim() ||
-      DEFAULT_OLLAMA_ORIGIN;
+    const rawUrl = queryBaseUrl || (await ollamaUrlInUse());
 
     let origin: string;
     try {
@@ -572,6 +567,47 @@ router.get('/ollama-models', async (req: Request, res: Response, next: NextFunct
     next(error);
   }
 });
+
+/**
+ * The Ollama this machine's agents use: the one in Settings, the
+ * environment's, else the one on this computer.
+ *
+ * @returns Its URL as written
+ */
+async function ollamaUrlInUse(): Promise<string> {
+  const settings = await getSettingsService().getSettings();
+  return settings.general?.ollamaBaseUrl?.trim() || process.env.OLLAMA_BASE_URL?.trim() || DEFAULT_OLLAMA_ORIGIN;
+}
+
+/**
+ * Why an agent cannot run on a local model, asked of the Ollama in use.
+ *
+ * @param model - `ollama/<name>`
+ * @returns A sentence for the owner, or null when it can
+ */
+export async function localModelProblem(model: string): Promise<string | null> {
+  const name = model.replace(/^ollama\//, '');
+  let origin: string;
+  try {
+    origin = normalizeOllamaOrigin(await ollamaUrlInUse());
+  } catch {
+    return 'The Ollama address in Settings is not a valid URL.';
+  }
+  const { reachable, models } = await discoverOllamaModels(origin);
+  if (!reachable) return `Ollama did not answer at ${origin}. Start it, then try again.`;
+  const found = models.find((m) => m.name === name);
+  if (!found) return `Ollama has no model "${name}". Download it first: ollama pull ${name}`;
+  let capabilities = found.capabilities;
+  if (!capabilities) {
+    // Older Ollama versions tell this per model only; a server that is not Ollama does not tell it at all.
+    const shown = await fetch(`${origin}/api/show`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name }), signal: AbortSignal.timeout(OLLAMA_DISCOVERY_TIMEOUT_MS) })
+      .then(async (r) => (r.ok ? ((await r.json()) as { capabilities?: string[] }) : null))
+      .catch(() => null);
+    capabilities = shown?.capabilities;
+  }
+  if (Array.isArray(capabilities) && !capabilities.includes('tools')) return `"${name}" cannot use tools, which an agent needs. Pick another model.`;
+  return null;
+}
 
 /**
  * Probe an Ollama (or OpenAI-compatible) server for installed models.

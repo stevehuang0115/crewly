@@ -137,7 +137,7 @@ export interface RuntimeAccount {
   target: string;
   signedIn: boolean;
   /** `api_key`: billed per use */
-  kind: 'subscription' | 'api_key';
+  kind: 'subscription' | 'api_key' | 'local';
   /** provider/model of a Crewly Agent profile */
   model?: string;
 }

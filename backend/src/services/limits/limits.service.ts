@@ -36,9 +36,9 @@ export interface LimitsFallbackSnapshot {
 export interface LimitsDeps {
 	snapshot: () => Promise<LimitsFallbackSnapshot>;
 	/** The owner's other Claude Code accounts */
-	claudeAccounts: () => ReadonlyArray<{ target: string; kind: 'subscription' | 'api_key' }>;
+	claudeAccounts: () => ReadonlyArray<{ target: string; kind: 'subscription' | 'api_key' | 'local' }>;
 	/** The owner's other Codex / Antigravity accounts and Crewly Agent profiles */
-	runtimeAccounts: () => ReadonlyArray<{ target: string; kind: 'subscription' | 'api_key' }>;
+	runtimeAccounts: () => ReadonlyArray<{ target: string; kind: 'subscription' | 'api_key' | 'local' }>;
 	teams: () => Promise<ReadonlyArray<{ members: ReadonlyArray<{ sessionName: string; runtimeType: string; agentStatus: string }> }>>;
 	/** Latest Claude Code reading by account name ('' = the default login) */
 	claudeReadings: (nowMs: number) => Promise<Map<string, LimitReading>>;
@@ -114,9 +114,9 @@ export class LimitsService {
 	async view(): Promise<LimitsView> {
 		const nowMs = (this.deps.now ?? Date.now)();
 		const snap = await this.deps.snapshot();
-		const kinds = new Map<string, 'subscription' | 'api_key'>();
+		const kinds = new Map<string, 'subscription' | 'api_key' | 'local'>();
 		for (const a of [...this.deps.claudeAccounts(), ...this.deps.runtimeAccounts()]) kinds.set(a.target, a.kind);
-		const kindOf = (target: string): 'subscription' | 'api_key' => kinds.get(target) ?? (API_KEY_TARGETS.includes(target) ? 'api_key' : 'subscription');
+		const kindOf = (target: string): 'subscription' | 'api_key' | 'local' => kinds.get(target) ?? (API_KEY_TARGETS.includes(target) ? 'api_key' : 'subscription');
 
 		const [claude, codex, teams] = await Promise.all([
 			this.deps.claudeReadings(nowMs).catch(() => new Map<string, LimitReading>()),

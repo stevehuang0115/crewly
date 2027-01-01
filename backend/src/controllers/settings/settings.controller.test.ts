@@ -12,7 +12,7 @@ import path from 'path';
 import os from 'os';
 import { SettingsService, SettingsValidationError, resetSettingsService } from '../../services/settings/settings.service.js';
 import { getDefaultSettings, UpdateSettingsInput, CrewlySettings, maskApiKeysSettings } from '../../types/settings.types.js';
-import settingsRouter, { testCompatibleKey } from './settings.controller.js';
+import settingsRouter, { localModelProblem, testCompatibleKey } from './settings.controller.js';
 import { agentAuthHeaders, callerIdentityForTests, ownerAuthHeaders } from '../../middleware/caller-identity.testing.js';
 import { setApiKeyAccessDepsForTesting } from '../../services/settings/api-key-access.service.js';
 
@@ -948,6 +948,32 @@ describe('Settings Controller — who may write and read keys (#1012)', () => {
         if (saved !== undefined) process.env.ANTHROPIC_API_KEY = saved;
       }
       expect((await request(app).get('/api/settings/api-key/nope').set(agentAuthHeaders(AGENT))).status).toBe(400);
+    });
+  });
+
+  describe('localModelProblem', () => {
+    const originalFetch = globalThis.fetch;
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+    const answers = (models: object[], shown?: object): void => {
+      globalThis.fetch = jest.fn(async (url: string) => ({ ok: true, status: 200, json: async () => (String(url).endsWith('/api/show') ? shown : { models }) })) as unknown as typeof fetch;
+    };
+
+    it('is null for an installed model that can use tools, whichever call says so', async () => {
+      answers([{ name: 'gpt-oss:20b', capabilities: ['completion', 'tools'] }]);
+      expect(await localModelProblem('ollama/gpt-oss:20b')).toBeNull();
+      answers([{ name: 'gpt-oss:20b' }], { capabilities: ['completion', 'tools'] });
+      expect(await localModelProblem('ollama/gpt-oss:20b')).toBeNull();
+    });
+
+    it('says when it is not installed, cannot use tools, or Ollama does not answer', async () => {
+      answers([]);
+      expect(await localModelProblem('ollama/gpt-oss:20b')).toContain('ollama pull gpt-oss:20b');
+      answers([{ name: 'llama3' }], { capabilities: ['completion'] });
+      expect(await localModelProblem('ollama/llama3')).toContain('cannot use tools');
+      globalThis.fetch = jest.fn().mockRejectedValue(new Error('ECONNREFUSED')) as unknown as typeof fetch;
+      expect(await localModelProblem('ollama/llama3')).toContain('did not answer');
     });
   });
 

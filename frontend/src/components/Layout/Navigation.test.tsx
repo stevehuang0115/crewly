@@ -164,7 +164,7 @@ describe('Navigation', () => {
   it('shows logo text when expanded', () => {
     renderWithProviders(<Navigation />);
 
-    expect(screen.getByText('CREWLY')).toBeInTheDocument();
+    expect(screen.getAllByAltText('Crewly')[0]).toHaveAttribute('src', '/logo/crewly-logo-dark.svg');
   });
 
   // ---------------------------------------------------------------------------
@@ -312,7 +312,7 @@ describe('Navigation — version line', () => {
   it('renders the sidebar anyway when /health cannot be reached', async () => {
     global.fetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED'));
     renderWithProviders(<Navigation />);
-    expect(screen.getByText('CREWLY')).toBeInTheDocument();
+    expect(screen.getAllByAltText('Crewly')[0]).toHaveAttribute('src', '/logo/crewly-logo-dark.svg');
     expect(screen.queryByText(/^v\d/)).not.toBeInTheDocument();
   });
 

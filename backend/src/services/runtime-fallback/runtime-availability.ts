@@ -75,7 +75,8 @@ export function computeRuntimeAvailability(input: AvailabilityInput): RuntimeAva
 		const label = runtimeLabel(runtime, input.crewlyAgentModel);
 		if (runtime === RUNTIME_TYPES.CREWLY_AGENT) {
 			const provider = input.crewlyAgentModel.split('/')[0] ?? '';
-			if (input.hasProviderKey(provider)) return { runtime, label, selectable: true };
+			// A model on the owner's own Ollama takes no key.
+			if (provider === 'ollama' || input.hasProviderKey(provider)) return { runtime, label, selectable: true };
 			return { runtime, label, selectable: false, reason: `No ${PROVIDER_NAMES[provider] ?? provider} API key (Settings → API Keys)` };
 		}
 		if (runtime === RUNTIME_TYPES.GEMINI_CLI) return { runtime, label, selectable: false, reason: 'Retired (enterprise only)' };

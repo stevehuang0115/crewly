@@ -4,6 +4,10 @@ User-visible changes. Newest first.
 
 ## Unreleased
 
+### Added
+
+- **Agents can fall back to a model on your own Ollama.** Add it as a login under Limits: no API key, no bill. Crewly checks that Ollama runs, has the model, and that the model can use tools.
+
 ### Fixed
 
 - **Moving a login up or down on Limits shows at once.** The new order was saved, but the page showed the old one for up to 20 seconds, so the arrow looked dead.
