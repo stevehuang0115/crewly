@@ -340,6 +340,9 @@ export const MOBILE_API_ALLOWLIST: ReadonlyArray<{ method: 'GET' | 'POST'; prefi
   { method: 'POST', prefix: '/system/runtime-fallback/claude-accounts', exact: true },
   { method: 'POST', prefix: '/system/runtime-fallback/claude-accounts/', pattern: /^\/system\/runtime-fallback\/claude-accounts\/[A-Za-z0-9._-]{1,64}\/(login|remove|api-key)$/ },
   { method: 'GET', prefix: '/system/runtime-fallback/key-box', exact: true },
+  // The models on this computer's own Ollama. Exact: the route's `?baseUrl=`
+  // would let a page have this computer call any address.
+  { method: 'GET', prefix: '/settings/ollama-models', exact: true },
   { method: 'POST', prefix: '/system/runtime-fallback/antigravity-api-key', exact: true },
   { method: 'POST', prefix: '/system/runtime-fallback/runtime-accounts', exact: true },
   { method: 'POST', prefix: '/system/runtime-fallback/runtime-accounts/', pattern: /^\/system\/runtime-fallback\/runtime-accounts\/[a-z-]{1,32}\/[A-Za-z0-9._-]{1,64}\/(login|remove)$/ },

@@ -4,6 +4,10 @@ User-visible changes. Newest first.
 
 ## Unreleased
 
+### Added
+
+- **Agents can fall back to a model on your own Ollama.** Add it as a login under Limits: no API key, no bill. Crewly checks that Ollama runs, has the model, and that the model can use tools.
+
 ### Fixed
 
 - **A browser approval card goes to the thread of the work it is about.** While an agent worked in the browser on one request and the owner wrote to it in another thread, its "waiting for your OK" cards landed in that other thread. They now follow the request of the work item in hand, and no pointer to them is posted elsewhere. A delegation that names its request (`--request-id`) carries that request's thread, not the one of the delegator's latest message.

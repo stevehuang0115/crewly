@@ -54,8 +54,8 @@ export interface RuntimeAccountInfo {
 	target: string;
 	/** Signed in (a login is present, or a key is stored) */
 	signedIn: boolean;
-	/** `api_key`: pay per use; `subscription`: the runtime's own account login */
-	kind: 'subscription' | 'api_key';
+	/** `api_key`: pay per use; `subscription`: the runtime's own account login; `local`: a model on this computer, no key and no bill */
+	kind: 'subscription' | 'api_key' | 'local';
 	/** provider/model of a Crewly Agent profile */
 	model?: string;
 }
@@ -104,6 +104,21 @@ const KEY_PROVIDER_OF: Readonly<Record<string, ApiKeyProvider>> = {
  */
 export function keyProviderOfModel(model: string): ApiKeyProvider | null {
 	return KEY_PROVIDER_OF[model.split('/')[0] ?? ''] ?? null;
+}
+
+/** What a model on the owner's own Ollama starts with. */
+const LOCAL_MODEL_PREFIX = 'ollama/';
+/** Stored where a profile keeps its key: a local model has none, and the store takes no empty one. */
+export const LOCAL_MODEL_KEY = 'local';
+
+/**
+ * Whether a model runs on the owner's own Ollama: it takes no API key.
+ *
+ * @param model - provider/model
+ * @returns True for `ollama/<model>`
+ */
+export function isLocalModel(model: string): boolean {
+	return model.startsWith(LOCAL_MODEL_PREFIX) && model.length > LOCAL_MODEL_PREFIX.length;
 }
 
 /**
@@ -499,7 +514,7 @@ export function describeRuntimeAccounts(location: RuntimeAccountsLocation = {}):
 			name: p.name,
 			target: runtimeTarget(RUNTIME_TYPES.CREWLY_AGENT, p.name),
 			signedIn: true,
-			kind: 'api_key',
+			kind: isLocalModel(p.model) ? 'local' : 'api_key',
 			model: p.model,
 		}),
 	);

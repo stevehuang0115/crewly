@@ -182,7 +182,7 @@ export function loginView(target: string, state: RuntimeFallbackState): LoginVie
     signedIn = claude.signedIn;
   } else if (account) {
     name = account.model ? `${account.name} · ${account.model}` : account.name;
-    kind = account.kind;
+    kind = account.kind === 'subscription' ? 'subscription' : 'api_key';
     remove = { kind: 'runtime', name: account.name };
     canSignIn = kind === 'subscription';
     signedIn = account.signedIn;
