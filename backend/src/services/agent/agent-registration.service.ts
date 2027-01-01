@@ -2878,7 +2878,8 @@ export class AgentRegistrationService {
 
 				// Get the prompt file path from team roles configuration
 				const promptPath = await this.getPromptFileForRole(role);
-				const promptTemplate = await readFile(promptPath, 'utf8');
+				// The role files ship with the product and are its own words: they go by the name in use.
+				const promptTemplate = brandText(await readFile(promptPath, 'utf8'));
 				this.promptCache.set(cacheKey, promptTemplate);
 				this.logger.debug('Prompt template cached', { role, cacheKey, promptPath });
 			} else {

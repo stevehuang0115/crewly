@@ -7,6 +7,7 @@
  * @module services/settings/role.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { promises as fs } from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
@@ -766,7 +767,9 @@ export class RoleService {
       : path.join(dir, promptFile);
 
     try {
-      const content = await fs.readFile(promptPath, 'utf-8');
+      const raw = await fs.readFile(promptPath, 'utf-8');
+      // A built-in role's text is the product's own and goes by the name in use; a role the owner wrote is left as written.
+      const content = isBuiltin ? brandText(raw) : raw;
       this.promptCache.set(cacheKey, content);
       return content;
     } catch {

@@ -6,6 +6,7 @@ User-visible changes. Newest first.
 
 ### Added
 
+- **Built-in role guidance follows the name in use.** The role files that ship with the product are read through `config/brand.ts` when an agent starts and when a role is shown. A role the owner wrote, or their own version of a built-in one, is left exactly as written; commands in the text keep their spelling.
 - **The install check knows the new organisation.** A skill published from `for1ai` counts as the product's own, under either name, and a stranger's skill that calls itself official ForOne is flagged the same way as one that calls itself official Crewly.
 - **The computer's own messages follow the name in use.** 492 messages in the backend (Slack notes, notices, error text, agent prompts) go through `config/brand.ts`. The default name is unchanged, so nothing reads differently today. Text a person or an agent wrote, commands, folders and addresses are never rewritten. The usage ledger drops the trailing internal note under either name.
 - **The command line's own messages follow the name in use.** 124 messages in 31 files go through `config/brand.ts`; in a message built from parts, only the written words are renamed, never a team's name, a path or an error passed in. Unchanged under the default name.
