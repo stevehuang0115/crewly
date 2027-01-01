@@ -61,6 +61,8 @@ describe('brand', () => {
 	it('leaves a name inside an identifier alone', () => {
 		expect(brandText('every other address must send it (Bearer / X-Crewly-Token / crewly_token cookie)', 'forone')).toBe('every other address must send it (Bearer / X-Crewly-Token / crewly_token cookie)');
 		expect(brandText('Crewly reads the Crewly-Signature header; Crewly-managed teams', 'forone')).toBe('ForOne OS reads the Crewly-Signature header; ForOne OS-managed teams');
+		// An installed Slack app keeps its handle when the product is renamed.
+		expect(brandText('Add the Crewly app here: type `/invite @Crewly`', 'forone')).toBe('Add the ForOne OS app here: type `/invite @Crewly`');
 	});
 
 	it('tells an agent the earlier name only when the name has changed', () => {
