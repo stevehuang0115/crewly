@@ -68,6 +68,39 @@ describe('SlackUserNamesService', () => {
     expect(lookups).toEqual([]);
   });
 
+  it('a picture is asked for once in the background and is there on the next read', async () => {
+    const asked: string[] = [];
+    const svc = new SlackUserNamesService({
+      lookup: async () => null,
+      picture: async (id) => {
+        asked.push(id);
+        return id === 'U0IRIS0001' ? 'https://avatars.slack-edge.com/iris_72.jpg' : id === 'U0BAD00001' ? 'javascript:alert(1)' : null;
+      },
+      now: () => clock,
+    });
+    expect(svc.picture('U0IRIS0001')).toBeUndefined();
+    expect(svc.picture('U0IRIS0001')).toBeUndefined();
+    await new Promise((r) => setImmediate(r));
+    expect(svc.picture('U0IRIS0001')).toBe('https://avatars.slack-edge.com/iris_72.jpg');
+    expect(asked).toEqual(['U0IRIS0001']);
+
+    // No picture, or something that is not an https address: not asked again for a while.
+    for (const id of ['U0NONE0001', 'U0BAD00001']) {
+      expect(svc.picture(id)).toBeUndefined();
+      await new Promise((r) => setImmediate(r));
+      expect(svc.picture(id)).toBeUndefined();
+    }
+    expect(asked).toEqual(['U0IRIS0001', 'U0NONE0001', 'U0BAD00001']);
+    clock += C.NAME_MISS_TTL_MS + 1;
+    svc.picture('U0NONE0001');
+    expect(asked).toHaveLength(4);
+    expect(svc.picture(undefined)).toBeUndefined();
+  });
+
+  it('without a picture source, never asks', () => {
+    expect(make({}).picture('U0IRIS0001')).toBeUndefined();
+  });
+
   it('remembers names learnt elsewhere, ignoring ids and blanks', () => {
     const names = make({});
     names.remember('U0STEVE01', '  Steve  ');

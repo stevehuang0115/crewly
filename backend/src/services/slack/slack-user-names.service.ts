@@ -23,6 +23,8 @@ import { getPeopleDirectory } from '../people/people-directory.service.js';
 export interface SlackUserNamesDeps {
   /** `users.info` → display name; null / a rejection when Slack does not answer */
   lookup: (userId: string) => Promise<string | null | undefined>;
+  /** `users.info` → profile picture URL; optional, null when the user has none */
+  picture?: (userId: string) => Promise<string | null | undefined>;
   /** A name already known elsewhere (the people directory) */
   known?: (userId: string) => string | null | undefined;
   /** Clock override for tests */
@@ -56,6 +58,9 @@ export class SlackUserNamesService {
   private readonly names = new Map<string, { name: string; at: number }>();
   private readonly misses = new Map<string, number>();
   private readonly inFlight = new Map<string, Promise<string | undefined>>();
+  /** Profile pictures; `null` = asked and there is none (or Slack did not say) */
+  private readonly pictures = new Map<string, { url: string | null; at: number }>();
+  private readonly picturesInFlight = new Set<string>();
   private readonly now: () => number;
 
   constructor(private readonly deps: SlackUserNamesDeps) {
@@ -130,6 +135,36 @@ export class SlackUserNamesService {
   }
 
   /**
+   * A user's profile picture, when it is known without asking Slack. When it
+   * is not, one lookup is started in the background so it is there on the
+   * next read. Never throws and never waits.
+   *
+   * @param userId - Slack user id
+   * @returns An https URL, or undefined
+   */
+  picture(userId: string | null | undefined): string | undefined {
+    if (!userId || !this.deps.picture) return undefined;
+    const hit = this.pictures.get(userId);
+    const age = hit ? this.now() - hit.at : Infinity;
+    if (hit?.url && age <= C.NAME_CACHE_TTL_MS) return hit.url;
+    if (hit && !hit.url && age <= C.NAME_MISS_TTL_MS) return undefined;
+    if (this.picturesInFlight.has(userId)) return hit?.url ?? undefined;
+    this.picturesInFlight.add(userId);
+    const keep = (url: string | null): void => {
+      this.pictures.delete(userId);
+      this.pictures.set(userId, { url, at: this.now() });
+      while (this.pictures.size > C.NAME_CACHE_MAX) this.pictures.delete(this.pictures.keys().next().value as string);
+    };
+    void Promise.resolve()
+      .then(() => this.deps.picture?.(userId))
+      .then((url) => keep(typeof url === 'string' && /^https:\/\//.test(url) ? url : null))
+      .catch(() => keep(null))
+      .finally(() => this.picturesInFlight.delete(userId));
+    // A stale picture is still the person's picture while the fresh one loads.
+    return hit?.url ?? undefined;
+  }
+
+  /**
    * Start a lookup without waiting for it, so the name is there next time.
    *
    * @param userId - Slack user id
@@ -197,6 +232,10 @@ export function getSlackUserNames(): SlackUserNamesService {
     lookup: async (userId) => {
       const { getSlackService } = await import('./slack.service.js');
       return (await getSlackService().getUserBasic(userId))?.name ?? null;
+    },
+    picture: async (userId) => {
+      const { getSlackService } = await import('./slack.service.js');
+      return (await getSlackService().getUserBasic(userId))?.image ?? null;
     },
     known: (userId) => getPeopleDirectory().get(userId)?.name,
   });

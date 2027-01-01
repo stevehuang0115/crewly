@@ -2836,6 +2836,8 @@ export const SLACK_THREAD_CONTEXT_CONSTANTS = {
 export const SLACK_MESSAGE_DISPLAY_CONSTANTS = {
 	/** Metadata key: the Slack author's display name (`Steve Huang`) */
 	USER_NAME_METADATA_KEY: 'slackUserName',
+	/** Metadata key: the Slack author's profile picture (an https URL on Slack's image host) */
+	USER_IMAGE_METADATA_KEY: 'slackUserImage',
 	/** Metadata key: true when the Slack author is the owner's Slack user (naming only, never approval) */
 	AUTHOR_IS_OWNER_METADATA_KEY: 'slackAuthorIsOwner',
 	/** Metadata key: the Slack files of the message, as `SlackMessageFileCard[]` */

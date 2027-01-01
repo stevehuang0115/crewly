@@ -3038,19 +3038,20 @@ export class SlackService extends EventEmitter {
   }
 
   /**
-   * A user's display name and whether it is a bot (`users.info`).
+   * A user's display name, profile picture and whether it is a bot (`users.info`).
    *
    * @param userId - Slack user id
    * @returns Name + bot flag, or null when Slack does not know the id
    */
-  async getUserBasic(userId: string): Promise<{ name: string; isBot: boolean } | null> {
+  async getUserBasic(userId: string): Promise<{ name: string; isBot: boolean; image?: string } | null> {
     if (!this.client) throw new Error('Slack client not initialized');
     try {
       const res = await this.client.users.info({ user: userId });
       const u = res.user;
       if (!u) return null;
       const name = u.profile?.display_name || u.real_name || u.name || userId;
-      return { name, isBot: !!u.is_bot || u.id === 'USLACKBOT' };
+      const image = u.profile?.image_72 || u.profile?.image_48;
+      return { name, isBot: !!u.is_bot || u.id === 'USLACKBOT', ...(image ? { image } : {}) };
     } catch {
       return null;
     }
