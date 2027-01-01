@@ -57,4 +57,9 @@ describe('brand', () => {
 		expect(commandText('see `~/.crewly/logs` and crewly.json', 'for1')).toBe('see `~/.crewly/logs` and crewly.json');
 		expect(commandText('requires `crewly cloud login`', 'crewly')).toBe('requires `crewly cloud login`');
 	});
+
+	it('leaves a name inside an identifier alone', () => {
+		expect(brandText('every other address must send it (Bearer / X-Crewly-Token / crewly_token cookie)', 'forone')).toBe('every other address must send it (Bearer / X-Crewly-Token / crewly_token cookie)');
+		expect(brandText('Crewly reads the Crewly-Signature header; Crewly-managed teams', 'forone')).toBe('ForOne OS reads the Crewly-Signature header; ForOne OS-managed teams');
+	});
 });
