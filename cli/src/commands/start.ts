@@ -18,7 +18,9 @@ import {
   AUTO_UPDATE_CONSTANTS,
 } from '../constants.js';
 import { checkForUpdate, printUpdateNotification } from '../utils/version-check.js';
-import { selfInstallArgs } from '../utils/self-install.js';
+import { resolvePackageRoot } from '../utils/package-root.js';
+import { selfInstallArgs, stageableInstall, stagedSelfInstall } from '../utils/self-install.js';
+import { setAsideNpmLeftovers, verifyInstall } from '../../../backend/src/services/system/staged-install.js';
 import { killZombieProcesses } from '../utils/process-cleanup.js';
 import { createChildShutdownHandler, resolveShutdownBudgetMs } from '../utils/safe-shutdown.js';
 import { shouldOpenDashboard, dashboardHint, resolveOpenUrl } from '../utils/open-dashboard.js';
@@ -73,6 +75,17 @@ interface StartOptions {
 	autoUpgrade?: boolean;
 }
 
+/**
+ * Print the repair command when this npm install is missing files.
+ */
+function warnIfPartlyInstalled(): void {
+	const install = stageableInstall();
+	if (!install) return;
+	const health = verifyInstall(install.packageRoot, runningPackageName());
+	if (health.complete) return;
+	console.log(chalk.yellow(brandText(`Crewly is missing ${health.missing} of ${health.checked} checked files. To repair it, run: crewly upgrade`)));
+}
+
 export async function startCommand(options: StartOptions) {
 	const webPort = parseInt(options.port || DEFAULT_WEB_PORT.toString());
 	const headless = options.headless === true;
@@ -97,6 +110,9 @@ export async function startCommand(options: StartOptions) {
 	try {
 		// 1. Ensure ~/.crewly directory exists
 		await ensureCrewlyHome();
+
+		// A half-installed copy still starts when it can; say how to finish it.
+		warnIfPartlyInstalled();
 
 		// A start is a start: drop the marker an earlier dashboard shutdown left.
 		clearShutdownMarker();
@@ -164,17 +180,25 @@ export async function startCommand(options: StartOptions) {
 			if (result.updateAvailable && result.latestVersion) {
 				if (options.autoUpgrade) {
 					console.log(chalk.blue(brandText('Auto-upgrading Crewly...')));
-					const upgradeChild = spawn('npm', selfInstallArgs(`${runningPackageName()}@latest`), {
-						stdio: 'inherit',
-						shell: process.platform === 'win32',
-					});
-					upgradeChild.on('exit', (code: number | null) => {
-						if (code === 0) {
+					const done = (ok: boolean): void => {
+						if (ok) {
 							console.log(chalk.green(brandText('Crewly auto-upgraded successfully! Restart to use the new version.')));
 						} else {
 							console.error(chalk.red('Auto-upgrade failed. Run `crewly upgrade` manually.'));
 						}
-					});
+					};
+					const install = stageableInstall();
+					if (install) {
+						void stagedSelfInstall(`${runningPackageName()}@latest`, install).then((upgrade) => done(upgrade.ok));
+					} else {
+						const root = resolvePackageRoot();
+						if (root) setAsideNpmLeftovers(root);
+						const upgradeChild = spawn('npm', selfInstallArgs(`${runningPackageName()}@latest`), {
+							stdio: 'inherit',
+							shell: process.platform === 'win32',
+						});
+						upgradeChild.on('exit', (code: number | null) => done(code === 0));
+					}
 				} else {
 					printUpdateNotification(result.currentVersion, result.latestVersion);
 				}

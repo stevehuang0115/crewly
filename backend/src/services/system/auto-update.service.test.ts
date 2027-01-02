@@ -115,6 +115,100 @@ describe('AutoUpdateService', () => {
 
 	const markerPath = (): string => path.join(home, AUTO_UPDATE_CONSTANTS.MARKER_FILE);
 
+	describe('half-installed copy', () => {
+		const bad = { complete: false, checked: 812, missing: 214, sample: ['config/skills/a/execute.sh'], hasManifest: true };
+		const good = { complete: true, checked: 812, missing: 0, sample: [], hasManifest: true };
+
+		it('deletes no leftover when damage is noticed while backing off', async () => {
+			const root = path.join(home, 'prefix/lib/node_modules/crewly');
+			const leftover = path.join(home, 'prefix/lib/node_modules/.crewly-mNfjI4ly');
+			fs.mkdirSync(root, { recursive: true });
+			fs.mkdirSync(leftover);
+			const h = makeHarness(home, {
+				install: { ...GLOBAL_INSTALL, packageRoot: root, prefix: path.join(home, 'prefix') },
+				verifyInstall: jest.fn(() => bad),
+				runInstall: jest.fn(async () => ({ ok: false, code: 1, outputTail: 'network down' })),
+			});
+			h.installedVersion.value = '1.20.143';
+			await h.service.runCycle();
+			await h.service.runCycle();
+			expect(h.deps.runInstall).toHaveBeenCalledTimes(1);
+			expect(fs.existsSync(leftover)).toBe(true);
+			expect(h.notices[0]?.message).toContain(`mv "${leftover}"`);
+		});
+
+		it('says what is missing, and repairs it on request without restarting', async () => {
+			const verifyInstall = jest.fn().mockReturnValueOnce(bad).mockReturnValueOnce(bad).mockReturnValue(good);
+			const h = makeHarness(home, { verifyInstall });
+			h.installedVersion.value = '1.20.143';
+			expect(h.service.getInstallProblem()).toBe('214 of 812 checked files are missing');
+			await expect(h.service.repairInstall()).resolves.toEqual({ ok: true });
+			expect(h.deps.requestRestart).not.toHaveBeenCalled();
+		});
+
+		it('gives the command instead when it cannot repair while running (Windows)', async () => {
+			const h = makeHarness(home, { verifyInstall: jest.fn(() => bad), deferInstall: jest.fn() });
+			h.installedVersion.value = '1.20.143';
+			const result = await h.service.repairInstall();
+			expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('close Crewly, then run: npm install -g') });
+			expect(h.deps.runInstall).not.toHaveBeenCalled();
+		});
+
+		it('reports an install with the right version but missing files as a failure, with counts', async () => {
+			const h = makeHarness(home, { verifyInstall: jest.fn(() => bad) });
+			const result = await h.service.installVersion('1.20.144');
+			expect(result).toMatchObject({ ok: false, outcome: 'verify-failed', reason: '214 of 812 checked files are missing after installing 1.20.144' });
+		});
+
+		it('reinstalls the running version to repair it, without a restart', async () => {
+			const verifyInstall = jest.fn().mockReturnValueOnce(bad).mockReturnValue(good);
+			const h = makeHarness(home, { verifyInstall, fetchLatestVersion: jest.fn(async () => '1.20.143') });
+			h.installedVersion.value = '1.20.143';
+			await expect(h.service.runCycle()).resolves.toMatchObject({ outcome: 'up-to-date' });
+			expect(h.deps.runInstall).toHaveBeenCalledWith('npm', ['install', '-g', '--prefix', '/usr/local', 'crewly@1.20.143'], '/home/me/.crewly');
+			expect(h.deps.requestRestart).not.toHaveBeenCalled();
+			expect(h.notices).toEqual([]);
+		});
+
+		it('tells the owner the command once when the repair fails', async () => {
+			const h = makeHarness(home, { verifyInstall: jest.fn(() => bad), runInstall: jest.fn(async () => ({ ok: false, code: 1, outputTail: 'npm error network' })) });
+			h.installedVersion.value = '1.20.143';
+			await h.service.runCycle();
+			await h.service.runCycle();
+			expect(h.notices).toHaveLength(1);
+			expect(h.notices[0]?.message).toContain('214 of 812');
+			expect(h.notices[0]?.message).toContain('npm install -g --prefix /usr/local crewly@1.20.143');
+			expect(h.deps.runInstall).toHaveBeenCalledTimes(1);
+			expect(h.deps.requestRestart).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			['auto-update is off', { env: { CREWLY_AUTO_UPDATE: '0' } }],
+			['Windows', { deferInstall: jest.fn() }],
+		])('does not install when %s; only tells the owner', async (_name, overrides) => {
+			const h = makeHarness(home, { verifyInstall: jest.fn(() => bad), ...overrides });
+			await h.service.runCycle();
+			expect(h.deps.runInstall).not.toHaveBeenCalled();
+			expect(h.notices).toHaveLength(1);
+		});
+
+		it('checks at start, not only at the first cycle', async () => {
+			const verifyInstall = jest.fn(() => good);
+			const h = makeHarness(home, { verifyInstall });
+			h.service.start();
+			await flush();
+			expect(verifyInstall).toHaveBeenCalledTimes(1);
+			h.service.stop();
+		});
+
+		it('leaves a dev checkout alone', async () => {
+			const verifyInstall = jest.fn(() => bad);
+			const h = makeHarness(home, { verifyInstall, install: { kind: 'dev-checkout', packageRoot: '/repo', prefix: null, detail: 'dev' } });
+			await h.service.runCycle();
+			expect(verifyInstall).not.toHaveBeenCalled();
+		});
+	});
+
 	describe('deferred install (Windows: npm cannot replace a running copy)', () => {
 		it('does not run npm in place; hands it to the helper right before the restart', async () => {
 			const order: string[] = [];

@@ -23,6 +23,7 @@
  * @module cli/commands/stop
  */
 
+import { refuseIfPartlyInstalled } from '../utils/self-install.js';
 import { brand, brandText } from '../../../config/brand.js';
 import { exec } from 'child_process';
 import { promisify } from 'util';
@@ -83,6 +84,10 @@ interface StopReport {
  * @param options - `--force` skips the drain and SIGKILLs
  */
 export async function stopCommand(options: StopOptions = {}): Promise<void> {
+	if (refuseIfPartlyInstalled('crewly stop', options.force)) {
+		process.exitCode = 1;
+		return;
+	}
 	console.log(chalk.yellow(brandText('🛑 Stopping Crewly...')));
 	const report: StopReport = { stopped: [], stillRunning: [], leftAlone: [] };
 

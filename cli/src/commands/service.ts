@@ -23,6 +23,7 @@
  *   The service sources the user's shell profile for NVM/PATH consistency.
  */
 
+import { refuseIfPartlyInstalled } from '../utils/self-install.js';
 import { runningPackageName } from '../../../config/package-name.js';
 import { exec, execSync, spawn } from 'child_process';
 import { promisify } from 'util';
@@ -215,6 +216,19 @@ fi`;
  * `build/Release` before them, so a stale build is removed when a matching
  * prebuild exists; only when there is none is node-pty rebuilt.
  */
+/**
+ * A staged update swaps the package directory with two renames
+ * (backend/src/services/system/staged-install.ts); if the machine died between
+ * them, put the previous copy back before starting.
+ */
+const RESTORE_PREVIOUS_INSTALL = `restore_previous_install() {
+  prev="$(dirname "$CREWLY_DIR")/.$(basename "$CREWLY_DIR").previous"
+  if [ ! -f "$CREWLY_DIR/package.json" ] && [ -f "$prev/package.json" ]; then
+    echo "$(date): an update stopped half-way; restoring the previous Crewly"
+    rm -rf "$CREWLY_DIR" && mv "$prev" "$CREWLY_DIR"
+  fi
+}`;
+
 const NATIVE_MODULE_CHECK = `# Fix native modules if node arch doesn't match a from-source node-pty build
 PTY_DIR="node_modules/node-pty"
 PTY_NODE="$PTY_DIR/build/Release/pty.node"
@@ -815,6 +829,9 @@ export NODE_ENV="\${NODE_ENV:-development}"
 CREWLY_DIR="${projectRoot}"
 PIDFILE="$HOME/${CREWLY_CONSTANTS.PATHS.CREWLY_HOME}/crewly.pid"
 
+${RESTORE_PREVIOUS_INSTALL}
+restore_previous_install
+
 # cd on each systemd restart to handle directory inode changes after
 # npm install -g replaces the install directory. (#244)
 cd "$CREWLY_DIR" || { echo "Cannot cd to $CREWLY_DIR"; exit 1; }
@@ -1021,11 +1038,14 @@ backoff_sleep() {
 # hours. Every failure is now logged and the loop retries forever.
 set +e +u +o pipefail
 
+${RESTORE_PREVIOUS_INSTALL}
+
 # Run in foreground so Terminal keeps the tab open; restart on crash
 while true; do
   # cd inside the loop so the cwd is refreshed after npm install -g replaces
   # the directory (new inode). Without this, the stale cwd causes ENOENT on
   # every process.cwd() call in Node. (#244)
+  restore_previous_install
   if ! cd "$CREWLY_DIR" 2>/dev/null; then
     log_line "Cannot cd to $CREWLY_DIR, retrying in \${RESTART_DELAY}s..."
     backoff_sleep
@@ -1427,6 +1447,10 @@ async function skipDrainLinux(): Promise<void> {
  */
 async function restartService(options: ServiceOptions = {}): Promise<void> {
 	assertSupportedPlatform();
+	if (refuseIfPartlyInstalled('crewly service restart', options.force)) {
+		process.exitCode = 1;
+		return;
+	}
 	await printRestartReadiness();
 
 	if (process.platform === 'linux') {
@@ -1498,6 +1522,10 @@ async function restartService(options: ServiceOptions = {}): Promise<void> {
  */
 async function stopService(options: ServiceOptions = {}): Promise<void> {
 	assertSupportedPlatform();
+	if (refuseIfPartlyInstalled('crewly service stop', options.force)) {
+		process.exitCode = 1;
+		return;
+	}
 	await printRestartReadiness();
 
 	if (process.platform === 'linux') {

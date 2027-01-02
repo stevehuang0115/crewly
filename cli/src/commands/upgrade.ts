@@ -8,6 +8,8 @@
  * @module cli/commands/upgrade
  */
 
+import { resolvePackageRoot } from '../utils/package-root.js';
+import { removeLeftoversIfWhole, setAsideNpmLeftovers } from '../../../backend/src/services/system/staged-install.js';
 import { brandText } from '../../../config/brand.js';
 import { spawn, execSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
@@ -15,7 +17,7 @@ import { join } from 'path';
 import { homedir } from 'os';
 import chalk from 'chalk';
 import { checkForUpdate, printUpdateNotification } from '../utils/version-check.js';
-import { selfInstallArgs } from '../utils/self-install.js';
+import { selfInstallArgs, stageableInstall, stagedSelfInstall } from '../utils/self-install.js';
 import { ADDON_CONSTANTS } from '../../../config/constants.js';
 import { runningPackageName } from '../../../config/package-name.js';
 
@@ -130,9 +132,26 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 
 	console.log(chalk.blue(brandText('Upgrading Crewly to the latest version...')));
 
+	const install = stageableInstall();
+	if (install) {
+		const result = await stagedSelfInstall(`${runningPackageName()}@latest`, install);
+		if (result.ok) {
+			console.log(chalk.green(brandText('Crewly upgraded successfully!')));
+			verifyAfterUpgrade();
+		} else {
+			console.error(chalk.red(`Upgrade failed, and the installed copy was not changed: ${result.outputTail}`));
+			process.exit(result.code ?? 1);
+		}
+		return;
+	}
+
 	// Upgrade in the prefix the running copy lives in (the user prefix when the
 	// installer could not write the global npm folder).
 	const npmArgs = selfInstallArgs(`${runningPackageName()}@latest`);
+	// Folders a killed install left behind make npm fail with ENOTEMPTY. One may be
+	// the only whole copy: move them aside, and delete them only after success.
+	const root = resolvePackageRoot();
+	if (root) setAsideNpmLeftovers(root);
 	// npm is npm.cmd on Windows, which needs a shell; the shell splits on spaces, so quote a
 	// prefix path that holds one. Elsewhere no shell, so it stays one argument.
 	const viaShell = process.platform === 'win32';
@@ -148,6 +167,7 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 
 	child.on('exit', (code) => {
 		if (code === 0) {
+			if (root) removeLeftoversIfWhole(root, runningPackageName());
 			console.log(chalk.green(brandText('Crewly upgraded successfully!')));
 			verifyAfterUpgrade();
 		} else {

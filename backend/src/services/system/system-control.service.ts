@@ -164,6 +164,10 @@ export interface UpgradeInstaller {
 	isBusy(): boolean;
 	/** Version of the package on disk (optional: lets a retry skip a repeat npm install) */
 	getInstalledVersion?(): string | null;
+	/** What is missing from the install on disk, or null (see AutoUpdateService) */
+	getInstallProblem?(): string | null;
+	/** Reinstall a damaged copy without restarting */
+	repairInstall?(): Promise<{ ok: true } | { ok: false; reason: string }>;
 	/** Windows: start the helper that installs after the exit (see AutoUpdateService) */
 	beginDeferredInstall?(version: string): { ok: true } | { ok: false; reason: string };
 	/** Call that helper off when the restart does not happen */
@@ -555,7 +559,9 @@ export class SystemControlService {
 		if (!latest) {
 			return { ok: false, httpStatus: 502, code: SYSTEM_CONTROL_CONSTANTS.CODES.REGISTRY_UNREACHABLE, error: SYSTEM_CONTROL_CONSTANTS.MESSAGES.REGISTRY_UNREACHABLE };
 		}
-		if (!currentVersion || !isNewerVersion(latest, currentVersion)) {
+		const newer = Boolean(currentVersion && isNewerVersion(latest, currentVersion));
+		// A damaged install is reinstalled even when there is nothing newer.
+		if (!currentVersion || (!newer && !installer.getInstallProblem?.())) {
 			return { ok: false, httpStatus: 409, code: SYSTEM_CONTROL_CONSTANTS.CODES.UP_TO_DATE, error: brand`Crewly is already up to date (${currentVersion ?? latest}).` };
 		}
 		// The registry await gave another request a chance to start.
@@ -563,9 +569,10 @@ export class SystemControlService {
 		if (raced) return raced;
 
 		this.forceGuard = request.force === true;
-		const action = this.begin('upgrade', request, latest);
-		installer.appendLogLine(`${new Date(this.deps.now()).toISOString()} Manual upgrade to ${latest} requested by ${request.actor} (${request.when})`);
-		void this.runUpgrade(installer, latest).catch((error) => this.fail(`Upgrade crashed: ${errorText(error)}`));
+		const target = newer ? latest : currentVersion;
+		const action = this.begin('upgrade', request, target);
+		installer.appendLogLine(`${new Date(this.deps.now()).toISOString()} Manual upgrade to ${target} requested by ${request.actor} (${request.when})`);
+		void this.runUpgrade(installer, target).catch((error) => this.fail(`Upgrade crashed: ${errorText(error)}`));
 		return { ok: true, action };
 	}
 
@@ -649,6 +656,7 @@ export class SystemControlService {
 	 */
 	private async runShutdown(graceSeconds: number | undefined): Promise<void> {
 		await this.deps.sleep(SYSTEM_CONTROL_CONSTANTS.RESPONSE_FLUSH_MS);
+		if (!(await this.ensureInstallWhole('shut down'))) return;
 		const ended = await this.windDownAgents('shutdown', graceSeconds);
 		try {
 			this.deps.writeShutdownMarker?.();
@@ -733,7 +741,7 @@ export class SystemControlService {
 		let deferred = false;
 		try {
 			const onDisk = installer.getInstalledVersion?.() ?? null;
-			if (onDisk === version) {
+			if (onDisk === version && !installer.getInstallProblem?.()) {
 				this.update({ status: 'installing', message: `${version} is already installed; checking it…` });
 			} else {
 				this.update({ status: 'installing', message: `Installing ${version}…` });
@@ -747,7 +755,8 @@ export class SystemControlService {
 			}
 			// A deferred install (Windows) has no new build on disk to check yet.
 			if (!deferred && !(await this.passesInputGuardGate(version))) return;
-			installer.writeUpgradeMarker(this.deps.currentVersion ?? 'unknown', version);
+			// Reinstalling the running version is a repair, not an upgrade to announce.
+			if (version !== this.deps.currentVersion) installer.writeUpgradeMarker(this.deps.currentVersion ?? 'unknown', version);
 			if (deferred) {
 				const handed = installer.beginDeferredInstall?.(version) ?? { ok: false as const, reason: 'no deferred install path' };
 				if (!handed.ok) {
@@ -851,10 +860,29 @@ export class SystemControlService {
 	}
 
 	/**
+	 * Before the working process is taken down: an install with files missing
+	 * would not start again, so repair it first, or leave Crewly running.
+	 *
+	 * @param verb - What was asked for, for the owner's message
+	 * @returns True when it is safe to stop the process
+	 */
+	private async ensureInstallWhole(verb: 'restarted' | 'shut down'): Promise<boolean> {
+		const installer = this.deps.getInstaller();
+		const problem = installer?.getInstallProblem?.();
+		if (!installer || !problem) return true;
+		this.update({ status: 'installing', message: brandText(`Crewly is missing files (${problem}). Repairing it first…`) });
+		const repaired = (await installer.repairInstall?.()) ?? { ok: false as const, reason: 'no repair path' };
+		if (repaired.ok) return true;
+		this.fail(brandText(`Crewly was not ${verb}, because it would not start again: ${problem}, and the repair failed (${repaired.reason}). It keeps running.`));
+		return false;
+	}
+
+	/**
 	 * Restart body: (wait for idle) → restart.
 	 */
 	private async runRestart(graceSeconds?: number): Promise<void> {
 		if (this.action?.when === 'idle') await this.waitForIdle();
+		if (!(await this.ensureInstallWhole('restarted'))) return;
 		// Nothing was mid-turn after a "when idle" wait: nobody to tell. Every
 		// other path (restart now, a "now" that cut the wait, the wait's cap)
 		// asks the agents to wind down first.

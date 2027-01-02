@@ -29,7 +29,8 @@ starts with the server, before the orchestrator auto-start.
    something busy, it waits 5 min and tries again. After 24 h of waiting, a
    leftover `in_progress` flag no longer blocks the update. A turn in flight
    always blocks.
-3. **Install** into the prefix the running copy lives in. The prefix comes from
+3. **Install** for the prefix the running copy lives in (macOS and Linux:
+   staged, see "Interrupted installs"). The prefix comes from
    the package root: `<prefix>/lib/node_modules/crewly` on POSIX,
    `<prefix>\node_modules\crewly` on Windows. The command is
    `npm install -g --prefix <prefix> crewly@<exact version>`. This covers the
@@ -44,7 +45,7 @@ starts with the server, before the orchestrator auto-start.
    npm output goes to `<crewlyHome>/logs/auto-update.log` with credentials
    redacted, and the install times out after 10 min.
 4. **Verify.** The installed `<packageRoot>/package.json` version must equal
-   the target.
+   the target, and the files must be there (see below).
 5. **Restart.** The service writes `<crewlyHome>/auto-update-pending.json`
    (`{fromVersion, toVersion, at}`). It then calls
    `RestartDrainService.requestGracefulShutdown({exitCode: 120})`, which is the
@@ -60,6 +61,61 @@ starts with the server, before the orchestrator auto-start.
    「Crewly 已自动升级到 x.y.z（本机：<deviceName>）」. It waits up to 10 min for
    Slack to connect. On that boot the generic "back online" announcement is
    skipped, so each upgrade sends one message, not two.
+
+### Interrupted installs
+
+`npm install -g` over the running copy rewrites it file by file; a kill,
+sleep, timeout or power loss part-way left Crewly half installed. On macOS and
+Linux (`backend/src/services/system/staged-install.ts`):
+
+1. npm installs into `<node_modules>/.crewly.staging-<pid>`. The live copy is
+   not touched, so an interruption here changes nothing. The next install
+   deletes the leftover directory. This needs free disk for a second copy
+   (about 500 MB).
+2. The staged copy is checked against `install-manifest.json` (every packed
+   file, written by `prepack`; sizes compared for `dist/`), its entry points
+   and direct dependencies. A copy that fails is thrown away.
+3. The live directory is renamed to `.crewly.previous` and the staged one
+   renamed into place; bins a newer version adds are linked. A machine that
+   dies between the two renames is repaired by the service wrapper scripts
+   before they start Crewly (wrappers written by `crewly service install` from
+   this release on), and by the backend at boot.
+
+The same path serves the timer, the Upgrade button, `crewly upgrade` and
+`crewly start --auto-upgrade`. While npm runs on a Mac, `caffeinate -i` holds
+idle sleep off; nothing is deferred on battery, because an interrupted staged
+install is harmless.
+
+**Completeness check.** At start and at every check, an npm-global install is
+verified. The result always counts files checked and files missing; nothing
+checked is never a pass. Releases without a manifest are checked for entry
+points and dependencies only. When incomplete, the installed version is
+reinstalled without a restart. When that is not possible (auto-update off,
+Windows) or fails, the owner gets one DM per version with the counts and the
+exact npm command. `crewly start` prints the same counts and says to run
+`crewly upgrade`.
+
+**Windows** installs as before (in place, from the helper after Crewly exits)
+and can still be left half done; the completeness check reports it.
+
+### Restart, shut down and Upgrade on a damaged install
+
+A process with files missing on disk keeps working from memory but would not
+start again, so:
+
+- **Restart and Shut down** (Settings, the API, the restart skill) repair the
+  install first. If that fails (or on Windows, where it cannot be done while
+  running) nothing is stopped and the message says what is missing and the
+  command to run. `crewly stop` and `crewly service restart|stop` refuse the
+  same way unless `--force` is given.
+- **Upgrade** reinstalls even when there is nothing newer.
+- Folders a killed npm leaves behind (`.crewly-XXXXXXXX`) can be the only whole
+  copy on the disk. They are deleted only once a checked copy is in place. Where
+  npm has to install over the live folder (Windows) they are first renamed to
+  `.crewly.kept-XXXXXXXX`, because npm 10 and older fail on the old name with
+  `ENOTEMPTY`. The hand command sent to the owner renames them the same way.
+- Not guarded: exits the process takes by itself after a crash or under
+  resource pressure.
 
 ### Failures
 
@@ -175,4 +231,4 @@ second install is a no-op for npm.
 - Between the install and the restart (usually seconds, up to the drain
   timeout), the old backend is running with the new files on disk. A lazy
   `import()` in that window loads new-version modules.
-- There is no rollback, and there is no staged or percentage rollout.
+- A bad release is not rolled back, and there is no percentage rollout.

@@ -234,7 +234,7 @@ program
 program
   .command('service <action>')
   .description('Manage Crewly background service (install|uninstall|status|start|restart|stop|logs); starts Crewly at sign-in and keeps it running (macOS, Linux, Windows)')
-  .option('--force', 'Overwrite existing installation')
+  .option('--force', 'Overwrite existing installation; restart/stop even if files are missing')
   .option('--session <name>', 'Tail a specific agent session log (logs action)')
   .option('--app', 'Tail today\'s app log (logs action)')
   .option('-n, --lines <number>', 'Number of log lines to show (default: 50)')
