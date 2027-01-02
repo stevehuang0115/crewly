@@ -2,6 +2,9 @@
 
 // Load environment variables from .env file BEFORE any other imports
 // This ensures env vars are available when services initialize
+import { ScheduledDropNoticeService } from './services/reconciler/scheduled-drop-notice.service.js';
+import { TriggerEngine } from './services/v3/trigger-engine.service.js';
+import { SCHEDULED_WORK_CONSTANTS } from './constants.js';
 import { brand, brandText, productName } from '../../config/brand.js';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -1971,6 +1974,16 @@ void (async () => {
 			// Live data provider — connects Reconciler to Task Pool, Claim Service,
 			// Storage Service, and Agent Suspend for real reconciliation including
 			// Hybrid Wake (auto-rehydrating suspended agents when tasks go unclaimed).
+			// A scheduled run that expires undelivered is told to the owner (CREW-2271).
+			const dropNotice = new ScheduledDropNoticeService({
+				notify: slackOwnerAlertNotifier,
+				getTeams: () => StorageService.getInstance().getTeams(),
+				trigger: (id) => TriggerEngine.getInstance().get(id),
+				statePath: path.join(getCrewlyHomePath(), SCHEDULED_WORK_CONSTANTS.STATE_FILE),
+			});
+			liveDataProvider.setExpiredWorkItemListener((wi) => dropNotice.dropped(wi));
+			// Messages that could not be sent before the last restart.
+			void dropNotice.flush();
 			this.reconcilerService = new ReconcilerService(liveDataProvider);
 			setReconcilerService(this.reconcilerService);
 			// A worker that goes quiet holding a running WorkItem is reported to

@@ -44,7 +44,10 @@ import { ResourceModeService, RESOURCE_MODE_CONSTANTS } from '../agent/resource-
 import { memoryStopHold } from '../agent/memory-stop-hold.js';
 import { getInProcessRuntime } from '../agent/crewly-agent/in-process-runtime-registry.js';
 import type { EventBusService } from '../event-bus/event-bus.service.js';
-import { AGENT_SUSPEND_CONSTANTS, ORCHESTRATOR_SESSION_NAME } from '../../constants.js';
+import { AGENT_SUSPEND_CONSTANTS, ORCHESTRATOR_SESSION_NAME, SCHEDULED_WORK_CONSTANTS } from '../../constants.js';
+import { memberAgentId } from '../../utils/member-session-name.utils.js';
+import { mayStartForSchedule, scheduleKeyOf } from './scheduled-run.js';
+import type { Team } from '../../types/index.js';
 import { getLocalApiBaseUrl } from '../../utils/local-api-url.utils.js';
 
 // ---------------------------------------------------------------------------
@@ -295,6 +298,62 @@ export class LiveReconcilerDataProvider implements ReconcilerDataProvider {
    */
   private readonly lastWakeBlockedAt = new Map<string, { at: number; refusals: number }>();
 
+  /** Told about each WorkItem the TTL dropped, with the item as it was. */
+  private onExpired: ((wi: WorkItem) => Promise<void>) | null = null;
+
+  /**
+   * Listen for WorkItems the TTL rule drops (CREW-2271: the owner is told
+   * about dropped scheduled runs).
+   *
+   * @param listener - Called with the item as it was before it was cancelled
+   */
+  setExpiredWorkItemListener(listener: (wi: WorkItem) => Promise<void>): void {
+    this.onExpired = listener;
+  }
+
+  /**
+   * Put stopped members with scheduled work waiting into the health map. A
+   * stop can blank the stored session name (failed start, dead session), which
+   * hid the member from wake and recovery, so its due schedule expired
+   * unnoticed (CREW-2271). Members stopped on purpose stay out.
+   *
+   * @param healthMap - Map to add to
+   * @param teams - Stored teams
+   */
+  private async addStoppedScheduleTargets(healthMap: Map<string, AgentHealth>, teams: Team[]): Promise<void> {
+    try {
+      const items = await TaskPoolService.getInstance().getAllItems();
+      const triggerType = (id: string): string | undefined => TriggerEngine.getInstance().get(id)?.type;
+      const waiting = new Set(
+        items
+          .filter((wi) => wi.status === 'queued' && wi.target && !healthMap.has(wi.target) && scheduleKeyOf(wi, triggerType))
+          .map((wi) => wi.target as string),
+      );
+      if (waiting.size === 0) return;
+      for (const team of teams) {
+        for (const member of team.members || []) {
+          if (member.sessionName) continue;
+          const agentId = memberAgentId(team.name, member);
+          if (!waiting.has(agentId) || !mayStartForSchedule(member, agentId)) continue;
+          healthMap.set(agentId, {
+            sessionName: agentId,
+            status: 'inactive',
+            lastSeenAt: member.updatedAt,
+            role: member.role,
+            tags: member.capabilities || [],
+            activeWorkItemCount: 0,
+            teamId: team.id,
+            memberId: member.id,
+          });
+        }
+      }
+    } catch (error) {
+      this.logger.debug('Could not add stopped members with scheduled work (non-fatal)', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
   constructor() {
     this.logger = LoggerService.getInstance().createComponentLogger('ReconcilerDataProvider');
     this.storage = StorageService.getInstance();
@@ -511,6 +570,7 @@ export class LiveReconcilerDataProvider implements ReconcilerDataProvider {
           healthMap.set(member.sessionName, health);
         }
       }
+      await this.addStoppedScheduleTargets(healthMap, teams);
 
       // Add the orchestrator. orc is a virtual team member — it does NOT
       // appear in `storage.getTeams()`, so the loop above misses it. Without
@@ -605,6 +665,12 @@ export class LiveReconcilerDataProvider implements ReconcilerDataProvider {
         // without pickup", "Cascade cancel: ancestor failed") through
         // to the WorkItem so it persists alongside the status flip.
         // The activity timeline reads this field for cancelled items.
+        // Copied before the change: the notice needs the item as it was.
+        const found =
+          this.onExpired && correction.newState === 'cancelled' && correction.reason.startsWith(SCHEDULED_WORK_CONSTANTS.TTL_REASON_PREFIX)
+            ? await pool.findWorkItem(correction.entityId)
+            : null;
+        const expiring = found ? { ...found } : null;
         await pool.updateItemStatus(
           correction.entityId,
           correction.newState as WorkItem['status'],
@@ -612,6 +678,14 @@ export class LiveReconcilerDataProvider implements ReconcilerDataProvider {
           correction.reason,
           correction.blockSource,
         );
+        if (expiring) {
+          await this.onExpired?.(expiring).catch((err: unknown) => {
+            this.logger.warn('Could not report a dropped WorkItem (non-fatal)', {
+              workItemId: expiring.id,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          });
+        }
         this.logger.info('Applied work item correction', {
           workItemId: correction.entityId,
           from: correction.previousState,
