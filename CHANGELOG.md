@@ -48,6 +48,7 @@ User-visible changes. Newest first.
 
 ### Changed
 
+- Under the new name, opening this computer's address lands on the new screens when it has them; the classic dashboard stays one click away ("Classic layout", or `/?classic`).
 - **The desktop app's new name is "ForOne".** "ForOne OS" is the open-source software; the app built with `dist:forone` is now called ForOne, as are its installer files and shortcut.
 - **Project tickets stay out of git for public repositories.** They can hold private details. When a project's remote is public, or Crewly cannot check it with `gh`, new ticket files are ignored by git. Tickets already committed stay tracked. Private repositories work as before. A team move onto a machine that has the project but no tickets now copies them.
 - **Tighter local-request detection.** A request that carries a proxy forwarding header (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`) is no longer treated as local, so it needs the API token. If you open Crewly through a reverse proxy or a port-forwarding service, use the token (`crewly token --url`), and make sure the proxy sends `X-Forwarded-For`. `CREWLY_TRUST_PROXY=1` now only changes the client address shown in logs. Direct requests on this machine and the Docker image behave as before.

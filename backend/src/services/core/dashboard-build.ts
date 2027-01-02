@@ -100,6 +100,31 @@ export function dashboardPageFor(html: string, name: string): string {
 }
 
 /**
+ * Where opening this computer's address lands under the new name: the new
+ * screens, when this computer has them. The classic dashboard still writes the
+ * first name in its own texts, so under the new name it is no longer the
+ * front door; it stays one click away ("Classic layout"), and is what opens
+ * when the new screens are not here.
+ *
+ * @param input - The name in use, where the new screens open (null: not here), and the request's query and referer
+ * @returns The path to send the browser to, or null to serve the classic dashboard
+ */
+export function landingRedirect(input: { name: string; ideUrl: string | null; query: Record<string, unknown>; referer: string | undefined }): string | null {
+  if (input.name === 'Crewly') return null;
+  const to = input.ideUrl;
+  // A path on this origin only.
+  if (!to || !to.startsWith('/') || to.startsWith('//') || to.includes('\\')) return null;
+  // Asked for by name, or arrived from the new screens' own "Classic layout" link.
+  if (Object.prototype.hasOwnProperty.call(input.query, 'classic')) return null;
+  try {
+    if (input.referer && new URL(input.referer).pathname.startsWith('/portal/')) return null;
+  } catch {
+    // not an address: no exception made
+  }
+  return to;
+}
+
+/**
  * Middleware stamping `/api` responses with the served build.
  *
  * @param entry - The served entry (null: stamps nothing)
