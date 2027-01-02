@@ -60,7 +60,7 @@ POLICY_LEVEL=$(echo "$MISSION" | jq -r '.policy.maxParallelExecutions // 3')
 TEAM_ID=$(echo "$MISSION" | jq -r '.ownerTeamId // empty')
 TEAM_INFO=""
 if [[ -n "$TEAM_ID" ]]; then
-  TEAM_DATA=$(api_call GET "/teams/${TEAM_ID}" 2>/dev/null || true)
+  TEAM_DATA=$(api_call_full GET "/teams/${TEAM_ID}" 2>/dev/null || true)
   if [[ -n "$TEAM_DATA" ]]; then
     TEAM_INFO=$(echo "$TEAM_DATA" | jq -r '
       .data.members // [] | map(
