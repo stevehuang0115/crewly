@@ -8,6 +8,7 @@
  * @module controllers/template/template.controller
  */
 
+import { brandUrl } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import { TemplateService } from '../../services/template/template.service.js';
 import type { TemplateSummary } from '../../services/template/template.service.js';
@@ -49,7 +50,7 @@ function checkTierOrReject(requiredTier: string | undefined, userTier: CloudTier
   if (tierService.isTierSufficient(userTier, requiredTier as CloudTier)) return true;
   res.status(403).json({
     success: false,
-    error: `Template "${templateName}" requires ${requiredTier} plan. Current plan: ${userTier}. Upgrade at https://crewlyai.com/pricing`,
+    error: `Template "${templateName}" requires ${requiredTier} plan. Current plan: ${userTier}. Upgrade at ${brandUrl('https://crewlyai.com/pricing')}`,
   });
   return false;
 }

@@ -23,6 +23,7 @@
  * @module services/core/env.config
  */
 
+import { brandUrl } from '../../../../config/brand.js';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -146,7 +147,7 @@ const DEFAULT_SUPABASE_ANON_KEY =
 const DEFAULT_JWT_SECRET = 'crewly-dev-jwt-secret-change-in-production';
 
 /** Default Cloud API URL. */
-const DEFAULT_CLOUD_URL = 'https://api.crewlyai.com';
+const DEFAULT_CLOUD_URL = brandUrl('https://api.crewlyai.com');
 
 // ---------------------------------------------------------------------------
 // Helpers

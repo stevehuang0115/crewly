@@ -10,7 +10,7 @@
  * @module cli/utils/license-check
  */
 
-import { brand } from '../../../config/brand.js';
+import { brand, brandUrl } from '../../../config/brand.js';
 import chalk from 'chalk';
 import { WEB_CONSTANTS } from '../../../config/constants.js';
 
@@ -108,7 +108,7 @@ export async function checkLicense(requiredFeature: string): Promise<LicenseChec
 		return {
 			allowed: false,
 			tier,
-			message: `Feature "${requiredFeature}" requires a higher plan. Current tier: ${tier}. Upgrade at https://crewlyai.com/pricing`,
+			message: `Feature "${requiredFeature}" requires a higher plan. Current tier: ${tier}. Upgrade at ${brandUrl('https://crewlyai.com/pricing')}`,
 		};
 	} catch {
 		return buildFreeTierResult(requiredFeature);
@@ -165,7 +165,7 @@ export async function requireFeature(feature: string): Promise<void> {
 	console.error(`  ${chalk.yellow(result.message ?? `Feature "${feature}" requires a premium license.`)}`);
 	console.error('');
 	console.error(`  ${chalk.gray(`Current tier: ${result.tier}`)}`);
-	console.error(`  ${chalk.cyan('Upgrade → https://crewlyai.com/pricing')}`);
+	console.error(`  ${chalk.cyan(`Upgrade → ${brandUrl('https://crewlyai.com/pricing')}`)}`);
 	console.error('');
 
 	process.exit(1);

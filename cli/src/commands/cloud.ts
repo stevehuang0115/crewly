@@ -22,7 +22,7 @@
  * @module cli/commands/cloud
  */
 
-import { brand } from '../../../config/brand.js';
+import { brand, brandUrl } from '../../../config/brand.js';
 import chalk from 'chalk';
 import axios from 'axios';
 import http from 'http';
@@ -51,7 +51,7 @@ import {
 const BACKEND_URL = `http://localhost:${DEFAULT_WEB_PORT}`;
 
 /** CrewlyAI Cloud API base URL (where OAuth happens — NOT local backend) */
-const CLOUD_API_URL = process.env['CREWLY_CLOUD_URL'] || 'https://api.crewlyai.com';
+const CLOUD_API_URL = process.env['CREWLY_CLOUD_URL'] || brandUrl('https://api.crewlyai.com');
 
 /** Cloud connect endpoint (local backend) */
 const CLOUD_CONNECT_ENDPOINT = '/api/cloud/connect';
@@ -66,7 +66,7 @@ const CLOUD_STATUS_ENDPOINT = '/api/cloud/status';
 const GOOGLE_OAUTH_START_ENDPOINT = '/api/cloud/google/start';
 
 /** Cloud Console URL (where the CLI token page is hosted) */
-const CLOUD_CONSOLE_URL = process.env['CLOUD_CONSOLE_URL'] || 'https://crewlyai.com';
+const CLOUD_CONSOLE_URL = process.env['CLOUD_CONSOLE_URL'] || brandUrl('https://crewlyai.com');
 
 /** CLI token display page path on the Cloud Console */
 const CLI_TOKEN_PAGE_PATH = '/cloud/cli-token';

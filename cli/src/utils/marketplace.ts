@@ -8,7 +8,7 @@
  * @module cli/utils/marketplace
  */
 
-import { brand } from '../../../config/brand.js';
+import { brand, brandUrl } from '../../../config/brand.js';
 import path from 'path';
 import os from 'os';
 import { readFile, writeFile, mkdir, copyFile, rm } from 'fs/promises';
@@ -144,7 +144,7 @@ export interface InstalledItemsManifest {
 export async function fetchRegistry(): Promise<MarketplaceRegistry> {
   const items = new Map<string, MarketplaceItem>();
 
-  const premiumUrl = `${MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL}${MARKETPLACE_CONSTANTS.PREMIUM_REGISTRY_ENDPOINT}`;
+  const premiumUrl = `${brandUrl(MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL)}${MARKETPLACE_CONSTANTS.PREMIUM_REGISTRY_ENDPOINT}`;
 
   // Fetch public and premium registries in parallel
   const [publicResult, premiumResult] = await Promise.allSettled([
@@ -373,7 +373,7 @@ async function installFromSource(item: MarketplaceItem): Promise<{ success: bool
       }
     } else {
       // Archive-based install (premium CDN or local)
-      const url = `${MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL}${MARKETPLACE_CONSTANTS.ASSETS_ENDPOINT}/${assetPath}`;
+      const url = `${brandUrl(MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL)}${MARKETPLACE_CONSTANTS.ASSETS_ENDPOINT}/${assetPath}`;
       const res = await fetch(url, { signal: AbortSignal.timeout(MARKETPLACE_CONSTANTS.DOWNLOAD_TIMEOUT) });
       if (!res.ok) {
         // Clean up partial install

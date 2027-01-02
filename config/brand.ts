@@ -162,3 +162,44 @@ export function withFormerName(prompt: string): string {
 	const note = formerNameNote();
 	return note ? `${prompt}\n\n${note}` : prompt;
 }
+
+/** Where a brand's site, Cloud API and apps are. */
+export interface BrandAddresses {
+	/** The site and the app */
+	site: string;
+	/** The Cloud API */
+	api: string;
+	/** Where published apps are served */
+	apps: string;
+}
+
+/**
+ * Each brand's addresses. Both sets lead to the same services and the same
+ * accounts, so a copy that changes name keeps its pairing and its data; the
+ * first set stays for copies that have not been updated.
+ */
+export const BRAND_ADDRESSES: Readonly<Record<BrandId, BrandAddresses>> = {
+	crewly: { site: 'https://crewlyai.com', api: 'https://api.crewlyai.com', apps: 'https://apps.crewlyai.com' },
+	forone: { site: 'https://os.for1.ai', api: 'https://api.for1.ai', apps: 'https://apps.for1.ai' },
+};
+
+/**
+ * An address of the product, under a brand.
+ *
+ * @param url - The address as written, at the first brand's site, API or apps
+ * @param brand - The brand to show (default: the one in use)
+ * @returns The same path at that brand's address; any other address unchanged
+ *
+ * @example
+ * brandUrl('https://crewlyai.com/pricing', 'forone') // → 'https://os.for1.ai/pricing'
+ * brandUrl('https://api.crewlyai.com/v1', 'forone') // → 'https://api.for1.ai/v1'
+ */
+export function brandUrl(url: string, brand: BrandId = activeBrand()): string {
+	if (brand === DEFAULT_BRAND) return url;
+	const first = BRAND_ADDRESSES[DEFAULT_BRAND];
+	for (const key of ['api', 'apps', 'site'] as const) {
+		const from = first[key];
+		if (url === from || url.startsWith(`${from}/`) || url.startsWith(`${from}?`)) return `${BRAND_ADDRESSES[brand][key]}${url.slice(from.length)}`;
+	}
+	return url;
+}

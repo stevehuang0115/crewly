@@ -11,6 +11,7 @@
  * @module services/marketplace/marketplace-installer.service
  */
 
+import { brandUrl } from '../../../../config/brand.js';
 import path from 'path';
 import { homedir } from 'os';
 import { mkdir, rm, copyFile, readFile, writeFile, rename, chmod, cp } from 'fs/promises';
@@ -60,7 +61,7 @@ async function downloadAndExtractAsset(
     data = await readFile(localAssetPath);
   } else {
     // Fall back to remote download (premium CDN)
-    const url = `${MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL}${MARKETPLACE_CONSTANTS.ASSETS_ENDPOINT}/${assetPath}`;
+    const url = `${brandUrl(MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL)}${MARKETPLACE_CONSTANTS.ASSETS_ENDPOINT}/${assetPath}`;
     const res = await fetch(url, { signal: AbortSignal.timeout(MARKETPLACE_CONSTANTS.DOWNLOAD_TIMEOUT) });
     if (!res.ok) {
       return { success: false, message: `Download failed: ${res.status} ${res.statusText}` };

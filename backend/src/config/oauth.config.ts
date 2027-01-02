@@ -24,6 +24,8 @@
  * @module config/oauth.config
  */
 
+import { brandUrl } from '../../../config/brand.js';
+
 // ---------------------------------------------------------------------------
 // Environment variable names
 // ---------------------------------------------------------------------------
@@ -57,7 +59,7 @@ export const GEMINI_CLI_CLOUD_FUNCTION_URL =
   'https://google-workspace-extension.geminicli.com';
 
 /** Default Crewly Cloud origin, used to derive the Crewly redirect/refresh URLs. */
-const CREWLY_CLOUD_ORIGIN = 'https://api.crewlyai.com';
+const CREWLY_CLOUD_ORIGIN = brandUrl('https://api.crewlyai.com');
 
 // ---------------------------------------------------------------------------
 // The two apps

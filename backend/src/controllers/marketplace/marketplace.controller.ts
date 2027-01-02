@@ -9,6 +9,7 @@
  * @module controllers/marketplace/marketplace.controller
  */
 
+import { brandUrl } from '../../../../config/brand.js';
 import type { Request, Response } from 'express';
 import path from 'path';
 import { homedir } from 'os';
@@ -55,7 +56,7 @@ function checkPremiumAccess(item: MarketplaceItem, res: Response): boolean {
   if (tierService.isTierSufficient(currentTier, CLOUD_CONSTANTS.TIERS.PRO as CloudTier)) return true;
   res.status(403).json({
     success: false,
-    error: `"${item.name}" is a premium item and requires a Pro or Enterprise subscription. Upgrade at https://crewlyai.com/pricing`,
+    error: `"${item.name}" is a premium item and requires a Pro or Enterprise subscription. Upgrade at ${brandUrl('https://crewlyai.com/pricing')}`,
   });
   return false;
 }
