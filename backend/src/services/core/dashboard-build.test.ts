@@ -8,7 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import express from 'express';
 import request from 'supertest';
-import { dashboardBuildHeader, dashboardBuildMessage, inlineScriptHashes, loadDashboardEntry, loadInlineScriptHashes, parseDashboardEntry } from './dashboard-build.js';
+import { dashboardBuildHeader, dashboardBuildMessage, dashboardPageFor, inlineScriptHashes, loadDashboardEntry, loadInlineScriptHashes, parseDashboardEntry } from './dashboard-build.js';
 
 const BUILT = '<!doctype html><head><script type="module" crossorigin src="/assets/index-b91a9801.js"></script><link rel="stylesheet" href="/assets/index-1.css"></head>';
 
@@ -28,6 +28,15 @@ describe('dashboard build', () => {
       want('{"a":1}'),
     ]);
     expect(inlineScriptHashes('<html><script src="/a.js"></script></html>')).toEqual([]);
+  });
+
+  it('the page carries the name in use in its title and is otherwise sent as built', () => {
+    const html = '<html><head><title>Crewly AI Studio</title><script>boot()</script></head><body>Crewly</body></html>';
+    expect(dashboardPageFor(html, 'Crewly')).toBe(html);
+    const renamed = dashboardPageFor(html, 'ForOne OS');
+    expect(renamed).toContain('<title>ForOne OS</title>');
+    expect(renamed.replace('<title>ForOne OS</title>', '<title>Crewly AI Studio</title>')).toBe(html);
+    expect(inlineScriptHashes(renamed)).toEqual(inlineScriptHashes(html));
   });
 
   it('reads the inline hashes from disk, [] when there is no build', () => {

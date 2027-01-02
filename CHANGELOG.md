@@ -27,6 +27,7 @@ User-visible changes. Newest first.
 
 ### Fixed
 
+- Under the new name, the local page's tab title and the `doctor` package line say the name the product was installed under.
 - **Starting a stopped agent from Cloud works again.** A stopped agent has no stored session name, so the Start button's request found no one and the page said the agent did not start. The computer now also finds the agent by its agent id or by the name it would run under. A running agent is still found only by the name it runs under.
 - **An agent is never resumed inside another agent's conversation.** When an agent had no conversation on file, Crewly took the newest one in the project folder, which could be a colleague's. It now checks whose conversation it is (a copy belongs to the owner of its source) and starts fresh with a hand-over note when that is not proven. A fresh start (`freshSession`) after a stop now really starts a new conversation (CREW-2232).
 
