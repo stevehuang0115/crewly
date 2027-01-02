@@ -45,7 +45,7 @@ import {
 import type { TimedWait } from './timed-wait.js';
 import { CLAIM_ACTIVITY_LIVENESS_WINDOW_MS } from '../../types/v2/claim.types.js';
 import { evaluateRequestCompletion } from '../v3/request-completion.js';
-import { AGENT_ATTENTION_CONSTANTS } from '../../constants.js';
+import { AGENT_ATTENTION_CONSTANTS, SCHEDULED_WORK_CONSTANTS } from '../../constants.js';
 import { readProjectTicketLink } from '../../types/project-ticket.types.js';
 
 // ---------------------------------------------------------------------------
@@ -966,7 +966,7 @@ export function detectTTLExpiredWorkItems(
         entityId: wi.id,
         previousState: wi.status,
         newState: target,
-        reason: `WorkItem exceeded TTL of ${Math.round(ttlMs / 3600000)}h`,
+        reason: `${SCHEDULED_WORK_CONSTANTS.TTL_REASON_PREFIX} of ${Math.round(ttlMs / 3600000)}h`,
         evidence:
           `Created at ${wi.createdAt}, TTL measured from ${getTtlAnchorAt(wi)}, ` +
           `age=${Math.round(age / 3600000)}h`,
