@@ -28,7 +28,7 @@ case "$MODEL" in
   *) error_exit "Invalid model '${MODEL}': use opus, sonnet or default" ;;
 esac
 
-TEAM_DATA=$(api_call GET "/teams/${TEAM_ID}" 2>/dev/null || echo '{}')
+TEAM_DATA=$(api_call_full GET "/teams/${TEAM_ID}" 2>/dev/null || echo '{}')
 TEAM_SUCCESS=$(echo "$TEAM_DATA" | jq -r '.success // false' 2>/dev/null || echo "false")
 if [ "$TEAM_SUCCESS" != "true" ]; then
   error_exit "Failed to fetch team data for team ${TEAM_ID}"

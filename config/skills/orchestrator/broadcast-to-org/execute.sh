@@ -13,7 +13,7 @@ require_param "parentTeamId" "$PARENT_TEAM_ID"
 require_param "message" "$MESSAGE"
 
 # Fetch all teams
-ALL_TEAMS=$(api_call GET "/teams" 2>/dev/null) || error_exit "Failed to fetch teams"
+ALL_TEAMS=$(api_call_full GET "/teams" 2>/dev/null) || error_exit "Failed to fetch teams"
 
 # Verify parent team exists
 PARENT_EXISTS=$(echo "$ALL_TEAMS" | jq -r --arg pid "$PARENT_TEAM_ID" \

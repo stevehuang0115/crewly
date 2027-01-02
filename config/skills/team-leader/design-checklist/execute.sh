@@ -61,7 +61,7 @@ fi
 # Load team template verification pipeline if team linked
 TEMPLATE_PIPELINE=""
 if [[ -n "$TEAM_ID" ]]; then
-  TEAM_DATA=$(api_call GET "/teams/${TEAM_ID}" 2>/dev/null || true)
+  TEAM_DATA=$(api_call_full GET "/teams/${TEAM_ID}" 2>/dev/null || true)
   if [[ -n "$TEAM_DATA" ]]; then
     TEMPLATE_ID=$(echo "$TEAM_DATA" | jq -r '.data.templateId // empty' 2>/dev/null || true)
     if [[ -n "$TEMPLATE_ID" ]]; then

@@ -227,7 +227,7 @@ CREWLY_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
 # Validate hierarchy: check that target worker belongs to this TL
 if [ -n "$TEAM_ID" ] && [ -n "$TL_MEMBER_ID" ]; then
   # Fetch team data to validate hierarchy
-  TEAM_DATA=$(api_call GET "/teams/${TEAM_ID}" 2>/dev/null || echo '{}')
+  TEAM_DATA=$(api_call_full GET "/teams/${TEAM_ID}" 2>/dev/null || echo '{}')
   TEAM_SUCCESS=$(echo "$TEAM_DATA" | jq -r '.success // false' 2>/dev/null || echo "false")
 
   if [ "$TEAM_SUCCESS" = "true" ]; then
@@ -490,7 +490,7 @@ if [ "$DELIVER_OK" = "false" ]; then
           '.data.members[] | select(.sessionName == $session) | .id // empty' 2>/dev/null || true)
       else
         # Fetch team data if not already loaded
-        TEAM_DATA=$(api_call GET "/teams/${TEAM_ID}" 2>/dev/null || echo '{}')
+        TEAM_DATA=$(api_call_full GET "/teams/${TEAM_ID}" 2>/dev/null || echo '{}')
         WORKER_MEMBER_ID=$(echo "$TEAM_DATA" | jq -r --arg session "$TO" \
           '.data.members[] | select(.sessionName == $session) | .id // empty' 2>/dev/null || true)
       fi

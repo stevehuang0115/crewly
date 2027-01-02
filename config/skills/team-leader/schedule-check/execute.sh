@@ -30,7 +30,7 @@ TARGET_SESSION="${TARGET:-${CALLER_SESSION}}"
 # Validate hierarchy: only when targeting a different session (not self)
 if [ -n "$TARGET_SESSION" ] && [ "$TARGET_SESSION" != "$CALLER_SESSION" ]; then
   if [ -n "$TEAM_ID" ] && [ -n "$TL_MEMBER_ID" ]; then
-    TEAM_DATA=$(api_call GET "/teams/${TEAM_ID}" 2>/dev/null || echo '{}')
+    TEAM_DATA=$(api_call_full GET "/teams/${TEAM_ID}" 2>/dev/null || echo '{}')
     TEAM_SUCCESS=$(echo "$TEAM_DATA" | jq -r '.success // false' 2>/dev/null || echo "false")
 
     if [ "$TEAM_SUCCESS" = "true" ]; then
