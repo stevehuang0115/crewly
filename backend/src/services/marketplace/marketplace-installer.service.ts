@@ -31,7 +31,7 @@ import {
   saveManifest,
   getInstallPath,
 } from './marketplace.service.js';
-import { findPackageRoot } from '../../utils/package-root.js';
+import { runningPackageRoot } from '../../utils/package-root.js';
 import { getSkillService } from '../skill/skill.service.js';
 import { SkillCatalogService } from '../skill/skill-catalog.service.js';
 import { MARKETPLACE_CONSTANTS } from '../../constants.js';
@@ -548,13 +548,7 @@ export async function updateItem(
  * Safe to call multiple times — only copies if source files exist.
  */
 export async function ensureCommonLibs(): Promise<void> {
-  let packageRoot: string;
-  try {
-    packageRoot = findPackageRoot(__dirname);
-  } catch {
-    // In compiled mode, __dirname may not resolve — try from cwd
-    packageRoot = findPackageRoot(process.cwd());
-  }
+  const packageRoot = runningPackageRoot();
 
   const mpBase = path.join(homedir(), '.crewly', MARKETPLACE_CONSTANTS.DIR_NAME);
 

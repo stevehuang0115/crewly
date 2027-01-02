@@ -41,6 +41,8 @@ jobs:
       - run: npm ci
       - name: Typecheck backend
         run: npx tsc -p backend/tsconfig.json --noEmit
+      - name: Compiled backend runs as ESM
+        run: npm run build:backend && npm run check:esm
       - name: Typecheck cli
         run: npx tsc -p cli/tsconfig.json --noEmit
       - name: Typecheck frontend
