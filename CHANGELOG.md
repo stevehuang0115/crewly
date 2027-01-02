@@ -4,6 +4,10 @@ User-visible changes. Newest first.
 
 ## Unreleased
 
+### Fixed
+
+- **A schedule for a stopped agent is no longer lost in silence.** An agent whose last start failed or whose session had ended was invisible to the step that starts agents for waiting work, so its scheduled task expired after 24 hours. It is now started. An agent you stopped, or a paused team, is still left alone. If a scheduled task is dropped without reaching its agent, you get one message naming the task and the reason.
+
 ### Added
 
 - **Each name has its own addresses.** Under the new name (`CREWLY_BRAND=forone`) a copy talks to `api.for1.ai`, opens pages at `os.for1.ai` and publishes apps at `apps.for1.ai`, so nothing depends on the first domain. Both sets lead to the same services and accounts: a paired copy stays paired. Under the first name every address is unchanged, and `CREWLY_CLOUD_URL` / `CLOUD_CONSOLE_URL` still override. The backend also accepts calls from `os.for1.ai`.

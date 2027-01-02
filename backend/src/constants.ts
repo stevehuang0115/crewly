@@ -4488,6 +4488,21 @@ export const FRESH_TASK_CONVERSATION_CONSTANTS = {
  * WorkItem dispatcher's `workitem:queued` push, so a task reaches its agent
  * once and the fresh-conversation clear happens once, before that delivery.
  */
+export const SCHEDULED_WORK_CONSTANTS = {
+	/** Start of the reason the reconciler's TTL rule cancels with */
+	TTL_REASON_PREFIX: 'WorkItem exceeded TTL',
+	/** A member stopped for one of these is not started for its schedule */
+	STAY_STOPPED_REASONS: ['manual', 'invalid_role', 'loop_detected'],
+	/** The owner is told about one schedule at most once in this window */
+	NOTICE_REPEAT_MS: 6 * 24 * 60 * 60 * 1000,
+	/** How long before a message that could not be sent is tried again */
+	NOTICE_RETRY_MS: 10 * 60 * 1000,
+	/** How much of the task text the owner message quotes */
+	NOTICE_TASK_CHARS: 200,
+	/** File in the Crewly home that keeps sent and waiting messages */
+	STATE_FILE: 'scheduled-drop-notices.json',
+} as const;
+
 export const DIRECT_DELIVERY_CONSTANTS = {
 	/** WorkItem metadata flag set by callers that deliver the task text themselves */
 	METADATA_FLAG: 'directDelivery',
