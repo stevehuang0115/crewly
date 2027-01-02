@@ -409,8 +409,8 @@ export interface WorktreeJanitorOptions {
 	statePath?: string | null;
 	/** Docker reclaim on low disk (default: the real one, except under jest); null = never */
 	reclaimDocker?: (() => Promise<DockerReclaimResult>) | null;
-	/** Who leads the team owning a worktree (session names); empty = tell the orchestrator (default: project -> team -> lead) */
-	resolveLeadSessions?: (repoMain: string, worktreePath: string) => Promise<string[]>;
+	/** Who leads the team owning a worktree (session names); empty = tell the orchestrator (default: ticket / WorkItem / member -> team -> lead) */
+	resolveLeadSessions?: (repoMain: string, worktreePath: string, branch: string | null) => Promise<string[]>;
 	/** Unmerged-worktree notice state file (default `<CREWLY_HOME>/unmerged-worktree-notices.json`); null = in memory */
 	unmergedNoticePath?: string | null;
 	/** The held ticket naming a worktree's branch / folder, if any (default: every project's tickets, none under jest; crewly#1369) */
@@ -1199,7 +1199,7 @@ export class WorktreeJanitorService {
 					summary.freed.stripped += rec.freedBytes;
 					if (state.stripped[key] === undefined) {
 						state = { ...state, stripped: { ...state.stripped, [key]: this.now() } };
-						await this.tellLead(repo, entry.path, buildStripNotice({ path: entry.path, reason: outcome.reason, idleMs: idle, dirs: rec.dirs, freedBytes: rec.freedBytes }));
+						await this.tellLead(repo, entry.path, entry.branch, buildStripNotice({ path: entry.path, reason: outcome.reason, idleMs: idle, dirs: rec.dirs, freedBytes: rec.freedBytes }));
 					}
 				}
 				return state;
@@ -1252,7 +1252,7 @@ export class WorktreeJanitorService {
 			summary.archivedBytes += bytes;
 			summary.freed.archived += bytes;
 			state = { ...state, archived: { ...state.archived, [key]: this.now() } };
-			await this.tellLead(repo, entry.path, buildArchiveNotice({ path: entry.path, branch: entry.branch, patch, idleMs: idle, commitsNotOnDefault: commits, keepRef }));
+			await this.tellLead(repo, entry.path, entry.branch, buildArchiveNotice({ path: entry.path, branch: entry.branch, patch, idleMs: idle, commitsNotOnDefault: commits, keepRef }));
 			this.logger.info('Archived and removed an untouched worktree', { path: entry.path, patch: file, bytes, branch: entry.branch });
 		} catch (err) {
 			this.logger.warn('Worktree tier failed (non-fatal)', { path: entry.path, error: err instanceof Error ? err.message : String(err) });
@@ -1269,11 +1269,11 @@ export class WorktreeJanitorService {
 	}
 
 	/** Tell the owning team's lead (else the orchestrator) one message. Never throws. */
-	private async tellLead(repo: RepoContext, worktreePath: string, message: string): Promise<void> {
+	private async tellLead(repo: RepoContext, worktreePath: string, branch: string | null, message: string): Promise<void> {
 		const notifier = this.agentNotifier;
 		if (!notifier) return;
 		try {
-			const leads = await (this.opts.resolveLeadSessions ?? defaultResolveLeadSessions)(repo.main, worktreePath).catch(() => [] as string[]);
+			const leads = await (this.opts.resolveLeadSessions ?? defaultResolveLeadSessions)(repo.main, worktreePath, branch).catch(() => [] as string[]);
 			for (const session of leads.length > 0 ? leads : [ORCHESTRATOR_SESSION_NAME]) await notifier(session, message).catch(() => false);
 		} catch {
 			// best effort
@@ -1375,7 +1375,7 @@ export class WorktreeJanitorService {
 					pushed,
 					sizeBytes: await (this.opts.sizeOf ?? diskUsageBytes)(w.path).catch(() => null),
 				};
-				const leads = await (this.opts.resolveLeadSessions ?? defaultResolveLeadSessions)(repo.main, w.path).catch(() => [] as string[]);
+				const leads = await (this.opts.resolveLeadSessions ?? defaultResolveLeadSessions)(repo.main, w.path, w.branch).catch(() => [] as string[]);
 				const targets = leads.length > 0 ? leads : [ORCHESTRATOR_SESSION_NAME];
 				const findHold = this.opts.findHold ?? ((this.opts.env ?? process.env).JEST_WORKER_ID ? null : findWorktreeHold);
 				const hold = findHold ? await findHold(w.branch, w.path).catch(() => null) : null;
