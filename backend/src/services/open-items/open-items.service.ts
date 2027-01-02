@@ -33,11 +33,12 @@
 
 import { brand } from '../../../../config/brand.js';
 import { isDriveModeRow } from '../drive/drive-row.utils.js';
-import { DECISION_CONSTANTS, OPEN_ITEMS_CONSTANTS, ORCHESTRATOR_SESSION_NAME, REPLY_ROUTING_CONSTANTS, SLACK_THREAD_KEY_CONSTANTS } from '../../constants.js';
+import { DECISION_CONSTANTS, OPEN_ITEMS_CONSTANTS, ORCHESTRATOR_SESSION_NAME, REPLY_ROUTING_CONSTANTS, SLACK_THREAD_KEY_CONSTANTS, TICKET_CONSTANTS } from '../../constants.js';
+import { RequestStillHasOpenChildrenError } from '../v3/request.service.js';
 import { isInterim } from '../slack/slack-typing-placeholder.service.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
 import type { Request } from '../../types/v2/request.types.js';
-import type { WorkItem } from '../../types/v2/work-item.types.js';
+import { TERMINAL_WORK_ITEM_STATUSES, type WorkItem } from '../../types/v2/work-item.types.js';
 import { ACTIVE_OPEN_ITEM_STATUSES, type RequestOpenItem } from '../../types/v2/open-item.types.js';
 import type { DecisionSource, OwnerDecision } from '../../types/decision.types.js';
 import { formatTicketNumber } from '../../types/v2/ticket.types.js';
@@ -616,6 +617,30 @@ export function followUpCommand(ref: ReplyReference): string {
 }
 
 /**
+ * How to close a follow-up whose result the owner already has.
+ *
+ * @param ref - Follow-up reference
+ * @returns A sentence with the command, or '' without a ticket number
+ */
+export function alreadyDeliveredHint(ref: ReplyReference, itemId: string): string {
+  return ref.ticket
+    ? ` If you already delivered it, do not post again: run ${deliveredCommand(ref.ticket, '<message id of that post>', itemId)}.`
+    : '';
+}
+
+/**
+ * The command that closes one promise by naming its delivered post.
+ *
+ * @param ticket - `TKT-185`, or the request id
+ * @param messageId - The delivering post
+ * @param itemId - The promise
+ * @returns Command text
+ */
+function deliveredCommand(ticket: string, messageId: string, itemId: string): string {
+  return `reply --ticket ${ticket} --none --delivered ${messageId} --item ${itemId}`;
+}
+
+/**
  * The ticket's display id.
  *
  * @param request - Request
@@ -742,6 +767,8 @@ export class OpenItemsService {
   private readonly logger: ComponentLogger;
   /** Why the last sweep of a request failed, by request id: the same reason is logged once. */
   private readonly sweepFailures = new Map<string, string>();
+  /** Requests whose close waits on open child work, by the children last named (said once) */
+  private readonly heldCloses = new Map<string, string>();
   private readonly now: () => Date;
   private chain: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setInterval> | null = null;
@@ -1552,6 +1579,88 @@ export class OpenItemsService {
   }
 
   /**
+   * The promising agent closes a promise as already delivered by naming the
+   * post that delivered it (`reply --ticket <id> --none --delivered <messageId>
+   * [--item <itemId>]`). Without `itemIds`, it closes only when exactly one of
+   * the caller's promises could match; otherwise it closes none and lists them,
+   * so a promise still owed is never lost with another's delivery.
+   * Nothing is posted to the owner. The post must be in the ticket's thread, by
+   * the agent or its delegate, and made after the promise. The promise's own
+   * source post counts only when it no longer reads as a promise (a false
+   * positive recorded by an older extractor).
+   *
+   * @param ref - `TKT-123`, `123` or request id
+   * @param agent - The session closing it
+   * @param messageId - The delivering post (full id, or a unique prefix of it)
+   * @param itemIds - The promises the post delivered (empty: the only candidate)
+   * @returns How many promises were closed, and why none when zero
+   */
+  async closeByPost(ref: string, agent: string, messageId: string, itemIds: readonly string[] = []): Promise<{ closed: number; reason?: string }> {
+    return this.serial(async () => {
+      const key = ref.trim();
+      const number = /^(?:tkt-)?0*(\d+)$/i.exec(key)?.[1];
+      const request = (await this.deps.requests.listAll()).find((r) => r.id === key || (number !== undefined && r.ticketNumber === Number(number)));
+      if (!request) return { closed: 0, reason: `no ticket ${key}` };
+      const session = canonicalAgentSession(agent);
+      const mine = (request.openItems ?? []).filter((i) => i.type === 'commitment' && i.agent === session && ACTIVE_OPEN_ITEM_STATUSES.has(i.status));
+      if (mine.length === 0) return { closed: 0, reason: `you have no open promise on ${key}` };
+      const posts = this.deps.threadPosts && request.chatRef ? await this.deps.threadPosts(request).catch(() => [] as OpenItemsChatMessage[]) : [];
+      const wanted = messageId.trim();
+      const found = wanted.length >= OPEN_ITEMS_CONSTANTS.MIN_MESSAGE_ID_PREFIX_CHARS ? posts.filter((p) => p.id === wanted || p.id.startsWith(wanted)) : [];
+      if (found.length !== 1) return { closed: 0, reason: `post ${wanted} is not in the thread of ${key} (give the message id of the post that delivered it)` };
+      const post = withCanonicalSender(found[0]!);
+      if (post.senderType !== 'agent' || isInterim(post)) return { closed: 0, reason: 'that post is not a delivery by an agent (owner messages and interim notes do not count)' };
+      const pool = await this.deps.listWorkItems().catch(() => [] as WorkItem[]);
+      const at = post.createdAt ?? 0;
+      const unknown = itemIds.filter((id) => !mine.some((i) => i.id === id));
+      if (unknown.length > 0) return { closed: 0, reason: `${unknown.join(', ')} is not an open promise of yours on ${key}` };
+      const wantedItems = itemIds.length > 0 ? mine.filter((i) => itemIds.includes(i.id)) : mine;
+      const candidates = wantedItems.filter((item) => this.postCanDeliver(item, post, at, pool));
+      const cannot = 'that post cannot be the delivery: it was made before the promise, by someone outside the work, or still says the thing is to come';
+      if (candidates.length === 0) return { closed: 0, reason: cannot };
+      if (itemIds.length > 0 && candidates.length < wantedItems.length) {
+        const refused = wantedItems.filter((i) => !candidates.includes(i)).map((i) => i.id);
+        return { closed: 0, reason: `for ${refused.join(', ')}, ${cannot}` };
+      }
+      if (itemIds.length === 0 && candidates.length > 1) {
+        const label = typeof request.ticketNumber === 'number' ? formatTicketNumber(request.ticketNumber) : request.id;
+        const list = candidates.map((i) => `\n- ${i.id} "${short(i.text, 80)}": ${deliveredCommand(label, post.id, i.id)}`).join('');
+        return { closed: 0, reason: `${candidates.length} of your open promises could match that post. Run the command for each one it really delivered:${list}` };
+      }
+      const done = new Set(candidates.map((i) => i.id));
+      const items = (request.openItems ?? []).map((i) =>
+        done.has(i.id) ? { ...i, status: 'delivered' as const, closedAt: this.now().toISOString(), closedReason: `closed by ${session}: delivered in message ${post.id}` } : i,
+      );
+      for (const item of mine) {
+        if (done.has(item.id) && item.workItemId) await this.closeFollowUp(item.workItemId, 'delivered', `Delivered in message ${post.id}`);
+      }
+      await this.save(request, items, false);
+      this.logger.info('Commitment closed by its agent, naming the delivered post', { tkt: ticketLabel(request), items: [...done], message: post.id });
+      return { closed: done.size };
+    });
+  }
+
+  /**
+   * Whether a post an agent named can be the delivery of its promise.
+   *
+   * @param item - The open commitment
+   * @param post - The named post
+   * @param at - When it was posted (ms)
+   * @param pool - Every WorkItem
+   * @returns True when it can
+   */
+  private postCanDeliver(item: RequestOpenItem, post: OpenItemsChatMessage, at: number, pool: readonly WorkItem[]): boolean {
+    const delegates = pool.filter((w) => (item.childWorkItemIds ?? []).includes(w.id)).map((w) => w.target);
+    if (post.senderId !== item.agent && !delegates.includes(post.senderId)) return false;
+    if (post.id === item.sourceMessageId) {
+      return !extractOpenItems(post.content, { now: new Date(at) }).commitments.some(
+        (c) => questionSimilarity(c.text, item.text) >= OPEN_ITEMS_CONSTANTS.SAME_QUESTION_SIMILARITY,
+      );
+    }
+    return at > Date.parse(item.createdAt) && !this.restatesAsStillToCome(item, post, at);
+  }
+
+  /**
    * Take planned items onto a request (the backfill's apply step).
    *
    * @param requestId - Request
@@ -1589,11 +1698,55 @@ export class OpenItemsService {
       this.logger.info('Closed ticket reopened: its agent left open items in the thread', { tkt: ticketLabel(request) });
       return this.deps.requests.update(request.id, { openItems: items, status: 'awaiting_followup', reopenForFollowup: true });
     }
-    if (!active && request.status === 'awaiting_followup') {
-      this.logger.info('Every open item closed — ticket done', { tkt: ticketLabel(request) });
-      return this.deps.requests.update(request.id, { openItems: items, status: 'done', accepted: true, ignoreDeadChildren: true });
-    }
+    if (!active && request.status === 'awaiting_followup') return this.closeOrHold(request, items);
     return this.deps.requests.update(request.id, { openItems: items });
+  }
+
+  /**
+   * Every item is closed: finish the request, or — while it has open child
+   * work — store the items and leave it `awaiting_followup` (CREW-2112: one
+   * refused update used to lose the delivered items with the close). The sweep
+   * comes back every minute and closes it once the children end.
+   *
+   * @param request - Request as read
+   * @param items - New item list, none active
+   * @returns The request after the write (as read when nothing changed)
+   */
+  private async closeOrHold(request: Request, items: RequestOpenItem[]): Promise<Request> {
+    let blocking = await this.openChildren(request);
+    if (blocking.length === 0) {
+      try {
+        const closed = await this.deps.requests.update(request.id, { openItems: items, status: 'done', accepted: true, ignoreDeadChildren: true });
+        this.heldCloses.delete(request.id);
+        this.logger.info('Every open item closed — ticket done', { tkt: ticketLabel(request) });
+        return closed;
+      } catch (err) {
+        if (!(err instanceof RequestStillHasOpenChildrenError)) throw err;
+        blocking = [...err.openChildIds];
+      }
+    }
+    const waitingOn = blocking.join(',');
+    if (this.heldCloses.get(request.id) !== waitingOn) {
+      this.heldCloses.set(request.id, waitingOn);
+      this.logger.info('Every open item closed — ticket waits for its open child work', { tkt: ticketLabel(request), children: blocking });
+    }
+    if (JSON.stringify(items) === JSON.stringify(request.openItems ?? [])) return request;
+    return this.deps.requests.update(request.id, { openItems: items });
+  }
+
+  /**
+   * Child work that stops an accepted request from closing (the same rule as
+   * RequestService: terminal, dead and missing children do not).
+   *
+   * @param request - Request
+   * @returns Their ids; empty when the work cannot be listed (the close then decides)
+   */
+  private async openChildren(request: Request): Promise<string[]> {
+    const pool = await this.deps.listWorkItems().catch(() => [] as WorkItem[]);
+    const ids = new Set(request.workItemIds ?? []);
+    return pool
+      .filter((w) => ids.has(w.id) && !TERMINAL_WORK_ITEM_STATUSES.has(w.status) && !TICKET_CONSTANTS.DEAD_WORK_ITEM_STATUSES.includes(w.status))
+      .map((w) => w.id);
   }
 
   // -------------------------------------------------------------------------
@@ -1679,6 +1832,7 @@ export class OpenItemsService {
     const text =
       `[FOLLOW-UP ${ticketLabel(request)}] The work you promised the owner is ready (${what}) — deliver it now. ` +
       brand`You said: "${short(item.text, 200)}". Run: ${followUpCommand(ref)} — Crewly posts it in the ticket's thread; that closes the follow-up.` +
+      alreadyDeliveredHint(ref, item.id) +
       staleCommitmentNotice(item, now) +
       reminderFooter(1, item.createdAt, now.getTime());
     const ok = await this.remindAgent(request, item.agent, text);
@@ -2153,6 +2307,7 @@ export class OpenItemsService {
         `[FOLLOW-UP ${ticketLabel(request)}] You promised the owner: "${short(current.text, 200)}" — due ${formatWhen(new Date(due), now)}, and it hasn't been delivered. ` +
         brand`Deliver it now, or tell the owner plainly when it will come and why. Run: ${followUpCommand(ref)} — Crewly posts it in the ticket's thread. ` +
         'First read that thread (search-chat): a teammate you handed this to may already have delivered it there — then say so and close this, never say it is undone from memory (2026-10-22: "没送到她手里" when Pia had posted twice).' +
+        alreadyDeliveredHint(ref, current.id) +
         staleCommitmentNotice(current, now) +
         reminderFooter(current.wokeAt ? 2 : 1, current.createdAt, now.getTime());
       const ok = await this.remindAgent(request, current.agent, text);

@@ -9210,6 +9210,8 @@ export const OPEN_ITEMS_CONSTANTS = {
 	CHILD_LOOKAHEAD_MS: 15 * 60 * 1000,
 	/** With no child work, a later reply by the agent counts as the delivery only after this (ms) */
 	MIN_DELIVERY_GAP_MS: 2 * 60 * 1000,
+	/** Shortest message-id prefix accepted by `--delivered` */
+	MIN_MESSAGE_ID_PREFIX_CHARS: 8,
 	/** A plain promise is delivered only by a post at least this long (characters) — not an ack */
 	MIN_DELIVERY_CHARS: 12,
 	/** After the overdue nudge, the owner is told when it is still undelivered this long later (ms) */

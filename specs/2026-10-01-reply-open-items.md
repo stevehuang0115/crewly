@@ -212,3 +212,16 @@ delivered).
 Shared helper: `utils/orchestrator-alias.utils.ts` (`isOrchestratorSender`,
 `canonicalAgentSession`); the delivery enforcer re-exports the former.
 
+
+## Late news and already-delivered follow-ups (CREW-2112, 2026-12-30)
+
+- The extractor does not take a missed telling ("漏了告诉你", "I forgot to tell
+  you") or a plain done report ("已上线，告诉你一声") as a promise. A later time in
+  the deliverable clause, or a conditional wording, keeps it a promise.
+- Closing the last item of a request with open child work stores the items and
+  leaves the request `awaiting_followup`; the sweep closes it when the children end.
+- `reply --ticket <id> --none --delivered <messageId> [--item <itemId>]` closes one
+  of the caller's promises (more than one match and no `--item`: nothing closes and
+  each is listed with its command), naming the post that delivered them. Nothing is posted. The post must
+  be in the ticket's thread, by the agent or its delegate, after the promise (the
+  source post only if it no longer reads as a promise).

@@ -258,6 +258,27 @@ const ZH_FUTURE =
 /** Past / already-done markers (Chinese). */
 const ZH_PAST = /之前说|刚才说|前面说|上面说|先前说|已经|已(?:发|放|附|写|改|存|同步|上传)|刚才|刚刚|附在|附上了|见下|如下|下面附|现在(?:先)?给(?:你|您)|这是|下面是|(?:你|您)了[，。！,.!]?$|(?:你|您)了[，,]/u;
 
+/**
+ * A late-news apology (CREW-2112, "是我漏了在这里告诉你", "没及时告诉你"): the
+ * telling it names was missed in the past, so it is not a deliverable. Only
+ * informing verbs: "忘了发你，下午发" still owes the thing.
+ */
+const ZH_MISSED_TELL =
+  /(?:漏了|漏掉了?|忘了|忘记了?|(?:没|未)(?:有|能)?(?:及时|来得及|早点|早些|第一时间))(?:在(?:这里|这儿|群里|这个线程|频道里?))?(?:跟|向|和)?(?:你|您)?(?:及时)?(?:告诉|通知|同步|说)(?:给)?(?:你|您)?(?:一声|一下)?/gu;
+
+/** The same apology in English ("I forgot to tell you", "failed to let you know"). */
+const EN_MISSED_TELL =
+  /\b(?:forgot|forgotten|neglected|failed|missed)\s+(?:to\s+)?(?:tell(?:ing)?|let(?:ting)?|updat(?:e|ing)|notify(?:ing)?|mention(?:ing)?)(?:\s+you)?(?:\s+know)?/giu;
+
+/**
+ * A report that the work is already done ("已上线", "修好了，"). The "了" forms
+ * count only at the end of a clause: "修好了告诉你" is still a promise.
+ */
+const ZH_DONE_REPORT = /已(?:经)?(?:上线|修复|修好|发布|部署|合并|搞定|解决)|(?:上线|修好|修复|发布|部署|解决|搞定)了(?=\s*(?:[，,。！!；;：:]|$))/u;
+
+/** Words anywhere in the sentence that may make a "done" wording about the future or a condition ("等上线了", "预计明天已修复"). */
+const ZH_NOT_YET = /等|如果|要是|一旦|明天|明早|后天|稍后|待会|一会|回头|晚点|下周|预计|应该|会|要/u;
+
 /** Standing habits, not one deliverable: "以后每章都给你发 PDF", "from now on". */
 const HABITUAL = /每(?:次|章|天|周|个|篇|期|回|晚|早)|以后都|今后|往后|所有|一律|都先|都按|照常|from now on|every (?:time|day|week|chapter)|each time/iu;
 
@@ -317,6 +338,20 @@ function deliverableIsHedged(t: string, deliver: RegExp): boolean {
 }
 
 /**
+ * Whether a sentence only reports finished work: a clause says it is done, and
+ * no clause holding a deliverable names a later time ("已上线，告诉你一声" is a
+ * report; "已上线，明天发你数据" still owes the data).
+ *
+ * @param t - Sentence (quotes, asides, modifiers and missed-telling removed)
+ * @returns True when nothing is still owed
+ */
+function onlyReportsDone(t: string): boolean {
+  const clauses = t.split(CLAUSE_SPLIT);
+  if (ZH_NOT_YET.test(t) || !clauses.some((c) => ZH_DONE_REPORT.test(c))) return false;
+  return clauses.filter((c) => ZH_DELIVER.test(c)).every((c) => !ZH_FUTURE.test(c));
+}
+
+/**
  * Whether the clause holding the deliverable has a third party as subject.
  *
  * @param t - Sentence (quotes removed)
@@ -351,13 +386,14 @@ export function isCommitment(s: string): boolean {
   if (thirdPartyDelivers(t)) return false;
   if (HABITUAL.test(t)) return false;
   if (ASKS_OWNER.test(t) || CAVEAT.test(t)) return false;
-  const unmodified = t.replace(ZH_DELIVER_MODIFIER, ' ');
+  const unmodified = t.replace(ZH_DELIVER_MODIFIER, ' ').replace(ZH_MISSED_TELL, ' ');
   if (/[一-鿿]/.test(t) && ZH_DELIVER.test(unmodified)) {
     if (ZH_PAST.test(t) || ZH_CONDITIONAL.test(t)) return false;
     if (deliverableIsHedged(unmodified, ZH_DELIVER)) return false;
-    return ZH_FUTURE.test(t);
+    return !onlyReportsDone(unmodified) && ZH_FUTURE.test(t);
   }
-  if (EN_COMMIT.test(t)) return !EN_SKIP.test(t) && !deliverableIsHedged(t, EN_COMMIT);
+  const owed = t.replace(EN_MISSED_TELL, ' ');
+  if (EN_COMMIT.test(owed)) return !EN_SKIP.test(owed) && !deliverableIsHedged(owed, EN_COMMIT);
   return false;
 }
 
