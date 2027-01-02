@@ -16,7 +16,7 @@
  * @module cli/commands/doctor
  */
 
-import { brand, brandText } from '../../../config/brand.js';
+import { brand, brandText, brandUrl } from '../../../config/brand.js';
 import { runningPackageName } from '../../../config/package-name.js';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -97,7 +97,7 @@ const MARKETPLACE_PROBE_TIMEOUT_MS = 5_000;
  */
 const MARKETPLACE_SOURCES = [
 	{ label: 'GitHub skills registry', url: MARKETPLACE_CONSTANTS.PUBLIC_REGISTRY_URL },
-	{ label: 'crewlyai.com registry', url: `${MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL}${MARKETPLACE_CONSTANTS.PREMIUM_REGISTRY_ENDPOINT}` },
+	{ label: 'crewlyai.com registry', url: `${brandUrl(MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL)}${MARKETPLACE_CONSTANTS.PREMIUM_REGISTRY_ENDPOINT}` },
 ] as const;
 
 /**

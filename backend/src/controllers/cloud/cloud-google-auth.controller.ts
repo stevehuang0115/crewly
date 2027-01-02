@@ -13,6 +13,7 @@
  * @module controllers/cloud/cloud-google-auth.controller
  */
 
+import { brandUrl } from '../../../../config/brand.js';
 import type { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { GOOGLE_OAUTH_CONSTANTS, AUTH_CONSTANTS, CLOUD_AUTH_CONSTANTS, type CloudTier } from '../../constants.js';
@@ -25,7 +26,7 @@ const logger = LoggerService.getInstance().createComponentLogger('CloudGoogleAut
 
 /** Env var for the Cloud Console frontend URL (where to redirect after login). */
 const CLOUD_CONSOLE_FRONTEND_URL = (): string =>
-  process.env['CLOUD_CONSOLE_URL'] || process.env['CLOUD_PORTAL_URL'] || 'https://crewlyai.com';
+  process.env['CLOUD_CONSOLE_URL'] || process.env['CLOUD_PORTAL_URL'] || brandUrl('https://crewlyai.com');
 
 /** Env var for the Google OAuth redirect URI (must match GCP console). */
 const CLOUD_GOOGLE_REDIRECT_URI = (req: Request): string =>

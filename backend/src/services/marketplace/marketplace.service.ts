@@ -8,6 +8,7 @@
  * @module services/marketplace/marketplace.service
  */
 
+import { brandUrl } from '../../../../config/brand.js';
 import { homedir } from 'os';
 import path from 'path';
 import { readFile, writeFile, mkdir } from 'fs/promises';
@@ -226,7 +227,7 @@ async function fetchPublicRegistry(): Promise<MarketplaceItem[]> {
  */
 async function fetchPremiumRegistry(): Promise<MarketplaceItem[]> {
   try {
-    const url = `${MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL}${MARKETPLACE_CONSTANTS.PREMIUM_REGISTRY_ENDPOINT}`;
+    const url = `${brandUrl(MARKETPLACE_CONSTANTS.PREMIUM_BASE_URL)}${MARKETPLACE_CONSTANTS.PREMIUM_REGISTRY_ENDPOINT}`;
     const res = await fetch(url, {
       signal: AbortSignal.timeout(MARKETPLACE_CONSTANTS.REGISTRY_FETCH_TIMEOUT),
     });

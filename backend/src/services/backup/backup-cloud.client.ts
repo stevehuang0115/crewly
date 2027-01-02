@@ -12,6 +12,7 @@
  * @module services/backup/backup-cloud.client
  */
 
+import { brandUrl } from '../../../../config/brand.js';
 import { createReadStream, createWriteStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -21,7 +22,7 @@ import { pipeline } from 'node:stream/promises';
 /** Thrown when the account isn't Pro (HTTP 402). */
 export class BackupNotProError extends Error {
   readonly code = 'upgrade_required';
-  constructor(message = 'Cloud backup requires a Pro plan. Upgrade at https://crewlyai.com/pricing.') {
+  constructor(message = `Cloud backup requires a Pro plan. Upgrade at ${brandUrl('https://crewlyai.com/pricing')}.`) {
     super(message);
     this.name = 'BackupNotProError';
   }

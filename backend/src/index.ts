@@ -568,7 +568,7 @@ export class CrewlyServer {
 		this.io = new SocketIOServer(this.httpServer, {
 			cors: {
 				origin: process.env.NODE_ENV === 'production'
-					? ['https://crewlyai.com', 'https://www.crewlyai.com']
+					? ['https://crewlyai.com', 'https://www.crewlyai.com', 'https://os.for1.ai', 'https://www.os.for1.ai']
 					: '*',
 				methods: ['GET', 'POST'],
 			},
@@ -2174,7 +2174,7 @@ void (async () => {
 		// CORS — allow Cloud Console frontend and localhost OSS instances
 		const CORS_ALLOWED_ORIGINS = process.env['CORS_ALLOWED_ORIGINS']
 			? process.env['CORS_ALLOWED_ORIGINS'].split(',')
-			: ['https://crewlyai.com', 'https://www.crewlyai.com', getLocalApiBaseUrl(), 'http://localhost:3000'];
+			: ['https://crewlyai.com', 'https://www.crewlyai.com', 'https://os.for1.ai', 'https://www.os.for1.ai', getLocalApiBaseUrl(), 'http://localhost:3000'];
 		this.app.use(
 			cors({
 				origin: process.env.NODE_ENV === 'production'

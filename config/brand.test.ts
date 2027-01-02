@@ -2,7 +2,7 @@
  * @module config/brand.test
  */
 
-import { formerNameNote, BRANDS, BRAND_ENV, DEFAULT_BRAND, activeBrand, brand, brandText, commandText, productName } from './brand';
+import { formerNameNote, BRAND_ADDRESSES, brandUrl, BRANDS, BRAND_ENV, DEFAULT_BRAND, activeBrand, brand, brandText, commandText, productName } from './brand';
 
 describe('brand', () => {
 	it('is the first name until the switch', () => {
@@ -70,5 +70,28 @@ describe('brand', () => {
 		const note = formerNameNote('forone');
 		expect(note).toContain('ForOne OS was named Crewly until 2027');
 		expect(note).toContain('`~/.crewly`');
+	});
+
+	it('under the first name every address stays as written', () => {
+		for (const url of ['https://crewlyai.com', 'https://crewlyai.com/pricing', 'https://api.crewlyai.com/v1', 'https://apps.crewlyai.com/abc']) {
+			expect(brandUrl(url, 'crewly')).toBe(url);
+			expect(brandUrl(url)).toBe(url);
+		}
+	});
+
+	it('under the new name the site, the Cloud API and the apps are at its own domain', () => {
+		expect(brandUrl('https://crewlyai.com', 'forone')).toBe('https://os.for1.ai');
+		expect(brandUrl('https://crewlyai.com/portal/next/browser?session=a', 'forone')).toBe('https://os.for1.ai/portal/next/browser?session=a');
+		expect(brandUrl('https://crewlyai.com?x=1', 'forone')).toBe('https://os.for1.ai?x=1');
+		expect(brandUrl('https://api.crewlyai.com', 'forone')).toBe('https://api.for1.ai');
+		expect(brandUrl('https://api.crewlyai.com/api/cloud/google/workspace/callback', 'forone')).toBe('https://api.for1.ai/api/cloud/google/workspace/callback');
+		expect(brandUrl('https://apps.crewlyai.com/28au74d9cj', 'forone')).toBe('https://apps.for1.ai/28au74d9cj');
+		expect(Object.values(BRAND_ADDRESSES.forone).every((url) => !url.includes('crewly'))).toBe(true);
+	});
+
+	it('leaves every other address alone, a look-alike included', () => {
+		for (const url of ['https://crewlyai.com.evil.com/x', 'https://crewlyai.community/x', 'https://raw.githubusercontent.com/stevehuang0115/crewly/main/x', 'http://localhost:8787/api', 'https://www.crewlyai.com/x', 'not a url']) {
+			expect(brandUrl(url, 'forone')).toBe(url);
+		}
 	});
 });

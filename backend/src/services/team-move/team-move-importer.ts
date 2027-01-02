@@ -38,6 +38,7 @@ import { applyCarry } from './team-move-carry.js';
 import { displayRemote, git, restoreRepo, type GitProgress, type RemoteAccess } from './team-move-git.js';
 import { applyBundle, formatBytes, restoreFromBundle } from './team-move-bundle.js';
 import { runtimeLabel } from '../runtime-fallback/runtime-fallback.types.js';
+import { brandUrl } from '../../../../config/brand.js';
 import { MoveJournal } from './team-move-journal.js';
 import { checkTools, hasRoomFor } from './team-move-preflight.js';
 import type {
@@ -983,7 +984,7 @@ export class TeamMoveImporter {
       });
     }
     for (const connector of manifest.requiredConnectors ?? []) {
-      reconnect.push({ label: `${connector} connection`, kind: 'connector', url: CONNECTIONS_URL, detail: 'Connections are not moved; connect again on this machine.' });
+      reconnect.push({ label: `${connector} connection`, kind: 'connector', url: brandUrl(CONNECTIONS_URL), detail: 'Connections are not moved; connect again on this machine.' });
     }
     // Git sign-in: one item per host, for repositories carried because the remote was unreachable and for clones that failed.
     const signIn = new Map<string, string[]>();

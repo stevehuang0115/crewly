@@ -13,7 +13,7 @@
  * @module cli/utils/cloud-submit
  */
 
-import { brand, brandText } from '../../../config/brand.js';
+import { brand, brandText, brandUrl } from '../../../config/brand.js';
 import path from 'path';
 import { readFileSync, existsSync, readdirSync, statSync } from 'fs';
 import axios from 'axios';
@@ -35,7 +35,7 @@ function cloudConfigFile(): string {
 const SUBMIT_ENDPOINT = '/api/registry/submit';
 
 /** Default cloud base URL when the saved config lacks one. */
-const DEFAULT_CLOUD_URL = process.env['CREWLY_CLOUD_URL'] || 'https://api.crewlyai.com';
+const DEFAULT_CLOUD_URL = process.env['CREWLY_CLOUD_URL'] || brandUrl('https://api.crewlyai.com');
 
 /** Client-side guard mirroring the server's 2 MiB total-size cap. */
 const MAX_TOTAL_BYTES = 2 * 1024 * 1024;

@@ -4,7 +4,7 @@
  */
 
 // Import from config directory for cross-domain constants
-import { brand, brandText } from '../../config/brand.js';
+import { brand, brandText, brandUrl } from '../../config/brand.js';
 import {
   CREWLY_CONSTANTS as CONFIG_CREWLY_CONSTANTS,
   AGENT_IDENTITY_CONSTANTS as CONFIG_AGENT_IDENTITY_CONSTANTS,
@@ -5071,7 +5071,9 @@ export const BROWSER_SCRIPT_CONSTANTS = {
  */
 export const BROWSER_OWNER_ASK_CONSTANTS = {
 	/** The portal page the link opens; `session` names the agent and `take=1` takes control on arrival */
-	PORTAL_URL: 'https://crewlyai.com/portal/next/browser',
+	get PORTAL_URL(): string {
+		return brandUrl('https://crewlyai.com/portal/next/browser');
+	},
 	/** Longest reason kept (characters) */
 	REASON_MAX: 300,
 } as const;
@@ -6793,7 +6795,9 @@ export const CREWLY_APPS_CONSTANTS = {
 	/** Agent API prefix on the Cloud URL (crewly-services apps/SPEC.md §3.1) */
 	CLOUD_PATH: '/api/apps/v1',
 	/** Public origin apps are served from */
-	APPS_ORIGIN: 'https://apps.crewlyai.com',
+	get APPS_ORIGIN(): string {
+		return brandUrl('https://apps.crewlyai.com');
+	},
 	/** Local registry of apps this instance published, under CREWLY_HOME */
 	REGISTRY_DIR: 'apps',
 	REGISTRY_FILE: 'registry.json',
@@ -7045,7 +7049,9 @@ export const CREWLY_APPS_CONSTANTS = {
 		FIND_DEFAULT_LIMIT: 5,
 		FIND_MAX_LIMIT: 20,
 		/** The Marketplace page a template's card links to (`template=<id>` is appended) */
-		MARKETPLACE_URL: 'https://crewlyai.com/portal/marketplace?tab=apps',
+		get MARKETPLACE_URL(): string {
+			return brandUrl('https://crewlyai.com/portal/marketplace?tab=apps');
+		},
 	},
 	/** Error codes the controller and skills share */
 	ERROR_CODES: {
@@ -7137,7 +7143,7 @@ export const MICROSOFT_TODO_CONSTANTS = {
 export const CLOUD_CONSTANTS = {
 	/** Default CrewlyAI Cloud API base URL (env: CREWLY_CLOUD_URL) */
 	get DEFAULT_CLOUD_URL(): string {
-		return process.env['CREWLY_CLOUD_URL'] || 'https://api.crewlyai.com';
+		return process.env['CREWLY_CLOUD_URL'] || brandUrl('https://api.crewlyai.com');
 	},
 	/** API version prefix for all cloud endpoints */
 	API_VERSION: '/v1',
@@ -8343,7 +8349,7 @@ export const ONBOARDING_CONSTANTS = {
 		WEB_CALLBACK_PATH: '/auth/callback',
 		/** Portal base URL (env: CLOUD_CONSOLE_URL) */
 		get CONSOLE_URL(): string {
-			return process.env['CLOUD_CONSOLE_URL'] || 'https://crewlyai.com';
+			return process.env['CLOUD_CONSOLE_URL'] || brandUrl('https://crewlyai.com');
 		},
 	},
 } as const;
@@ -13004,7 +13010,9 @@ export const IDE_LOCAL_CONSTANTS = {
 		/** A read of the Google accounts is good for this long (ms), so a page that reloads does not ask the Cloud again. */
 		GOOGLE_TTL_MS: 60_000,
 		/** Where a connection that needs a Crewly Cloud account is made. */
-		CLOUD_PAGE: 'https://crewlyai.com/portal',
+		get CLOUD_PAGE(): string {
+			return brandUrl('https://crewlyai.com/portal');
+		},
 	},
 	/** A plugin's screen shown by this backend (under {@link PREFIX}). */
 	PLUGIN_SCREEN: {
@@ -13107,7 +13115,9 @@ export const IDE_LOCAL_CONSTANTS = {
 	/** Top folder of the tarball. */
 	BUNDLE_TOP_DIR: 'ide',
 	/** Where the site publishes the current IDE build. */
-	MANIFEST_URL: 'https://crewlyai.com/ide/manifest.json',
+	get MANIFEST_URL(): string {
+		return brandUrl('https://crewlyai.com/ide/manifest.json');
+	},
 	/** Overrides {@link MANIFEST_URL}. */
 	MANIFEST_URL_ENV: 'CREWLY_IDE_MANIFEST_URL',
 	/** `0` turns downloading the IDE off. */

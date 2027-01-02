@@ -11,6 +11,7 @@
  * @module services/skill/skill-tier.service
  */
 
+import { brandUrl } from '../../../../config/brand.js';
 import { CloudTier, CLOUD_CONSTANTS } from '../../constants.js';
 import { LoggerService, ComponentLogger } from '../core/logger.service.js';
 
@@ -200,7 +201,7 @@ export class SkillTierService {
 		}
 
 		lines.push('');
-		lines.push('Upgrade at https://crewlyai.com/pricing');
+		lines.push(`Upgrade at ${brandUrl('https://crewlyai.com/pricing')}`);
 
 		return lines.join('\n');
 	}

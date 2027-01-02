@@ -8,6 +8,7 @@
  * @module services/template/template
  */
 
+import { brandUrl } from '../../../../config/brand.js';
 import { readFileSync, readdirSync, existsSync, statSync, mkdirSync, copyFileSync, writeFileSync } from 'fs';
 import { join, resolve } from 'path';
 import { LoggerService } from '../core/logger.service.js';
@@ -352,7 +353,7 @@ export class TemplateService {
       if (!tierService.isTierSufficient(effectiveTier, template.requiredTier as CloudTier)) {
         throw new Error(
           `Template "${template.name}" requires ${template.requiredTier} plan. ` +
-          `Current plan: ${effectiveTier}. Upgrade at https://crewlyai.com/pricing`
+          `Current plan: ${effectiveTier}. Upgrade at ${brandUrl('https://crewlyai.com/pricing')}`
         );
       }
     }
