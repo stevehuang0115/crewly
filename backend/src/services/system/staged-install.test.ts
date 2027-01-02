@@ -7,11 +7,12 @@
 // chalk is ESM-only; service.ts imports it.
 jest.mock('chalk', () => ({ __esModule: true, default: {} }));
 
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { execFileSync, spawnSync } from 'child_process';
-import { previousInstallPath, recoverInterruptedSwap, stagedInstall, verifyInstall, INSTALL_MANIFEST_FILE } from './staged-install.js';
+import { previousInstallPath, recoverInterruptedSwap, stagedInstall, verifyInstall, INSTALL_MANIFEST_FILE, removeNpmLeftovers } from './staged-install.js';
 import { generateLinuxWrapper } from '../../../../cli/src/commands/service.js';
 
 const FILES = ['dist/backend/backend/src/index.js', 'dist/cli/cli/src/index.js', 'config/skills/a/execute.sh', 'config/skills/b/execute.sh'];
@@ -159,5 +160,71 @@ describe('staged install', () => {
 			fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '1.0.0', bin: { crewly: './dist/cli/cli/src/index.js' }, dependencies: { dep: '1' } }));
 			expect(verifyInstall(root)).toMatchObject({ complete: true, checked: 4, hasManifest: false });
 		});
+	});
+});
+
+describe('a real ENOTEMPTY left by a killed npm install', () => {
+	let root: string;
+	let prefix: string;
+	let live: string;
+	const npm = (args: string[]) =>
+		spawnSync('npm', [...args, '--cache', path.join(root, 'cache'), '--no-audit', '--no-fund', '--offline'], { cwd: root, encoding: 'utf-8' });
+	const pack = (version: string): string => {
+		const dir = path.join(root, `src-${version}`);
+		fs.mkdirSync(path.join(dir, 'dist/backend/backend/src'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'crewly', version }));
+		fs.writeFileSync(path.join(dir, 'dist/backend/backend/src/index.js'), '');
+		expect(npm(['pack', dir]).status).toBe(0);
+		return path.join(root, `crewly-${version}.tgz`);
+	};
+
+	beforeEach(() => {
+		root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'enotempty-')));
+		prefix = path.join(root, 'prefix');
+		live = path.join(prefix, 'lib/node_modules/crewly');
+	});
+
+	afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+	it('breaks a plain npm install, and a staged install recovers and clears the leftover', async () => {
+		expect(npm(['install', '-g', '--prefix', prefix, pack('1.0.0')]).status).toBe(0);
+		const next = pack('1.0.1');
+		// The name npm renames the live folder to (arborist retire-path).
+		const hash = createHash('sha1').update(live).digest('base64').replace(/[^a-zA-Z0-9]+/g, '').slice(0, 8);
+		const leftover = path.join(path.dirname(live), `.crewly-${hash}`);
+		fs.mkdirSync(path.join(leftover, 'dist'), { recursive: true });
+		fs.writeFileSync(path.join(leftover, 'dist/half'), 'x');
+
+		// npm 10 and older fail on that folder (npm 11 deletes it and retries). Prove
+		// it first: a failed install leaves the leftover where it was.
+		if (Number(npm(['--version']).stdout.split('.')[0]) < 11) {
+			const plain = npm(['install', '-g', '--prefix', prefix, next]);
+			expect(plain.status).not.toBe(0);
+			expect(plain.stderr).toContain('ENOTEMPTY');
+		}
+
+		const result = await stagedInstall({
+			packageRoot: live,
+			packageName: 'crewly',
+			prefix,
+			spec: next,
+			runNpm: async (args) => {
+				const run = npm(args);
+				return { ok: run.status === 0, code: run.status, outputTail: run.stderr };
+			},
+		});
+
+		expect(result.ok).toBe(true);
+		expect(JSON.parse(fs.readFileSync(path.join(live, 'package.json'), 'utf-8')).version).toBe('1.0.1');
+		expect(fs.existsSync(leftover)).toBe(false);
+	}, 60_000);
+
+	it('only removes npm leftovers', () => {
+		const parent = path.dirname(live);
+		for (const name of ['crewly', '.crewly-Ab3dEf9h', '.crewly.previous', '.crewly.staging-1', '.crewly-web-Ab3dEf9h', 'crewly-abcdefgh']) {
+			fs.mkdirSync(path.join(parent, name), { recursive: true });
+		}
+		expect(removeNpmLeftovers(live, prefix)).toBe(1);
+		expect(fs.readdirSync(parent).sort()).toEqual(['.crewly-web-Ab3dEf9h', '.crewly.previous', '.crewly.staging-1', 'crewly', 'crewly-abcdefgh']);
 	});
 });

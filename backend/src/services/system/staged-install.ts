@@ -219,6 +219,35 @@ function linkNewBins(packageRoot: string, prefix: string, packageName: string): 
 }
 
 /**
+ * Delete the folders and bin links npm renames a package to while replacing it
+ * (`.<name>-<8 characters>`). A killed install leaves them behind, and every
+ * later `npm install -g` then fails with ENOTEMPTY on that name.
+ *
+ * @param packageRoot - Installed package directory
+ * @param prefix - npm global prefix, to sweep its bin links too
+ * @returns How many entries were removed
+ */
+export function removeNpmLeftovers(packageRoot: string, prefix?: string | null): number {
+	const base = path.basename(packageRoot);
+	const sweeps: Array<{ dir: string; names: string[] }> = [{ dir: path.dirname(packageRoot), names: [base] }];
+	if (prefix) sweeps.push({ dir: path.join(prefix, 'bin'), names: ['crewly', base] });
+	let removed = 0;
+	for (const { dir, names } of sweeps) {
+		const retired = new RegExp(`^\\.(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})-[A-Za-z0-9]{8}$`);
+		try {
+			for (const entry of fs.readdirSync(dir)) {
+				if (!retired.test(entry)) continue;
+				fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
+				removed += 1;
+			}
+		} catch {
+			// An unreadable folder leaves npm to report the problem itself.
+		}
+	}
+	return removed;
+}
+
+/**
  * Install `spec` beside the live package, check it, then swap it in. Any
  * failure before the swap leaves the live copy untouched.
  *
@@ -234,6 +263,7 @@ export async function stagedInstall(options: StagedInstallOptions): Promise<NpmR
 	try {
 		recoverInterruptedSwap(packageRoot);
 		removeStaleStaging(parent, stagingPrefixName);
+		removeNpmLeftovers(packageRoot, prefix);
 		fs.mkdirSync(staging, { recursive: true });
 
 		const result = await runNpm(['install', '-g', '--prefix', staging, spec]);

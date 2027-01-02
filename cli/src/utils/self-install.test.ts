@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { isUnderUserPrefix, selfInstallArgs, stageableInstall } from './self-install.js';
+import { isUnderUserPrefix, refuseIfPartlyInstalled, selfInstallArgs, stageableInstall } from './self-install.js';
 
 describe('selfInstallArgs', () => {
 	let tmp: string;
@@ -57,5 +57,33 @@ describe('stageableInstall', () => {
 		['no package root', null, 'darwin', null],
 	] as const)('%s', (_name, root, platform, prefix) => {
 		expect(stageableInstall(root, platform)?.prefix ?? null).toBe(prefix);
+	});
+});
+
+describe('refuseIfPartlyInstalled', () => {
+	let tmp: string;
+	let root: string;
+
+	beforeEach(() => {
+		tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'crewly-refuse-')));
+		root = path.join(tmp, 'lib', 'node_modules', 'crewly');
+		fs.mkdirSync(root, { recursive: true });
+		fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'crewly', version: '1.0.0' }));
+		jest.spyOn(console, 'log').mockImplementation(() => undefined);
+	});
+
+	afterEach(() => {
+		jest.restoreAllMocks();
+		fs.rmSync(tmp, { recursive: true, force: true });
+	});
+
+	it('refuses to stop an npm install with files missing, unless forced', () => {
+		expect(refuseIfPartlyInstalled('crewly stop', false, root)).toBe(true);
+		expect(console.log).toHaveBeenCalledWith(expect.stringContaining('crewly upgrade'));
+		expect(refuseIfPartlyInstalled('crewly stop', true, root)).toBe(false);
+	});
+
+	it('never refuses for a source checkout', () => {
+		expect(refuseIfPartlyInstalled('crewly stop', false, tmp)).toBe(false);
 	});
 });

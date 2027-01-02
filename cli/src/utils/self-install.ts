@@ -17,7 +17,7 @@ import * as path from 'path';
 import { getUserNpmPrefix } from '../../../backend/src/services/harness/harness-exec.utils.js';
 import { resolvePackageRoot } from './package-root.js';
 import { detectInstall, type InstallInfo } from '../../../backend/src/services/system/auto-update.utils.js';
-import { holdAwake, stagedInstall, type NpmRunResult } from '../../../backend/src/services/system/staged-install.js';
+import { holdAwake, stagedInstall, verifyInstall, type NpmRunResult } from '../../../backend/src/services/system/staged-install.js';
 import { runningPackageName } from '../../../config/package-name.js';
 
 /**
@@ -111,4 +111,26 @@ export function stagedSelfInstall(spec: string, install: { packageRoot: string; 
 				child.on('exit', (code) => resolve({ ok: code === 0, code, outputTail: `npm exited with ${code ?? 'a signal'}` }));
 			}),
 	});
+}
+
+/**
+ * Before stopping a working Crewly: say so when its files are incomplete, since
+ * it would not start again.
+ *
+ * @param command - What was asked for, e.g. `crewly stop`
+ * @param force - Go ahead anyway
+ * @param packageRoot - This package (tests)
+ * @returns True when the command must not go ahead
+ */
+export function refuseIfPartlyInstalled(command: string, force: boolean | undefined, packageRoot: string | null = resolvePackageRoot()): boolean {
+	if (!packageRoot) return false;
+	const info = detectInstall(realOrResolved(packageRoot), process.platform);
+	if (info.kind !== 'npm-global' || !info.packageRoot) return false;
+	const health = verifyInstall(info.packageRoot, runningPackageName());
+	if (health.complete || force) return false;
+	console.log(
+		`Crewly is missing ${health.missing} of ${health.checked} checked files, so it would not start again. ` +
+			`Run "crewly upgrade" to repair it, then "${command}". To go ahead anyway, add --force.`,
+	);
+	return true;
 }

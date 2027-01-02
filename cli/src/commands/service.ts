@@ -23,6 +23,7 @@
  *   The service sources the user's shell profile for NVM/PATH consistency.
  */
 
+import { refuseIfPartlyInstalled } from '../utils/self-install.js';
 import { runningPackageName } from '../../../config/package-name.js';
 import { exec, execSync, spawn } from 'child_process';
 import { promisify } from 'util';
@@ -1446,6 +1447,10 @@ async function skipDrainLinux(): Promise<void> {
  */
 async function restartService(options: ServiceOptions = {}): Promise<void> {
 	assertSupportedPlatform();
+	if (refuseIfPartlyInstalled('crewly service restart', options.force)) {
+		process.exitCode = 1;
+		return;
+	}
 	await printRestartReadiness();
 
 	if (process.platform === 'linux') {
@@ -1517,6 +1522,10 @@ async function restartService(options: ServiceOptions = {}): Promise<void> {
  */
 async function stopService(options: ServiceOptions = {}): Promise<void> {
 	assertSupportedPlatform();
+	if (refuseIfPartlyInstalled('crewly service stop', options.force)) {
+		process.exitCode = 1;
+		return;
+	}
 	await printRestartReadiness();
 
 	if (process.platform === 'linux') {

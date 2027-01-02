@@ -98,6 +98,22 @@ exact npm command. `crewly start` prints the same counts and says to run
 **Windows** installs as before (in place, from the helper after Crewly exits)
 and can still be left half done; the completeness check reports it.
 
+### Restart, shut down and Upgrade on a damaged install
+
+A process with files missing on disk keeps working from memory but would not
+start again, so:
+
+- **Restart and Shut down** (Settings, the API, the restart skill) repair the
+  install first. If that fails (or on Windows, where it cannot be done while
+  running) nothing is stopped and the message says what is missing and the
+  command to run. `crewly stop` and `crewly service restart|stop` refuse the
+  same way unless `--force` is given.
+- **Upgrade** reinstalls even when there is nothing newer.
+- Folders a killed npm leaves behind (`.crewly-XXXXXXXX`, and its bin links) are
+  deleted before every install: npm 10 and older fail on them with `ENOTEMPTY`.
+- Not guarded: exits the process takes by itself after a crash or under
+  resource pressure.
+
 ### Failures
 
 - An npm error, a timeout, a version mismatch after install, or a missing
@@ -212,4 +228,4 @@ second install is a no-op for npm.
 - Between the install and the restart (usually seconds, up to the drain
   timeout), the old backend is running with the new files on disk. A lazy
   `import()` in that window loads new-version modules.
-- There is no rollback, and there is no staged or percentage rollout.
+- A bad release is not rolled back, and there is no percentage rollout.

@@ -762,3 +762,56 @@ describe('SystemControlService: wind-down, shutdown', () => {
 		expect(readActionRecord(h.file)?.message).toContain('shut down');
 	});
 });
+
+describe('SystemControlService with files missing from the install', () => {
+	let home: string;
+
+	beforeEach(() => {
+		home = fs.mkdtempSync(path.join(os.tmpdir(), 'sysctl-damaged-'));
+	});
+
+	afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+	const damaged = (repair: { ok: true } | { ok: false; reason: string }) => {
+		const h = makeHarness(home, {
+			windDown: { run: jest.fn(async () => 'all-stopped' as never), skip: jest.fn(() => false) } as never,
+			writeShutdownMarker: jest.fn(),
+		});
+		const repairInstall = jest.fn(async () => repair);
+		Object.assign(h.installer, { getInstallProblem: () => '3 of 900 checked files are missing', repairInstall });
+		return { h, repairInstall };
+	};
+
+	it.each(['requestRestart', 'requestShutdown'] as const)('%s repairs first, then goes ahead', async (request) => {
+		const { h, repairInstall } = damaged({ ok: true });
+		await h.service[request]({ when: 'now', actor: 'owner' });
+		await flush();
+
+		expect(repairInstall).toHaveBeenCalledTimes(1);
+		expect(h.service.getAction()?.status).not.toBe('failed');
+	});
+
+	it.each(['requestRestart', 'requestShutdown'] as const)('%s leaves Crewly running and says why when the repair fails', async (request) => {
+		const { h } = damaged({ ok: false, reason: 'no network' });
+		await h.service[request]({ when: 'now', actor: 'owner' });
+		await flush();
+
+		expect(h.service.getAction()?.status).toBe('failed');
+		expect(h.service.getAction()?.message).toContain('3 of 900 checked files are missing');
+		expect(h.service.getAction()?.message).toContain('It keeps running');
+		expect(h.deps.requestGracefulRestart).not.toHaveBeenCalled();
+		expect(h.deps.exit).not.toHaveBeenCalled();
+	});
+
+	it('Upgrade reinstalls the running version when there is nothing newer', async () => {
+		const { h } = damaged({ ok: true });
+		(h.deps.fetchLatestVersion as jest.Mock).mockResolvedValue(h.deps.currentVersion);
+
+		const result = await h.service.requestUpgrade({ when: 'now', actor: 'owner' });
+		await flush();
+
+		expect(result.ok).toBe(true);
+		expect(h.installer.installVersion).toHaveBeenCalledWith(h.deps.currentVersion);
+		expect(h.installer.writeUpgradeMarker).not.toHaveBeenCalled();
+	});
+});

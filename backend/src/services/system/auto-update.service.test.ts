@@ -119,6 +119,23 @@ describe('AutoUpdateService', () => {
 		const bad = { complete: false, checked: 812, missing: 214, sample: ['config/skills/a/execute.sh'], hasManifest: true };
 		const good = { complete: true, checked: 812, missing: 0, sample: [], hasManifest: true };
 
+		it('says what is missing, and repairs it on request without restarting', async () => {
+			const verifyInstall = jest.fn().mockReturnValueOnce(bad).mockReturnValueOnce(bad).mockReturnValue(good);
+			const h = makeHarness(home, { verifyInstall });
+			h.installedVersion.value = '1.20.143';
+			expect(h.service.getInstallProblem()).toBe('214 of 812 checked files are missing');
+			await expect(h.service.repairInstall()).resolves.toEqual({ ok: true });
+			expect(h.deps.requestRestart).not.toHaveBeenCalled();
+		});
+
+		it('gives the command instead when it cannot repair while running (Windows)', async () => {
+			const h = makeHarness(home, { verifyInstall: jest.fn(() => bad), deferInstall: jest.fn() });
+			h.installedVersion.value = '1.20.143';
+			const result = await h.service.repairInstall();
+			expect(result).toMatchObject({ ok: false, reason: expect.stringContaining('close Crewly, then run: npm install -g') });
+			expect(h.deps.runInstall).not.toHaveBeenCalled();
+		});
+
 		it('reports an install with the right version but missing files as a failure, with counts', async () => {
 			const h = makeHarness(home, { verifyInstall: jest.fn(() => bad) });
 			const result = await h.service.installVersion('1.20.144');
