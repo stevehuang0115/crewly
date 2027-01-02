@@ -2,7 +2,7 @@
 
 // Load environment variables from .env file BEFORE any other imports
 // This ensures env vars are available when services initialize
-import { brand, brandText } from '../../config/brand.js';
+import { brand, brandText, productName } from '../../config/brand.js';
 import dotenv from 'dotenv';
 import path from 'path';
 
@@ -216,7 +216,7 @@ import { initSkillUsageService } from './services/skill/skill-usage.service.js';
 import { bodyParserExcept } from './middleware/body-parser-except.js';
 import { PeerProcessService } from './services/core/peer-process.service.js';
 import { createOwnerSessionPageMiddleware, createOwnerSessionRouter } from './controllers/auth/owner-session.controller.js';
-import { dashboardBuildHeader, dashboardBuildMessage, loadDashboardEntry, loadInlineScriptHashes } from './services/core/dashboard-build.js';
+import { dashboardBuildHeader, dashboardBuildMessage, dashboardPageFor, loadDashboardEntry, loadInlineScriptHashes } from './services/core/dashboard-build.js';
 import {
 	apiTokenMiddleware,
 	healthGateMiddleware,
@@ -2476,7 +2476,8 @@ void (async () => {
 			const frontendPath = path.join(projectRoot, 'frontend/dist');
 			// A page load from the owner's browser gets the owner session cookie (#999).
 			this.app.use(createOwnerSessionPageMiddleware(peerProcesses));
-			this.app.use(express.static(frontendPath));
+			// The page itself is sent below, so its title can carry the name in use.
+			this.app.use(express.static(frontendPath, { index: false }));
 			// The IDE's pages and files (never `/`), after the dashboard's own files.
 			this.app.use(createIdeStaticMiddleware(() => getIdeBundle()?.current()?.dir ?? null));
 
@@ -2487,7 +2488,15 @@ void (async () => {
 					return next();
 				}
 				const frontendIndexPath = path.join(projectRoot, 'frontend/dist/index.html');
-				res.sendFile(frontendIndexPath);
+				const name = productName();
+				if (name === 'Crewly') {
+					res.sendFile(frontendIndexPath);
+					return;
+				}
+				fs.readFile(frontendIndexPath, 'utf8').then(
+					(html) => res.type('html').send(dashboardPageFor(html, name)),
+					(err: unknown) => next(err),
+				);
 			});
 		} else {
 			this.logger.info('Headless mode: frontend serving disabled (API-only)');

@@ -83,6 +83,22 @@ export function loadDashboardEntry(indexHtmlPath: string): string | null {
   }
 }
 
+/** The dashboard page's title as it is built. */
+const BUILT_TITLE = '<title>Crewly AI Studio</title>';
+
+/**
+ * The dashboard page as it is sent: under the new name its title carries that
+ * name. Nothing else in the page is touched, so the hashes of its inline
+ * scripts still hold.
+ *
+ * @param html - `frontend/dist/index.html` as built
+ * @param name - The product's name in use
+ * @returns The page to send
+ */
+export function dashboardPageFor(html: string, name: string): string {
+  return name === 'Crewly' ? html : html.replace(BUILT_TITLE, `<title>${name}</title>`);
+}
+
 /**
  * Middleware stamping `/api` responses with the served build.
  *
