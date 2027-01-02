@@ -1978,7 +1978,7 @@ void (async () => {
 			const dropNotice = new ScheduledDropNoticeService({
 				notify: slackOwnerAlertNotifier,
 				getTeams: () => StorageService.getInstance().getTeams(),
-				triggerType: (id) => TriggerEngine.getInstance().get(id)?.type,
+				trigger: (id) => TriggerEngine.getInstance().get(id),
 				statePath: path.join(getCrewlyHomePath(), SCHEDULED_WORK_CONSTANTS.STATE_FILE),
 			});
 			liveDataProvider.setExpiredWorkItemListener((wi) => dropNotice.dropped(wi));

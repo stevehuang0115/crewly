@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
+import { mayStartForSchedule } from '../../services/reconciler/scheduled-run.js';
 import { Request, Response } from 'express';
 import * as teamsHandlers from './team.controller.js';
 import { setTeamControllerEventBusService, clearHandoffGuard } from './team.controller.js';
@@ -3600,6 +3601,25 @@ describe('Teams Handlers', () => {
         expect((responseMock.json as jest.Mock).mock.calls.at(-1)?.[0]).toEqual(
           expect.objectContaining({ success: false, code: 'RESOURCE_PRESSURE_CAP' }),
         );
+      });
+
+      it('a start asked for after a manual stop ends the stop, so a failed start is retried for schedules (CREW-2271)', async () => {
+        const team = (await mockStorageService.getTeams())[0] as Team;
+        (team.members[0] as TeamMember).dropoutReason = 'manual';
+        mockStorageService.saveTeam.mockClear();
+        mockApiContext.agentRegistrationService = {
+          createAgentSession: jest.fn<any>().mockResolvedValue({
+            success: false, error: 'Gemini CLI is not signed in', errorCode: 'RUNTIME_STARTUP_BLOCKED',
+          })
+        } as any;
+
+        await teamsHandlers.startTeamMember.call(mockApiContext, mockRequest as Request, mockResponse as Response);
+
+        // The saved record is all a restarted Crewly has to go on.
+        const saved = lastSavedMember() as TeamMember;
+        expect(saved.dropoutReason).toBeUndefined();
+        expect(saved.lastStartError?.reason).toBe('Gemini CLI is not signed in');
+        expect(mayStartForSchedule(saved, 'agent-after-restart')).toBe(true);
       });
 
       it('clears it on the next successful start', async () => {

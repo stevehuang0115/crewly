@@ -876,6 +876,10 @@ async function _startTeamMemberCore(
     // left alone it keeps running and stays persisted under a name no member
     // is bound to, and restarts relaunch it (2026-09-23: Dana ran as both
     // crewly-marketing-dana-45506487 and crewly-marketing-self-watch-scribe-45506487).
+    // A start was asked for, so an earlier stop no longer holds: left in place,
+    // a start that fails now would read as "still stopped" (CREW-2271).
+    if (currentMember.dropoutReason === 'manual') delete currentMember.dropoutReason;
+
     const previousSessionName = currentMember.sessionName;
     if (previousSessionName && previousSessionName !== sessionName) {
       await retirePreviousMemberSession(context, previousSessionName, currentMember.role, projectPath);
@@ -1195,6 +1199,8 @@ async function _stopTeamMemberCore(
     mutableMember.workingStatus = CREWLY_CONSTANTS.WORKING_STATUSES.IDLE;
     // #235: Record manual stop as dropout reason
     (mutableMember as any).dropoutReason = 'manual';
+    // So a start error found later is known to be newer than this stop.
+    delete mutableMember.lastStartError;
     mutableMember.updatedAt = new Date().toISOString();
     await context.storageService.saveTeam(team);
 

@@ -14,7 +14,11 @@ import { DIRECT_DELIVERY_CONSTANTS, SCHEDULED_WORK_CONSTANTS } from '../../const
 import { memberAgentId } from '../../utils/member-session-name.utils.js';
 import { isSessionPaused, isTeamPausedNow } from '../team/team-pause.registry.js';
 import { LoggerService, type ComponentLogger } from '../core/logger.service.js';
-import { scheduleKeyOf, type TriggerTypeLookup } from './scheduled-run.js';
+import { scheduleKeyOf } from './scheduled-run.js';
+import type { Trigger } from '../../types/v2/trigger.types.js';
+
+/** What the notice reads of a trigger. */
+export type NoticeTrigger = Pick<Trigger, 'type' | 'createdBy' | 'createdBySession' | 'internal'>;
 
 /** A message for the owner. */
 export interface ScheduledDropMessage {
@@ -29,8 +33,8 @@ export interface ScheduledDropNoticeDeps {
 	notify: (notice: ScheduledDropMessage) => Promise<boolean>;
 	/** Teams, to name the agent and the reason */
 	getTeams: () => Promise<Team[]>;
-	/** Trigger types, to leave event watchers out */
-	triggerType?: TriggerTypeLookup;
+	/** A trigger by id, or undefined when it no longer exists */
+	trigger: (triggerId: string) => NoticeTrigger | undefined;
 	/** File the sent and waiting messages are kept in */
 	statePath: string;
 	/** Clock (tests) */
@@ -57,14 +61,19 @@ export class ScheduledDropNoticeService {
 
 	/**
 	 * Report a WorkItem that expired. Does nothing unless it is a scheduled run
-	 * that was still queued and never delivered.
+	 * that was still queued and never delivered. The owner hears about cron
+	 * tasks and about triggers no agent made; an agent's own timer is logged.
 	 *
 	 * @param wi - The item as it was before it was cancelled
 	 */
 	async dropped(wi: WorkItem): Promise<void> {
 		if (wi.status !== 'queued' || wi.metadata?.[DIRECT_DELIVERY_CONSTANTS.DELIVERED_AT_KEY]) return;
-		const key = scheduleKeyOf(wi, this.deps.triggerType);
+		const key = scheduleKeyOf(wi, (id) => this.deps.trigger(id)?.type);
 		if (!key) return;
+		if (key.startsWith('trigger:') && !this.isForOwner(wi.triggerId as string)) {
+			this.logger.info('Scheduled run dropped undelivered; not an owner schedule', { triggerId: wi.triggerId, workItemId: wi.id });
+			return;
+		}
 		const notice = await this.compose(wi);
 		await this.serial(async (state) => {
 			const last = state.sent[key];
@@ -93,6 +102,13 @@ export class ScheduledDropNoticeService {
 		this.retryTimer = null;
 	}
 
+	/** A trigger whose creator is known and is neither an agent nor Crewly's plumbing. */
+	private isForOwner(triggerId: string): boolean {
+		const trigger = this.deps.trigger(triggerId);
+		if (!trigger || trigger.createdBySession || trigger.internal) return false;
+		return !(SCHEDULED_WORK_CONSTANTS.AGENT_TRIGGER_CREATORS as readonly string[]).includes(trigger.createdBy);
+	}
+
 	private now(): number {
 		return this.deps.now?.() ?? Date.now();
 	}
@@ -118,15 +134,15 @@ export class ScheduledDropNoticeService {
 			if (!member) continue;
 			who = `${member.name} (${team.name})`;
 			if (isTeamPausedNow(team) || isSessionPaused(wi.target as string)) reason = 'the team is paused';
-			else if (member.dropoutReason === 'manual') reason = 'the agent was stopped and not started again';
 			else if (member.lastStartError) reason = `the agent failed to start: ${member.lastStartError.reason}`;
+			else if (member.dropoutReason === 'manual') reason = 'the agent was stopped and not started again';
 			else reason = 'Crewly could not get it to the agent';
 			break;
 		}
 		const task = (wi.description || wi.title).replace(/\s+/g, ' ').trim().slice(0, SCHEDULED_WORK_CONSTANTS.NOTICE_TASK_CHARS);
 		return {
 			title: 'A scheduled task was not done',
-			message: `"${task}" for ${who} was not delivered within 24 hours and has been dropped. Reason: ${reason}.`,
+			message: `"${task}" for ${who} was not delivered in time and has been dropped. Reason: ${reason}.`,
 			urgent: false,
 		};
 	}

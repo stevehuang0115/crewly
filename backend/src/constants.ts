@@ -4483,14 +4483,14 @@ export const FRESH_TASK_CONVERSATION_CONSTANTS = {
 } as const;
 
 /**
- * Cooperation between a direct task hand-over (team-leader delegate-task:
- * `/task-pool/add`, then `/terminal/:s/deliver` with the full brief) and the
- * WorkItem dispatcher's `workitem:queued` push, so a task reaches its agent
- * once and the fresh-conversation clear happens once, before that delivery.
+ * Scheduled work: starting stopped agents for it and telling the owner when a
+ * run is dropped (CREW-2271).
  */
 export const SCHEDULED_WORK_CONSTANTS = {
 	/** Start of the reason the reconciler's TTL rule cancels with */
 	TTL_REASON_PREFIX: 'WorkItem exceeded TTL',
+	/** Trigger creators that are agents: their dropped timers are not the owner's business */
+	AGENT_TRIGGER_CREATORS: ['agent', 'orchestrator', 'delegate-task'],
 	/** A member stopped for one of these is not started for its schedule */
 	STAY_STOPPED_REASONS: ['manual', 'invalid_role', 'loop_detected'],
 	/** The owner is told about one schedule at most once in this window */
@@ -4503,6 +4503,12 @@ export const SCHEDULED_WORK_CONSTANTS = {
 	STATE_FILE: 'scheduled-drop-notices.json',
 } as const;
 
+/**
+ * Cooperation between a direct task hand-over (team-leader delegate-task:
+ * `/task-pool/add`, then `/terminal/:s/deliver` with the full brief) and the
+ * WorkItem dispatcher's `workitem:queued` push, so a task reaches its agent
+ * once and the fresh-conversation clear happens once, before that delivery.
+ */
 export const DIRECT_DELIVERY_CONSTANTS = {
 	/** WorkItem metadata flag set by callers that deliver the task text themselves */
 	METADATA_FLAG: 'directDelivery',

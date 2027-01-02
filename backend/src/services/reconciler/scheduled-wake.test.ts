@@ -63,7 +63,7 @@ describe('scheduled work for a stopped member (CREW-2271)', () => {
 		expect(await wakes([item({})], member({ lastStartError: { reason: 'boom', at: 'x' } }))).toEqual(['start:ops-lee']);
 	});
 
-	it('does not start an agent someone stopped', async () => {
+	it('does not start an agent stopped and not asked to start since, also after a restart', async () => {
 		expect(await wakes([item({})], member({ dropoutReason: 'manual' }))).toEqual([]);
 	});
 
