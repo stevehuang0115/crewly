@@ -1,6 +1,8 @@
 #!/bin/bash
 # =============================================================================
-# publish-app — publish a small web app to https://apps.crewlyai.com/<appId>
+# publish-app — publish a small web app to the apps site (https://apps.crewlyai.com/<appId>,
+# or the site the Cloud answers with when the product goes by another name; only
+# that site's origin is taken from the answer, never its path or a signed key)
 #
 # Backed by POST /api/apps/publish (and /api/apps/:id/rollback, /versions,
 # GET /api/apps). The backend calls Crewly Cloud with its own login; this
@@ -277,7 +279,7 @@ if [ -z "$DIR" ] && [ -z "$FILE" ]; then
     if $SHARE; then
       BODY=$(jq -cn --arg t "$TTL_DAYS" 'if $t != "" then {ttlDays: ($t|tonumber)} else {} end')
       RESPONSE=$(call POST "/apps/${APP}/share" "$BODY") || { printf '%s\n' "$RESPONSE"; exit 1; }
-      printf '%s' "$RESPONSE" | jq -c '.data | {success: true, appId, url: ("https://apps.crewlyai.com/" + .appId), visibility, publicRequestPending} + '"$CARD_JQ"
+      printf '%s' "$RESPONSE" | jq -c '.data | {success: true, appId, url: (((try ((.url // "") | capture("^(?<o>https://[A-Za-z0-9.-]+)(/|$)") | .o) catch null) // "https://apps.crewlyai.com") + "/" + .appId), visibility, publicRequestPending} + '"$CARD_JQ"
     elif $LINKS; then
       RESPONSE=$(call GET "/apps/${APP}/links") || { printf '%s\n' "$RESPONSE"; exit 1; }
       printf '%s' "$RESPONSE" | jq -c '{success: true, links: [.data[]? | {linkId, active, uses, createdAt, expiresAt, lastUsedAt, revokedAt, createdBy}]}'
@@ -290,7 +292,7 @@ if [ -z "$DIR" ] && [ -z "$FILE" ]; then
       printf '%s' "$RESPONSE" | jq -c '{success: true, revoked: .data.revoked}'
     elif $PUBLIC; then
       RESPONSE=$(call POST "/apps/${APP}/visibility-request" "$PUBLIC_BODY") || { printf '%s\n' "$RESPONSE"; exit 1; }
-      printf '%s' "$RESPONSE" | jq -c --arg msg "$PUBLIC_MSG" '.data | {success: true, appId, url: ("https://apps.crewlyai.com/" + .appId), requested: true, message: $msg, visibility,
+      printf '%s' "$RESPONSE" | jq -c --arg msg "$PUBLIC_MSG" '.data | {success: true, appId, url: (((try ((.url // "") | capture("^(?<o>https://[A-Za-z0-9.-]+)(/|$)") | .o) catch null) // "https://apps.crewlyai.com") + "/" + .appId), requested: true, message: $msg, visibility,
         publicRequest: (if .publicRequest then (.publicRequest | {publicRead, publicSubmit, note}) else null end)} + '"$CARD_JQ"
     elif [ -n "$CAPABILITY" ]; then
       CAP_BODY=$(jq -cn --arg c "$CAPABILITY" --arg n "$CAPABILITY_NOTE" '{capabilities: $c} + (if $n != "" then {note: $n} else {} end)')
@@ -376,7 +378,7 @@ if [ -n "$ROLLBACK" ] || $VERSIONS; then
   [[ "$ROLLBACK" =~ ^[0-9]+$ ]] || error_exit "--rollback must be a version number"
   BODY=$(jq -cn --argjson v "$ROLLBACK" '{version: $v}')
   RESPONSE=$(call POST "/apps/${APP}/rollback" "$BODY") || { printf '%s\n' "$RESPONSE"; exit 1; }
-  printf '%s' "$RESPONSE" | jq -c '{success: true, appId: .data.appId, url: ("https://apps.crewlyai.com/" + .data.appId), currentVersion: .data.currentVersion}
+  printf '%s' "$RESPONSE" | jq -c '{success: true, appId: .data.appId, url: ((.data | ((try ((.url // "") | capture("^(?<o>https://[A-Za-z0-9.-]+)(/|$)") | .o) catch null) // "https://apps.crewlyai.com")) + "/" + .data.appId), currentVersion: .data.currentVersion}
     + (if .data.publicPaused == true then {publicPaused: true, message: .data.publicPausedMessage} else {} end)'
   exit 0
 fi
@@ -478,7 +480,7 @@ if [ "$CODE" -ge 200 ] 2>/dev/null && [ "$CODE" -lt 300 ] 2>/dev/null; then
       OWNER_OUT=$(printf '%s' "$OWNER_RESP" | jq -c '{ownerError: (.message // .reason // "failed")}' 2>/dev/null || echo '{"ownerError":"failed"}')
     fi
   fi
-  printf '%s' "$RESP" | jq -c --arg msg "$PUBLIC_MSG" --argjson own "$OWNER_OUT" '.data | {success: true, appId, name, url: ("https://apps.crewlyai.com/" + .appId), version, created, notified} + '"$CARD_JQ"'
+  printf '%s' "$RESP" | jq -c --arg msg "$PUBLIC_MSG" --argjson own "$OWNER_OUT" '.data | {success: true, appId, name, url: (((try ((.url // "") | capture("^(?<o>https://[A-Za-z0-9.-]+)(/|$)") | .o) catch null) // "https://apps.crewlyai.com") + "/" + .appId), version, created, notified} + '"$CARD_JQ"'
     + (if .publicRequested == true then {publicRequested: true, message: $msg} elif .publicRequested == false then {publicRequested: false, publicError} else {} end)
     + (if .publicPaused == true then {publicPaused: true, publicPausedMessage} else {} end) + $own'
 else
