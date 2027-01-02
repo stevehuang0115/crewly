@@ -18,6 +18,7 @@ import type { ApiContext } from '../types.js';
 import type { ApiResponse } from '../../types/index.js';
 import { isOwnerCaller } from '../../middleware/caller-identity.middleware.js';
 import { startTeamMember } from './team.controller.js';
+import { deriveMemberSessionName } from '../../utils/member-session-name.utils.js';
 
 /** Error code of a start asked by anyone but the owner. */
 export const START_BY_SESSION_OWNER_ONLY = 'owner_only';
@@ -25,7 +26,8 @@ export const START_BY_SESSION_OWNER_ONLY = 'owner_only';
 /** A team as far as the lookup reads it. */
 interface TeamWithMembers {
   id: string;
-  members: ReadonlyArray<{ id: string; sessionName?: string }>;
+  name?: string;
+  members: ReadonlyArray<{ id: string; name?: string; sessionName?: string; agentId?: string }>;
 }
 
 /**
@@ -39,6 +41,16 @@ export function findMemberBySession(teams: ReadonlyArray<TeamWithMembers>, sessi
   if (!sessionName) return null;
   for (const team of teams) {
     const member = team.members.find((m) => m.sessionName === sessionName);
+    if (member) return { teamId: team.id, memberId: member.id };
+  }
+  // A stopped agent has no stored session name (stopping clears it), and a stopped agent is
+  // exactly the one this route is for: find it by its agent id, else by the name it would run under.
+  for (const team of teams) {
+    const member = team.members.find((m) => !m.sessionName && m.agentId === sessionName);
+    if (member) return { teamId: team.id, memberId: member.id };
+  }
+  for (const team of teams) {
+    const member = team.members.find((m) => !m.sessionName && !m.agentId && deriveMemberSessionName(team.name ?? '', m.name ?? '', m.id) === sessionName);
     if (member) return { teamId: team.id, memberId: member.id };
   }
   return null;

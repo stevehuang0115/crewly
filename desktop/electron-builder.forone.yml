@@ -6,14 +6,14 @@
 # on macOS the system treats it as the same app. What is on disk (the runtime
 # folder, settings) also stays under the first name; see src/main/brand.ts.
 extends: ./electron-builder.yml
-productName: ForOne OS
+productName: ForOne
 win:
   target:
     - target: nsis
       arch:
         - x64
   icon: build/icon.png
-  artifactName: ForOne-OS-Setup-${version}.${ext}
+  artifactName: ForOne-Setup-${version}.${ext}
 mac:
   target:
     - dmg
@@ -24,11 +24,11 @@ mac:
   hardenedRuntime: false
   gatekeeperAssess: false
   minimumSystemVersion: "11.0"
-  artifactName: ForOne-OS-${version}-${arch}.${ext}
+  artifactName: ForOne-${version}-${arch}.${ext}
 nsis:
   oneClick: true
   perMachine: false
   runAfterFinish: true
   createDesktopShortcut: true
-  shortcutName: ForOne OS
+  shortcutName: ForOne
   include: build/installer.nsh
