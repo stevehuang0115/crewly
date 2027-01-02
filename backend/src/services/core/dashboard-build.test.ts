@@ -8,7 +8,7 @@ import * as os from 'os';
 import * as path from 'path';
 import express from 'express';
 import request from 'supertest';
-import { dashboardBuildHeader, dashboardBuildMessage, dashboardPageFor, inlineScriptHashes, loadDashboardEntry, loadInlineScriptHashes, parseDashboardEntry } from './dashboard-build.js';
+import { dashboardBuildHeader, dashboardBuildMessage, dashboardPageFor, inlineScriptHashes, landingRedirect, loadDashboardEntry, loadInlineScriptHashes, parseDashboardEntry } from './dashboard-build.js';
 
 const BUILT = '<!doctype html><head><script type="module" crossorigin src="/assets/index-b91a9801.js"></script><link rel="stylesheet" href="/assets/index-1.css"></head>';
 
@@ -37,6 +37,23 @@ describe('dashboard build', () => {
     expect(renamed).toContain('<title>ForOne OS</title>');
     expect(renamed.replace('<title>ForOne OS</title>', '<title>Crewly AI Studio</title>')).toBe(html);
     expect(inlineScriptHashes(renamed)).toEqual(inlineScriptHashes(html));
+  });
+
+  it("under the new name this computer's address opens the new screens, with the classic dashboard one click away", () => {
+    const at = (over: Partial<Parameters<typeof landingRedirect>[0]>) => landingRedirect({ name: 'ForOne OS', ideUrl: '/portal/next/home', query: {}, referer: undefined, ...over });
+    expect(at({})).toBe('/portal/next/home');
+    // The first name keeps its front door.
+    expect(at({ name: 'Crewly' })).toBeNull();
+    // No new screens on this computer: the classic dashboard.
+    expect(at({ ideUrl: null })).toBeNull();
+    // Asked for, or coming from the new screens' own link.
+    expect(at({ query: { classic: '1' } })).toBeNull();
+    expect(at({ referer: 'http://localhost:8787/portal/next/home' })).toBeNull();
+    expect(at({ referer: 'https://example.com/portal/next/home' })).toBeNull();
+    expect(at({ referer: 'http://localhost:8787/teams' })).toBe('/portal/next/home');
+    expect(at({ referer: 'not an address' })).toBe('/portal/next/home');
+    // Never another site.
+    for (const ideUrl of ['//evil.example', 'https://evil.example', '/\\evil.example']) expect(at({ ideUrl })).toBeNull();
   });
 
   it('reads the inline hashes from disk, [] when there is no build', () => {
