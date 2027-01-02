@@ -1,6 +1,9 @@
 import { WORKTREE_JANITOR_CONSTANTS } from '../../constants.js';
 import { extractWorkRefs, findHeldMatches, type HoldTicketView } from '../project-tickets/ticket-hold.js';
-import { buildUnmergedNotice, pruneUnmergedState, shouldNotifyUnmerged, type UnmergedWorktreeFacts } from './worktree-unmerged-notice.js';
+import { StorageService } from '../core/storage.service.js';
+import { ProjectTicketService } from '../project-tickets/project-ticket.service.js';
+import { TaskPoolService } from '../task-pool/task-pool.service.js';
+import { buildUnmergedNotice, defaultResolveLeadSessions, pruneUnmergedState, shouldNotifyUnmerged, type UnmergedWorktreeFacts } from './worktree-unmerged-notice.js';
 
 const FACTS: UnmergedWorktreeFacts = {
 	path: '/w/wt-crew257',
@@ -48,5 +51,73 @@ describe('notice state', () => {
 
 	it('prunes entries older than the interval', () => {
 		expect(pruneUnmergedState({ old: now - INTERVAL, fresh: now - 1 }, now)).toEqual({ fresh: now - 1 });
+	});
+});
+
+describe('defaultResolveLeadSessions (CREW-2105)', () => {
+	const team = (id: string, ...names: string[]) => ({
+		id,
+		projectIds: ['p1'],
+		leaderIds: [`${id}-0`],
+		members: names.map((name, n) => ({ id: `${id}-${n}`, name, sessionName: `${id}-${name.toLowerCase()}`, role: 'developer' })),
+	});
+	const marketing = team('marketing', 'Ella', 'Iris');
+	const product = team('product', 'Sam', 'Leo', 'Iris');
+
+	function world(opts: { teams?: unknown[]; tickets?: unknown[]; items?: unknown[] } = {}): void {
+		jest.spyOn(StorageService, 'getInstance').mockReturnValue({
+			getProjects: async () => [{ id: 'p1', path: '/repo' }],
+			getTeams: async () => opts.teams ?? [marketing, product],
+		} as unknown as StorageService);
+		jest.spyOn(ProjectTicketService, 'getInstance').mockReturnValue({
+			list: async () => ({ tickets: opts.tickets ?? [] }),
+		} as unknown as ProjectTicketService);
+		jest.spyOn(TaskPoolService, 'getInstance').mockReturnValue({
+			getAllItems: async () => opts.items ?? [],
+		} as unknown as TaskPoolService);
+	}
+	afterEach(() => jest.restoreAllMocks());
+
+	const ticket = { id: 'CREW-2066', team: 'product', assignee: null };
+
+	it.each([
+		['ticket id in the folder', '/repo/.crewly/worktrees/ava-crew-2066', 'fix/x'],
+		['wt- folder', '/w/wt-crew2066', 'fix/x'],
+		['ticket id in the branch', '/w/some', 'fix/crew-2066-x'],
+	])('the ticket team wins over the first team: %s', async (_n, path, branch) => {
+		world({ tickets: [ticket] });
+		expect(await defaultResolveLeadSessions('/repo', path, branch)).toEqual(['product-sam']);
+	});
+
+	it('does not match a longer ticket number', async () => {
+		world({ tickets: [ticket] });
+		expect(await defaultResolveLeadSessions('/repo', '/w/x', 'fix/crew-20661')).toEqual([]);
+	});
+
+	it.each([
+		['folder is the WorkItem id', '/repo/.crewly/worktrees/abc-1', null, { id: 'abc-1' }],
+		['wi/<id> branch', '/w/x', 'wi/abc-1', { id: 'abc-1' }],
+		['recorded worktree path', '/w/x', null, { id: 'z', metadata: { worktree: { path: '/w/x' } } }],
+	])('the WorkItem team: %s', async (_n, path, branch, item) => {
+		world({ items: [{ ...item, target: 'product-leo' }] });
+		expect(await defaultResolveLeadSessions('/repo', path, branch)).toEqual(['product-sam']);
+	});
+
+	it('the team of the member named in the folder', async () => {
+		world();
+		expect(await defaultResolveLeadSessions('/repo', '/w/leo-2066', 'fix/due-tz')).toEqual(['product-sam']);
+	});
+
+	it.each([
+		['no clue', '/w/old-thing'],
+		['a name two teams share', '/w/iris-thing'],
+	])('several teams and %s: nobody, so the orchestrator is told', async (_n, path) => {
+		world();
+		expect(await defaultResolveLeadSessions('/repo', path, 'feat/y')).toEqual([]);
+	});
+
+	it('one team on the project: its lead', async () => {
+		world({ teams: [marketing] });
+		expect(await defaultResolveLeadSessions('/repo', '/w/old-thing', null)).toEqual(['marketing-ella']);
 	});
 });
