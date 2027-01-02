@@ -27,6 +27,7 @@ User-visible changes. Newest first.
 
 ### Fixed
 
+- **Starting a stopped agent from Cloud works again.** A stopped agent has no stored session name, so the Start button's request found no one and the page said the agent did not start. The computer now also finds the agent by its agent id or by the name it would run under. A running agent is still found only by the name it runs under.
 - **An agent is never resumed inside another agent's conversation.** When an agent had no conversation on file, Crewly took the newest one in the project folder, which could be a colleague's. It now checks whose conversation it is (a copy belongs to the owner of its source) and starts fresh with a hand-over note when that is not proven. A fresh start (`freshSession`) after a stop now really starts a new conversation (CREW-2232).
 
 - **An answer to you no longer opens with another computer's agent.** When a post from another computer was recorded late, Crewly took it for the newest thing said in the thread and put that agent's @name in front of the reply meant for you. Thread posts are now read in the order they were said.
@@ -46,6 +47,7 @@ User-visible changes. Newest first.
 
 ### Changed
 
+- **The desktop app's new name is "ForOne".** "ForOne OS" is the open-source software; the app built with `dist:forone` is now called ForOne, as are its installer files and shortcut.
 - **Project tickets stay out of git for public repositories.** They can hold private details. When a project's remote is public, or Crewly cannot check it with `gh`, new ticket files are ignored by git. Tickets already committed stay tracked. Private repositories work as before. A team move onto a machine that has the project but no tickets now copies them.
 - **Tighter local-request detection.** A request that carries a proxy forwarding header (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`) is no longer treated as local, so it needs the API token. If you open Crewly through a reverse proxy or a port-forwarding service, use the token (`crewly token --url`), and make sure the proxy sends `X-Forwarded-For`. `CREWLY_TRUST_PROXY=1` now only changes the client address shown in logs. Direct requests on this machine and the Docker image behave as before.
 - **A server install now listens on this machine only by default.** The API used to bind every interface (`0.0.0.0`), protected only by the API token. It now binds `127.0.0.1`. Same-machine use, the desktop app and Cloud Relay are unaffected. If you reach Crewly directly from another device (a LAN link from `crewly token --url`, a phone on your network, a reverse proxy on another host), set `CREWLY_BIND_HOST=0.0.0.0` (environment, or `~/.crewly/service.env` for a service) before upgrading. The Docker image and `docker-compose.yml` set it already.

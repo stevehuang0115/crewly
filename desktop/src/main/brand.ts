@@ -13,8 +13,11 @@
 /** A name the product can go by. */
 export type BrandId = 'crewly' | 'forone';
 
-/** The product's name under each brand. */
-export const BRAND_NAMES: Readonly<Record<BrandId, string>> = { crewly: 'Crewly', forone: 'ForOne OS' };
+/**
+ * The app's name under each brand. The desktop app is "ForOne"; "ForOne OS" is the
+ * open-source software it runs.
+ */
+export const BRAND_NAMES: Readonly<Record<BrandId, string>> = { crewly: 'Crewly', forone: 'ForOne' };
 
 /** The folder name for settings and the lock, whatever the app is called. */
 export const SETTINGS_DIR = 'Crewly';
