@@ -885,8 +885,10 @@ describe('WorktreeJanitorService', () => {
 		it('tells the team lead once about an old unmerged worktree (path, branch, commits, pushed, size)', async () => {
 			const wt = addWorktree(fx, agentPath(fx, 'old'), 'feat/old');
 			const notify = jest.fn().mockResolvedValue(true);
-			const j = make(notify, { resolveLeadSessions: async () => ['tl-session'] });
+			const resolve = jest.fn().mockResolvedValue(['tl-session']);
+			const j = make(notify, { resolveLeadSessions: resolve });
 			await j.run();
+			expect(resolve).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('old'), 'feat/old');
 			expect(notify).toHaveBeenCalledTimes(1);
 			const [session, message] = notify.mock.calls[0];
 			expect(session).toBe('tl-session');
@@ -997,9 +999,11 @@ describe('WorktreeJanitorService', () => {
 			fs.mkdirSync(path.join(wt, 'web', '.next'), { recursive: true });
 			fs.writeFileSync(path.join(wt, 'wip.ts'), 'x');
 			const notify = jest.fn().mockResolvedValue(true);
-			const j = tiered({ resolveLeadSessions: async () => ['lead'] });
+			const resolve = jest.fn().mockResolvedValue(['lead']);
+			const j = tiered({ resolveLeadSessions: resolve });
 			j.setAgentNotifier(notify);
 			const summary = await j.run();
+			expect(resolve).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.stringMatching(/^feat\//));
 			const v = verdictFor(summary, wt)!;
 			expect(v).toMatchObject({ decision: 'keep', reason: 'dirty' });
 			expect(v.tier).toMatchObject({ tier: 'strip', action: 'done', freedBytes: 2 * GB });

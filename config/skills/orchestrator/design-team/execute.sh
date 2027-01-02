@@ -56,7 +56,7 @@ if [ -d "$ROLES_DIR" ]; then
 fi
 
 # --- Load existing teams ---
-TEAMS_DATA=$(api_call GET "/teams" 2>/dev/null || echo '{"data":[]}')
+TEAMS_DATA=$(api_call_full GET "/teams" 2>/dev/null || echo '{"data":[]}')
 EXISTING_TEAMS=$(echo "$TEAMS_DATA" | jq -r '
   .data // [] | map(
     "- " + .name + " (" + (.members | length | tostring) + " members)"

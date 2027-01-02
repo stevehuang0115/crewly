@@ -301,12 +301,16 @@ export async function collectDoctorChecks(deps: DoctorDeps = {}): Promise<Doctor
 		return checks;
 	}
 	let version = 'unknown';
+	// The name the package was installed under: it is published under two.
+	let packageName = 'crewly';
 	try {
-		version = (JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf-8')) as { version?: string }).version ?? 'unknown';
+		const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf-8')) as { name?: string; version?: string };
+		version = manifest.version ?? 'unknown';
+		if (typeof manifest.name === 'string' && manifest.name) packageName = manifest.name;
 	} catch {
-		// keep 'unknown'
+		// keep the defaults
 	}
-	checks.push({ name: 'package', status: 'ok', detail: `crewly ${version} at ${packageRoot}` });
+	checks.push({ name: 'package', status: 'ok', detail: `${packageName} ${version} at ${packageRoot}` });
 
 	// 2. Node
 	checks.push({ name: 'node', status: 'ok', detail: `${process.version} (${process.execPath}, ${process.platform}-${process.arch})` });

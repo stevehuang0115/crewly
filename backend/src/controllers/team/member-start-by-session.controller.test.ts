@@ -1,6 +1,7 @@
 import { describe, it, expect, jest } from '@jest/globals';
 import type { Request, Response } from 'express';
 import type { ApiContext } from '../types.js';
+import { deriveMemberSessionName } from '../../utils/member-session-name.utils.js';
 import { createStartMemberBySession, findMemberBySession, START_BY_SESSION_OWNER_ONLY } from './member-start-by-session.controller.js';
 
 const TEAMS = [
@@ -21,6 +22,20 @@ function context(): ApiContext {
 describe('findMemberBySession', () => {
   it('finds the team and member of a session', () => {
     expect(findMemberBySession(TEAMS, 'pa-aria-9')).toEqual({ teamId: 't2', memberId: 'm3' });
+  });
+
+  it('finds a stopped agent, whose stored session name was cleared, by its agent id or the name it would run under', () => {
+    const teams = [
+      { id: 't9', name: 'Personal Assistant Team', members: [
+        { id: 'c88d41e0-7685-4e47-9a63-23b2deefc1de', name: 'Aria', sessionName: '' },
+        { id: 'aaaa1111-0000-0000-0000-000000000000', name: 'Ben', sessionName: '', agentId: 'pa-ben-fixed' },
+        { id: 'bbbb2222-0000-0000-0000-000000000000', name: 'Cy', sessionName: 'running-elsewhere' },
+      ] },
+    ] as unknown as Parameters<typeof findMemberBySession>[0];
+    expect(findMemberBySession(teams, deriveMemberSessionName('Personal Assistant Team', 'Aria', 'c88d41e0-7685-4e47-9a63-23b2deefc1de'))).toEqual({ teamId: 't9', memberId: 'c88d41e0-7685-4e47-9a63-23b2deefc1de' });
+    expect(findMemberBySession(teams, 'pa-ben-fixed')).toEqual({ teamId: 't9', memberId: 'aaaa1111-0000-0000-0000-000000000000' });
+    // A running agent is found only by the name it runs under, never by the one it would have had.
+    expect(findMemberBySession(teams, deriveMemberSessionName('Personal Assistant Team', 'Cy', 'bbbb2222-0000-0000-0000-000000000000'))).toBeNull();
   });
 
   it('finds nothing for an unknown or empty session', () => {

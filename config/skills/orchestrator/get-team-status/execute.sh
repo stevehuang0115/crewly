@@ -20,7 +20,7 @@ for arg in "$@"; do
   esac
 done
 
-RAW=$(api_call GET "/teams")
+RAW=$(api_call_full GET "/teams")
 
 if [ "$FULL" = "true" ]; then
   printf '%s\n' "$RAW"

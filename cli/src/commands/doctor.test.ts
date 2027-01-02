@@ -69,6 +69,10 @@ describe('collectDoctorChecks', () => {
 			probeUrl: okProbe,
 		});
 		expect(byName(checks, 'package')).toMatchObject({ status: 'ok', detail: expect.stringContaining('crewly 9.9.9') });
+		// Installed under the second name, it says so.
+		fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ name: '@for1/os', version: '9.9.9' }));
+		const second = await collectDoctorChecks({ packageRoot: tmp, tryLoad: () => undefined, which: whichOf('g++', 'make', 'python3'), platform: 'darwin', homeDir: home, probeUrl: okProbe });
+		expect(byName(second, 'package')).toMatchObject({ detail: expect.stringContaining('@for1/os 9.9.9') });
 		expect(byName(checks, 'node')).toMatchObject({ status: 'ok', detail: expect.stringContaining(process.version) });
 		expect(byName(checks, 'node-pty')).toMatchObject({ status: 'ok' });
 		expect(byName(checks, 'better-sqlite3')).toMatchObject({ status: 'ok' });
