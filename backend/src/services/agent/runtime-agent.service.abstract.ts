@@ -733,8 +733,12 @@ export abstract class RuntimeAgentService {
 		const context = { sessionName, runtimeType: this.getRuntimeType(), prompt: prompt.id };
 		let keys = prompt.keys;
 		if (prompt.highlight) {
-			const { wanted, past } = prompt.highlight;
+			const { wanted, past, from } = prompt.highlight;
 			const cursor = highlightedText(screen);
+			if (from && !wanted.test(cursor) && !from.test(cursor)) {
+				this.logger.debug('Known start-up prompt left to the person who moved its cursor', context);
+				return false;
+			}
 			const moves = past?.test(cursor) ? ['Up'] : keys.filter((key) => key !== 'Enter');
 			if (!wanted.test(cursor)) {
 				for (const key of moves) await this.sessionHelper.sendKey(sessionName, key);
@@ -1338,8 +1342,10 @@ export interface KnownRuntimePrompt {
 	 * All patterns test the text after the `›` marker: the menu is open while
 	 * it matches `options` (any of the menu's options), Enter waits for
 	 * `wanted`, and a cursor matching `past` (below `wanted`) is moved Up.
+	 * With `from`, keys are sent only from a cursor matching it: any other
+	 * option was chosen by a person and the menu is left to them.
 	 */
-	highlight?: { options: RegExp; wanted: RegExp; past?: RegExp };
+	highlight?: { options: RegExp; wanted: RegExp; past?: RegExp; from?: RegExp };
 }
 
 /** How often and how long to look for the menu highlight to move. */
