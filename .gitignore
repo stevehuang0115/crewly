@@ -203,3 +203,4 @@ node_modules
 # Python bytecode (skills with Python helpers)
 __pycache__/
 *.pyc
+install-manifest.json

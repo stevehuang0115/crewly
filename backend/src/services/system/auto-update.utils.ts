@@ -88,6 +88,8 @@ export interface AutoUpdateState {
 	sameFailureCount: number;
 	/** Target version the updater gave up on after repeated identical failures; cleared by a newer version */
 	stoppedVersion: string | null;
+	/** Version the owner was told is partly installed (one DM per version) */
+	repairNotifiedVersion?: string | null;
 }
 
 /** Marker persisted before an upgrade restart and read on the next boot. */

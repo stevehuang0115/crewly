@@ -15,7 +15,7 @@ import { join } from 'path';
 import { homedir } from 'os';
 import chalk from 'chalk';
 import { checkForUpdate, printUpdateNotification } from '../utils/version-check.js';
-import { selfInstallArgs } from '../utils/self-install.js';
+import { selfInstallArgs, stageableInstall, stagedSelfInstall } from '../utils/self-install.js';
 import { ADDON_CONSTANTS } from '../../../config/constants.js';
 import { runningPackageName } from '../../../config/package-name.js';
 
@@ -129,6 +129,19 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 	}
 
 	console.log(chalk.blue(brandText('Upgrading Crewly to the latest version...')));
+
+	const install = stageableInstall();
+	if (install) {
+		const result = await stagedSelfInstall(`${runningPackageName()}@latest`, install);
+		if (result.ok) {
+			console.log(chalk.green(brandText('Crewly upgraded successfully!')));
+			verifyAfterUpgrade();
+		} else {
+			console.error(chalk.red(`Upgrade failed, and the installed copy was not changed: ${result.outputTail}`));
+			process.exit(result.code ?? 1);
+		}
+		return;
+	}
 
 	// Upgrade in the prefix the running copy lives in (the user prefix when the
 	// installer could not write the global npm folder).

@@ -27,8 +27,10 @@
  * @module services/system/auto-update.service
  */
 
+import { brandText } from '../../../../config/brand.js';
 import { runningPackageName } from '../../../../config/package-name.js';
 import { cancelDeferredInstall, startDeferredInstall } from './windows-deferred-install.js';
+import { holdAwake, recoverInterruptedSwap, stagedInstall, verifyInstall, type InstallHealth } from './staged-install.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -134,6 +136,8 @@ export interface AutoUpdateDeps {
 	getInstallCwd: () => string;
 	/** Read the installed version from disk */
 	readInstalledVersion: (packageRoot: string) => string | null;
+	/** Check that the install on disk has its files (absent: not checked) */
+	verifyInstall?: (packageRoot: string) => InstallHealth;
 	/** Ask for the graceful restart; false when nothing can restart us */
 	requestRestart: (reason: string) => boolean;
 	/** Whether the owner channel (Slack) is up */
@@ -229,7 +233,10 @@ export class AutoUpdateService {
 	start(): void {
 		this.stopped = false;
 		this.handleBootMarker();
-		void this.describeMode().then((mode) => this.logModeOnce(mode));
+		void this.describeMode().then(async (mode) => {
+			this.logModeOnce(mode);
+			await this.checkInstallHealth(mode);
+		}).catch((error: unknown) => this.log(`Install check failed: ${error instanceof Error ? error.message : String(error)}`));
 		this.scheduleNext(AUTO_UPDATE_CONSTANTS.FIRST_CHECK_DELAY_MS);
 	}
 
@@ -307,6 +314,8 @@ export class AutoUpdateService {
 		const mode = await this.describeMode();
 		this.logModeOnce(mode);
 		this.updateState({ mode, currentVersion: this.deps.currentVersion });
+		const repaired = await this.checkInstallHealth(mode);
+		if (repaired) return repaired;
 		if (mode !== 'enabled' && mode !== 'enabled-env') {
 			return { outcome: 'skipped', detail: mode };
 		}
@@ -393,6 +402,51 @@ export class AutoUpdateService {
 		this.log(`Restarting into ${latest}`);
 		this.updateState({ lastResult: { outcome: 'installed-restarting', at: new Date(this.deps.now()).toISOString(), version: latest } });
 		return { outcome: 'installed-restarting', version: latest };
+	}
+
+	/**
+	 * Find a half-installed copy and reinstall it. The running process keeps
+	 * its loaded code, so the reinstall needs no restart. When Crewly may not
+	 * or cannot install, the owner gets the command once.
+	 *
+	 * @param mode - Result of {@link describeMode}
+	 * @returns null when the install is complete or not ours to check
+	 */
+	async checkInstallHealth(mode: string): Promise<CycleResult | null> {
+		const { packageRoot, prefix, kind } = this.deps.install;
+		if (!this.deps.verifyInstall || kind !== 'npm-global' || !packageRoot || !prefix || this.installing) return null;
+		const health = this.deps.verifyInstall(packageRoot);
+		if (health.complete) return null;
+
+		const onDisk = this.deps.readInstalledVersion(packageRoot);
+		const current = this.deps.currentVersion;
+		const version = onDisk && (!current || isNewerVersion(onDisk, current)) ? onDisk : current;
+		if (!version) return null;
+		const problem = describeMissing(health);
+		this.log(`Install is incomplete: ${problem} (e.g. ${health.sample.join(', ')})`);
+
+		const state = this.getState();
+		const backingOff = Boolean(state.backoffUntil && Date.parse(state.backoffUntil) > this.deps.now());
+		const mayInstall = !this.deps.deferInstall && (mode === 'enabled' || mode === 'enabled-env' || mode === 'no-supervisor');
+		if (mayInstall && !backingOff) {
+			const attempt = await this.installVersion(version);
+			if (attempt.ok) {
+				this.log(`Repaired the install by reinstalling ${version}`);
+				this.updateState({ repairNotifiedVersion: null });
+				return null;
+			}
+			if (attempt.outcome === 'skipped') return { outcome: 'skipped', detail: attempt.reason };
+			this.recordFailure(attempt.outcome, version, attempt.reason, attempt.details, false);
+		}
+		if (this.getState().repairNotifiedVersion !== version) {
+			const command = `npm ${npmInstallArgs(prefix, version).join(' ')}`;
+			const sent = await this.notify(async (device) => ({
+				title: brandText(`Crewly is partly installed (machine: ${device})`),
+				message: brandText(`Crewly on this machine is missing files (${problem}). Close Crewly, then run: ${command}`),
+			}));
+			if (sent) this.updateState({ repairNotifiedVersion: version });
+		}
+		return { outcome: 'verify-failed', detail: problem };
 	}
 
 	/**
@@ -502,7 +556,11 @@ export class AutoUpdateService {
 			if (installed !== version) {
 				return { ok: false, outcome: 'verify-failed', reason: `installed package.json says ${installed ?? 'nothing'}, expected ${version}`, details: {} };
 			}
-			this.log(`Installed and verified ${version} at ${packageRoot}`);
+			const health = this.deps.verifyInstall?.(packageRoot);
+			if (health && !health.complete) {
+				return { ok: false, outcome: 'verify-failed', reason: `${describeMissing(health)} after installing ${version}`, details: { sample: health.sample } };
+			}
+			this.log(`Installed and verified ${version} at ${packageRoot}${health ? ` (${health.checked} files checked)` : ''}`);
 			try {
 				this.deps.afterInstall(packageRoot);
 			} catch {
@@ -857,6 +915,16 @@ export function describeModeLine(mode: string, install: InstallInfo): string {
 }
 
 /**
+ * One line with the counts of an incomplete install.
+ *
+ * @param health - Result of the check
+ * @returns e.g. `3 of 812 checked files are missing`
+ */
+export function describeMissing(health: InstallHealth): string {
+	return `${health.missing} of ${health.checked} checked files are missing`;
+}
+
+/**
  * Run npm, appending its (sanitised) output to the log, killing it after
  * the timeout.
  *
@@ -891,6 +959,7 @@ export function runNpmInstall(
 			output = (output + text).slice(-8_000);
 			for (const line of sanitizeNpmOutput(text).split('\n')) if (line.trim()) appendLog(`  npm: ${line.trimEnd()}`);
 		};
+		holdAwake(child.pid);
 		child.stdout?.on('data', onData);
 		child.stderr?.on('data', onData);
 		const timer = setTimeout(() => {
@@ -941,6 +1010,7 @@ export interface AutoUpdateWiring {
 export function createAutoUpdateService(wiring: AutoUpdateWiring): AutoUpdateService {
 	const packageRoot = resolveRunningPackageRoot(process.argv[1], safeProcessCwd());
 	const install = detectInstall(packageRoot);
+	if (install.kind === 'npm-global' && packageRoot) recoverInterruptedSwap(packageRoot);
 	const logDir = path.join(wiring.crewlyHome, CREWLY_CONSTANTS.PATHS.LOGS_DIR);
 	const logFile = path.join(logDir, AUTO_UPDATE_CONSTANTS.LOG_FILE);
 	const appendLog = (line: string): void => {
@@ -958,7 +1028,13 @@ export function createAutoUpdateService(wiring: AutoUpdateWiring): AutoUpdateSer
 		fetchLatestVersion: wiring.fetchLatestVersion,
 		isRestartInProgress: wiring.isRestartInProgress,
 		getBusy: wiring.getBusy,
-		runInstall: (command, args, cwd) => runNpmInstall(command, args, appendLog, AUTO_UPDATE_CONSTANTS.INSTALL_TIMEOUT_MS, cwd),
+		runInstall: (command, args, cwd) => {
+			const runNpm = (npmArgs: string[]) => runNpmInstall(command, npmArgs, appendLog, AUTO_UPDATE_CONSTANTS.INSTALL_TIMEOUT_MS, cwd);
+			// Windows installs from its helper after exit; everywhere else stage and swap.
+			if (process.platform === 'win32' || !packageRoot || !install.prefix) return runNpm(args);
+			return stagedInstall({ packageRoot, packageName: runningPackageName(), prefix: install.prefix, spec: args[args.length - 1] as string, runNpm });
+		},
+		verifyInstall: (root) => verifyInstall(root, runningPackageName()),
 		npmCommand: resolveNpmCommand(),
 		// Not the inherited cwd: that is the package root npm is about to replace
 		// (after one upgrade it is already a deleted directory).

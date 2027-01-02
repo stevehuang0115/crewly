@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { isUnderUserPrefix, selfInstallArgs } from './self-install.js';
+import { isUnderUserPrefix, selfInstallArgs, stageableInstall } from './self-install.js';
 
 describe('selfInstallArgs', () => {
 	let tmp: string;
@@ -45,5 +45,17 @@ describe('selfInstallArgs', () => {
 		const link = path.join(tmp, 'link-prefix');
 		fs.symlinkSync(prefix, link);
 		expect(isUnderUserPrefix(path.join(link, 'lib', 'node_modules', 'crewly'), prefix)).toBe(true);
+	});
+});
+
+describe('stageableInstall', () => {
+	it.each([
+		['a global install', '/usr/local/lib/node_modules/crewly', 'darwin', '/usr/local'],
+		['a scoped global install', '/usr/local/lib/node_modules/@for1/os', 'linux', '/usr/local'],
+		['Windows', 'C:\\npm\\node_modules\\crewly', 'win32', null],
+		['a local dependency', '/home/me/proj/node_modules/crewly', 'darwin', null],
+		['no package root', null, 'darwin', null],
+	] as const)('%s', (_name, root, platform, prefix) => {
+		expect(stageableInstall(root, platform)?.prefix ?? null).toBe(prefix);
 	});
 });
