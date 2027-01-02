@@ -5400,6 +5400,8 @@ export const RUNTIME_INPUT_READY_PATTERNS = {
 	CODEX: {
 		/** Substrings (whitespace-collapsed, lower-case) that mean "still booting / not ready" */
 		NOT_READY_MARKERS: ['model: loading', 'sign in with chatgpt', 'auth.openai.com/codex/device'],
+		/** A whole line of the `codex resume` loading screen (not a mention of it in a transcript) */
+		LOADING_LINE: /^\s*Resuming session(?:…|\.\.\.)\s*$/,
 	},
 	CLAUDE_CODE: {
 		NOT_READY_MARKERS: ['use the url below to sign in', 'paste code here if prompted'],

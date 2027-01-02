@@ -1,3 +1,4 @@
+import { stripAnsiCodes } from '../../utils/terminal-string-ops.js';
 import { RuntimeAgentService, type KnownRuntimePrompt } from './runtime-agent.service.abstract.js';
 import { SessionCommandHelper } from '../session/index.js';
 import { RUNTIME_TYPES, RUNTIME_INPUT_READY_PATTERNS, type RuntimeType } from '../../constants.js';
@@ -6,12 +7,26 @@ import { RUNTIME_TYPES, RUNTIME_INPUT_READY_PATTERNS, type RuntimeType } from '.
  * OpenAI Codex CLI specific runtime service implementation.
  * Handles Codex CLI initialization, detection, and interaction patterns.
  */
-/** Codex start-up dialogs answered automatically. */
+/**
+ * Codex start-up dialogs answered automatically.
+ *
+ * `codex resume` asks which folder to work in when the conversation's last
+ * folder is not the one it was started from. Crewly starts Codex in the
+ * agent's own folder (where its AGENTS.md is), so the answer is "Use current
+ * directory"; the "session directory" can be wherever the last command ran,
+ * such as an install folder (CREW-2269). The "Always" options are never
+ * chosen: they change the user's Codex settings.
+ */
 export const CODEX_KNOWN_PROMPTS: readonly KnownRuntimePrompt[] = [
 	{
 		id: 'codex.resume_working_directory',
 		match: [/Workingdirectory·resume/i, /1\.Usesessiondirectory/i],
-		keys: ['Enter'],
+		keys: ['Down', 'Enter'],
+		highlight: {
+			options: /^(?:1\.Usesessiondirectory|2\.Usecurrentdirectory|3\.Alwaysusesession|4\.Alwaysusecurrent)/i,
+			wanted: /^2\.Usecurrentdirectory/i,
+			from: /^1\./,
+		},
 	},
 	/**
 	 * First TUI start after `codex login` (0.158): "Welcome to Codex … Signed
@@ -137,6 +152,24 @@ export class CodexRuntimeService extends RuntimeAgentService {
 	 */
 	protected getNotReadyMarkers(): readonly string[] {
 		return RUNTIME_INPUT_READY_PATTERNS.CODEX.NOT_READY_MARKERS;
+	}
+
+	/**
+	 * `codex resume` first draws its header and input line with "Resuming
+	 * session…" and only then the working-directory question. Text typed in
+	 * between landed in the question and the kickoff waited for the 75 s
+	 * re-delivery (CREW-2269; seen on codex 0.164.0 and 0.179.0).
+	 *
+	 * @param screen - Captured terminal screen
+	 * @returns False while the session is loading, else the base answer
+	 */
+	isReadyForInput(screen: string): boolean {
+		const tail = stripAnsiCodes(screen ?? '')
+			.split('\n')
+			.filter((line) => line.trim().length > 0)
+			.slice(-RUNTIME_INPUT_READY_PATTERNS.TAIL_LINES);
+		if (tail.some((line) => RUNTIME_INPUT_READY_PATTERNS.CODEX.LOADING_LINE.test(line))) return false;
+		return super.isReadyForInput(screen);
 	}
 
 	/**

@@ -260,20 +260,110 @@ describe('CodexRuntimeService', () => {
 });
 
 describe('codex known start-up prompts (2026-09-26: Kai, Nova stuck on the resume directory picker)', () => {
-	it('answers "Working directory · resume" with Enter (option 1, the session directory)', async () => {
+	it('does not match the composer', async () => {
 		const { CODEX_KNOWN_PROMPTS } = await import('./codex-runtime.service.js');
-		const screen = `Working directory · resume
-  Session = latest cwd recorded in the resumed session
-  Current = your current working directory
-› 1. Use session directory (/opt/steamfun-src)
-  2. Use current directory (/usr/lib/node_modules/crewly)
-  enter continue · esc use session · ctrl+c quit`;
-		const flat = screen.replace(/\s+/g, '');
-		const hit = CODEX_KNOWN_PROMPTS.find((p) => p.match.every((re) => re.test(flat)));
-		expect(hit?.id).toBe('codex.resume_working_directory');
-		expect(hit?.keys).toEqual(['Enter']);
 		const idle = '› Ask Codex to do anything'.replace(/\s+/g, '');
 		expect(CODEX_KNOWN_PROMPTS.some((p) => p.match.every((re) => re.test(idle)))).toBe(false);
+	});
+});
+
+describe('codex resume working-directory question (CREW-2269: kickoff typed into it, agents ~75 s late)', () => {
+	/** As codex 0.164.0 draws it before the question */
+	const LOADING = `  >_ OpenAI Codex (v0.164.0)
+     loading
+  Resuming session…
+────────────────────────────────────────
+› Ask Codex to do anything
+────────────────────────────────────────
+  ? for shortcuts`;
+
+	const IDLE = `  >_ OpenAI Codex (v0.164.0)
+     /work/agent
+› Ask Codex to do anything
+  ? for shortcuts`;
+
+	const OPTIONS = [
+		'Use session directory (/usr/lib/node_modules/crewly)',
+		'Use current directory (/work/agent)',
+		'Always use session directory',
+		'Always use current directory',
+	];
+
+	const question = (cursor: number): string => `  Working directory · resume
+  Session = latest cwd recorded in the resumed session
+  Current = your current working directory
+${OPTIONS.map((o, i) => `${i === cursor ? '›' : ' '} ${i + 1}. ${o}`).join('\n')}
+  enter continue · esc use session · ⌃c quit`;
+
+	/**
+	 * A codex that shows the question with its cursor on `start`.
+	 *
+	 * @param start - Option the cursor is on (0-based)
+	 * @param down - Whether the Down key takes effect
+	 * @returns Service, helper mock and the confirmed option (1-based)
+	 */
+	async function codexAsking(start = 0, down: 'ok' | 'drop' = 'ok') {
+		const { CodexRuntimeService } = await import('./codex-runtime.service.js');
+		const state = { cursor: start, confirmed: undefined as number | undefined };
+		const helper = {
+			capturePane: jest.fn(() => question(state.cursor)),
+			sendKey: jest.fn(async () => {
+				if (down === 'ok') state.cursor++;
+			}),
+			sendEnter: jest.fn(async () => {
+				state.confirmed = state.cursor + 1;
+			}),
+		};
+		const svc = new CodexRuntimeService(helper as never, '/tmp');
+		return { state, helper, svc, answer: () => svc.answerKnownPrompt('s', question(state.cursor)) };
+	}
+
+	it('is not ready on the loading screen that comes before the question', async () => {
+		const { svc } = await codexAsking();
+		expect(svc.isReadyForInput(LOADING)).toBe(false);
+		expect(svc.isReadyForInput(LOADING.replace('Resuming session…', 'Resuming session...'))).toBe(false);
+	});
+
+	it('is not ready while the question is on screen, wherever the cursor is', async () => {
+		const { svc } = await codexAsking();
+		for (let cursor = 0; cursor < OPTIONS.length; cursor++) expect(svc.isReadyForInput(question(cursor))).toBe(false);
+	});
+
+	it('is ready at the composer, also when the transcript above mentions the loading text or the question', async () => {
+		const { svc, helper } = await codexAsking();
+		expect(svc.isReadyForInput(IDLE)).toBe(true);
+		expect(svc.isReadyForInput(`• the log said "Resuming session…" and stopped\n${IDLE}`)).toBe(true);
+		expect(svc.isReadyForInput(`${question(0)}\n${IDLE}`)).toBe(true);
+		expect(await svc.answerKnownPrompt('s', `${question(0)}\n${IDLE}`)).toBe(false);
+		expect(helper.sendKey).not.toHaveBeenCalled();
+		expect(helper.sendEnter).not.toHaveBeenCalled();
+	});
+
+	it('chooses "Use current directory": Down, then Enter once the cursor is there', async () => {
+		const codex = await codexAsking();
+		expect(await codex.answer()).toBe(true);
+		expect(codex.helper.sendKey.mock.calls).toEqual([['s', 'Down']]);
+		expect(codex.state.confirmed).toBe(2);
+	});
+
+	it('presses only Enter when the cursor is already on "Use current directory"', async () => {
+		const codex = await codexAsking(1);
+		expect(await codex.answer()).toBe(true);
+		expect(codex.helper.sendKey).not.toHaveBeenCalled();
+		expect(codex.state.confirmed).toBe(2);
+	});
+
+	it('confirms nothing when Down is dropped', async () => {
+		const codex = await codexAsking(0, 'drop');
+		expect(await codex.answer()).toBe(false);
+		expect(codex.helper.sendEnter).not.toHaveBeenCalled();
+	});
+
+	it.each([3, 4])('leaves the menu alone when a person moved the cursor to "Always" option %i', async (option) => {
+		const codex = await codexAsking(option - 1);
+		expect(await codex.answer()).toBe(false);
+		expect(codex.helper.sendKey).not.toHaveBeenCalled();
+		expect(codex.helper.sendEnter).not.toHaveBeenCalled();
 	});
 });
 

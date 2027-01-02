@@ -6854,6 +6854,43 @@ describe('AgentRegistrationService', () => {
 			await run;
 		});
 
+		it('delivers the Codex kickoff once, after answering the resume question, without a re-delivery (CREW-2269)', async () => {
+			const { CodexRuntimeService } = jest.requireActual('./codex-runtime.service.js') as typeof import('./codex-runtime.service.js');
+			const loading = '  >_ OpenAI Codex (v0.164.0)\n     loading\n  Resuming session…\n› Ask Codex to do anything\n  ? for shortcuts';
+			const idle = '  >_ OpenAI Codex (v0.164.0)\n     /work/agent\n› Ask Codex to do anything\n  ? for shortcuts';
+			let cursor = 1;
+			const question = () =>
+				`  Working directory · resume\n${cursor === 1 ? '›' : ' '} 1. Use session directory (/opt/old)\n${cursor === 2 ? '›' : ' '} 2. Use current directory (/work/agent)\n  3. Always use session directory\n  4. Always use current directory`;
+			// Loading screen, then the question; after Enter, loading again, then the composer
+			const frames: Array<() => string> = [() => loading, question];
+			const screen = () => (frames.length > 1 ? frames.shift()! : frames[0])();
+			let shown = '';
+			mockSessionHelper.capturePane.mockImplementation(() => (shown = screen()));
+			mockSessionHelper.sendKey.mockImplementation(async () => {
+				cursor = 2;
+			});
+			mockSessionHelper.sendEnter.mockImplementation(async () => {
+				if (frames[0] === question) frames.splice(0, frames.length, () => loading, () => idle);
+			});
+			const codex = new CodexRuntimeService(mockSessionHelper as never, '/tmp');
+			mockRuntimeService.isReadyForInput = jest.fn((s: string) => codex.isReadyForInput(s));
+			mockRuntimeService.answerKnownPrompt = jest.fn((n: string, s: string) => codex.answerKnownPrompt(n, s));
+			const typedOn: string[] = [];
+			mockSessionHelper.sendMessage.mockImplementation(async (_n: string, message: string) => {
+				if (String(message).includes('Read the file at')) typedOn.push(shown);
+			});
+			mockStorageService.getTeams.mockResolvedValue([
+				{ id: 't', members: [{ sessionName: 'test-session', role: 'developer', agentStatus: 'active' }] },
+			] as any);
+
+			const run = service['sendRegistrationPromptAsync']('test-session', 'developer', undefined, RUNTIME_TYPES.CODEX_CLI);
+			await jest.advanceTimersByTimeAsync(20_000);
+			await run;
+
+			expect(typedOn).toEqual([idle]);
+			expect(cursor).toBe(2);
+		});
+
 		it('re-delivers the instruction ONCE when no registration arrives within the registration timeout', async () => {
 			mockRuntimeService.isReadyForInput = jest.fn().mockReturnValue(true);
 			mockSessionHelper.sessionExists.mockReturnValue(true);
