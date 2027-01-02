@@ -9,7 +9,7 @@
  */
 
 import { resolvePackageRoot } from '../utils/package-root.js';
-import { removeNpmLeftovers } from '../../../backend/src/services/system/staged-install.js';
+import { removeLeftoversIfWhole, setAsideNpmLeftovers } from '../../../backend/src/services/system/staged-install.js';
 import { brandText } from '../../../config/brand.js';
 import { spawn, execSync } from 'child_process';
 import { existsSync, mkdirSync, readFileSync } from 'fs';
@@ -148,9 +148,10 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 	// Upgrade in the prefix the running copy lives in (the user prefix when the
 	// installer could not write the global npm folder).
 	const npmArgs = selfInstallArgs(`${runningPackageName()}@latest`);
-	// Folders a killed install left behind make npm fail with ENOTEMPTY.
+	// Folders a killed install left behind make npm fail with ENOTEMPTY. One may be
+	// the only whole copy: move them aside, and delete them only after success.
 	const root = resolvePackageRoot();
-	if (root) removeNpmLeftovers(root);
+	if (root) setAsideNpmLeftovers(root);
 	// npm is npm.cmd on Windows, which needs a shell; the shell splits on spaces, so quote a
 	// prefix path that holds one. Elsewhere no shell, so it stays one argument.
 	const viaShell = process.platform === 'win32';
@@ -166,6 +167,7 @@ export async function upgradeCommand(options: UpgradeOptions): Promise<void> {
 
 	child.on('exit', (code) => {
 		if (code === 0) {
+			if (root) removeLeftoversIfWhole(root, runningPackageName());
 			console.log(chalk.green(brandText('Crewly upgraded successfully!')));
 			verifyAfterUpgrade();
 		} else {

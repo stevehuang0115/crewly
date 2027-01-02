@@ -18,8 +18,9 @@ import {
   AUTO_UPDATE_CONSTANTS,
 } from '../constants.js';
 import { checkForUpdate, printUpdateNotification } from '../utils/version-check.js';
+import { resolvePackageRoot } from '../utils/package-root.js';
 import { selfInstallArgs, stageableInstall, stagedSelfInstall } from '../utils/self-install.js';
-import { verifyInstall } from '../../../backend/src/services/system/staged-install.js';
+import { setAsideNpmLeftovers, verifyInstall } from '../../../backend/src/services/system/staged-install.js';
 import { killZombieProcesses } from '../utils/process-cleanup.js';
 import { createChildShutdownHandler, resolveShutdownBudgetMs } from '../utils/safe-shutdown.js';
 import { shouldOpenDashboard, dashboardHint, resolveOpenUrl } from '../utils/open-dashboard.js';
@@ -190,6 +191,8 @@ export async function startCommand(options: StartOptions) {
 					if (install) {
 						void stagedSelfInstall(`${runningPackageName()}@latest`, install).then((upgrade) => done(upgrade.ok));
 					} else {
+						const root = resolvePackageRoot();
+						if (root) setAsideNpmLeftovers(root);
 						const upgradeChild = spawn('npm', selfInstallArgs(`${runningPackageName()}@latest`), {
 							stdio: 'inherit',
 							shell: process.platform === 'win32',

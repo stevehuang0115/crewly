@@ -109,8 +109,11 @@ start again, so:
   command to run. `crewly stop` and `crewly service restart|stop` refuse the
   same way unless `--force` is given.
 - **Upgrade** reinstalls even when there is nothing newer.
-- Folders a killed npm leaves behind (`.crewly-XXXXXXXX`, and its bin links) are
-  deleted before every install: npm 10 and older fail on them with `ENOTEMPTY`.
+- Folders a killed npm leaves behind (`.crewly-XXXXXXXX`) can be the only whole
+  copy on the disk. They are deleted only once a checked copy is in place. Where
+  npm has to install over the live folder (Windows) they are first renamed to
+  `.crewly.kept-XXXXXXXX`, because npm 10 and older fail on the old name with
+  `ENOTEMPTY`. The hand command sent to the owner renames them the same way.
 - Not guarded: exits the process takes by itself after a crash or under
   resource pressure.
 

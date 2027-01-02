@@ -218,33 +218,128 @@ function linkNewBins(packageRoot: string, prefix: string, packageName: string): 
 	}
 }
 
+/** Escape a string for use inside a RegExp. */
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
 /**
- * Delete the folders and bin links npm renames a package to while replacing it
- * (`.<name>-<8 characters>`). A killed install leaves them behind, and every
- * later `npm install -g` then fails with ENOTEMPTY on that name.
+ * Entries of a folder that match, or none when it cannot be read.
+ *
+ * @param dir - Folder
+ * @param pattern - Name pattern
+ * @returns Matching names
+ */
+function entriesMatching(dir: string, pattern: RegExp): string[] {
+	try {
+		return fs.readdirSync(dir).filter((entry) => pattern.test(entry));
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Folders npm renamed the package to (`.<name>-<8 characters>`) and did not
+ * remove because it was killed. One of them can be the only whole copy left.
+ *
+ * @param packageRoot - Installed package directory
+ * @returns Their names, beside the package
+ */
+function npmLeftovers(packageRoot: string): string[] {
+	const base = escapeRegExp(path.basename(packageRoot));
+	return entriesMatching(path.dirname(packageRoot), new RegExp(`^\\.${base}-[A-Za-z0-9]{8}$`));
+}
+
+/**
+ * Where a leftover is moved to so npm's name is free again, without
+ * overwriting one kept earlier (npm reuses the same name every time).
+ *
+ * @param packageRoot - Installed package directory
+ * @param leftover - Name from {@link npmLeftovers}
+ * @returns A free path beside the package
+ */
+function keptPath(packageRoot: string, leftover: string): string {
+	const base = path.basename(packageRoot);
+	const first = path.join(path.dirname(packageRoot), `.${base}.kept-${leftover.slice(-8)}`);
+	let candidate = first;
+	for (let n = 2; fs.existsSync(candidate); n += 1) candidate = `${first}-${n}`;
+	return candidate;
+}
+
+/**
+ * Before npm installs in place: rename its leftovers out of the way, so it does
+ * not fail with ENOTEMPTY. Nothing is deleted.
+ *
+ * @param packageRoot - Installed package directory
+ * @returns How many were moved
+ */
+export function setAsideNpmLeftovers(packageRoot: string): number {
+	let moved = 0;
+	for (const leftover of npmLeftovers(packageRoot)) {
+		try {
+			fs.renameSync(path.join(path.dirname(packageRoot), leftover), keptPath(packageRoot, leftover));
+			moved += 1;
+		} catch {
+			// npm reports it if the name is still taken.
+		}
+	}
+	return moved;
+}
+
+/**
+ * Delete leftover and kept copies, and retired bin links. Call only when a
+ * whole copy is verified at `packageRoot`.
  *
  * @param packageRoot - Installed package directory
  * @param prefix - npm global prefix, to sweep its bin links too
  * @returns How many entries were removed
  */
 export function removeNpmLeftovers(packageRoot: string, prefix?: string | null): number {
-	const base = path.basename(packageRoot);
-	const sweeps: Array<{ dir: string; names: string[] }> = [{ dir: path.dirname(packageRoot), names: [base] }];
-	if (prefix) sweeps.push({ dir: path.join(prefix, 'bin'), names: ['crewly', base] });
+	const base = escapeRegExp(path.basename(packageRoot));
+	const sweeps = [{ dir: path.dirname(packageRoot), pattern: new RegExp(`^\\.${base}(-[A-Za-z0-9]{8}|\\.kept-[A-Za-z0-9]{8}(-\\d+)?)$`) }];
+	if (prefix) sweeps.push({ dir: path.join(prefix, 'bin'), pattern: new RegExp(`^\\.(crewly|${base})-[A-Za-z0-9]{8}$`) });
 	let removed = 0;
-	for (const { dir, names } of sweeps) {
-		const retired = new RegExp(`^\\.(${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})-[A-Za-z0-9]{8}$`);
-		try {
-			for (const entry of fs.readdirSync(dir)) {
-				if (!retired.test(entry)) continue;
+	for (const { dir, pattern } of sweeps) {
+		for (const entry of entriesMatching(dir, pattern)) {
+			try {
 				fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
 				removed += 1;
+			} catch {
+				// Swept another time.
 			}
-		} catch {
-			// An unreadable folder leaves npm to report the problem itself.
 		}
 	}
 	return removed;
+}
+
+/**
+ * After an in-place install: drop the old copies, but only if the new one has
+ * all its files.
+ *
+ * @param packageRoot - Installed package directory
+ * @param packageName - Package name
+ * @returns How many were removed
+ */
+export function removeLeftoversIfWhole(packageRoot: string, packageName: string): number {
+	try {
+		return verifyInstall(packageRoot, packageName).complete ? removeNpmLeftovers(packageRoot) : 0;
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * The command the owner runs by hand. With leftovers present it renames them
+ * first (never deletes), or npm 10 and older fail with ENOTEMPTY.
+ *
+ * @param packageRoot - Installed package directory
+ * @param npmArgs - Arguments of the install
+ * @param platform - Platform (tests)
+ * @returns One shell line
+ */
+export function manualRepairCommand(packageRoot: string, npmArgs: string[], platform: NodeJS.Platform = process.platform): string {
+	const move = platform === 'win32' ? 'move' : 'mv';
+	const parent = path.dirname(packageRoot);
+	const moves = npmLeftovers(packageRoot).map((name) => `${move} "${path.join(parent, name)}" "${keptPath(packageRoot, name)}" && `);
+	return `${moves.join('')}npm ${npmArgs.join(' ')}`;
 }
 
 /**
@@ -263,7 +358,6 @@ export async function stagedInstall(options: StagedInstallOptions): Promise<NpmR
 	try {
 		recoverInterruptedSwap(packageRoot);
 		removeStaleStaging(parent, stagingPrefixName);
-		removeNpmLeftovers(packageRoot, prefix);
 		fs.mkdirSync(staging, { recursive: true });
 
 		const result = await runNpm(['install', '-g', '--prefix', staging, spec]);
@@ -286,6 +380,8 @@ export async function stagedInstall(options: StagedInstallOptions): Promise<NpmR
 		}
 		linkNewBins(packageRoot, prefix, packageName);
 		fs.rmSync(previous, { recursive: true, force: true });
+		// Only now: until the swap, a leftover may be the only whole copy.
+		removeNpmLeftovers(packageRoot, prefix);
 		return result;
 	} catch (error) {
 		return fail(`Error: ${error instanceof Error ? error.message : String(error)}`);

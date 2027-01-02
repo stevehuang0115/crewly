@@ -53,6 +53,14 @@ const mockedExistsSync = existsSync as jest.MockedFunction<typeof existsSync>;
 const mockedMkdirSync = mkdirSync as jest.MockedFunction<typeof mkdirSync>;
 const mockedReadFileSync = readFileSync as jest.MockedFunction<typeof readFileSync>;
 
+jest.mock('../../../backend/src/services/system/staged-install.js', () => ({
+	...jest.requireActual('../../../backend/src/services/system/staged-install.js'),
+	setAsideNpmLeftovers: jest.fn(() => 0),
+	removeLeftoversIfWhole: jest.fn(() => 0),
+}));
+
+jest.mock('../utils/package-root.js', () => ({ resolvePackageRoot: jest.fn(() => '/mock-root') }));
+
 describe('upgradeCommand', () => {
 	let consoleSpy: jest.SpyInstance;
 	let consoleErrorSpy: jest.SpyInstance;
@@ -117,6 +125,20 @@ describe('upgradeCommand', () => {
 	});
 
 	describe('without --pro flag (standard upgrade)', () => {
+		it('keeps the old copies when npm fails, and drops them only after success', () => {
+			const handlers: Record<string, (code: number) => void> = {};
+			mockedSpawn.mockReturnValue({ on: jest.fn((event: string, fn: (code: number) => void) => (handlers[event] = fn)) } as any);
+			const { setAsideNpmLeftovers, removeLeftoversIfWhole } = jest.requireMock('../../../backend/src/services/system/staged-install.js');
+
+			upgradeCommand({});
+			expect(setAsideNpmLeftovers).toHaveBeenCalled();
+			handlers['exit']?.(1);
+			expect(removeLeftoversIfWhole).not.toHaveBeenCalled();
+
+			handlers['exit']?.(0);
+			expect(removeLeftoversIfWhole).toHaveBeenCalled();
+		});
+
 		it('should spawn npm install -g crewly@latest', () => {
 			const mockChild = {
 				on: jest.fn(),

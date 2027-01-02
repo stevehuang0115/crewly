@@ -12,7 +12,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { execFileSync, spawnSync } from 'child_process';
-import { previousInstallPath, recoverInterruptedSwap, stagedInstall, verifyInstall, INSTALL_MANIFEST_FILE, removeNpmLeftovers } from './staged-install.js';
+import { previousInstallPath, recoverInterruptedSwap, stagedInstall, verifyInstall, INSTALL_MANIFEST_FILE, removeNpmLeftovers, setAsideNpmLeftovers, removeLeftoversIfWhole, manualRepairCommand } from './staged-install.js';
 import { generateLinuxWrapper } from '../../../../cli/src/commands/service.js';
 
 const FILES = ['dist/backend/backend/src/index.js', 'dist/cli/cli/src/index.js', 'config/skills/a/execute.sh', 'config/skills/b/execute.sh'];
@@ -226,5 +226,72 @@ describe('a real ENOTEMPTY left by a killed npm install', () => {
 		}
 		expect(removeNpmLeftovers(live, prefix)).toBe(1);
 		expect(fs.readdirSync(parent).sort()).toEqual(['.crewly-web-Ab3dEf9h', '.crewly.previous', '.crewly.staging-1', 'crewly', 'crewly-abcdefgh']);
+	});
+});
+
+describe('a leftover that is the only whole copy', () => {
+	let root: string;
+	let prefix: string;
+	let live: string;
+	let leftover: string;
+	const put = (dir: string, whole: boolean) => {
+		fs.mkdirSync(path.join(dir, 'dist/backend/backend/src'), { recursive: true });
+		fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'crewly', version: '1.0.0' }));
+		if (whole) fs.writeFileSync(path.join(dir, 'dist/backend/backend/src/index.js'), '');
+	};
+	const staged = (outcome: 'network-down' | 'incomplete' | 'ok') =>
+		stagedInstall({
+			packageRoot: live,
+			packageName: 'crewly',
+			prefix,
+			spec: 'crewly@1.0.1',
+			runNpm: async (args) => {
+				if (outcome === 'network-down') return { ok: false, code: 1, outputTail: 'network down' };
+				put(path.join(args[3] as string, 'lib/node_modules/crewly'), outcome === 'ok');
+				return { ok: true, code: 0, outputTail: '' };
+			},
+		});
+
+	beforeEach(() => {
+		root = fs.mkdtempSync(path.join(os.tmpdir(), 'only-copy-'));
+		prefix = path.join(root, 'prefix');
+		live = path.join(prefix, 'lib/node_modules/crewly');
+		leftover = path.join(path.dirname(live), '.crewly-mNfjI4ly');
+		put(live, false);
+		put(leftover, true);
+	});
+
+	afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+	it.each(['network-down', 'incomplete'] as const)('survives a %s install', async (outcome) => {
+		expect((await staged(outcome)).ok).toBe(false);
+		expect(verifyInstall(leftover, 'crewly').complete).toBe(true);
+	});
+
+	it('is removed once a checked copy is in place', async () => {
+		expect((await staged('ok')).ok).toBe(true);
+		expect(fs.existsSync(leftover)).toBe(false);
+	});
+
+	it('is moved aside, not deleted, for an in-place install, and again without overwriting', () => {
+		expect(setAsideNpmLeftovers(live)).toBe(1);
+		// npm failed: nothing is whole at the live path, so the kept copy stays.
+		expect(removeLeftoversIfWhole(live, 'crewly')).toBe(0);
+		put(leftover, false);
+		expect(setAsideNpmLeftovers(live)).toBe(1);
+		const kept = path.join(path.dirname(live), '.crewly.kept-mNfjI4ly');
+		expect(verifyInstall(kept, 'crewly').complete).toBe(true);
+		expect(fs.existsSync(`${kept}-2`)).toBe(true);
+
+		put(live, true);
+		expect(removeLeftoversIfWhole(live, 'crewly')).toBe(2);
+	});
+
+	it('gives a hand command that renames it first', () => {
+		const command = manualRepairCommand(live, ['install', '-g', 'crewly@1.0.0'], 'linux');
+		expect(command).toBe(`mv "${leftover}" "${path.join(path.dirname(live), '.crewly.kept-mNfjI4ly')}" && npm install -g crewly@1.0.0`);
+		expect(execFileSync('sh', ['-c', command.split(' && ')[0] as string]).toString()).toBe('');
+		expect(fs.existsSync(leftover)).toBe(false);
+		expect(manualRepairCommand(live, ['install'], 'linux')).toBe('npm install');
 	});
 });

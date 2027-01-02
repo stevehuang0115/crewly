@@ -30,7 +30,7 @@
 import { brandText } from '../../../../config/brand.js';
 import { runningPackageName } from '../../../../config/package-name.js';
 import { cancelDeferredInstall, startDeferredInstall } from './windows-deferred-install.js';
-import { holdAwake, recoverInterruptedSwap, removeNpmLeftovers, stagedInstall, verifyInstall, type InstallHealth } from './staged-install.js';
+import { holdAwake, manualRepairCommand, recoverInterruptedSwap, removeNpmLeftovers, setAsideNpmLeftovers, stagedInstall, verifyInstall, type InstallHealth } from './staged-install.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -416,7 +416,11 @@ export class AutoUpdateService {
 		const { packageRoot, prefix, kind } = this.deps.install;
 		if (!this.deps.verifyInstall || kind !== 'npm-global' || !packageRoot || !prefix || this.installing) return null;
 		const health = this.deps.verifyInstall(packageRoot);
-		if (health.complete) return null;
+		if (health.complete) {
+			// A copy checked file by file is in place: older copies can go.
+			if (health.hasManifest) removeNpmLeftovers(packageRoot, prefix);
+			return null;
+		}
 
 		const onDisk = this.deps.readInstalledVersion(packageRoot);
 		const current = this.deps.currentVersion;
@@ -424,8 +428,6 @@ export class AutoUpdateService {
 		if (!version) return null;
 		const problem = describeMissing(health);
 		this.log(`Install is incomplete: ${problem} (e.g. ${health.sample.join(', ')})`);
-		// So the command the owner may be given below does not fail with ENOTEMPTY.
-		removeNpmLeftovers(packageRoot, prefix);
 
 		const state = this.getState();
 		const backingOff = Boolean(state.backoffUntil && Date.parse(state.backoffUntil) > this.deps.now());
@@ -441,7 +443,7 @@ export class AutoUpdateService {
 			this.recordFailure(attempt.outcome, version, attempt.reason, attempt.details, false);
 		}
 		if (this.getState().repairNotifiedVersion !== version) {
-			const command = `npm ${npmInstallArgs(prefix, version).join(' ')}`;
+			const command = manualRepairCommand(packageRoot, npmInstallArgs(prefix, version));
 			const sent = await this.notify(async (device) => ({
 				title: brandText(`Crewly is partly installed (machine: ${device})`),
 				message: brandText(`Crewly on this machine is missing files (${problem}). Close Crewly, then run: ${command}`),
@@ -477,7 +479,7 @@ export class AutoUpdateService {
 		const current = this.deps.currentVersion;
 		const version = onDisk && (!current || isNewerVersion(onDisk, current)) ? onDisk : current;
 		if (!version) return { ok: false, reason: 'the installed version cannot be read' };
-		const command = `npm ${npmInstallArgs(prefix, version).join(' ')}`;
+		const command = manualRepairCommand(packageRoot, npmInstallArgs(prefix, version));
 		if (this.deps.deferInstall) return { ok: false, reason: `close Crewly, then run: ${command}` };
 		const attempt = await this.installVersion(version);
 		return attempt.ok ? { ok: true } : { ok: false, reason: `${attempt.reason}; close Crewly, then run: ${command}` };
@@ -558,9 +560,10 @@ export class AutoUpdateService {
 		if (this.installing) {
 			return { ok: false, outcome: 'skipped', reason: 'another install is already running', details: {} };
 		}
-		const leftovers = removeNpmLeftovers(packageRoot, prefix);
-		if (leftovers) this.log(`Removed ${leftovers} leftover npm folder(s) from an interrupted install`);
 		if (this.deps.deferInstall) {
+			// The helper installs in place, so npm needs its folder name free.
+			const moved = setAsideNpmLeftovers(packageRoot);
+			if (moved) this.log(`Set aside ${moved} leftover npm folder(s) from an interrupted install`);
 			this.log(`Install of ${runningPackageName()}@${version} waits until Crewly has exited (npm cannot replace a running copy on Windows)`);
 			return { ok: true, deferred: true };
 		}

@@ -119,6 +119,24 @@ describe('AutoUpdateService', () => {
 		const bad = { complete: false, checked: 812, missing: 214, sample: ['config/skills/a/execute.sh'], hasManifest: true };
 		const good = { complete: true, checked: 812, missing: 0, sample: [], hasManifest: true };
 
+		it('deletes no leftover when damage is noticed while backing off', async () => {
+			const root = path.join(home, 'prefix/lib/node_modules/crewly');
+			const leftover = path.join(home, 'prefix/lib/node_modules/.crewly-mNfjI4ly');
+			fs.mkdirSync(root, { recursive: true });
+			fs.mkdirSync(leftover);
+			const h = makeHarness(home, {
+				install: { ...GLOBAL_INSTALL, packageRoot: root, prefix: path.join(home, 'prefix') },
+				verifyInstall: jest.fn(() => bad),
+				runInstall: jest.fn(async () => ({ ok: false, code: 1, outputTail: 'network down' })),
+			});
+			h.installedVersion.value = '1.20.143';
+			await h.service.runCycle();
+			await h.service.runCycle();
+			expect(h.deps.runInstall).toHaveBeenCalledTimes(1);
+			expect(fs.existsSync(leftover)).toBe(true);
+			expect(h.notices[0]?.message).toContain(`mv "${leftover}"`);
+		});
+
 		it('says what is missing, and repairs it on request without restarting', async () => {
 			const verifyInstall = jest.fn().mockReturnValueOnce(bad).mockReturnValueOnce(bad).mockReturnValue(good);
 			const h = makeHarness(home, { verifyInstall });
