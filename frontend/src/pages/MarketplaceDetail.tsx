@@ -10,9 +10,9 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft, Star, Download, Package, ArrowUp,
-  User, Calendar, Tag, Shield,
+  User, Calendar, Tag, Shield, Lock,
 } from 'lucide-react';
-import { fetchMarketplaceItem, installMarketplaceItem, uninstallMarketplaceItem } from '../services/marketplace.service';
+import { fetchMarketplaceItem, installMarketplaceItem, uninstallMarketplaceItem, marketplaceErrorMessage } from '../services/marketplace.service';
 import type { MarketplaceItemWithStatus } from '../types/marketplace.types';
 import { useToast } from '../hooks/useToast';
 import ToastContainer from '../components/Toast';
@@ -76,7 +76,7 @@ export default function MarketplaceDetail() {
       addToast(result.message || `Installed ${item.name}`, result.success ? 'success' : 'error');
       await loadItem(item.id);
     } catch (err) {
-      addToast(err instanceof Error ? err.message : 'Install failed', 'error');
+      addToast(marketplaceErrorMessage(err, 'Install failed'), 'error');
     }
     setOperating(false);
   };
@@ -93,7 +93,7 @@ export default function MarketplaceDetail() {
       addToast(result.message || `Uninstalled ${item.name}`, result.success ? 'success' : 'error');
       await loadItem(item.id);
     } catch (err) {
-      addToast(err instanceof Error ? err.message : 'Uninstall failed', 'error');
+      addToast(marketplaceErrorMessage(err, 'Uninstall failed'), 'error');
     }
     setOperating(false);
   };
@@ -129,7 +129,12 @@ export default function MarketplaceDetail() {
 
   const actions = (
     <>
-      {item.installStatus === 'not_installed' && (
+      {item.installStatus === 'not_installed' && item.accessible === false && (
+        <Button variant="outline" icon={Lock} disabled data-testid="locked-btn">
+          Requires Pro
+        </Button>
+      )}
+      {item.installStatus === 'not_installed' && item.accessible !== false && (
         <Button variant="primary" icon={Package} onClick={handleInstall} loading={operating} data-testid="install-btn">
           {operating ? 'Installing...' : 'Install'}
         </Button>
@@ -196,6 +201,12 @@ export default function MarketplaceDetail() {
             ? 'Made on this machine. It is not from the official Crewly library.'
             : `Third-party ${TYPE_NOUN[item.type] ?? 'item'} by ${item.author}. It is not from the official Crewly library.`}
       </p>
+
+      {item.installStatus === 'not_installed' && item.accessible === false && (
+        <p className="mb-3 text-[13px] text-text-2" data-testid="item-locked-note">
+          Included with Pro and Enterprise
+        </p>
+      )}
 
       {item.tags && item.tags.length > 0 && (
         <div className="mb-6 flex flex-wrap items-center gap-2">

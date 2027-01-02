@@ -16,7 +16,7 @@
  */
 
 import { useState, useEffect, useCallback, type ReactNode } from 'react';
-import { ArrowUp, Package, RefreshCw, Search, Upload, Plug, PanelRightOpen } from 'lucide-react';
+import { ArrowUp, Lock, Package, RefreshCw, Search, Upload, Plug, PanelRightOpen } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { CONNECTORS, CONNECTOR_GROUPS } from '../config/connectors';
 import {
@@ -40,6 +40,7 @@ import {
   refreshMarketplaceRegistry,
   fetchSubmissions,
   reviewMarketplaceSubmission,
+  marketplaceErrorMessage,
 } from '../services/marketplace.service';
 import type { MarketplaceSubmission } from '../services/marketplace.service';
 import type { MarketplaceItemWithStatus, MarketplaceItemType, SortOption } from '../types/marketplace.types';
@@ -217,7 +218,7 @@ function BrowsePanel({ addToast, library }: { addToast: AddToast; library: Marke
       addToast(result.message || `${done} ${id}`, result.success ? 'success' : 'error');
       await loadItems();
     } catch (err) {
-      addToast(err instanceof Error ? err.message : failed, 'error');
+      addToast(marketplaceErrorMessage(err, failed), 'error');
     }
     setOperatingOn(null);
   };
@@ -368,7 +369,13 @@ function ItemRow({ item, busy, onOpen, onInstall, onUninstall, onUpdate }: ItemR
   let actions: [ReactNode] | [ReactNode, ReactNode] | undefined;
   let trailing: ReactNode = null;
 
-  if (item.installStatus === 'not_installed') {
+  if (item.installStatus === 'not_installed' && item.accessible === false) {
+    actions = [
+      <Button key="locked" variant="outline" size="sm" icon={Lock} disabled data-testid="locked-btn">
+        Requires Pro
+      </Button>,
+    ];
+  } else if (item.installStatus === 'not_installed') {
     actions = [
       <Button key="install" variant="primary" size="sm" icon={Package} onClick={onInstall} loading={busy}>
         {busy ? 'Installing...' : 'Install'}

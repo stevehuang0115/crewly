@@ -15,6 +15,7 @@ import {
   uninstallMarketplaceItem,
   updateMarketplaceItem,
   refreshMarketplaceRegistry,
+  marketplaceErrorMessage,
 } from './marketplace.service';
 
 vi.mock('axios');
@@ -179,6 +180,25 @@ describe('marketplace.service', () => {
       mockedAxios.post.mockRejectedValue(new Error('Refresh failed'));
 
       await expect(refreshMarketplaceRegistry()).rejects.toThrow('Refresh failed');
+    });
+  });
+
+  describe('marketplaceErrorMessage', () => {
+    beforeEach(() => {
+      mockedAxios.isAxiosError.mockImplementation((e: unknown) => (e as { isAxiosError?: boolean })?.isAxiosError === true);
+    });
+    const axiosErr = (data: unknown) =>
+      Object.assign(new Error('Request failed with status code 403'), { isAxiosError: true, response: { status: 403, data } });
+
+    it('returns the server error text', () => {
+      expect(marketplaceErrorMessage(axiosErr({ error: 'Needs Pro.' }), 'Install failed')).toBe('Needs Pro.');
+    });
+    it('falls back when the server sent no error text', () => {
+      expect(marketplaceErrorMessage(axiosErr({}), 'Install failed')).toBe('Install failed');
+    });
+    it('uses a plain Error message, else the fallback', () => {
+      expect(marketplaceErrorMessage(new Error('Network error'), 'x')).toBe('Network error');
+      expect(marketplaceErrorMessage('boom', 'x')).toBe('x');
     });
   });
 });

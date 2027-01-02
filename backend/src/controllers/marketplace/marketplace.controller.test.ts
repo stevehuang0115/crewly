@@ -334,7 +334,7 @@ describe('MarketplaceController', () => {
       );
 
       expect(mockGetItem).toHaveBeenCalledWith('skill-deploy');
-      expect(mockRes.json).toHaveBeenCalledWith({ success: true, data: { ...item, official: false } });
+      expect(mockRes.json).toHaveBeenCalledWith({ success: true, data: { ...item, accessible: true, official: false } });
     });
 
     it('marks an official-registry item by Crewly Team as official on the detail route', async () => {
@@ -347,6 +347,20 @@ describe('MarketplaceController', () => {
       mockGetItem.mockResolvedValue({ id: 'skill-y', author: 'Crewly Team', registrySource: 'local' });
       await handleGetItem({ params: { id: 'skill-y' } } as any, mockRes as any, next);
       expect(mockRes.json.mock.calls[0][0].data.official).toBe(false);
+    });
+
+    it('returns accessible:false for a premium item on a plan that cannot install it', async () => {
+      mockIsTierSufficient.mockReturnValue(false);
+      mockGetItem.mockResolvedValue({ id: 'paid', metadata: { premium: true } });
+      await handleGetItem({ params: { id: 'paid' } } as any, mockRes as any, next);
+      expect(mockRes.json.mock.calls[0][0].data.accessible).toBe(false);
+    });
+
+    it('returns accessible:true for a premium item when the plan is sufficient', async () => {
+      mockIsTierSufficient.mockReturnValue(true);
+      mockGetItem.mockResolvedValue({ id: 'paid', metadata: { premium: true } });
+      await handleGetItem({ params: { id: 'paid' } } as any, mockRes as any, next);
+      expect(mockRes.json.mock.calls[0][0].data.accessible).toBe(true);
     });
 
     it('should return 404 when item not found', async () => {
